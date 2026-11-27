@@ -699,6 +699,20 @@ extern "C" fn mouse_moved(this: Id, _cmd: Sel, event: Id) {
     }
 }
 
+/// The pointer left the view: the editor gets a move to a point outside it, so hover state clears
+/// with no new `Editor` call. Not while a button is held: a drag goes on outside the view.
+extern "C" fn mouse_exited(this: Id, _cmd: Sel, event: Id) {
+    unsafe {
+        if send!(usize, class(b"NSEvent\0") as Id, b"pressedMouseButtons\0") != 0 {
+            return;
+        }
+        guarded(this, |st| {
+            sync_modifiers(st, event);
+            st.editor.mouse_move(-1.0, -1.0);
+        });
+    }
+}
+
 extern "C" fn mouse_up(this: Id, _cmd: Sel, event: Id) {
     unsafe {
         guarded(this, |st| {
@@ -1724,6 +1738,7 @@ unsafe fn view_class() -> Class { unsafe {
     add(b"openpluginMenuItem:\0", menu_item as *const c_void, b"v@:@\0");
     add(b"mouseDragged:\0", mouse_moved as *const c_void, b"v@:@\0");
     add(b"mouseMoved:\0", mouse_moved as *const c_void, b"v@:@\0");
+    add(b"mouseExited:\0", mouse_exited as *const c_void, b"v@:@\0");
     add(b"mouseUp:\0", mouse_up as *const c_void, b"v@:@\0");
     add(b"scrollWheel:\0", scroll_wheel as *const c_void, b"v@:@\0");
     add(b"openpluginTick:\0", tick as *const c_void, b"v@:@\0");
@@ -1793,13 +1808,14 @@ impl EditorView {
             let state = Box::into_raw(Box::new(State { editor, poll, size, last: Instant::now(), modifiers: Modifiers::NONE, busy: false, pending: None, repaint: false, closing: false, in_frame: false, scale: 0.0, ax_elements: Vec::new(), ax_seen: Vec::new(), text_field: None, field_cancel: false, opening: false, tip_key: Vec::new(), drags: false, file_results: Vec::new(), file_hook: None, menu_param: 0, menu_hook: None }));
             object_setInstanceVariable(view, IVAR.as_ptr() as *const c_char, state as *mut c_void);
 
-            // Mouse-moved events need a tracking area: moved | active always | in visible rect.
+            // Mouse-moved and mouse-exited events need a tracking area:
+            // entered and exited | moved | active always | in visible rect.
             let area = send!(
                 Id,
                 send!(Id, class(b"NSTrackingArea\0") as Id, b"alloc\0"),
                 b"initWithRect:options:owner:userInfo:\0",
                 CGRect = frame,
-                usize = 0x02 | 0x80 | 0x200,
+                usize = 0x01 | 0x02 | 0x80 | 0x200,
                 Id = view,
                 Id = null_mut()
             );
