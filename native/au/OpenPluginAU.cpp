@@ -299,7 +299,11 @@ public:
             }
         }
         scIndex_ = hasMainIn_ ? 1 : 0;
-        this->Inputs().SetNumberOfElements(hasMainIn_ ? 1 : 0);
+        // An effect with a sidechain starts with its element: a host that only reads the element count
+        // (Logic's Side Chain menu) never asks for a second one. An instrument's stays on request.
+        const bool scElement = hasMainIn_ && hasSidechain_;
+        this->Inputs().SetNumberOfElements(hasMainIn_ ? (scElement ? 2 : 1) : 0);
+        if (scElement) this->Input(scIndex_).SetName(CFSTR("Sidechain"));
         if (abiOk_) startPolling();
 #if OP_HAS_EDITOR
         std::lock_guard<std::mutex> lock(gLiveLock);
