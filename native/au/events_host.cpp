@@ -483,6 +483,10 @@ void effect_proof(const Probe& p, bool musicFx) {
     UInt32 count = 0, size = sizeof(count);
     Boolean writable = false;
     CHECK(AudioUnitGetPropertyInfo(u, kAudioUnitProperty_ElementCount, kAudioUnitScope_Input, 0, &size, &writable) == noErr && writable);
+    // An effect with a sidechain has the element from the start, and a host may take it away.
+    CHECK(AudioUnitGetProperty(u, kAudioUnitProperty_ElementCount, kAudioUnitScope_Input, 0, &count, &size) == noErr && count == 2);
+    count = 1;
+    CHECK(AudioUnitSetProperty(u, kAudioUnitProperty_ElementCount, kAudioUnitScope_Input, 0, &count, sizeof(count)) == noErr);
     count = 3;
     CHECK(AudioUnitSetProperty(u, kAudioUnitProperty_ElementCount, kAudioUnitScope_Input, 0, &count, sizeof(count)) != noErr);
     count = 2;
