@@ -45,7 +45,7 @@ static INFO: PluginInfo = PluginInfo::new(
     "com.opengrid.example.perf-guide",
     "Perf guide kernel",
     "OpenGrid",
-    "1.0.0-beta",
+    "1.0.0-beta.2",
     Category::Utility,
     &[],
 )

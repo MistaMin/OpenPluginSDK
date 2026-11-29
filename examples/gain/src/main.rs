@@ -10,7 +10,7 @@ static INFO: PluginInfo = PluginInfo::new(
     "com.opengrid.example.gain",
     "OpenPlugin Gain",
     "OpenGrid",
-    "1.0.0-beta",
+    "1.0.0-beta.2",
     Category::Utility,
     &PARAMS,
 )

@@ -6,7 +6,7 @@
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 [![CI](https://github.com/MistaMin/OpenPluginSDK/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/MistaMin/OpenPluginSDK/actions/workflows/ci.yml)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg)](docs/PLATFORMS.md)
-[![Version](https://img.shields.io/badge/version-1.0%20Beta-orange.svg)](#)
+[![Version](https://img.shields.io/badge/version-1.0%20Beta%202-orange.svg)](#)
 
 ---
 
@@ -96,7 +96,7 @@ Add `openplugin` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-openplugin = "1.0.0-beta"
+openplugin = "1.0.0-beta.2"
 ```
 
 To build a plugin into CLAP, LV2, VST3, Audio Unit and AAX bundles, with optional signing and notarisation, see [docs/BUILD.md](docs/BUILD.md).

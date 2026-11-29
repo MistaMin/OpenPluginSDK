@@ -2,11 +2,15 @@
 
 All notable changes to OpenPluginSDK are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are described in [docs/VERSIONING.md](docs/VERSIONING.md).
 
-Entries describe what changes for someone writing a plugin with the SDK, and are written from the git history. Each release names its commit range. `v0.1.0-beta.1` and `v0.4.0-beta` are tagged; the releases between them are identified by the commit that bumped the version in `Cargo.toml`. Breaking changes are marked **Breaking**.
+Entries describe what changes for someone writing a plugin with the SDK, and are written from the git history. Each release names its commit range. `v0.1.0-beta.1` and every release from `v0.4.0-beta` on are tagged; the releases between those two are identified by the commit that bumped the version in `Cargo.toml`. Breaking changes are marked **Breaking**.
 
 Before 1.0 the SDK does not promise compatibility between releases: any release may break. Breaking changes are listed under Changed or Removed and marked.
 
 ## [Unreleased]
+
+## [1.0.0-beta.2] - 2026-11-29
+
+Commits `v1.0.0-beta` to the commit that sets the version to 1.0.0-beta.2. The 1.0 API review is applied: sixteen breaking changes, each with the change a plugin makes (The 1.0 API freeze, below); the surface is frozen when 1.0 is tagged. The porting toolkit lands: identity pins, foreign state through the shells (shell ABI 8 and 10), `openplugin-port capture` and the porting guides. VST3 builds and is proven on Linux, Windows gains LV2 and ARM64, and CLAP gains voice info (0.7 task 4). The conformance kit's output bound becomes a warning (**Breaking**). The fixes cover VST3 edits lost around saves and processing, CLAP and LV2 state, bad input in `openplugin-dsp`, and the editor views.
 
 ### Changed
 
@@ -381,7 +385,8 @@ Commit `90691a3` (tagged `v0.1.0-beta.1`). The first release.
 - GoodLookin DRI drawing (knobs, faceplates, meters) and `DrawList`.
 - Licensed MIT OR Apache-2.0.
 
-[Unreleased]: https://github.com/MistaMin/OpenPluginSDK/compare/v1.0.0-beta...HEAD
+[Unreleased]: https://github.com/MistaMin/OpenPluginSDK/compare/v1.0.0-beta.2...HEAD
+[1.0.0-beta.2]: https://github.com/MistaMin/OpenPluginSDK/compare/v1.0.0-beta...v1.0.0-beta.2
 [1.0.0-beta]: https://github.com/MistaMin/OpenPluginSDK/compare/v0.4.0-beta...v1.0.0-beta
 [0.4.0-beta]: https://github.com/MistaMin/OpenPluginSDK/compare/a708cac...v0.4.0-beta
 [0.3.1-beta]: https://github.com/MistaMin/OpenPluginSDK/compare/2b1d828...a708cac
