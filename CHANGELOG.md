@@ -10,7 +10,7 @@ Before 1.0 the SDK does not promise compatibility between releases: any release 
 
 ## [1.0.0-beta.2] - 2026-11-29
 
-Commits `v1.0.0-beta` to the commit that sets the version to 1.0.0-beta.2.
+Commits `v1.0.0-beta` to the commit that sets the version to 1.0.0-beta.2. The 1.0 API review is applied: sixteen breaking changes, each with the change a plugin makes (The 1.0 API freeze, below); the surface is frozen when 1.0 is tagged. The porting toolkit lands: identity pins, foreign state through the shells (shell ABI 8 and 10), `openplugin-port capture` and the porting guides. VST3 builds and is proven on Linux, Windows gains LV2 and ARM64, and CLAP gains voice info (0.7 task 4). The conformance kit's output bound becomes a warning (**Breaking**). The fixes cover VST3 edits lost around saves and processing, CLAP and LV2 state, bad input in `openplugin-dsp`, and the editor views.
 
 ### Changed
 
