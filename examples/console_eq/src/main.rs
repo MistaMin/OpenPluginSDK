@@ -13,7 +13,7 @@ static INFO: PluginInfo = PluginInfo::new(
     "com.opengrid.example.console_eq",
     "Console EQ 70",
     "OpenGrid",
-    "1.0.0-beta",
+    "1.0.0-beta.2",
     Category::Eq,
     &PARAMS,
 )

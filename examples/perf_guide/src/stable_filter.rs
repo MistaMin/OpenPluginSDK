@@ -30,7 +30,7 @@ static INFO: PluginInfo = PluginInfo::new(
     "com.opengrid.example.stable-filter",
     "Stable filter",
     "OpenGrid",
-    "1.0.0-beta",
+    "1.0.0-beta.2",
     Category::Eq,
     &PARAMS,
 )

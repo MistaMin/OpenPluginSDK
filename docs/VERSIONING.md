@@ -161,7 +161,7 @@ The minimum Rust version, why it is what it is, and when it may rise, are writte
 1. Every pull request that changes anything in the surface above updates `CHANGELOG.md` under Unreleased, in the right category.
 2. A breaking change is reviewed against this document; the changelog marks it **Breaking**, and the commit message says why.
 3. The release commit bumps `version` in the workspace `Cargo.toml` and every `openplugin-*` entry in `[workspace.dependencies]`, moves Unreleased to a dated section, and updates the version badge in `README.md`.
-4. The release is tagged `vMAJOR.MINOR.PATCH[-suffix]`. Only `v0.1.0-beta.1` is tagged so far; from the next release every release gets a tag.
+4. The release is tagged `vMAJOR.MINOR.PATCH[-suffix]`. Every release from `v0.4.0-beta` on is tagged, and `v0.1.0-beta.1` too.
 5. Publishing to crates.io, the 1.0 freeze and any yank are the owner's decisions.
 
 The release steps for publishing, in crate order, are in [PUBLISHING.md](PUBLISHING.md).
