@@ -178,14 +178,14 @@ dependencies = [
 
 [[package]]
 name = "example-console-eq"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "openplugin",
 ]
 
 [[package]]
 name = "example-cpp-bridge"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "cxx",
  "cxx-build",
@@ -195,14 +195,14 @@ dependencies = [
 
 [[package]]
 name = "example-design-editor"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "openplugin",
 ]
 
 [[package]]
 name = "example-editor"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "openplugin",
  "openplugin-core",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "example-expression-synth"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "openplugin",
  "openplugin-testing",
@@ -219,14 +219,14 @@ dependencies = [
 
 [[package]]
 name = "example-gain"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "openplugin",
 ]
 
 [[package]]
 name = "example-perf-guide"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "openplugin-core",
  "openplugin-dsp",
@@ -235,14 +235,14 @@ dependencies = [
 
 [[package]]
 name = "example-pinned"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "openplugin",
 ]
 
 [[package]]
 name = "example-pinned-a"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "example-pinned",
  "openplugin",
@@ -250,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "example-pinned-b"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "example-pinned",
  "openplugin",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "example-pinned-plain-a"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "example-pinned",
  "openplugin",
@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "example-pinned-plain-b"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "example-pinned",
  "openplugin",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "example-porting-guides"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "openplugin",
  "openplugin-testing",
@@ -282,7 +282,7 @@ dependencies = [
 
 [[package]]
 name = "example-role-tags"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "openplugin",
 ]
@@ -438,7 +438,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openplugin"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "openplugin-core",
  "openplugin-dri",
@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "openplugin-core"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "openplugin-core",
  "serde",
@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "openplugin-dri"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "goodlookindri",
  "goodlookindri-shell",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "openplugin-dsp"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "openplugin-core",
  "openplugin-testing",
@@ -481,14 +481,14 @@ dependencies = [
 
 [[package]]
 name = "openplugin-host"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "openplugin-core",
 ]
 
 [[package]]
 name = "openplugin-port"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "example-editor",
  "example-pinned",
@@ -501,7 +501,7 @@ dependencies = [
 
 [[package]]
 name = "openplugin-targets"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "openplugin-core",
  "openplugin-dri",
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "openplugin-testing"
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 dependencies = [
  "example-design-editor",
  "example-editor",

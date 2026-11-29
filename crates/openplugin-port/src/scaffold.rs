@@ -35,7 +35,7 @@ pub enum SdkSource {
 ///     ..Default::default()
 /// };
 /// let options = NewOptions {
-///     sdk: SdkSource::Version("1.0.0-beta".into()),
+///     sdk: SdkSource::Version("1.0.0-beta.2".into()),
 ///     crate_name: None,
 ///     tool: "openplugin-port".into(),
 /// };

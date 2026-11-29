@@ -26,7 +26,7 @@ static INFO: PluginInfo = PluginInfo::new(
     "com.opengrid.test.synth",
     "Test Synth",
     "OpenGrid",
-    "1.0.0-beta",
+    "1.0.0-beta.2",
     Category::Instrument,
     &PARAMS,
 )

@@ -29,7 +29,7 @@ exclude = ["crates/goodlookindri"]
 resolver = "2"
 
 [workspace.package]
-version = "1.0.0-beta"
+version = "1.0.0-beta.2"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
@@ -40,13 +40,13 @@ keywords = ["audio", "plugin", "vst3", "clap", "aax"]
 categories = ["multimedia::audio", "gui"]
 
 [workspace.dependencies]
-openplugin-core = { path = "crates/openplugin-core", version = "1.0.0-beta" }
-openplugin-dsp = { path = "crates/openplugin-dsp", version = "1.0.0-beta" }
-openplugin-dri = { path = "crates/openplugin-dri", version = "1.0.0-beta" }
-openplugin-targets = { path = "crates/openplugin-targets", version = "1.0.0-beta" }
-openplugin-host = { path = "crates/openplugin-host", version = "1.0.0-beta" }
-openplugin-testing = { path = "crates/openplugin-testing", version = "1.0.0-beta" }
-openplugin = { path = "crates/openplugin", version = "1.0.0-beta" }
+openplugin-core = { path = "crates/openplugin-core", version = "1.0.0-beta.2" }
+openplugin-dsp = { path = "crates/openplugin-dsp", version = "1.0.0-beta.2" }
+openplugin-dri = { path = "crates/openplugin-dri", version = "1.0.0-beta.2" }
+openplugin-targets = { path = "crates/openplugin-targets", version = "1.0.0-beta.2" }
+openplugin-host = { path = "crates/openplugin-host", version = "1.0.0-beta.2" }
+openplugin-testing = { path = "crates/openplugin-testing", version = "1.0.0-beta.2" }
+openplugin = { path = "crates/openplugin", version = "1.0.0-beta.2" }
 # GoodLookin DRI lives in the tree (git subtree of MistaMin/GoodLookinDri) and
 # keeps its own workspace, so it is excluded from this one.
 goodlookindri = { path = "crates/goodlookindri", version = "0.2.1" }
