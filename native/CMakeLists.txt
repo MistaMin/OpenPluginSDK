@@ -1047,7 +1047,8 @@ endif()
 # makes the plugin's own shells ARA plug-ins) and ARA Example next to OP_RUST_LIB:
 # cargo build --release --lib -p example-ara (libexample_ara.a for the VST3 and the Audio Unit,
 # libexample_ara.dylib for the CLAP bundle), or -DOP_ARA_LIB. Without them the proofs are not
-# built (and say so).
+# built (and say so). ARA Example has no editor, so, like the stand-ins, they are built without
+# OP_EDITOR only.
 set(OP_ARA_PROOF_SDK "" CACHE PATH "ARA SDK checkout for the ARA proofs over examples/ara")
 set(OP_ARA_LIB "" CACHE FILEPATH "Static library of examples/ara, for the ARA proofs")
 if(NOT OP_ARA_LIB)
@@ -1056,7 +1057,7 @@ if(NOT OP_ARA_LIB)
 endif()
 get_filename_component(OP_ARA_LIB_DIR "${OP_ARA_LIB}" DIRECTORY)
 set(OP_ARA_CLAP_LIB "${OP_ARA_LIB_DIR}/libexample_ara.dylib")
-if(OP_ARA_PROOF_SDK AND OP_BUILD_VST3 AND OP_BUILD_AU AND EXISTS "${OP_ARA_LIB}" AND EXISTS "${OP_ARA_CLAP_LIB}")
+if(OP_ARA_PROOF_SDK AND NOT OP_EDITOR AND OP_BUILD_VST3 AND OP_BUILD_AU AND EXISTS "${OP_ARA_LIB}" AND EXISTS "${OP_ARA_CLAP_LIB}")
   if(NOT EXISTS "${OP_ARA_PROOF_SDK}/ARA_Library/PlugIn/ARAPlug.cpp")
     message(FATAL_ERROR "OP_ARA_PROOF_SDK must point at an ARA SDK checkout (ARA_API, ARA_Library)")
   endif()
@@ -1132,7 +1133,7 @@ if(OP_ARA_PROOF_SDK AND OP_BUILD_VST3 AND OP_BUILD_AU AND EXISTS "${OP_ARA_LIB}"
   add_test(NAME ara_au_proof COMMAND AraProof au "$<TARGET_BUNDLE_DIR:OpenPluginAUAra>")
   add_test(NAME ara_clap_proof COMMAND AraProof clap "${OP_ARA_CLAP_BUNDLE}")
 else()
-  message(STATUS "ARA proofs not built: they need -DOP_ARA_PROOF_SDK, the VST3 and Audio Unit shells, and libexample_ara.a and libexample_ara.dylib next to OP_RUST_LIB (cargo build --release --lib -p example-ara)")
+  message(STATUS "ARA proofs not built: they need -DOP_ARA_PROOF_SDK, OP_EDITOR off, the VST3 and Audio Unit shells, and libexample_ara.a and libexample_ara.dylib next to OP_RUST_LIB (cargo build --release --lib -p example-ara)")
 endif()
 
 if(OP_BUILD_AAX)
