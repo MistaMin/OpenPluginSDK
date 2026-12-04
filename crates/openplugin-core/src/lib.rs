@@ -914,7 +914,15 @@ pub struct Transport {
     pub numerator: u32,
     /// Time-signature denominator (note value of a beat); 0 when unknown.
     pub denominator: u32,
-    /// Timeline position of the block's first sample, in samples.
+    /// Timeline position of the block's first sample, in samples: where the
+    /// block is in the song, which jumps when the host loops or locates.
+    /// VST3 gives `projectTimeSamples`, the Audio Unit its host's transport
+    /// position, AAX its native sample location while it plays, LV2
+    /// `time:frame`. CLAP gives a
+    /// position in seconds (`song_pos_seconds`), turned into samples at the
+    /// rate of the last `activate`; a CLAP host without a seconds timeline
+    /// gives none, and then this is its steady sample counter, which counts
+    /// samples processed since activation, not the song.
     pub sample_pos: i64,
     /// Timeline position of the block's first sample, in seconds.
     pub seconds: f64,

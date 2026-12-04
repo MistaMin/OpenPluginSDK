@@ -1696,7 +1696,16 @@ fn apply_transport(instance: &mut Instance, transport: *const clap_event_transpo
     let mut info = Transport::default();
     info.playing = flags & TRANSPORT_IS_PLAYING != 0;
     info.recording = flags & TRANSPORT_IS_RECORDING != 0;
-    info.sample_pos = if steady_time >= 0 { steady_time } else { 0 };
+    // The song position, as the other formats give it: from the seconds timeline when the
+    // host has one (the position the ARA renderer plays the regions at), else the host's
+    // steady counter, which counts samples processed, not the song.
+    info.sample_pos = if flags & TRANSPORT_HAS_SECONDS != 0 {
+        (transport.song_pos_seconds as f64 / (1i64 << 31) as f64 * f64::from(instance.sample_rate)).round() as i64
+    } else if steady_time >= 0 {
+        steady_time
+    } else {
+        0
+    };
     if flags & TRANSPORT_HAS_TEMPO != 0 && transport.tempo.is_finite() {
         info.tempo = transport.tempo;
     }
