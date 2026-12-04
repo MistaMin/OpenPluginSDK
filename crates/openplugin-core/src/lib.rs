@@ -15,6 +15,7 @@
 //! example). An editor implements [`Editor`]. Everything else is optional:
 //! layouts ([`layout`]), MIDI ([`midi`], [`mpe`], [`expression`]), state
 //! ([`state`], [`preset`], [`foreign_state`]), identity pins ([`identity`]),
+//! an ARA host's audio sources and playback regions ([`ara`]),
 //! and the realtime building blocks the format entries use themselves
 //! ([`plane`], [`seqlock`], [`spsc`], [`worker`], [`smooth`], [`ramp`]).
 //!
@@ -34,6 +35,7 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod ara;
 /// Host-side automation lanes. Behind the `automation` feature: no bridge or
 /// plugin needs it, so it is outside the frozen API.
 #[cfg(feature = "automation")]
@@ -1349,6 +1351,15 @@ pub trait Plugin: Send + 'static {
     /// `process` need not keep it. Keep it to report a change made outside
     /// `process`, or a change of parameter names or value text.
     fn set_host_notifier(&mut self, _notifier: HostNotifier) {}
+
+    /// This instance's ARA binding ([`ara`]): the document an ARA host bound it
+    /// to, its roles, the regions of each role, and the plugin's archive data.
+    /// Called on the message thread, never inside `process` (the bridges take
+    /// the plugin between blocks, as for a state call), when the host binds the
+    /// instance and again for each engine a shell makes for it later; every call
+    /// hands a clone of the same link. A plugin built without ARA, or used by a
+    /// host without it, never gets one. The default drops it.
+    fn set_ara(&mut self, _link: ara::Link) {}
 
     /// What this engine shares with its editor ([`editor`]). Called once on
     /// the message thread right after the plugin is made, before any audio.
