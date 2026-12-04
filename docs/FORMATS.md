@@ -128,7 +128,7 @@ Built with an ARA SDK checkout (`--ara-sdk`), the formats below are ARA 2 plug-i
 | VST3 | macOS | ARA main factory class; `IPlugInEntryPoint2::bindToDocumentControllerWithRoles` | at each `setActive(true)`, and at the binding when an engine exists | `ara_vst3_proof`, in process |
 | VST3 | Windows, Linux | the same glue (`native/ara/ara.cmake`) | as on macOS | compiled only |
 | Audio Unit | macOS | `kAudioUnitProperty_ARAFactory`, `..._ARAPlugInExtensionBindingWithRoles`, the `ARA` tag | at each `Initialize`, and at the binding when initialized | `ara_au_proof`, in process |
-| CLAP | macOS | `org.ara-audio.ara.factory/2`, `org.ara-audio.ara.pluginextension/2`, from `Resources/libOpenPluginARA.dylib` | at `bind_to_document_controller` | `ara_clap_proof`, in process, with the CLAP transport fix ([ARA.md](ARA.md#known-limits)) |
+| CLAP | macOS | `org.ara-audio.ara.factory/2`, `org.ara-audio.ara.pluginextension/2`, from `Resources/libOpenPluginARA.dylib` | at `bind_to_document_controller` | `ara_clap_proof`, in process |
 | CLAP | Windows, Linux | none: the ARA library for CLAP is built on macOS only | | |
 | AAX | any | none: the AAX SDK has no ARA route | | |
 | LV2 | any | none: ARA has no LV2 companion API | | |

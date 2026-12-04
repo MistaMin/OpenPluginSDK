@@ -6,7 +6,7 @@ ARA (Audio Random Access, by Celemony) lets a host hand a plugin the audio of it
 |---|---|---|---|
 | VST3 | macOS | yes: ARA main factory class, `IPlugInEntryPoint2` on the processor | `ara_vst3_proof`, in process |
 | Audio Unit | macOS | yes: `kAudioUnitProperty_ARAFactory`, `..._ARAPlugInExtensionBindingWithRoles`, the `ARA` component tag | `ara_au_proof`, in process |
-| CLAP | macOS | yes: the ARA library in the bundle's `Resources`, `org.ara-audio.ara.factory/2` and `org.ara-audio.ara.pluginextension/2` | `ara_clap_proof`, in process; it needs the CLAP transport fix (see Known limits) |
+| CLAP | macOS | yes: the ARA library in the bundle's `Resources`, `org.ara-audio.ara.factory/2` and `org.ara-audio.ara.pluginextension/2` | `ara_clap_proof`, in process |
 | VST3 | Windows, Linux | yes, from the same glue (`native/ara/ara.cmake`) | compiled only; not run |
 | CLAP | Windows, Linux | no: the ARA library for CLAP is built on macOS only | |
 | AAX | any | no: the AAX SDK has no ARA route; the AAX shell is unchanged | |
@@ -177,7 +177,7 @@ fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
 }
 ```
 
-`start` is `Transport::sample_pos` of the block, from `Plugin::set_transport`: the song position. A plugin that only needs the regions of one source at a time (a stem separation per source, say) does the same with its own analysis in place of the peak and its own data in place of the copy.
+`start` is `Transport::sample_pos` of the block, from `Plugin::set_transport`: the song position in every format (in CLAP from the host's seconds timeline; before this release CLAP gave its steady sample counter there, and `ara_clap_proof` fails on such a build). A plugin that only needs the regions of one source at a time (a stem separation per source, say) does the same with its own analysis in place of the peak and its own data in place of the copy.
 
 ## Proofs
 
@@ -193,7 +193,6 @@ In a DAW, once, by hand (the check is not one of the SDK's scripts): REAPER 7.80
 
 ## Known limits
 
-- **CLAP needs the transport fix.** The CLAP entry hands the plugin the host's `steady_time` as `Transport::sample_pos`, a count of processed samples, where the other formats give the song position. A plugin that plays regions at `sample_pos` (as the example does) plays them at the wrong place in CLAP after the first pass. The fix is a separate change; `ara_clap_proof` passes with it and fails without it.
 - **No time stretching.** The ARA factory declares no playback transformations, since the shells play regions unstretched, so hosts send regions whose two durations are equal and `time_stretch` false. The flags are in the model as the host sets them.
 - **A renderer-only instance plays its regions unprocessed**, as before ABI 11: a host that splits the roles over a hidden playback renderer and the track's editor instance gets the plugin's processing from the editor instance only (`renderer_only` in `native/ara/ara_glue.h`).
 - The shells keep a 32-bit float copy of every source whose samples are readable, in memory, as before ABI 11.
