@@ -17,6 +17,10 @@
 // Software GmbH, Apache 2.0). Not a DAW test.
 //
 //   AraProof vst3|au|clap <bundle>
+//   AraProof vst3|au|clap <bundle> smoke
+// `smoke` drives the same document through any plugin built with the SDK (regions played, moved,
+// removed and added, the archive stored and restored, two documents) without the checks that
+// belong to ARA Example: for a plugin of your own, or one written before shell ABI 11.
 #define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "ARA proof failed line %d: %s\n", __LINE__, #cond); std::exit(1); } } while (0)
 
 #include <CoreFoundation/CoreFoundation.h>
@@ -796,16 +800,90 @@ void run(Format& format) {
     factory->uninitializeARA();
 }
 
+// Any plugin: the document's steps, every block finite, something played where the regions sit.
+void smoke(Format& format) {
+    const ARA::ARAFactory* factory = format.factory();
+    CHECK(factory && factory->documentArchiveID);
+    const ARA::ARAAPIGeneration generation = std::min<ARA::ARAAPIGeneration>(factory->highestSupportedApiGeneration, ARA::kARAAPIGeneration_2_3_Final);
+    CHECK(generation >= factory->lowestSupportedApiGeneration && generation >= ARA::kARAAPIGeneration_2_0_Final);
+    const ARA::ARAInterfaceConfiguration configuration{sizeof(ARA::ARAInterfaceConfiguration), generation, nullptr};
+    factory->initializeARAWithConfiguration(&configuration);
+    auto doc = std::make_unique<Document>(factory, "Smoke");
+    doc->begin();
+    Source* a = doc->add("take-a", sine(0.5f, 440.0, 48000));
+    Source* b = doc->add("take-b", sine(0.25f, 660.0, 48000));
+    ARA::ARAPlaybackRegionRef r1 = doc->region(a, 0, 0.5, 0.25, 0.5, "R1");
+    ARA::ARAPlaybackRegionRef r2 = doc->region(b, 1, 2.0, 0.5, 0.25, "R2");
+    doc->end();
+    doc->enable(a);
+    doc->enable(b);
+    auto instance = format.make();
+    const ARA::ARAPlugInExtensionInstance* bound = instance->bind(doc->ref, kAllRoles);
+    CHECK(bound && bound->playbackRendererInterface);
+    bound->playbackRendererInterface->addPlaybackRegion(bound->playbackRendererRef, r1);
+    bound->playbackRendererInterface->addPlaybackRegion(bound->playbackRendererRef, r2);
+    instance->activate();
+    // Plays the song, every sample finite; the loudest sample inside [from, to) seconds.
+    auto play = [&](double from, double to) {
+        std::vector<float> left(kBlock), right(kBlock);
+        float loudest = 0.0f;
+        for (int64_t at = 0; at < kSongFrames; at += kBlock) {
+            const int frames = static_cast<int>(std::min<int64_t>(kBlock, kSongFrames - at));
+            instance->render(at, frames, left.data(), right.data());
+            for (int i = 0; i < frames; ++i) {
+                CHECK(std::isfinite(left[static_cast<size_t>(i)]) && std::isfinite(right[static_cast<size_t>(i)]));
+                const int64_t t = at + i;
+                if (t >= sampleAt(from) && t < sampleAt(to)) loudest = std::max(loudest, std::fabs(left[static_cast<size_t>(i)]));
+            }
+        }
+        return loudest;
+    };
+    for (int pass = 0; pass < 4 && play(0.5, 1.0) == 0.0f; ++pass) {}
+    CHECK(play(0.5, 1.0) > 0.0f);
+    doc->begin();
+    doc->move(r1, 0, 1.0, 0.25, 0.5, "R1");
+    doc->end();
+    CHECK(play(1.0, 1.5) > 0.0f);
+    instance->deactivate();
+    bound->playbackRendererInterface->removePlaybackRegion(bound->playbackRendererRef, r2);
+    doc->begin();
+    doc->destroy(r2);
+    ARA::ARAPlaybackRegionRef r4 = doc->region(b, 1, 2.5, 0.0, 0.25, "R4");
+    doc->end();
+    bound->playbackRendererInterface->addPlaybackRegion(bound->playbackRendererRef, r4);
+    instance->activate();
+    CHECK(play(2.5, 2.75) > 0.0f);
+    std::printf("ARA %s smoke: regions played where they sit, moved, removed and added\n", gFormat);
+    Archive archive = doc->store(nullptr);
+    archive.id = factory->documentArchiveID;
+    instance->deactivate();
+    instance.reset();
+    doc.reset();
+    auto again = std::make_unique<Document>(factory, "Smoke again");
+    again->begin();
+    again->add("take-a", sine(0.5f, 440.0, 48000));
+    CHECK(again->restore(archive, nullptr));
+    again->end();
+    std::printf("ARA %s smoke: archive of %zu bytes stored and restored into a new document\n", gFormat, archive.bytes.size());
+    again.reset();
+    factory->uninitializeARA();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-    CHECK(argc == 3);
+    CHECK(argc == 3 || (argc == 4 && std::strcmp(argv[3], "smoke") == 0));
     gFormat = argv[1];
     std::unique_ptr<Format> format;
     if (std::strcmp(argv[1], "vst3") == 0) format = std::make_unique<Vst3Format>(argv[2]);
     else if (std::strcmp(argv[1], "au") == 0) format = std::make_unique<AuFormat>(argv[2]);
     else if (std::strcmp(argv[1], "clap") == 0) format = std::make_unique<ClapFormat>(argv[2]);
     CHECK(format);
+    if (argc == 4) {
+        smoke(*format);
+        std::printf("ARA %s smoke passed\n", gFormat);
+        return 0;
+    }
     run(*format);
     std::printf("ARA %s proof passed\n", gFormat);
     return 0;
