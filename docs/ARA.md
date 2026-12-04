@@ -1,0 +1,203 @@
+# ARA 2
+
+ARA (Audio Random Access, by Celemony) lets a host hand a plugin the audio of its clips and tell it where each clip plays in the song. A plugin built with an ARA SDK checkout (`--ara-sdk`, [BUILD.md](BUILD.md#options)) is an ARA 2 plug-in in these formats:
+
+| Format | System | ARA | Proven here |
+|---|---|---|---|
+| VST3 | macOS | yes: ARA main factory class, `IPlugInEntryPoint2` on the processor | `ara_vst3_proof`, in process |
+| Audio Unit | macOS | yes: `kAudioUnitProperty_ARAFactory`, `..._ARAPlugInExtensionBindingWithRoles`, the `ARA` component tag | `ara_au_proof`, in process |
+| CLAP | macOS | yes: the ARA library in the bundle's `Resources`, `org.ara-audio.ara.factory/2` and `org.ara-audio.ara.pluginextension/2` | `ara_clap_proof`, in process; it needs the CLAP transport fix (see Known limits) |
+| VST3 | Windows, Linux | yes, from the same glue (`native/ara/ara.cmake`) | compiled only; not run |
+| CLAP | Windows, Linux | no: the ARA library for CLAP is built on macOS only | |
+| AAX | any | no: the AAX SDK has no ARA route; the AAX shell is unchanged | |
+| LV2 | any | no: ARA has no LV2 companion API | |
+
+What a plugin gets, in Rust (`openplugin::core::ara`, through shell ABI 11, [SHELL.md](SHELL.md#ara-abi-11)):
+
+- the host's **document**: its audio sources (the clips' audio, with persistent IDs that last across sessions) and its playback regions (a stretch of a source placed on the song timeline), kept up to date as the host edits;
+- for each **instance**, its roles, the regions of each role and the host's selection, and when they change;
+- the **samples** of each source, read on the host's ARA model thread;
+- a place in the host's **ARA archive** for its own bytes, for the document and for each source.
+
+What the shells did before ABI 11 and still do: an instance bound as a playback renderer gets the regions assigned to it rendered into its input, read from the document's copy of each source; `op_ara_analyze` hands the plugin each source once; `op_ara_select` hands it the selection's sources.
+
+## Building
+
+```bash
+scripts/build_plugin.sh ... --ara-sdk /path/to/ARA_SDK   # Linux: build_plugin_linux.sh --ara-sdk; Windows: -AraSdk
+```
+
+The ARA SDK (2.3, Apache 2.0) is compiled into each bundle, and its licence and notice are copied into the bundle's `Resources`. A plugin built with it exports three hooks of its own (`native/include/op_shell.h`): `op_ara_url`, the web page ARA requires of a factory, `op_ara_analyze` and `op_ara_select`. A plugin that reads ARA through its link writes one line for them:
+
+```rust
+openplugin::targets::export_ara!("https://example.com/my-plugin");
+```
+
+A plugin written before ABI 11 keeps its own three; it builds against ABI 11 as it is (OpenDynamics does). `export_shell!` exports the ABI 11 calls; there is nothing else to export.
+
+## The model
+
+`Link::document()` is a snapshot of one document, taken under a lock and then free to keep (it does not change when the document does):
+
+| Item | What it holds |
+|---|---|
+| `Document` | `sources()`, `regions()`, `source(key)`, `source_by_id(persistent_id)`, `region(key)`, `regions_of(source)`, `is_editing()`, the plugin's `data()` and `source_data(source)` |
+| `Source` | `key`, `persistent_id`, `name`, `sample_rate`, `sample_count`, `channels`, `samples_readable` (the host allows reads now), `deactivated` (kept for the host's undo history), `content` (rises each time the samples become readable or change) |
+| `Region` | `key`, `source`, `sequence` (the track lane), `start_in_song` and `duration_in_song` (seconds, ARA playback time), `start_in_source` and `duration_in_source` (seconds, ARA modification time, the source's own timeline), `time_stretch`, `stretch_follows_tempo`, `fade_at_head`, `fade_at_tail`, `name` |
+
+Keys (`SourceKey`, `RegionKey`, `SequenceKey`, `DocumentKey`) are numbers the shell gives the objects, unique in the process while it runs; they are not stored anywhere. The persistent ID is the name that lasts: keep analysis results and files under it. A persistent ID is unique within one document, not across documents.
+
+Times are seconds, as ARA gives them. `Region::song_samples(rate)` and `Region::source_samples(source_rate)` turn them into sample ranges with ARA's rounding (`ara::sample_at`: to the nearest sample, a half up), the same the shells use when they play the regions, so a plugin's sample positions agree with theirs. Without time stretch the two durations are equal and song sample `t` of a region plays source sample `t - song.start + source.start`.
+
+## Roles and the instance's link
+
+The host binds each instance to a document in one or more roles: a **playback renderer** plays the regions assigned to it, an **editor renderer** plays regions while the user edits them, an **editor view** shows the user's selection. A host that knows a role and does not assign it leaves the instance without it; a role the host does not know of is held (ARA's rule, `Roles::from_flags`).
+
+The shell makes one link per bound instance and hands a clone to the plugin through `Plugin::set_ara(link)`, on the main thread, between blocks (the plugin object is taken as for a state call):
+
+| Format | `set_ara` is called |
+|---|---|
+| VST3 | at each `setActive(true)`, for the engine it makes; at the binding too, when an engine already exists |
+| Audio Unit | at each `Initialize`; at the binding too, when the unit is initialized |
+| CLAP | at the binding (`bind_to_document_controller`), before `activate` |
+
+`Link::roles()` says which roles the instance has. `Link::regions(role)` gives the regions of one role, in document order: for the playback renderer the regions assigned to it, for the editor renderer the regions assigned to it and every region on a sequence assigned to it, for the editor view the host's current selection (its effective regions). A region the host removes leaves every role at once.
+
+## What is called when
+
+Every call below arrives on the host's ARA model thread, which in every host is its main thread, never on the audio thread. A listener (`Link::set_listener`) hears the events; document events reach every instance bound to the document, `Bound` and `Assigned` only the instance they are about.
+
+| The host | The listener hears |
+|---|---|
+| `beginEditing`, `endEditing` | `EditBegan`, `EditEnded`: act on a batch of edits at its end |
+| `createAudioSource` | `SourceAdded(key)` |
+| `updateAudioSourceProperties`, `deactivateAudioSourceForUndoHistory` | `SourceChanged(key)` |
+| `enableAudioSourceSamplesAccess`, `updateAudioSourceContent` with samples | `SourceSamples(key)`: check `samples_readable` and `content` |
+| `destroyAudioSource` | `SourceRemoved(source)`, after its regions were removed |
+| `createPlaybackRegion` | `RegionAdded(key)` |
+| `updatePlaybackRegionProperties` | `RegionChanged(key)`: moved, trimmed, on another lane, renamed |
+| `destroyPlaybackRegion` | `RegionRemoved(region)` |
+| `restoreObjectsFromArchive`, or a link's data setter | `DataChanged` |
+| `destroyDocumentController` | `Closed`; `Link::document()` is `None` from then on |
+| binds the instance | `Bound` |
+| `add/removePlaybackRegion` on the playback or editor renderer, `add/removeRegionSequence` on the editor renderer, `notifySelection` on the view | `Assigned(role)`, only when the regions of the role changed |
+
+The model is level-triggered: a listener hears what happens after it is set, and the host may fill the document before it makes the instance. So a plugin compares the snapshot with what it has done, rather than counting on every event: analyse a source when its `content` moved, rebuild its region table when `Link::generation()` moved or an event says so. A listener is given the link (it should not keep a clone of its own link, so nothing holds the link in a cycle); the shell drops it when the instance goes, and drops one that panics. It must not block for long: the host waits.
+
+Threads:
+
+- `Link::generation()` is the only call for the audio thread: one atomic load, no lock, no allocation (`crates/openplugin-core/tests/ara_no_alloc.rs`).
+- `Link::read_audio(source, start, out)` copies samples from the shell's in-memory copy of the source. ARA model thread only; anywhere else it returns `false`. To analyse on a worker, copy on the main thread first.
+- Every other call of `Link` takes a lock and may allocate: main thread, or a worker, never the audio thread. Hand the audio thread what it needs through `openplugin::core::worker::loader`, as the example does.
+
+## The archive
+
+`Link::set_document_data(bytes)` keeps the plugin's bytes for the document, `Link::set_source_data(source, bytes)` for one source, stored under the source's persistent ID. Each call tells the host the document changed (`notifyDocumentDataChanged`), so it saves it, and every instance hears `DataChanged`. Empty bytes remove the data. Read them back from the snapshot: `Document::data()` and `source_data(source)`.
+
+When the host stores the document (`storeObjectsToArchive`), the shell writes the plugin's data in the SDK's container; when it restores one (`restoreObjectsFromArchive`, inside an edit) it reads it back. The host's filters are honoured:
+
+- A store holds the sources the host names (all of them, without a filter), and the document's data only when the host asks for it (a copy and paste between documents does not). An archive stored with the document data always has its section, empty when there is none, so a restore can tell "no document data" from "not stored".
+- A restore merges: each archived source goes onto the source the host maps its persistent ID to (`ARARestoreObjectsFilter`), sources the host does not map or the document does not have are skipped, and the document data is replaced only by an archive that holds it. A host may restore several partial archives in one edit.
+- An archive that is damaged, truncated or from a newer SDK is refused whole: the restore returns false to the host and nothing changes. An empty archive (what every plugin wrote before ABI 11, and what one without data writes) holds no data.
+
+The bytes inside are the plugin's own format: give them a version and read them as carefully as `Plugin::load_state` reads a chunk. Keep them small: one call takes at most `MAX_DATA` (256 MiB) and an archive at most `MAX_ARCHIVE` (1 GiB); large results belong in the plugin's own files, named by the persistent ID, with the archive holding what finds them again. The document archive ID stays `<plugin id>.ara.archive.1`.
+
+The container, version 1, little-endian:
+
+| Bytes | Field |
+|---|---|
+| 4 | `OPAR` |
+| 4 | version, 1 |
+| 4 | section count |
+| per section: 1 | kind: 1 document, 2 source |
+| 3 | zero |
+| 4 | length of the persistent ID (0 for the document) |
+| 4 | length of the data |
+| id, then data | the persistent ID (UTF-8, 1 to 4096 bytes) and the plugin's bytes |
+| 4 | CRC-32 (IEEE) of everything before it |
+
+At most one document section and one section per persistent ID.
+
+## Worked example: analyse each source once, play back per region
+
+`examples/ara` (ARA Example) is the whole pattern in one file: it measures each source's peak once (the stand-in for a real analysis), keeps the result in the archive, and plays each region of its playback renderer from its own copy of the source, scaled so the source's peak lands at its Target parameter. The native ARA proofs check what it plays sample for sample.
+
+The link arrives on the main thread; the plugin makes the queue its audio thread reads, looks at the document as it is now, and listens:
+
+```rust,ignore
+fn set_ara(&mut self, link: Link) {
+    let (loader, slot) = loader(Arc::new(Table::default()), QUEUE);
+    self.slot = Some(slot); // the audio side
+    let mut main = Main { loader, doc: None };
+    main.refresh(&link); // the document as it is now
+    link.set_listener(move |link, event| main.heard(link, event));
+}
+```
+
+On each change (except inside a batch of edits) it analyses what it has not analysed yet, then sends the audio thread a new table. A source is analysed once per `content` value, and not at all when the archive already holds its result:
+
+```rust,ignore
+for source in doc.sources() {
+    if !source.samples_readable || analysed(source.key, source.content) {
+        continue;
+    }
+    let mut audio = vec![vec![0.0f32; source.sample_count as usize]; source.channels.min(2) as usize];
+    let mut out: Vec<&mut [f32]> = audio.iter_mut().map(Vec::as_mut_slice).collect();
+    if !link.read_audio(source.key, 0, &mut out) {
+        continue;
+    }
+    let peak = match doc.source_data(source.key).and_then(decode_peak) {
+        Some(peak) => peak, // stored by an earlier session
+        None => {
+            let peak = measure(&audio);
+            link.set_source_data(source.key, encode_peak(peak));
+            peak
+        }
+    };
+    keep(source, audio, peak);
+}
+let regions = link.regions(Role::PlaybackRenderer);
+// One entry per region: the region, its source's audio, the peak to scale by.
+```
+
+The audio thread takes the newest table without a lock and plays each region where it sits:
+
+```rust,ignore
+fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
+    let Some(slot) = self.slot.as_mut() else { return };
+    slot.poll();
+    let table = slot.get();
+    // ... silence, then for each (region, clip, peak) of the table:
+    let song = region.song_samples(self.rate);
+    let first_in_source = region.source_samples(clip.rate).start;
+    for t in song.start.max(start)..song.end.min(end) {
+        let i = t - song.start + first_in_source; // the source sample under song sample t
+        // out[t - start] += clip[i] * target / peak
+    }
+}
+```
+
+`start` is `Transport::sample_pos` of the block, from `Plugin::set_transport`: the song position. A plugin that only needs the regions of one source at a time (a stem separation per source, say) does the same with its own analysis in place of the peak and its own data in place of the copy.
+
+## Proofs
+
+- `crates/openplugin-core/src/ara.rs` (unit tests): the model follows the host's edits, each event once and in order; samples are read only while readable, and bad reads are refused before the shell is asked; each role's regions, the editor renderer's by sequence; links live as long as someone holds them and the shell's `link_free` drops the listener; listeners may reenter, a panicking one is dropped; the archive round-trips, every truncation and every flipped bit is refused, the data survives store and restore by persistent ID, through the host's mapping and filters.
+- `crates/openplugin-core/tests/ara_no_alloc.rs`: `Link::generation` allocates and frees nothing while another thread edits the document.
+- `crates/openplugin-host/tests/shell_ara.rs`: the ABI 11 calls from a fake glue: the model, a link handed to two engines in turn, hostile calls ignored, the archive through the glue's writer and map, refused when damaged.
+- `examples/ara/tests/ara.rs`: the example against a simulated host.
+- `ara_vst3_proof`, `ara_au_proof`, `ara_clap_proof` (`native/ara/ara_host.cpp`): an in-process ARA host loads the example's VST3, Audio Unit and CLAP bundles and drives a document through each format's own binding: two sources on two lanes, an instance with every role that must play each region where it sits (exact to the sample), an instance with the editor roles (regions by region and by sequence, the selection), a region moved while playing, one removed and one added while inactive, `notifyDocumentDataChanged`, the archive stored whole and in part, restored into a new document whose source has other audio under the same persistent ID (the output shows the stored result was used), restored with the host's ID mapping, refused when damaged, an empty one accepted. Build them with `-DOP_ARA_PROOF_SDK=/path/to/ARA_SDK` and `cargo build --release --lib -p example-ara` next to `OP_RUST_LIB` ([SHELL.md](SHELL.md#build)).
+
+Not done: a session in a DAW. The proofs are an in-process host written against the ARA API, not REAPER, Logic or Studio One.
+
+## Known limits
+
+- **CLAP needs the transport fix.** The CLAP entry hands the plugin the host's `steady_time` as `Transport::sample_pos`, a count of processed samples, where the other formats give the song position. A plugin that plays regions at `sample_pos` (as the example does) plays them at the wrong place in CLAP after the first pass. The fix is a separate change; `ara_clap_proof` passes with it and fails without it.
+- **No time stretching.** The ARA factory declares no playback transformations, since the shells play regions unstretched, so hosts send regions whose two durations are equal and `time_stretch` false. The flags are in the model as the host sets them.
+- **A renderer-only instance plays its regions unprocessed**, as before ABI 11: a host that splits the roles over a hidden playback renderer and the track's editor instance gets the plugin's processing from the editor instance only (`renderer_only` in `native/ara/ara_glue.h`).
+- The shells keep a 32-bit float copy of every source whose samples are readable, in memory, as before ABI 11.
+- The ARA factory is one per plugin binary; the model is process-wide per binary, and a plugin binary loaded twice (two bundles) has two.
+
+## Moving a plugin to the region model
+
+- **A plugin that implements `op_ara_analyze`, `op_ara_url` and `op_ara_select` itself** (written before ABI 11, such as OpenDynamics): nothing to change. It builds against ABI 11 unchanged, its hooks are called as before, and its ARA archive stays empty. It may adopt the model one step at a time: implement `Plugin::set_ara` and read `Link::regions(Role::PlaybackRenderer)` to know which clips this instance plays, store its per-source results with `Link::set_source_data` so a reopened session does not measure again, and then replace the three hooks with `export_ara!`.
+- **A plugin that maps the song to its own data** (a capture keyed by song position, stems per source): read the regions of its playback renderer from the link, take each source's audio with `Link::read_audio` once per `content`, and place it with `Region::song_samples` and `Region::source_samples` at the instance's rate (resample when `Source::sample_rate` differs). The source is the clip before the host's clip gain and fades, and before anything in front of the plugin.

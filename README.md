@@ -229,6 +229,9 @@ A thin `AUEffectBase` adapter in `native/au` calls the same ABI. The proof loads
 ### Avid AAX (Pro Tools)
 An unsigned native adapter in `native/aax` links an external Avid SDK and calls the same ABI. The proof runs the process callback and checks the ACF exports. It is not a Pro Tools session, and the build does not sign or install the bundle. Set fixed IDs with `Plugin::aax_ids` before a release.
 
+### ARA 2
+Built with an ARA SDK checkout (`--ara-sdk`), the VST3 (macOS, Windows, Linux), the Audio Unit and the CLAP on macOS are ARA 2 plug-ins: a host hands the plugin its clips' audio, and the plugin learns each playback region (where it sits in the song and in the source), which regions each instance plays or edits, and keeps its own data in the host's ARA archive (`Plugin::set_ara`, `openplugin::core::ara`). AAX has no ARA route. See [docs/ARA.md](docs/ARA.md).
+
 ### Standalone
 The plugin's own binary opens its editor in a window with `run_window` (`openplugin::dri::cocoa`, `win32` or `x11`), and `scripts/build_plugin.sh --standalone-bin` wraps it as an application. It opens no audio device: it is for working on the editor, not for performance.
 

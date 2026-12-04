@@ -48,7 +48,7 @@ Not breaking: adding a new item, module, function, enum variant on a `#[non_exha
 
 ### 2. The C ABI
 
-The shell ABI is a separate contract between a plugin binary built with `export_shell!` and the native VST3, Audio Unit and AAX adapters (`native/include/op_shell.h`, `native/include/op_editor.h`). The adapters and the plugin may be built at different times, so the ABI is versioned on its own: `OP_SHELL_ABI` (currently 8). Adapters refuse a plugin whose `abi` differs.
+The shell ABI is a separate contract between a plugin binary built with `export_shell!` and the native VST3, Audio Unit and AAX adapters (`native/include/op_shell.h`, `native/include/op_editor.h`). The adapters and the plugin may be built at different times, so the ABI is versioned on its own: `OP_SHELL_ABI` (currently 11). Adapters refuse a plugin whose `abi` differs.
 
 - Breaking, and requires `OP_SHELL_ABI` to increase: changing the signature, meaning or return values of any `op_shell_*` or `op_editor_*` function; changing the layout or the order of `OpShellInfo`, `OpParamDesc` or `OpEditorHost`; changing a constant's value (`PARAM_*`, `STATE_*`, flag bits); changing the threading or allocation rules in [SHELL.md](SHELL.md).
 - Not breaking, and `OP_SHELL_ABI` stays: adding a new function (as `op_shell_save_state` and `op_shell_load_state` were added while the ABI stayed 1), provided a shell that does not call it behaves as before and the header declares it without a guard. Adding a field to a struct breaks the layout, so structs only grow at the end with a `size` the caller sets, or through a new function.
@@ -64,6 +64,7 @@ Anything a host stores for a plugin and hands back later, possibly years later, 
 | OPST parameter snapshot | `encode_params` / `decode_params`, CLAP and LV2 state, shell parameter state | magic `OPST`; version 1 (`SNAPSHOT_VERSION`, positional) for a table without identity pins, version 2 (`SNAPSHOT_VERSION_KEYED`, each value under its parameter's string id) for a table with pins. Both are read; a version 1 plane with fewer values than an unpinned table has parameters is an older build's and fills the first parameters |
 | VST3 component state head | `native/vst3` `getState` / `setState` / `setComponentState` | version 1 (positional) without pinned parameter ids, version 2 (by `ParamID`) with them; a pinned shell reads both, and an unpinned one reads a version 1 head with fewer values as an older build's |
 | OPCH session chunk | `encode_session` / `decode_session`, `op_shell_save_state`, `HostSession::save_bytes`, CLAP state of a plugin with a chunk | magic `OPCH`, version 1 (`SESSION_VERSION`) |
+| ARA archive container | the plugin's data in a host's ARA archive (`Link::set_document_data`, `set_source_data`; `op_ara_archive_store` / `_restore`, [ARA.md](ARA.md#the-archive)), under the document archive ID `<plugin id>.ara.archive.1` | magic `OPAR`, version 1; an empty archive (what every plugin wrote before shell ABI 11) holds no data |
 | AAX state chunk | `native/aax` | version 1 (version 2 is planned in [ROADMAP.md](ROADMAP.md)) |
 | Preset text | `key = value` files read by `PresetBank` and `preset::parse` | the format of the `openplugin_core::preset` module. It has no version line and is frozen as it is: a new key or value form may be accepted, and every file that parses today keeps parsing to the same values |
 
@@ -120,8 +121,8 @@ Every other public struct and enum is complete as it is, and adding a field or a
 **Outside the surface.** These are `pub` because the export macros, the native shells or the SDK's own tests need to reach them, and may change in any release:
 
 - In `openplugin-targets`: the modules `clap`, `clap_abi` and `shell`, `ClapAdapter`, `Lv2Harness`, and in `lv2` the descriptor structs and the macro support. The contracts there are the CLAP and LV2 specifications and the C headers of section 2, not these Rust items.
-- In `openplugin-host`: the modules `shell` and `block`, and `HostSession::process_block` and `pull_midi_out`, which take the C ABI's structs.
-- In `openplugin-core`: `GestureQueue` and `ValueMirror`, and the `automation` module, which is behind the Cargo feature `automation` (off by default).
+- In `openplugin-host`: the modules `shell`, `block` and `ara`, and `HostSession::process_block` and `pull_midi_out`, which take the C ABI's structs.
+- In `openplugin-core`: `GestureQueue` and `ValueMirror`, the `automation` module, which is behind the Cargo feature `automation` (off by default), and `ara::entry`, through which the format entries feed the ARA model.
 - In `openplugin-dri`: the test hooks of the editor views, `DrawList::append_with_basic` and `SceneCanvas::last_scene`.
 - In `openplugin-dsp`: `adaa::log_cosh`, `loudness::lufs_of` and `energy_of`, and `KWeighting::coefficients`.
 - `openplugin-port` and the examples, which are not published.

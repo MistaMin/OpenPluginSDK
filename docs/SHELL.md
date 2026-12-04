@@ -60,6 +60,7 @@ Class IDs are 16 bytes from a 128-bit mix of the plugin id. VST3 prints them wit
 | `op_shell_max_latency`, `op_shell_latency_now` (ABI 9) | any, the audio thread included | no |
 | `op_shell_load_foreign_state` (ABI 10) | message | yes |
 | `op_shell_foreign_kinds` (ABI 10) | message | yes (it builds a plugin to ask it) |
+| `op_ara_*`, `op_shell_set_ara_link` (ABI 11) | message: the host's ARA model thread | yes |
 | `op_shell_process_events` | audio | no |
 | `op_shell_midi_out`, `op_shell_midi_dropped` | audio thread, after the block | no |
 
@@ -67,7 +68,7 @@ Class IDs are 16 bytes from a 128-bit mix of the plugin id. VST3 prints them wit
 
 `OP_SHELL_ABI` in the header is the ABI version the shell was written for; `op_shell_abi_version()` and `OpShellInfo.abi` are the version of the library. The rule:
 
-- A version only adds: functions, enum values, struct fields at the end of a struct that carries `struct_size`. Nothing is removed, renamed or changed in meaning. Adding anything raises the number (1 was everything up to save/load state, 2 adds this section, 3 adds the parameter text calls below, 4 adds the host's track, 5 adds parameter groups, 6 adds telling the host about changes, 7 adds per-note expression, 8 adds identity pins, 9 adds the instance's own parameter table and its largest latency).
+- A version only adds: functions, enum values, struct fields at the end of a struct that carries `struct_size`. Nothing is removed, renamed or changed in meaning. Adding anything raises the number (1 was everything up to save/load state, 2 adds this section, 3 adds the parameter text calls below, 4 adds the host's track, 5 adds parameter groups, 6 adds telling the host about changes, 7 adds per-note expression, 8 adds identity pins, 9 adds the instance's own parameter table and its largest latency, 10 adds states the plugin replaces, 11 adds ARA).
 - A shell built against `OP_SHELL_ABI = N` works with any library of version N or higher, and must refuse a library below N (`op_shell_abi_version() < OP_SHELL_ABI`) instead of calling symbols that are missing. The shells that existed before ABI 2 compare `info.abi` for equality; they are built from the same header as the library, so that still holds. The Audio Unit shell (whose test stand-ins report the current ABI, and one reports an older one that must be refused) checks `op_shell_abi_version() >= OP_SHELL_ABI` and `info.abi >= OP_SHELL_ABI`; a library that fails the check leaves the unit without parameters, and `AudioUnitInitialize` returns `kAudioUnitErr_FailedInitialization`.
 - A change that cannot be additive gets new symbol names (a new prefix), so a mismatch fails at load instead of misbehaving.
 
@@ -222,6 +223,40 @@ The library remembers the table `Plugin::info` returned each time it has the plu
 **A bypass that follows the latency.** `Plugin::max_latency` (new, default `None`) is the largest latency the plugin may report at the rate and block size of the last `prepare`. `op_shell_max_latency(instance)` answers it, or `op_shell_latency` when that is larger (so a plugin without the declaration answers its latency at prepare); `op_shell_latency_now(instance)` is the latency as of the last block without counting as the host's read, so a latency read there is still reported by `op_shell_take_changes`. The Audio Unit shell (`Initialize`) and the AAX shell (`prepare`) size their bypass delay off the audio thread for `op_shell_max_latency` (at most 2^22 samples) plus one sample per channel. Each render reads `op_shell_latency_now`, clamps it to that size and moves the read point of the ring, which is written on every block, bypassed or not: a new latency allocates nothing, and the samples it reaches back to are already there. A latency above the declared largest delays the bypassed signal by the largest. VST3 needs neither call: the host's restart after `kLatencyChanged` makes a new engine and sizes the line again.
 
 Proofs: `vst3_changes_proof`, `au_changes_proof` and `aax_changes_proof` rename the parameters mid-session and read the new name, unit and value text back through the host's own calls (`getParameterInfo`, `getParamStringByValue`, `kAudioUnitProperty_ParameterInfo`, `ParameterStringFromValue`, `GetParameterName`, `GetParameterValueString`), and typed text through the new table; the negative controls are the first table before the rename, the call without an instance after it, and, in VST3, a controller whose halves were never connected. `au_changes_proof` and `aax_changes_proof` then move the latency mid-session while bypassed (Audio Unit 0, 128, 64, 192; AAX 0, 100, 30, 256) and find each bypassed block the input delayed by exactly the new latency; the check tells the latencies apart, and the same stand-in without a declared largest latency keeps the latency of `Initialize` (the negative control). `au_alloc_changes_proof` and `aax_alloc_latency_proof` render with the allocation counters armed while the latency moves under the bypass delay. On the Rust side, `crates/openplugin-host/tests/shell_changes.rs` (the ABI 9 tests). The stand-ins that never rename answer the ABI 9 calls through `native/include/stub_identity.h`.
+
+### ARA (ABI 11)
+
+The calls `native/ara` makes to keep the plugin's model of an ARA host's document ([ARA.md](ARA.md)): its sources and regions, each bound instance's link, and the plugin's data in the ARA archive. Added in ABI 11, in one block at the end of `op_shell.h`, declared without a guard: every library exports them through `export_shell!`, and a shell built without ARA never calls them. The three hooks of the `OP_HAS_ARA` block (`op_ara_analyze`, `op_ara_url`, `op_ara_select`) stay the plugin's own exports, as before; `export_ara!(url)` defines them for a plugin that reads ARA through its link.
+
+| Call | What |
+|---|---|
+| `op_ara_document(document, what, host)` | `OP_ARA_DOCUMENT_OPEN` with the glue's `OpAraHost` (`read` and `data_changed`, and their context, valid until `OP_ARA_DOCUMENT_CLOSE`), `OP_ARA_DOCUMENT_CLOSE`, `OP_ARA_EDIT_BEGIN`, `OP_ARA_EDIT_END` |
+| `op_ara_source(document, what, source)` | `OP_ARA_SET` (added, or its properties changed), `OP_ARA_SAMPLES` (readable again, maybe with new samples, or no longer readable, as `OP_ARA_SOURCE_READABLE` says), `OP_ARA_REMOVE` |
+| `op_ara_region(document, what, region)` | `OP_ARA_SET`, `OP_ARA_REMOVE`; times in seconds, the source's key, the sequence's key, the `OP_ARA_REGION_*` transformation flags |
+| `op_ara_link_new()`, `op_ara_link_free(link)` | one link per bound instance; 0 is never a link |
+| `op_ara_link_bind(link, document, known, assigned)` | ARA's role flags of the binding |
+| `op_ara_link_assign(link, role, regions, n, sequences, m)` | the regions of `OP_ARA_ROLE_PLAYBACK`, of `OP_ARA_ROLE_EDITOR` (and its sequences) or of `OP_ARA_ROLE_VIEW` (the selection's effective regions) |
+| `op_shell_set_ara_link(instance, link)` | hands the link to the engine's plugin (`Plugin::set_ara`), taking the plugin between blocks like `op_shell_set_track_info`; 1 when delivered, 0 for a NULL instance, a link that is not live, or when it gave up |
+| `op_ara_archive_store(document, flags, sources, n, write, context)` | the plugin's data for `storeObjectsToArchive`, through `write` (at most once); `OP_ARA_ARCHIVE_DOCUMENT` adds the document's section |
+| `op_ara_archive_restore(document, flags, data, size, map, context)` | the plugin's data from `restoreObjectsFromArchive`; `map` names the current source for an archived persistent ID (0 skips it); 0 with nothing restored for a damaged, truncated or newer archive |
+
+- Message thread only: the host's ARA model thread, never the audio thread. Each call takes the library's model lock briefly and may allocate; the audio thread never takes that lock (`Link::generation`, its one call, is an atomic load).
+- Keys are the glue's, unique in the process while it runs. The structs start with `struct_size`; a NULL or short struct, an unknown `what` or role, a key or link the library does not know, and a NULL array with a non-zero count are ignored. No call unwinds into C.
+- The glue reports a source or a region only once the host has added it: the ARA library calls the property hooks first while it creates one, and those are not news.
+- `op_ara_link_free` drops the link's listener (so nothing it holds outlives the instance); the plugin's own clones keep working.
+- `OP_ARA_MAX_ARCHIVE` (1 GiB) is the largest archive either side writes or reads. The container and the restore rules are in [ARA.md](ARA.md#the-archive).
+
+What each shell does with the link:
+
+| Shell | |
+|---|---|
+| VST3 | The processor's `openplugin_ara::Extension` makes the link when `bindToDocumentControllerWithRoles` binds it; `setActive(true)` hands it to every engine it makes, and the binding to an engine that already exists |
+| Audio Unit | The same, with `Initialize` and the `kAudioUnitProperty_ARAPlugInExtensionBindingWithRoles` property |
+| CLAP (macOS) | The ARA library in the bundle gets the ABI 11 calls in the third version of `OpAraClapInit` (`native/ara/ara_c.cpp`); after `bind_to_document_controller` the entry asks it for the link (`op_ara_clap_link`) and calls `Plugin::set_ara` between blocks. A library from before ABI 11 makes no links, so the plugin gets none; an entry from before it passes no calls, so the library makes no links and stores empty archives, as before |
+
+The stand-in plugins need none of these: the shells call them only when built with ARA.
+
+Proofs: `ara_vst3_proof`, `ara_au_proof` and `ara_clap_proof` over `examples/ara` ([ARA.md](ARA.md#proofs); `-DOP_ARA_PROOF_SDK`, see Build), and on the Rust side `crates/openplugin-host/tests/shell_ara.rs` and the `ara` tests of `openplugin-core`.
 
 ### Channel order
 
@@ -516,6 +551,8 @@ ctest --test-dir build-shell --output-on-failure
 ```
 
 The role, expression and identity proofs need more libraries next to `OP_RUST_LIB` and are left out (with a message) when they are missing: `cargo build --release --lib -p example-role-tags -p example-expression-synth -p example-pinned-a -p example-pinned-b -p example-pinned-plain-a -p example-pinned-plain-b`.
+
+The ARA proofs (`ara_vst3_proof`, `ara_au_proof`, `ara_clap_proof`) need an ARA SDK checkout given as `-DOP_ARA_PROOF_SDK=/path/to/ARA_SDK` and ARA Example next to `OP_RUST_LIB` (`cargo build --release --lib -p example-ara`: `libexample_ara.a` for the VST3 and the Audio Unit, `libexample_ara.dylib` for the CLAP bundle); without them they are left out with a message. `OP_ARA_PROOF_SDK` builds only the proofs' own bundles (`ARA Example.vst3`, `.component`, `.clap`); `OP_ARA_SDK` stays the switch that makes the plugin's own shells ARA plug-ins.
 
 `-DOP_AU_TYPE=auto|aufx|aumu|aumf` picks the Audio Unit component type (default `auto`, from the plugin's kind; see Audio Unit events, buses and kind). `OP_TAIL=ON` is what makes `vst3_proof` and `au_proof` exercise the tail report. A build with `-DOP_TAIL=OFF` still builds and passes the other checks; those two proofs print that the tail check was not built instead of claiming it ran. In this workspace `build-shell` is on the external build volume, not inside the repository, because the internal disk is full.
 
