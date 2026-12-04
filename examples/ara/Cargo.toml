@@ -1,0 +1,16 @@
+[package]
+name = "example-ara"
+description = "ARA Example: analyses each audio source an ARA host gives it once, plays back per region, keeps its results in the ARA archive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# staticlib: the VST3 and Audio Unit shells of the ARA proofs in native/ link it
+# (libexample_ara.a next to OP_RUST_LIB, or -DOP_ARA_LIB); cdylib: their CLAP bundle;
+# rlib: the tests in tests/.
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+openplugin = { workspace = true }
