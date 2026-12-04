@@ -669,7 +669,11 @@ public:
     // ARA 1 binding: not offered (ARA 2 hosts call the call below).
     const ARA::ARAPlugInExtensionInstance* PLUGIN_API bindToDocumentController(ARA::ARADocumentControllerRef) SMTG_OVERRIDE { return nullptr; }
     const ARA::ARAPlugInExtensionInstance* PLUGIN_API bindToDocumentControllerWithRoles(ARA::ARADocumentControllerRef ref, ARA::ARAPlugInInstanceRoleFlags known, ARA::ARAPlugInInstanceRoleFlags assigned) SMTG_OVERRIDE {
-        return ara_.bindToARA(ref, known, assigned);
+        const ARA::ARAPlugInExtensionInstance* bound = ara_.bindToARA(ref, known, assigned);
+        // ABI 11: the plugin learns its binding. An engine made before it (a host that
+        // activates first) gets the link now; every later engine at setActive.
+        if (bound && engine_ && ara_.link()) op_shell_set_ara_link(engine_, ara_.link());
+        return bound;
     }
 #endif
     Processor() {
@@ -791,6 +795,8 @@ public:
         applyTrack();
         startPolling();
 #if OP_HAS_ARA
+        // ABI 11: the new engine's plugin gets the instance's ARA link (Plugin::set_ara).
+        if (ara_.link()) op_shell_set_ara_link(engine_, ara_.link());
         // A playback renderer plays the host's regions into the input; its buffers are made
         // here (the largest block VST3 allows), never on the audio thread.
         if (auto* renderer = ara_.getPlaybackRenderer<openplugin_ara::Renderer>(); renderer && inCh_ > 0) {
@@ -1748,7 +1754,7 @@ private:
     uint32_t inCh_ = 0, outCh_ = 0, sideCh_ = 0;
 #if OP_HAS_ARA
     static constexpr int32 kAraFrames = 65536;
-    ARA::PlugIn::PlugInExtension ara_;
+    openplugin_ara::Extension ara_;
     std::vector<float> araBuf_;
     std::vector<float*> araPtrs_;
 #endif

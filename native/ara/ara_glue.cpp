@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// ARA 2 for the VST3 and Audio Unit shells: see ara_glue.h. The region rendering follows the ARA SDK
-// examples' test plug-in (Celemony Software GmbH, Apache 2.0).
+// ARA 2 for the VST3, Audio Unit and CLAP entries: see ara_glue.h. The region rendering follows the
+// ARA SDK examples' test plug-in (Celemony Software GmbH, Apache 2.0).
 #if OP_HAS_ARA
 
 #include "ara_glue.h"
@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <string>
 #include <thread>
 
@@ -46,6 +47,12 @@ const Identity& identity() {
     return id;
 }
 
+// Keys for the plugin's library (ABI 11): unique in the process while it runs.
+uint64_t nextKey() noexcept {
+    static std::atomic<uint64_t> next{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
+
 // One audio source: its samples, read once when the host enables access.
 class Source : public ARA::PlugIn::AudioSource {
 public:
@@ -80,18 +87,108 @@ public:
     size_t frames() const { return frames_; }
     size_t channels() const { return channels_; }
 
+    uint64_t key() const noexcept { return key_; }
+    // Told to the library (didAddAudioSourceToDocument): the property hooks that run while
+    // the host creates the source come before it and are not news.
+    bool announced = false;
+    // The source as the library hears it. The strings are the source's own, valid during the call.
+    OpAraSource describe() const noexcept {
+        OpAraSource s{};
+        s.struct_size = sizeof(s);
+        s.flags = (isSampleAccessEnabled() ? OP_ARA_SOURCE_READABLE : 0u) | (isDeactivatedForUndoHistory() ? OP_ARA_SOURCE_DEACTIVATED : 0u);
+        s.key = key_;
+        s.persistent_id = getPersistentID().c_str();
+        s.name = getName();
+        s.sample_rate = getSampleRate();
+        s.sample_count = getSampleCount();
+        s.channels = static_cast<uint32_t>(std::max<ARA::ARAChannelCount>(getChannelCount(), 0));
+        return s;
+    }
+
 private:
     std::vector<float> cache_;
     size_t frames_ = 0, channels_ = 0;
+    const uint64_t key_ = nextKey();
+};
+
+class Sequence : public ARA::PlugIn::RegionSequence {
+public:
+    using ARA::PlugIn::RegionSequence::RegionSequence;
+    uint64_t key() const noexcept { return key_; }
+
+private:
+    const uint64_t key_ = nextKey();
+};
+
+class Region : public ARA::PlugIn::PlaybackRegion {
+public:
+    using ARA::PlugIn::PlaybackRegion::PlaybackRegion;
+    uint64_t key() const noexcept { return key_; }
+    // As Source::announced (didAddPlaybackRegionToAudioModification).
+    bool announced = false;
+    OpAraRegion describe() const noexcept {
+        OpAraRegion r{};
+        r.struct_size = sizeof(r);
+        r.flags = (isTimestretchEnabled() ? OP_ARA_REGION_TIME_STRETCH : 0u) | (isTimeStretchReflectingTempo() ? OP_ARA_REGION_STRETCH_FOLLOWS_TEMPO : 0u) |
+                  (hasContentBasedFadeAtHead() ? OP_ARA_REGION_FADE_AT_HEAD : 0u) | (hasContentBasedFadeAtTail() ? OP_ARA_REGION_FADE_AT_TAIL : 0u);
+        r.key = key_;
+        r.source = getAudioModification()->getAudioSource<const Source>()->key();
+        const auto* sequence = getRegionSequence<const Sequence>();
+        r.sequence = sequence ? sequence->key() : 0;
+        r.start_in_song = getStartInPlaybackTime();
+        r.duration_in_song = getDurationInPlaybackTime();
+        r.start_in_source = getStartInAudioModificationTime();
+        r.duration_in_source = getDurationInAudioModificationTime();
+        r.name = getName();
+        return r;
+    }
+
+private:
+    const uint64_t key_ = nextKey();
+};
+
+// Tells an instance's link the regions (and, for the editor renderer, sequences) of a role.
+void assign(uint64_t link, uint32_t role, const std::vector<ARA::PlugIn::PlaybackRegion*>& regions, const std::vector<ARA::PlugIn::RegionSequence*>* sequences) noexcept {
+    if (!link) return;
+    std::vector<uint64_t> r;
+    std::vector<uint64_t> s;
+    r.reserve(regions.size());
+    for (const auto* region : regions) r.push_back(static_cast<const Region*>(region)->key());
+    if (sequences) {
+        for (const auto* sequence : *sequences) s.push_back(static_cast<const Sequence*>(sequence)->key());
+    }
+    op_ara_link_assign(link, role, r.data(), r.size(), s.data(), s.size());
+}
+
+// The editor renderer: the regions and sequences the host assigns go to the instance's link.
+class Editor : public ARA::PlugIn::EditorRenderer {
+public:
+    using ARA::PlugIn::EditorRenderer::EditorRenderer;
+    void setLink(uint64_t link) noexcept {
+        link_ = link;
+        tell();
+    }
+
+protected:
+    void didAddPlaybackRegion(ARA::PlugIn::PlaybackRegion*) noexcept override { tell(); }
+    void didRemovePlaybackRegion(ARA::PlugIn::PlaybackRegion*) noexcept override { tell(); }
+    void didAddRegionSequence(ARA::PlugIn::RegionSequence*) noexcept override { tell(); }
+    void didRemoveRegionSequence(ARA::PlugIn::RegionSequence*) noexcept override { tell(); }
+
+private:
+    void tell() noexcept { assign(link_, OP_ARA_ROLE_EDITOR, getPlaybackRegions(), &getRegionSequences()); }
+    uint64_t link_ = 0;
 };
 
 // The editor view: the host tells it which regions (or region sequences) the user selected;
-// their clips go to the plugin (op_ara_select), so its editor works on what is selected.
+// their clips go to the plugin (op_ara_select), so its editor works on what is selected, and the
+// selection's regions go to the instance's link.
 class View : public ARA::PlugIn::EditorView {
 public:
     // ARA forwards selections only to an open editor. The plugin's editor reads the selection
     // whenever it shows, so the view counts as open from the start.
     explicit View(ARA::PlugIn::DocumentController* controller) noexcept : ARA::PlugIn::EditorView(controller) { setEditorOpen(true); }
+    void setLink(uint64_t link) noexcept { link_ = link; }
 
 protected:
     void doNotifySelection(const ARA::PlugIn::ViewSelection* selection) noexcept override {
@@ -108,12 +205,25 @@ protected:
         std::vector<const char*> ptrs;
         for (const auto& id : ids) ptrs.push_back(id.c_str());
         op_ara_select(ptrs.data(), static_cast<uint32_t>(ptrs.size()));
+        if (link_) assign(link_, OP_ARA_ROLE_VIEW, selection ? selection->getEffectivePlaybackRegions() : std::vector<ARA::PlugIn::PlaybackRegion*>{}, nullptr);
     }
+
+private:
+    uint64_t link_ = 0;
 };
 
 class Controller : public ARA::PlugIn::DocumentController {
 public:
-    using ARA::PlugIn::DocumentController::DocumentController;
+    Controller(const ARA::PlugIn::PlugInEntry* entry, const ARA::ARADocumentControllerHostInstance* instance) noexcept
+        : ARA::PlugIn::DocumentController(entry, instance), thread_(std::this_thread::get_id()) {
+        OpAraHost host{};
+        host.struct_size = sizeof(host);
+        host.context = this;
+        host.read = &Controller::readSamples;
+        host.data_changed = &Controller::dataChanged;
+        op_ara_document(key_, OP_ARA_DOCUMENT_OPEN, &host);
+    }
+    uint64_t key() const noexcept { return key_; }
 
     // Renderers read the sources only while no edit is under way: the host edits the
     // document on the main thread, renderers run on the audio thread.
@@ -135,18 +245,64 @@ protected:
     }
     void open() noexcept { open_.store(true, std::memory_order_release); }
 
-    void willBeginEditing() noexcept override { close(); }
-    void didEndEditing() noexcept override { open(); }
+    void willBeginEditing() noexcept override {
+        close();
+        op_ara_document(key_, OP_ARA_EDIT_BEGIN, nullptr);
+    }
+    void didEndEditing() noexcept override {
+        open();
+        op_ara_document(key_, OP_ARA_EDIT_END, nullptr);
+    }
+    void willDestroyDocument(ARA::PlugIn::Document*) noexcept override { op_ara_document(key_, OP_ARA_DOCUMENT_CLOSE, nullptr); }
 
-    // No content of its own to store: the analysis is made again from the samples.
-    bool doRestoreObjectsFromArchive(ARA::PlugIn::HostArchiveReader*, const ARA::PlugIn::RestoreObjectsFilter*) noexcept override { return true; }
-    bool doStoreObjectsToArchive(ARA::PlugIn::HostArchiveWriter*, const ARA::PlugIn::StoreObjectsFilter*) noexcept override { return true; }
+    // The plugin's own data (ABI 11): the library writes and reads it in the SDK's container.
+    bool doRestoreObjectsFromArchive(ARA::PlugIn::HostArchiveReader* reader, const ARA::PlugIn::RestoreObjectsFilter* filter) noexcept override {
+        const ARA::ARASize size = reader->getArchiveSize();
+        if (size > static_cast<ARA::ARASize>(OP_ARA_MAX_ARCHIVE)) return false;
+        std::vector<uint8_t> bytes;
+        try {
+            bytes.resize(size);
+        } catch (...) {
+            return false;
+        }
+        if (size && !reader->readBytesFromArchive(0, size, bytes.data())) return false;
+        const uint32_t flags = filter->shouldRestoreDocumentData() ? OP_ARA_ARCHIVE_DOCUMENT : 0u;
+        return op_ara_archive_restore(key_, flags, bytes.data(), bytes.size(), &Controller::mapSource, const_cast<ARA::PlugIn::RestoreObjectsFilter*>(filter)) == 1;
+    }
+    bool doStoreObjectsToArchive(ARA::PlugIn::HostArchiveWriter* writer, const ARA::PlugIn::StoreObjectsFilter* filter) noexcept override {
+        std::vector<uint64_t> keys;
+        for (const auto* source : filter->getAudioSourcesToStore<Source>()) keys.push_back(source->key());
+        const uint32_t flags = filter->shouldStoreDocumentData() ? OP_ARA_ARCHIVE_DOCUMENT : 0u;
+        return op_ara_archive_store(key_, flags, keys.data(), keys.size(), &Controller::writeArchive, writer) == 1;
+    }
 
     // Tempo, bars and key do not change what the plugin does.
     void doUpdateMusicalContextContent(ARA::PlugIn::MusicalContext*, const ARA::ARAContentTimeRange*, ARA::ContentUpdateScopes) noexcept override {}
 
     ARA::PlugIn::AudioSource* doCreateAudioSource(ARA::PlugIn::Document* document, ARA::ARAAudioSourceHostRef hostRef) noexcept override {
         return new Source(document, hostRef);
+    }
+    ARA::PlugIn::RegionSequence* doCreateRegionSequence(ARA::PlugIn::Document* document, ARA::ARARegionSequenceHostRef hostRef) noexcept override {
+        return new Sequence(document, hostRef);
+    }
+    ARA::PlugIn::PlaybackRegion* doCreatePlaybackRegion(ARA::PlugIn::AudioModification* modification, ARA::ARAPlaybackRegionHostRef hostRef) noexcept override {
+        return new Region(modification, hostRef);
+    }
+
+    void didAddAudioSourceToDocument(ARA::PlugIn::Document*, ARA::PlugIn::AudioSource* audioSource) noexcept override {
+        auto* source = static_cast<Source*>(audioSource);
+        source->announced = true;
+        tell(source, OP_ARA_SET);
+    }
+    void didUpdateAudioSourceProperties(ARA::PlugIn::AudioSource* audioSource) noexcept override {
+        auto* source = static_cast<Source*>(audioSource);
+        if (source->announced) tell(source, OP_ARA_SET);
+    }
+    void didDeactivateAudioSourceForUndoHistory(ARA::PlugIn::AudioSource* audioSource, bool) noexcept override {
+        tell(static_cast<Source*>(audioSource), OP_ARA_SET);
+    }
+    void willRemoveAudioSourceFromDocument(ARA::PlugIn::Document*, ARA::PlugIn::AudioSource* audioSource) noexcept override {
+        tell(static_cast<Source*>(audioSource), OP_ARA_REMOVE);
     }
     void willEnableAudioSourceSamplesAccess(ARA::PlugIn::AudioSource*, bool) noexcept override {
         if (!isHostEditingDocument()) close();
@@ -160,6 +316,7 @@ protected:
             source->drop();
         }
         if (!isHostEditingDocument()) open();
+        tell(source, OP_ARA_SAMPLES);
     }
     void doUpdateAudioSourceContent(ARA::PlugIn::AudioSource* audioSource, const ARA::ARAContentTimeRange*, ARA::ContentUpdateScopes scopes) noexcept override {
         auto* source = static_cast<Source*>(audioSource);
@@ -169,13 +326,68 @@ protected:
         source->read();
         source->analyze();
         if (!editing) open();
+        tell(source, OP_ARA_SAMPLES);
     }
+
+    void didAddPlaybackRegionToAudioModification(ARA::PlugIn::AudioModification*, ARA::PlugIn::PlaybackRegion* playbackRegion) noexcept override {
+        auto* region = static_cast<Region*>(playbackRegion);
+        region->announced = true;
+        tell(region, OP_ARA_SET);
+    }
+    void didUpdatePlaybackRegionProperties(ARA::PlugIn::PlaybackRegion* playbackRegion) noexcept override {
+        auto* region = static_cast<Region*>(playbackRegion);
+        if (region->announced) tell(region, OP_ARA_SET);
+    }
+    void willRemovePlaybackRegionFromAudioModification(ARA::PlugIn::AudioModification*, ARA::PlugIn::PlaybackRegion* playbackRegion) noexcept override {
+        tell(static_cast<Region*>(playbackRegion), OP_ARA_REMOVE);
+    }
+
     ARA::PlugIn::PlaybackRenderer* doCreatePlaybackRenderer() noexcept override { return new Renderer(this); }
+    ARA::PlugIn::EditorRenderer* doCreateEditorRenderer() noexcept override { return new Editor(this); }
     ARA::PlugIn::EditorView* doCreateEditorView() noexcept override { return new View(this); }
 
 private:
+    void tell(const Source* source, uint32_t what) noexcept {
+        const OpAraSource described = source->describe();
+        op_ara_source(key_, what, &described);
+    }
+    void tell(const Region* region, uint32_t what) noexcept {
+        const OpAraRegion described = region->describe();
+        op_ara_region(key_, what, &described);
+    }
+
+    // OpAraHost.read: from the copy made when the host enabled access. Only on the thread that
+    // made the controller (the ARA model thread), where the copy changes.
+    static uint32_t readSamples(void* context, uint64_t key, int64_t start, int64_t frames, uint32_t channels, float* const* out) {
+        auto* self = static_cast<Controller*>(context);
+        if (std::this_thread::get_id() != self->thread_ || !self->getDocument() || !out || start < 0 || frames < 0) return 0;
+        for (const Source* source : self->getDocument()->getAudioSources<Source>()) {
+            if (source->key() != key) continue;
+            const auto first = static_cast<uint64_t>(start);
+            const auto count = static_cast<uint64_t>(frames);
+            if (!source->isSampleAccessEnabled() || channels > source->channels() || first > source->frames() || count > source->frames() - first) return 0;
+            for (uint32_t c = 0; c < channels; ++c) {
+                if (!out[c]) return 0;
+                if (count) std::memcpy(out[c], source->channel(c) + first, sizeof(float) * static_cast<size_t>(count));
+            }
+            return 1;
+        }
+        return 0;
+    }
+    static void dataChanged(void* context) { static_cast<Controller*>(context)->notifyDocumentDataChanged(); }
+    static uint64_t mapSource(void* context, const char* archivedId) {
+        const auto* filter = static_cast<const ARA::PlugIn::RestoreObjectsFilter*>(context);
+        const auto* source = archivedId ? filter->getAudioSourceToRestoreStateWithID<const Source>(archivedId) : nullptr;
+        return source ? source->key() : 0;
+    }
+    static uint32_t writeArchive(void* context, const uint8_t* data, size_t size) {
+        return static_cast<ARA::PlugIn::HostArchiveWriter*>(context)->writeBytesToArchive(0, size, data) ? 1u : 0u;
+    }
+
     std::atomic<bool> open_{true};
     std::atomic<int> inside_{0};
+    const std::thread::id thread_;
+    const uint64_t key_ = nextKey();
 };
 
 class Config : public ARA::PlugIn::FactoryConfig {
@@ -202,6 +414,30 @@ void main_factory_cid(const uint8_t processor[16], uint8_t out[16]) noexcept {
     out[14] = static_cast<uint8_t>(out[14] ^ 0xA5);
 }
 #endif
+
+Extension::~Extension() noexcept {
+    if (link_) op_ara_link_free(link_);
+}
+
+// The roles the library made for this binding are the instance's (ARA's rule on known and
+// assigned roles), so they are passed as assigned with every role known.
+void Extension::didBindToARA() noexcept {
+    link_ = op_ara_link_new();
+    if (!link_) return;
+    const uint32_t roles = (getPlaybackRenderer() ? OP_ARA_ROLE_PLAYBACK : 0u) | (getEditorRenderer() ? OP_ARA_ROLE_EDITOR : 0u) | (getEditorView() ? OP_ARA_ROLE_VIEW : 0u);
+    op_ara_link_bind(link_, getDocumentController<Controller>()->key(), OP_ARA_ROLE_PLAYBACK | OP_ARA_ROLE_EDITOR | OP_ARA_ROLE_VIEW, roles);
+    if (auto* renderer = getPlaybackRenderer<Renderer>()) renderer->setLink(link_);
+    if (auto* editor = getEditorRenderer<Editor>()) editor->setLink(link_);
+    if (auto* view = getEditorView<View>()) view->setLink(link_);
+}
+
+void Renderer::setLink(uint64_t link) noexcept {
+    link_ = link;
+    tell();
+}
+void Renderer::didAddPlaybackRegion(ARA::PlugIn::PlaybackRegion*) noexcept { tell(); }
+void Renderer::didRemovePlaybackRegion(ARA::PlugIn::PlaybackRegion*) noexcept { tell(); }
+void Renderer::tell() noexcept { assign(link_, OP_ARA_ROLE_PLAYBACK, getPlaybackRegions(), nullptr); }
 
 void Renderer::render(float* const* out, int64_t position, int64_t frames, bool playing) noexcept {
     for (int c = 0; c < channels_; ++c) std::memset(out[c], 0, sizeof(float) * static_cast<size_t>(frames));

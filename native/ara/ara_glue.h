@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// ARA 2 (Celemony's Audio Random Access) for the VST3 and Audio Unit shells, built when OP_ARA_SDK
-// names an ARA SDK checkout (OP_HAS_ARA=1; OP_ARA_VST3=1 in the VST3 target adds its factory
-// class). It uses the ARA Library's plug-in classes (Apache 2.0).
+// ARA 2 (Celemony's Audio Random Access) for the VST3, Audio Unit and CLAP entries, built when
+// OP_ARA_SDK names an ARA SDK checkout (OP_HAS_ARA=1; OP_ARA_VST3=1 in the VST3 target adds its
+// factory class). It uses the ARA Library's plug-in classes (Apache 2.0).
 //
 // What the shell does with ARA, for any plugin:
 // - The factory lists an ARA main factory class; the processor is an ARA plug-in entry point
@@ -11,6 +11,10 @@
 // - An instance bound as a playback renderer plays the host's playback regions from those
 //   copies: the shell renders them into the plugin's input, so the plugin processes the clips
 //   as it would its input.
+// - Shell ABI 11: the document itself (its sources and regions, as the host edits them), each
+//   instance's binding (the regions of its roles, the host's selection) and the plugin's data in
+//   the ARA archive go to the plugin's library through op_ara_* (op_shell.h); each engine of a
+//   bound instance gets the instance's link (op_shell_set_ara_link). See docs/ARA.md.
 #pragma once
 #if OP_HAS_ARA
 
@@ -38,10 +42,35 @@ public:
     // Fills out[0..channels) with `frames` samples of the playback regions from song sample
     // `position` (silence while not playing or while the host edits the document).
     void render(float* const* out, int64_t position, int64_t frames, bool playing) noexcept;
+    // The instance's link (ABI 11): the regions assigned to this renderer go to it.
+    void setLink(uint64_t link) noexcept;
+
+protected:
+    void didAddPlaybackRegion(ARA::PlugIn::PlaybackRegion*) noexcept override;
+    void didRemovePlaybackRegion(ARA::PlugIn::PlaybackRegion*) noexcept override;
 
 private:
+    void tell() noexcept;
     double rate_ = 0.0;
     int channels_ = 0;
+    uint64_t link_ = 0;
+};
+
+// One instance's ARA binding (the ARA Library's extension) and its link (ABI 11): made when the
+// host binds the instance, freed with it. A shell hands link() to every engine it makes for the
+// instance (op_shell_set_ara_link).
+class Extension : public ARA::PlugIn::PlugInExtension {
+public:
+    Extension() noexcept = default;
+    ~Extension() noexcept override;
+    // 0 until the host binds the instance (and with a library that does not make links).
+    uint64_t link() const noexcept { return link_; }
+
+protected:
+    void didBindToARA() noexcept override;
+
+private:
+    uint64_t link_ = 0;
 };
 
 #if OP_ARA_VST3

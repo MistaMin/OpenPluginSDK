@@ -402,6 +402,9 @@ public:
             auto* binding = static_cast<ARA::ARAAudioUnitPlugInExtensionBinding*>(data);
             if (!binding || binding->inOutMagicNumber != ARA::kARAAudioUnitMagic) return kAudioUnitErr_InvalidProperty;
             binding->outPlugInExtension = ara_.bindToARA(binding->inDocumentControllerRef, binding->knownRoles, binding->assignedRoles);
+            // ABI 11: the plugin learns its binding. An engine made before it gets the link now;
+            // every later engine at Initialize.
+            if (binding->outPlugInExtension && engine_ && ara_.link()) op_shell_set_ara_link(engine_, ara_.link());
             return noErr;
         }
 #endif
@@ -667,6 +670,8 @@ public:
         chunkEvents_.resize(OP_MAX_EVENTS);
         midiPacketBuffer_.assign(kMidiPacketBytes, 0);
 #if OP_HAS_ARA
+        // ABI 11: the new engine's plugin gets the instance's ARA link (Plugin::set_ara).
+        if (ara_.link()) op_shell_set_ara_link(engine_, ara_.link());
         // A playback renderer plays the host's regions into the input; its buffers are made here.
         araFrames_ = 0;
         if (auto* renderer = ara_.getPlaybackRenderer<openplugin_ara::Renderer>(); renderer && hasMainIn_ && plan.inChannels > 0) {
@@ -1594,7 +1599,7 @@ private:
     static constexpr double kCrossfadeSeconds = 0.010;
     std::atomic<bool> bypass_{false};
 #if OP_HAS_ARA
-    ARA::PlugIn::PlugInExtension ara_;
+    openplugin_ara::Extension ara_;
     std::vector<float> araBuf_;
     std::vector<uint8_t> araList_;
     float* araPtrs_[OP_MAX_CHANNELS] = {};

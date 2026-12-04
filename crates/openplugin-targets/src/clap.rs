@@ -2507,8 +2507,12 @@ mod ara {
     const RTLD_LOCAL: i32 = 0x4;
     const RTLD_NOLOAD: i32 = 0x10;
 
+    use openplugin_host::ara as abi;
+
     type Analyze = unsafe extern "C" fn(*const c_char, u32, u64, f64, *const *const f32);
     type Select = unsafe extern "C" fn(*const *const c_char, u32);
+    /// `OpAraClapInit` of `native/ara/ara_c.cpp`, third version: the ABI 11 calls follow the
+    /// selection, so the library keeps the plugin's model of the document and its links.
     #[repr(C)]
     struct Init {
         struct_size: u32,
@@ -2519,6 +2523,15 @@ mod ara {
         url: *const c_char,
         analyze: Option<Analyze>,
         select: Option<Select>,
+        document: Option<unsafe extern "C" fn(u64, u32, *const abi::OpAraHost)>,
+        source: Option<unsafe extern "C" fn(u64, u32, *const abi::OpAraSource)>,
+        region: Option<unsafe extern "C" fn(u64, u32, *const abi::OpAraRegion)>,
+        link_new: Option<extern "C" fn() -> u64>,
+        link_free: Option<extern "C" fn(u64)>,
+        link_bind: Option<extern "C" fn(u64, u64, u32, u32)>,
+        link_assign: Option<unsafe extern "C" fn(u64, u32, *const u64, usize, *const u64, usize)>,
+        archive_store: Option<unsafe extern "C" fn(u64, u32, *const u64, usize, Option<abi::OpAraWrite>, *mut c_void) -> u32>,
+        archive_restore: Option<unsafe extern "C" fn(u64, u32, *const u8, usize, Option<abi::OpAraMap>, *mut c_void) -> u32>,
     }
 
     pub struct Lib {
@@ -2528,6 +2541,8 @@ mod ara {
         pub bind: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u32) -> *const c_void,
         pub enable: unsafe extern "C" fn(*mut c_void, f64, i32) -> i32,
         pub render: unsafe extern "C" fn(*mut c_void, *const *mut f32, i64, i64, i32) -> i32,
+        /// The instance's link after `bind` (ABI 11); absent in a library from before it.
+        pub link: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
         pub plugin_id: CString,
     }
     // Function pointers and an owned string, set once.
@@ -2584,6 +2599,15 @@ mod ara {
             url: if url.is_null() { identity[4].as_ptr() } else { url },
             analyze: Some(analyze),
             select,
+            document: Some(abi::document_event),
+            source: Some(abi::source_event),
+            region: Some(abi::region_event),
+            link_new: Some(abi::link_new),
+            link_free: Some(abi::link_free),
+            link_bind: Some(abi::link_bind),
+            link_assign: Some(abi::link_assign),
+            archive_store: Some(abi::archive_store),
+            archive_restore: Some(abi::archive_restore),
         };
         // The library copies the strings.
         if unsafe { init(&data) } == 0 {
@@ -2596,6 +2620,7 @@ mod ara {
             bind: unsafe { sym(handle, c"op_ara_clap_bind") }?,
             enable: unsafe { sym(handle, c"op_ara_clap_enable") }?,
             render: unsafe { sym(handle, c"op_ara_clap_render") }?,
+            link: unsafe { sym(handle, c"op_ara_clap_link") },
             plugin_id: identity[0].to_owned(),
         })
     }
@@ -2665,8 +2690,27 @@ unsafe extern "C" fn ara_plugin_bind(plugin: *const clap_plugin, document: *mut 
         if instance.ara.ext.is_null() {
             return std::ptr::null();
         }
-        unsafe { (lib.bind)(instance.ara.ext, document, known, assigned) }
+        let bound = unsafe { (lib.bind)(instance.ara.ext, document, known, assigned) };
+        // ABI 11: the plugin learns its binding (Plugin::set_ara), taken between blocks like a
+        // state call. The binding comes before `activate`, so no block waits.
+        let link = lib.link.map_or(0, |link| unsafe { link(instance.ara.ext) });
+        if let (false, Some(link)) = (bound.is_null(), openplugin_core::ara::entry::link(link)) {
+            ara_give_link(plugin, link);
+        }
+        bound
     })
+}
+
+/// Hands the plugin its ARA link on the main thread, between blocks.
+#[cfg(target_os = "macos")]
+fn ara_give_link(plugin: *const clap_plugin, link: openplugin_core::ara::Link) {
+    let Some(raw) = (unsafe { state_target(plugin) }) else { return };
+    let inst = unsafe { &mut *raw };
+    let _serial = inst.state_lock.lock();
+    let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
+    if let Some(_held) = gate.enter_state(STATE_WAIT) {
+        unsafe { &mut *std::ptr::addr_of_mut!((*raw).inner) }.set_ara(link);
+    }
 }
 
 /// At activation: a playback renderer gets its buffers and the delay a renderer-only instance
