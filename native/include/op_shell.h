@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 enum {
-    OP_SHELL_ABI = 10,
+    OP_SHELL_ABI = 11,
     OP_PARAM_LOG = 1,
     OP_PARAM_DISCRETE = 2,
     OP_PARAM_AUTOMATABLE = 4,
@@ -451,6 +451,109 @@ uint32_t op_shell_max_latency(const void* instance);
 uint32_t op_shell_latency_now(const void* instance);
 // ---- end of ABI 9 -----------------------------------------------------------
 
+// ---- ABI 11: ARA document model, instance binding and archive ---------------
+// What native/ara (the ARA glue of the VST3, Audio Unit and CLAP entries, built
+// with -DOP_ARA_SDK) tells the plugin's library about an ARA host's document:
+// its audio sources and playback regions, which regions each instance plays,
+// edits or has selected, and the plugin's own data in the ARA archive. The
+// library keeps the model (openplugin_core::ara) and hands each instance its
+// view of it (Plugin::set_ara). Every library exports these; a build without
+// ARA never calls them. Called on the host's ARA model thread (its main thread),
+// never on the audio thread. Keys are the glue's: unique in the process while it
+// runs, never stored. Unknown `what` values, NULL or short structs and keys the
+// library does not know are ignored. docs/SHELL.md (ABI 11) and docs/ARA.md.
+enum {
+    OP_ARA_DOCUMENT_OPEN = 1,        // op_ara_document: made (with its OpAraHost)
+    OP_ARA_DOCUMENT_CLOSE = 2,       //   destroyed (willDestroyDocument)
+    OP_ARA_EDIT_BEGIN = 3,           //   beginEditing
+    OP_ARA_EDIT_END = 4,             //   endEditing
+    OP_ARA_SET = 1,                  // op_ara_source / op_ara_region: added, or properties changed
+    OP_ARA_REMOVE = 2,               //   removed
+    OP_ARA_SAMPLES = 3,              // op_ara_source: samples readable again (maybe changed) or not
+    OP_ARA_SOURCE_READABLE = 1,      // OpAraSource.flags: sample access is enabled
+    OP_ARA_SOURCE_DEACTIVATED = 2,   //   deactivated for the undo history
+    OP_ARA_REGION_TIME_STRETCH = 1,  // OpAraRegion.flags: kARAPlaybackTransformationTimestretch
+    OP_ARA_REGION_STRETCH_FOLLOWS_TEMPO = 2, // ...TimestretchReflectingTempo
+    OP_ARA_REGION_FADE_AT_HEAD = 4,  // ...ContentBasedFadeAtHead
+    OP_ARA_REGION_FADE_AT_TAIL = 8,  // ...ContentBasedFadeAtTail
+    OP_ARA_ROLE_PLAYBACK = 1,        // op_ara_link_assign: kARAPlaybackRendererRole
+    OP_ARA_ROLE_EDITOR = 2,          //   kARAEditorRendererRole (regions and sequences)
+    OP_ARA_ROLE_VIEW = 4,            //   kARAEditorViewRole: the host's selection
+    OP_ARA_ARCHIVE_DOCUMENT = 1,     // op_ara_archive_*: the document data too
+    OP_ARA_MAX_ARCHIVE = 0x40000000  // the largest archive the library writes or reads, in bytes
+};
+// What the glue does for one document. `context` and both functions stay valid
+// until OP_ARA_DOCUMENT_CLOSE.
+typedef struct OpAraHost {
+    uint32_t struct_size;            // sizeof(OpAraHost)
+    uint32_t reserved;
+    void* context;
+    // Copies `frames` samples of channels 0..channels-1 of `source` from `start`
+    // into out[channel]. 1, or 0 (unknown source, out of range, not readable, or
+    // not called on the ARA model thread).
+    uint32_t (*read)(void* context, uint64_t source, int64_t start, int64_t frames, uint32_t channels, float* const* out);
+    // The plugin's archive data changed: notifyDocumentDataChanged.
+    void (*data_changed)(void* context);
+} OpAraHost;
+typedef struct OpAraSource {
+    uint32_t struct_size;            // sizeof(OpAraSource)
+    uint32_t flags;                  // OP_ARA_SOURCE_*
+    uint64_t key;
+    const char* persistent_id;       // NUL-terminated UTF-8, valid during the call
+    const char* name;                // or NULL
+    double sample_rate;
+    int64_t sample_count;
+    uint32_t channels;
+    uint32_t reserved;
+} OpAraSource;
+typedef struct OpAraRegion {
+    uint32_t struct_size;            // sizeof(OpAraRegion)
+    uint32_t flags;                  // OP_ARA_REGION_*
+    uint64_t key;
+    uint64_t source;                 // OpAraSource.key
+    uint64_t sequence;               // its region sequence (track lane), 0 for none
+    double start_in_song;            // seconds, playback time
+    double duration_in_song;
+    double start_in_source;          // seconds, modification (source) time
+    double duration_in_source;
+    const char* name;                // or NULL; valid during the call
+} OpAraRegion;
+void op_ara_document(uint64_t document, uint32_t what, const OpAraHost* host);
+void op_ara_source(uint64_t document, uint32_t what, const OpAraSource* source);
+void op_ara_region(uint64_t document, uint32_t what, const OpAraRegion* region);
+// One link per bound instance: made when the host binds the instance, freed
+// when the instance goes. The plugin's own clones outlive op_ara_link_free.
+// 0 is never a link.
+uint64_t op_ara_link_new(void);
+void op_ara_link_free(uint64_t link);
+void op_ara_link_bind(uint64_t link, uint64_t document, uint32_t known_roles, uint32_t assigned_roles);
+// The regions of `role` for the link's instance are now these (and, for
+// OP_ARA_ROLE_EDITOR, every region on these sequences). Either array may be NULL
+// when its count is 0.
+void op_ara_link_assign(uint64_t link, uint32_t role, const uint64_t* regions, size_t region_count, const uint64_t* sequences, size_t sequence_count);
+// Hands the link to the engine's plugin (Plugin::set_ara), taking the plugin
+// between blocks like op_shell_set_track_info. Call it for every engine of a
+// bound instance. 1 when delivered; 0 for a NULL instance, a link that is not
+// live, or when it gave up. Message thread.
+uint32_t op_shell_set_ara_link(void* instance, uint64_t link);
+// The archive: the plugin's data, in the SDK's container (docs/ARA.md).
+// store: writes the archive for storeObjectsToArchive through `write` (called
+// at most once) for `sources` (the filter's audio sources) and, with
+// OP_ARA_ARCHIVE_DOCUMENT, the document's section (empty when the plugin keeps
+// no document data). Nothing to store writes nothing, which is an empty archive.
+// 1, or 0 when it failed (unknown document, too large, write failed).
+// restore: for restoreObjectsFromArchive (the whole archive in `data`, `size` 0
+// for an empty one): each archived source goes onto the source `map` returns for
+// its persistent ID (0 skips it); with OP_ARA_ARCHIVE_DOCUMENT the document data
+// becomes the archive's document section, and an archive without that section
+// (stored without the document data) leaves it as it is. 1, or 0 with nothing
+// restored when the archive is damaged, truncated or from a newer SDK.
+typedef uint32_t (*OpAraWrite)(void* context, const uint8_t* data, size_t size);
+typedef uint64_t (*OpAraMap)(void* context, const char* archived_persistent_id);
+uint32_t op_ara_archive_store(uint64_t document, uint32_t flags, const uint64_t* sources, size_t count, OpAraWrite write, void* context);
+uint32_t op_ara_archive_restore(uint64_t document, uint32_t flags, const uint8_t* data, size_t size, OpAraMap map, void* context);
+// ---- end of ABI 11 ----------------------------------------------------------
+
 #if OP_HAS_TAIL
 // Optional, with -DOP_TAIL=ON: how long the output rings after the input
 // stops, in seconds. Infinity means it never ends. Safe to call from any
@@ -459,6 +562,10 @@ double op_shell_tail_seconds(void* instance);
 #endif
 
 #if OP_HAS_ARA
+// The three hooks below are the plugin's own exports (not export_shell!'s), required with
+// -DOP_ARA_SDK. A plugin that reads ARA through Plugin::set_ara (ABI 11) defines them with
+// openplugin_targets::export_ara!(url); a plugin written before ABI 11 keeps its own.
+//
 // Required with -DOP_ARA_SDK=<ARA SDK>: an ARA host gave the plugin a whole audio source
 // (a clip's file). `id` is the source's persistent ID (stable across sessions), `data` holds
 // `channels` pointers to `frames` samples each, at `sample_rate`. Called on the host's main

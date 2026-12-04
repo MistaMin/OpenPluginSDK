@@ -7,6 +7,9 @@
 //!   bundle's `.ttl` files.
 //! - [`export_shell!`]: the `op_shell_*` C ABI that the native VST3, Audio Unit and AAX
 //!   shells in `native/` link, with the same two forms.
+//! - [`export_ara!`]: for a plugin built with an ARA SDK that reads ARA through
+//!   `Plugin::set_ara`, the three hooks such a build must export
+//!   (`docs/ARA.md`).
 //!
 //! The macros are the supported way in. What they expand to (`clap`, `clap_abi`,
 //! `shell` and parts of `lv2`) is hidden and not part of the frozen API: the CLAP and

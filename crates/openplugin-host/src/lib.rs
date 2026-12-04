@@ -103,6 +103,10 @@ pub mod block;
 /// contract; these Rust items are not part of the frozen API.
 #[doc(hidden)]
 pub mod shell;
+/// The ARA calls of the C ABI (shell ABI 11), for `export_shell!` and the CLAP
+/// entry. Like [`shell`], not part of the frozen API.
+#[doc(hidden)]
+pub mod ara;
 
 struct PresetEntry {
     name: &'static str,
@@ -654,6 +658,22 @@ impl HostSession {
         catch_unwind(AssertUnwindSafe(|| {
             self.with_exclusive(|audio| {
                 audio.inner.track_info_changed(info);
+                self.note_latency(audio.inner.latency());
+                self.note_info(audio.inner.info());
+            })
+            .is_some()
+        }))
+        .unwrap_or(false)
+    }
+
+    /// Give the plugin its ARA link ([`Plugin::set_ara`]). Message thread. The
+    /// plugin object is taken between blocks, as for [`Self::set_track_info`].
+    /// Returns false when it gave up (nothing was delivered) or the plugin
+    /// panicked.
+    pub fn set_ara(&self, link: openplugin_core::ara::Link) -> bool {
+        catch_unwind(AssertUnwindSafe(|| {
+            self.with_exclusive(move |audio| {
+                audio.inner.set_ara(link);
                 self.note_latency(audio.inner.latency());
                 self.note_info(audio.inner.info());
             })
