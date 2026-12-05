@@ -1209,7 +1209,14 @@ extern "C" fn lv2_run(instance: *mut c_void, sample_count: u32) {
     // Only the gate is touched before the block owns the instance: `state:interface`
     // `save` may be inside the plugin object, and then this block passes the input through.
     let gate = unsafe { &*std::ptr::addr_of!((*(instance as *const Instance)).gate) };
-    let Some(_held) = gate.enter_audio() else {
+    // Offline (the host's freeWheeling) a block waits for a state call instead of passing dry.
+    // The port is the host's, connected before run; a state call never touches it.
+    let freewheel = unsafe { *std::ptr::addr_of!((*(instance as *const Instance)).freewheel) };
+    if !freewheel.is_null() {
+        let value = unsafe { *freewheel };
+        gate.set_offline(value.is_finite() && value > 0.5);
+    }
+    let Some(_held) = gate.enter_block() else {
         dry_block(instance as *const Instance, sample_count as usize);
         return;
     };

@@ -268,6 +268,47 @@ fn a_block_during_a_save_passes_the_input_through() {
 const CHUNK: &str = "http://lv2plug.in/ns/ext/atom#Chunk";
 
 #[test]
+fn with_free_wheeling_a_block_waits_for_a_save() {
+    let _g = serial();
+    let mut host = Host::new();
+    let rig = Rig::new(with_chunk, host.features());
+    // The host renders offline: lv2:freeWheeling is on.
+    let mut freewheel = Box::new(1.0f32);
+    (rig.desc.connect_port)(rig.instance, lv2::PortMap::of(&Loaded::default()).freewheel(), (&mut *freewheel as *mut f32).cast());
+    let seed = vec![(host.urid("urn:openplugin:state#chunk"), b"ir!".to_vec(), host.urid(CHUNK), 3)];
+    assert_eq!(rig.restore(&seed), 0);
+    assert_eq!(rig.run(), 3.0);
+
+    HOLD_SAVE.store(true, Ordering::SeqCst);
+    IN_SAVE.store(false, Ordering::SeqCst);
+    let (save, instance) = (rig.state().save as usize, rig.instance as usize);
+    let saver = std::thread::spawn(move || {
+        let save: unsafe extern "C" fn(*mut c_void, Option<StoreFn>, *mut c_void, u32, *const *const Lv2Feature) -> u32 =
+            unsafe { std::mem::transmute(save) };
+        let mut saved = Store::new();
+        let status = unsafe { save(instance as *mut c_void, Some(store), (&mut saved as *mut Store).cast(), 0, std::ptr::null()) };
+        (status, saved)
+    });
+    let start = Instant::now();
+    while !IN_SAVE.load(Ordering::SeqCst) {
+        assert!(start.elapsed() < Duration::from_secs(30), "the save never reached the plugin");
+        std::thread::yield_now();
+    }
+    // Release the save from another thread a little later; the block meanwhile waits for it.
+    let releaser = std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(20));
+        HOLD_SAVE.store(false, Ordering::SeqCst);
+    });
+    let waited = Instant::now();
+    assert_eq!(rig.run(), 3.0, "the block waited for the save and ran the plugin");
+    assert!(waited.elapsed() >= Duration::from_millis(10), "it waited: {:?}", waited.elapsed());
+    releaser.join().unwrap();
+    let (status, saved) = saver.join().unwrap();
+    assert_eq!(status, 0);
+    assert_eq!(saved[0].1, b"ir!");
+}
+
+#[test]
 fn ttl_lists_the_state_interface() {
     let ttl = lv2::plugin_ttl(&Loaded::default(), false);
     assert!(ttl.contains("@prefix state: <http://lv2plug.in/ns/ext/state#> ."));

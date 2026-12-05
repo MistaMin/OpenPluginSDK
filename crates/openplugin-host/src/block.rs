@@ -445,7 +445,7 @@ impl HostSession {
         if frames == 0 {
             return true;
         }
-        let Some(_gate) = self.enter_audio() else {
+        let Some(_gate) = self.enter_block() else {
             unsafe {
                 self.carry_events(args);
                 Self::dry(args);

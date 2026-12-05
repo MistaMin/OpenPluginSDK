@@ -991,7 +991,7 @@ unsafe extern "C" fn plugin_process(plugin: *const clap_plugin, process: *const 
     // Only the gate is touched before the block owns the instance: a state call may
     // be inside the plugin object, and it never touches the rest.
     let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
-    let Some(_held) = gate.enter_audio() else {
+    let Some(_held) = gate.enter_block() else {
         return unsafe { skipped_block(raw, &*process) };
     };
     // Flush-to-zero for the plugin, the host's mode back when this drops: after the block,
@@ -2042,6 +2042,8 @@ unsafe extern "C" fn render_set(plugin: *const clap_plugin, mode: u32) -> bool {
     guarded(std::ptr::null(), false, || {
         let Some(instance) = instance(plugin) else { return false };
         let offline = mode == RENDER_OFFLINE;
+        // Offline a block waits for a state call instead of passing dry.
+        instance.gate.set_offline(offline);
         instance.inner.set_offline(offline);
         release_offline_momentary(instance, offline);
         true
@@ -2435,6 +2437,12 @@ impl<P: Plugin + 'static> ClapAdapter<P> {
     /// What the engine shares with its editor ([`Plugin::editor_state`]).
     pub fn editor_state(&self) -> Option<EditorState> {
         instance(self.raw).and_then(|inst| inst.editor_state.clone())
+    }
+
+    /// Blocks passed through dry because a state call held the plugin
+    /// (`openplugin_core::gate`). For tests.
+    pub fn dry_blocks(&self) -> u64 {
+        instance(self.raw).map_or(0, |inst| inst.gate.dry_blocks())
     }
 
     /// The plugin's parameter plane, as the host and the editor see it.

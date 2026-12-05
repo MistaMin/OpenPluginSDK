@@ -1314,6 +1314,7 @@ impl<'a, P: Plugin, F: Fn() -> P> Suite<'a, P, F> {
 
         // State.
         self.state_scenarios(main_rate);
+        self.state_beside_render(main_rate);
 
         // Latency by impulse.
         if self.opts.verify_latency_by_impulse {
@@ -1388,6 +1389,59 @@ impl<'a, P: Plugin, F: Fn() -> P> Suite<'a, P, F> {
                 cfg.fuzz = true;
                 self.stim_session("layout-fuzz", rate, 1024, Some(layout), false, cfg);
             }
+        }
+    }
+
+    /// The plugin through the SDK's host path in an offline render: blocks back to back on one
+    /// thread while another gives track info, saves and loads, as a host's main thread does while it
+    /// renders. Offline not one block may be passed through unprocessed (`HostSession::dry_blocks`):
+    /// a render that skips blocks for a state call leaves holes in the file.
+    fn state_beside_render(&mut self, rate: f32) {
+        let label = format!("state beside an offline render rate={rate}");
+        if !self.opts.wants(&label) {
+            return;
+        }
+        let make = self.make;
+        let Ok(plugin) = catch_unwind(AssertUnwindSafe(make)) else { return };
+        let Ok(engine) = openplugin_host::HostSession::new(Box::new(plugin), f64::from(rate), 256, 2) else { return };
+        self.sessions += 1;
+        engine.set_offline(true);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let blocks = std::thread::scope(|scope| {
+            let audio = scope.spawn(|| {
+                let (mut left, mut right) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+                let mut n = 0u64;
+                while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                    for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+                        let v = ((n as usize * 256 + i) as f32 * 0.013).sin() * 0.25;
+                        (*l, *r) = (v, v);
+                    }
+                    engine.process_stereo(&mut left, &mut right);
+                    n += 1;
+                }
+                n
+            });
+            for round in 0..50u32 {
+                let mut info = openplugin_core::TrackInfo::default();
+                info.name = Some(format!("Track {round}"));
+                info.colour = Some(round);
+                engine.set_track_info(&info);
+                if let Some(saved) = engine.save_bytes() {
+                    engine.load_bytes(&saved);
+                }
+            }
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            audio.join().unwrap_or(0)
+        });
+        match engine.dry_blocks() {
+            0 => self.rec.pass(Check::State),
+            dry => self.rec.fail(
+                Check::State,
+                &label,
+                self.opts.seed,
+                0,
+                format!("{dry} of {blocks} blocks passed through unprocessed while track info, saves and loads ran beside an offline render"),
+            ),
         }
     }
 

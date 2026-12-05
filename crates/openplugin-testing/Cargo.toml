@@ -14,6 +14,8 @@ categories.workspace = true
 
 [dependencies]
 openplugin-core = { workspace = true }
+# The state check runs the plugin once through the SDK's host path (`HostSession`), offline.
+openplugin-host = { workspace = true }
 
 [dev-dependencies]
 openplugin = { workspace = true }
