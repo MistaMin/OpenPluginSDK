@@ -49,14 +49,15 @@
 //! reaches the editor while it is open), re-registers one tooltip rectangle per
 //! [`Editor::tooltips`] entry when the layout moved (the text is asked again when a tip
 //! shows), and takes a file-dialog request ([`Editor::take_file_dialog`], an `NSOpenPanel`
-//! sheet whose answer is delivered on a later tick). A view whose editor
+//! sheet whose answer is delivered on a later tick) and a folder-dialog request
+//! ([`Editor::take_folder_dialog`], the same panel choosing one folder). A view whose editor
 //! [`Editor::wants_drops`] is a drag destination for file URLs.
 //!
 //! Main thread only.
 
 #![allow(unsafe_code, clippy::missing_safety_doc)]
 
-use openplugin_core::editor::{AccessAction, AccessNode, AccessRole, FileDialog, ParamMenu, ParamMenuAction, SizeRange, TextEdit};
+use openplugin_core::editor::{AccessAction, AccessNode, AccessRole, FileDialog, FolderDialog, ParamMenu, ParamMenuAction, SizeRange, TextEdit};
 use openplugin_core::editor::{Key, Modifiers};
 use openplugin_core::Editor;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -244,6 +245,9 @@ struct State {
     /// Answers to file dialogs, delivered on the next tick.
     file_results: Vec<(u32, Option<Vec<PathBuf>>)>,
     file_hook: Option<FileHook>,
+    /// Answers to folder dialogs, delivered on the next tick.
+    folder_results: Vec<(u32, Option<PathBuf>)>,
+    folder_hook: Option<FolderHook>,
     /// The parameter the SDK's menu was last shown for (the items act on it).
     menu_param: u32,
     menu_hook: Option<MenuHook>,
@@ -263,6 +267,11 @@ pub type MenuHook = Box<dyn FnMut(&ParamMenu) -> bool>;
 /// request, `None` lets the real panel open.
 #[doc(hidden)]
 pub type FileHook = Box<dyn FnMut(&FileDialog) -> Option<Option<Vec<PathBuf>>>>;
+
+/// Stands in for the system folder panel (tests): `Some(answer)` resolves the
+/// request, `None` lets the real panel open.
+#[doc(hidden)]
+pub type FolderHook = Box<dyn FnMut(&FolderDialog) -> Option<Option<PathBuf>>>;
 
 /// A node as the last notification pass saw it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -752,6 +761,9 @@ extern "C" fn tick(this: Id, _cmd: Sel, _timer: Id) {
             for (tag, paths) in std::mem::take(&mut st.file_results) {
                 st.editor.file_dialog_done(tag, paths);
             }
+            for (tag, folder) in std::mem::take(&mut st.folder_results) {
+                st.editor.folder_dialog_done(tag, folder);
+            }
         });
         if !ran {
             return;
@@ -776,8 +788,8 @@ extern "C" fn yes_event(_this: Id, _cmd: Sel, _event: Id) -> i8 {
 
 // ---- Typing a value, tooltips, files -------------------------------------
 
-/// Requests the editor made during the last call: a text field, a file dialog.
-/// Never called inside an editor call.
+/// Requests the editor made during the last call: a text field, a file or folder
+/// dialog. Never called inside an editor call.
 unsafe fn poll_requests(this: Id) { unsafe {
     if state(this).is_some_and(|st| st.field_cancel) {
         if let Some(st) = state(this) {
@@ -787,10 +799,12 @@ unsafe fn poll_requests(this: Id) { unsafe {
     }
     let mut edit = None;
     let mut dialog = None;
+    let mut folder = None;
     let mut menu = None;
     guarded(this, |st| {
         edit = st.editor.take_text_edit();
         dialog = st.editor.take_file_dialog();
+        folder = st.editor.take_folder_dialog();
         menu = st.editor.take_param_menu();
     });
     if let Some(menu) = menu {
@@ -801,6 +815,9 @@ unsafe fn poll_requests(this: Id) { unsafe {
     }
     if let Some(dialog) = dialog {
         open_file_dialog(this, dialog);
+    }
+    if let Some(folder) = folder {
+        open_folder_dialog(this, folder);
     }
 }}
 
@@ -1312,9 +1329,26 @@ unsafe fn make_open_panel(req: &FileDialog) -> Id { unsafe {
     panel
 }}
 
+/// The system open panel for a folder request (not shown): one folder, which
+/// the user may also make in the panel.
+unsafe fn make_folder_panel(req: &FolderDialog) -> Id { unsafe {
+    let panel = send!(Id, class(b"NSOpenPanel\0") as Id, b"openPanel\0");
+    if panel.is_null() {
+        return panel;
+    }
+    send!((), panel, b"setAllowsMultipleSelection:\0", i8 = 0);
+    send!((), panel, b"setCanChooseFiles:\0", i8 = 0);
+    send!((), panel, b"setCanChooseDirectories:\0", i8 = 1);
+    send!((), panel, b"setCanCreateDirectories:\0", i8 = 1);
+    if !req.title.is_empty() {
+        send!((), panel, b"setMessage:\0", Id = ns_string(&req.title));
+    }
+    panel
+}}
+
 /// The completion block of a panel: a global block (it is never copied or
-/// freed by the runtime) that carries the view, the panel and the tag after the
-/// header, and frees itself when it has run.
+/// freed by the runtime) that carries the view, the panel, the tag and whether
+/// it chose a folder after the header, and frees itself when it has run.
 #[repr(C)]
 struct PanelBlock {
     isa: *const c_void,
@@ -1325,6 +1359,7 @@ struct PanelBlock {
     view: Id,
     panel: Id,
     tag: u32,
+    folder: bool,
 }
 
 #[repr(C)]
@@ -1341,13 +1376,17 @@ unsafe extern "C" fn panel_done(block: *mut PanelBlock, response: isize) { unsaf
     let paths = if response == 1 { Some(urls_to_paths(send!(Id, b.panel, b"URLs\0"))).filter(|p| !p.is_empty()) } else { None };
     // The view may be gone; its state says so.
     if let Some(st) = state(b.view) {
-        st.file_results.push((b.tag, paths));
+        if b.folder {
+            st.folder_results.push((b.tag, paths.and_then(|p| p.into_iter().next())));
+        } else {
+            st.file_results.push((b.tag, paths));
+        }
     }
     send!((), b.panel, b"release\0");
     send!((), b.view, b"release\0");
 }}
 
-unsafe fn make_panel_block(view: Id, panel: Id, tag: u32) -> *mut PanelBlock { unsafe {
+unsafe fn make_panel_block(view: Id, panel: Id, tag: u32, folder: bool) -> *mut PanelBlock { unsafe {
     send!(Id, view, b"retain\0");
     send!(Id, panel, b"retain\0");
     Box::into_raw(Box::new(PanelBlock {
@@ -1359,6 +1398,7 @@ unsafe fn make_panel_block(view: Id, panel: Id, tag: u32) -> *mut PanelBlock { u
         view,
         panel,
         tag,
+        folder,
     }))
 }}
 
@@ -1375,7 +1415,29 @@ unsafe fn open_file_dialog(this: Id, req: FileDialog) { unsafe {
         st.file_results.push((req.tag, None));
         return;
     }
-    let block = make_panel_block(this, panel, req.tag);
+    let block = make_panel_block(this, panel, req.tag, false);
+    begin_panel(this, panel, block);
+}}
+
+/// Show the folder panel as a sheet on the view's window, or on its own without
+/// one. The answer is queued and delivered on a later tick.
+unsafe fn open_folder_dialog(this: Id, req: FolderDialog) { unsafe {
+    let Some(st) = state(this) else { return };
+    if let Some(answer) = st.folder_hook.as_mut().and_then(|hook| hook(&req)) {
+        st.folder_results.push((req.tag, answer));
+        return;
+    }
+    let panel = make_folder_panel(&req);
+    if panel.is_null() {
+        st.folder_results.push((req.tag, None));
+        return;
+    }
+    let block = make_panel_block(this, panel, req.tag, true);
+    begin_panel(this, panel, block);
+}}
+
+/// A sheet on the view's window, or a panel of its own when it has none.
+unsafe fn begin_panel(this: Id, panel: Id, block: *mut PanelBlock) { unsafe {
     let window = send!(Id, this, b"window\0");
     if window.is_null() {
         send!((), panel, b"beginWithCompletionHandler:\0", *mut PanelBlock = block);
@@ -1805,7 +1867,7 @@ impl EditorView {
             if view.is_null() {
                 return None;
             }
-            let state = Box::into_raw(Box::new(State { editor, poll, size, last: Instant::now(), modifiers: Modifiers::NONE, busy: false, pending: None, repaint: false, closing: false, in_frame: false, scale: 0.0, ax_elements: Vec::new(), ax_seen: Vec::new(), text_field: None, field_cancel: false, opening: false, tip_key: Vec::new(), drags: false, file_results: Vec::new(), file_hook: None, menu_param: 0, menu_hook: None }));
+            let state = Box::into_raw(Box::new(State { editor, poll, size, last: Instant::now(), modifiers: Modifiers::NONE, busy: false, pending: None, repaint: false, closing: false, in_frame: false, scale: 0.0, ax_elements: Vec::new(), ax_seen: Vec::new(), text_field: None, field_cancel: false, opening: false, tip_key: Vec::new(), drags: false, file_results: Vec::new(), file_hook: None, folder_results: Vec::new(), folder_hook: None, menu_param: 0, menu_hook: None }));
             object_setInstanceVariable(view, IVAR.as_ptr() as *const c_char, state as *mut c_void);
 
             // Mouse-moved and mouse-exited events need a tracking area:
@@ -1943,7 +2005,34 @@ impl EditorView {
     pub fn simulate_panel_response(&self, request: &FileDialog, response: isize) {
         unsafe {
             let panel = make_open_panel(request);
-            let block = make_panel_block(self.view, panel, request.tag);
+            let block = make_panel_block(self.view, panel, request.tag, false);
+            ((*block).invoke)(block, response);
+        }
+    }
+
+    /// Answer folder dialog requests with `hook` instead of showing the system
+    /// panel, for tests. See [`FolderHook`].
+    #[doc(hidden)]
+    pub fn set_folder_dialog_hook(&self, hook: Option<FolderHook>) {
+        if let Some(s) = unsafe { self.state.as_mut() } {
+            s.folder_hook = hook;
+        }
+    }
+
+    /// The `NSOpenPanel` the view would show for a folder request, not shown
+    /// (autoreleased). For tests.
+    #[doc(hidden)]
+    pub fn folder_panel_for(request: &FolderDialog) -> NSViewPtr {
+        unsafe { make_folder_panel(request) }
+    }
+
+    /// Run the completion path of a real folder panel with `response` (1 is OK,
+    /// 0 cancel) on a panel that was never shown. For tests.
+    #[doc(hidden)]
+    pub fn simulate_folder_panel_response(&self, request: &FolderDialog, response: isize) {
+        unsafe {
+            let panel = make_folder_panel(request);
+            let block = make_panel_block(self.view, panel, request.tag, true);
             ((*block).invoke)(block, response);
         }
     }

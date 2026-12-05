@@ -1,5 +1,6 @@
 //! The X11 view's editor services against a real X server: the type-in
-//! field, the parameter menu, the clipboard and tooltips, driven with
+//! field, the parameter menu, the clipboard, tooltips and the file and folder
+//! dialogs (through stand-ins for their helper programs), driven with
 //! `SendEvent` from a second connection and read back with `GetImage`,
 //! `QueryTree` and `GetWindowAttributes`.
 //!
@@ -12,10 +13,11 @@
 
 #![cfg(target_os = "linux")]
 
-use openplugin_core::editor::{DamageRect, Key, Modifiers, ParamMenu, ParamMenuAction, TextEdit, Tooltip};
+use openplugin_core::editor::{DamageRect, FileDialog, FolderDialog, Key, Modifiers, ParamMenu, ParamMenuAction, TextEdit, Tooltip};
 use openplugin_core::{Editor, Frame};
 use openplugin_dri::x11::{EditorView, CLIPBOARD_WAIT_MS, DOUBLE_CLICK_MS, PARAM_MENU_ITEMS, TOOLTIP_DELAY_MS};
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -76,6 +78,8 @@ enum Call {
     Cancel,
     Action(u32, ParamMenuAction),
     Key(Key),
+    Files(u32, Option<Vec<PathBuf>>),
+    Folder(u32, Option<PathBuf>),
 }
 
 struct Shared {
@@ -88,6 +92,8 @@ struct Shared {
     tip_asks: usize,
     ticks: usize,
     size: (u32, u32),
+    file_ask: Option<FileDialog>,
+    folder_ask: Option<FolderDialog>,
 }
 
 struct TestEditor {
@@ -136,6 +142,18 @@ impl Editor for TestEditor {
         s.calls.push(Call::Right);
         s.menu = Some(ParamMenu { param: PARAM, x, y, label: "Gain".into() });
         true
+    }
+    fn take_file_dialog(&mut self) -> Option<FileDialog> {
+        self.shared.borrow_mut().file_ask.take()
+    }
+    fn file_dialog_done(&mut self, tag: u32, paths: Option<Vec<PathBuf>>) {
+        self.shared.borrow_mut().calls.push(Call::Files(tag, paths));
+    }
+    fn take_folder_dialog(&mut self) -> Option<FolderDialog> {
+        self.shared.borrow_mut().folder_ask.take()
+    }
+    fn folder_dialog_done(&mut self, tag: u32, folder: Option<PathBuf>) {
+        self.shared.borrow_mut().calls.push(Call::Folder(tag, folder));
     }
     fn take_param_menu(&mut self) -> Option<ParamMenu> {
         self.shared.borrow_mut().menu.take()
@@ -425,7 +443,7 @@ fn until(view: &mut EditorView, what: &str, mut done: impl FnMut(&mut EditorView
 /// A view attached to a host's parent window, with its first frame on screen.
 fn attached(test: &str, slot: u32) -> Option<(Host, EditorView, Rc<RefCell<Shared>>)> {
     let host = Host::new(test, slot)?;
-    let shared = Rc::new(RefCell::new(Shared { calls: Vec::new(), value: "1.5".into(), edit: None, menu: None, tips: Vec::new(), tip_asks: 0, ticks: 0, size: SIZE }));
+    let shared = Rc::new(RefCell::new(Shared { calls: Vec::new(), value: "1.5".into(), edit: None, menu: None, tips: Vec::new(), tip_asks: 0, ticks: 0, size: SIZE, file_ask: None, folder_ask: None }));
     let editor = Box::new(TestEditor { shared: shared.clone(), pixels: Vec::new() });
     let mut view = EditorView::new(editor, None).unwrap_or_else(|| panic!("{test}: the test connected to the display, but the view did not"));
     assert!(view.attach(host.parent), "attach");
@@ -935,4 +953,48 @@ fn tooltips_show_after_a_rest_and_hide() {
     view.set_hidden(true);
     host.sync();
     assert!(view.tooltip_window().is_none() && !host.exists(tip));
+}
+
+/// A stand-in for a dialog helper (`zenity` or `kdialog`, by `name`): prints `output` (printf
+/// escapes) and exits with `status`.
+fn helper_script(dir: &Path, name: &str, output: &str, status: i32) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\nprintf '{output}'\nexit {status}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
+#[test]
+fn file_and_folder_dialogs_through_a_helper_program() {
+    let _serial = serial();
+    let Some((_host, mut view, shared)) = attached("file_and_folder_dialogs_through_a_helper_program", 0) else { return };
+    let dir = std::env::temp_dir().join(format!("openplugin-x11-dialogs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let answered = |shared: &Rc<RefCell<Shared>>| shared.borrow().calls.iter().any(|c| matches!(c, Call::Files(..) | Call::Folder(..)));
+
+    // A folder: the helper's answer reaches the editor on a later tick.
+    view.set_dialog_helpers(vec![helper_script(&dir, "zenity", "/data/stems\\n", 0)]);
+    shared.borrow_mut().folder_ask = Some(FolderDialog { tag: 3, title: "Where should the files go?".into() });
+    until(&mut view, "the folder answer", |_| answered(&shared));
+    assert_eq!(taken(&shared), [Call::Folder(3, Some(PathBuf::from("/data/stems")))]);
+
+    // Files, several, from the second helper when the first is not installed.
+    let missing = dir.join("not-installed").to_str().unwrap().to_string();
+    view.set_dialog_helpers(vec![missing.clone(), helper_script(&dir, "kdialog", "/a/one.wav\\n/a/two.wav\\n", 0)]);
+    shared.borrow_mut().file_ask = Some(FileDialog { tag: 4, title: "Choose samples".into(), extensions: vec!["wav".into()], multiple: true });
+    until(&mut view, "the files answer", |_| answered(&shared));
+    assert_eq!(taken(&shared), [Call::Files(4, Some(vec![PathBuf::from("/a/one.wav"), PathBuf::from("/a/two.wav")]))]);
+
+    // A cancel, and no helper at all: both answered as cancelled.
+    view.set_dialog_helpers(vec![helper_script(&dir, "zenity", "", 1)]);
+    shared.borrow_mut().folder_ask = Some(FolderDialog { tag: 5, title: String::new() });
+    until(&mut view, "the cancel", |_| answered(&shared));
+    assert_eq!(taken(&shared), [Call::Folder(5, None)]);
+    view.set_dialog_helpers(vec![missing]);
+    shared.borrow_mut().file_ask = Some(FileDialog { tag: 6, title: String::new(), extensions: Vec::new(), multiple: false });
+    until(&mut view, "the answer without a helper", |_| answered(&shared));
+    assert_eq!(taken(&shared), [Call::Files(6, None)]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
