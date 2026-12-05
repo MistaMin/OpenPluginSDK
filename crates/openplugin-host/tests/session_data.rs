@@ -188,23 +188,33 @@ fn saves_and_loads_with_session_data_during_playback_never_skip_a_block() {
     let data = SessionData::new();
     let e = engine(Keeper::default(), Some(&data));
     let stop = AtomicBool::new(false);
-    let (rendered, rounds) = thread::scope(|scope| {
+    let rounds = AtomicU64::new(0);
+    let differed = thread::scope(|scope| {
         let worker = scope.spawn(|| {
-            let mut rounds = 0u64;
             while !stop.load(Ordering::Acquire) {
-                assert!(data.set(format!("round {rounds}").as_bytes()));
+                let round = rounds.load(Ordering::Relaxed);
+                assert!(data.set(format!("round {round}").as_bytes()));
                 let bytes = e.save_bytes().unwrap();
                 assert!(e.load_bytes(&bytes));
-                rounds += 1;
+                rounds.fetch_add(1, Ordering::Release);
             }
-            rounds
         });
-        let rendered = render(&e);
+        // Whole passes until the other thread has saved and loaded beside them a few hundred
+        // times (a loaded machine may start it late); every pass must equal an untouched run.
+        let (mut passes, mut differed) = (0u32, None);
+        while (passes < 2 || rounds.load(Ordering::Acquire) < 200) && !worker.is_finished() {
+            if render(&e) != reference {
+                differed = Some(passes);
+                break;
+            }
+            passes += 1;
+        }
         stop.store(true, Ordering::Release);
-        (rendered, worker.join().unwrap())
+        worker.join().unwrap();
+        differed
     });
-    assert!(rounds > 0, "the other thread never saved");
-    assert!(rendered == reference, "a block differed from an untouched run");
+    assert_eq!(differed, None, "a pass differed from an untouched run");
+    assert!(rounds.into_inner() >= 200, "the other thread saved and loaded too rarely");
 }
 
 #[test]
