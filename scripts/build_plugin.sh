@@ -52,8 +52,9 @@ Paths
   --vst3-sdk DIR         VST3 SDK checkout                             [VST3_SDK]
   --au-sdk DIR           AudioUnitSDK checkout                         [AU_SDK]
   --aax-sdk DIR          AAX SDK checkout                              [AAX_SDK]
-  --ara-sdk DIR          ARA SDK checkout: the VST3 is an ARA 2 plug-in; the
-                         plugin must export op_ara_analyze               [OP_ARA_SDK]
+  --ara-sdk DIR          ARA SDK checkout: the VST3, and on macOS the Audio Unit
+                         and the CLAP, are ARA 2 plug-ins; the plugin exports
+                         the ARA hooks (export_ara!, docs/ARA.md)        [OP_ARA_SDK]
   --out DIR              folder that receives the bundles (default: ./dist) [OP_OUT]
   --work-dir DIR         build folder for cargo and cmake
                          (default: ./build/openplugin)                 [OP_WORK_DIR]

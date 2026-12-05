@@ -63,6 +63,16 @@ The shell makes one link per bound instance and hands a clone to the plugin thro
 
 `Link::roles()` says which roles the instance has. `Link::regions(role)` gives the regions of one role, in document order: for the playback renderer the regions assigned to it, for the editor renderer the regions assigned to it and every region on a sequence assigned to it, for the editor view the host's current selection (its effective regions). A region the host removes leaves every role at once.
 
+### What a playback renderer hears
+
+An instance bound as a playback renderer does not get the host's input: in each block the shell plays the regions assigned to it into the plugin's input, at the transport's song position (`Renderer::render` in `native/ara/ara_glue.cpp`, the same for every format). A plugin that prepares work for that input ahead of time (a capture keyed by song position, stems) reproduces it with these rules, at the instance's sample `rate`:
+
+- A region plays song samples `song_samples(rate)`; song sample `t` plays source sample `t + source_samples(source.sample_rate).start - song_samples(rate).start`, and only where that is inside `0..source.sample_count`.
+- Only a source whose samples are readable and whose `sample_rate` is the instance's rate plays. A source at another rate plays as silence: nothing resamples it yet.
+- A source with as many channels as the plugin's input plays channel by channel; any other plays the mean of its channels on every channel.
+- Regions that overlap add up. Where no region plays, and while the host is stopped or editing the document, the input is silence.
+- The VST3 shell renders blocks of up to 65536 samples, the Audio Unit and CLAP shells blocks up to the host's largest block; a longer block keeps the host's own input.
+
 ## What is called when
 
 Every call below arrives on the host's ARA model thread, which in every host is its main thread, never on the audio thread. A listener (`Link::set_listener`) hears the events; document events reach every instance bound to the document, `Bound` and `Assigned` only the instance they are about.
@@ -197,8 +207,10 @@ In a DAW, once, by hand (the check is not one of the SDK's scripts): REAPER 7.80
 - **A renderer-only instance plays its regions unprocessed**, as before ABI 11: a host that splits the roles over a hidden playback renderer and the track's editor instance gets the plugin's processing from the editor instance only (`renderer_only` in `native/ara/ara_glue.h`).
 - The shells keep a 32-bit float copy of every source whose samples are readable, in memory, as before ABI 11.
 - The ARA factory is one per plugin binary; the model is process-wide per binary, and a plugin binary loaded twice (two bundles) has two.
+- **A source at another sample rate than the playback plays as silence**: the shells do not resample (`Renderer::render`). The same as before ABI 11.
+- **Parameter changes reach the plugin with the next block.** A host that runs no blocks while it is stopped (REAPER runs take FX only while their item plays) passes on a change made while stopped when it plays next; the model meanwhile changes at once. A plugin whose work on the document depends on its parameters takes its own editor's changes directly as well; the rest arrives with the next block, and a restored state's values before `set_ara` (the VST3 shell also sets every value it holds at each `setActive`).
 
 ## Moving a plugin to the region model
 
 - **A plugin that implements `op_ara_analyze`, `op_ara_url` and `op_ara_select` itself** (written before ABI 11, such as OpenDynamics): nothing to change. It builds against ABI 11 unchanged, its hooks are called as before, and its ARA archive stays empty. It may adopt the model one step at a time: implement `Plugin::set_ara` and read `Link::regions(Role::PlaybackRenderer)` to know which clips this instance plays, store its per-source results with `Link::set_source_data` so a reopened session does not measure again, and then replace the three hooks with `export_ara!`.
-- **A plugin that maps the song to its own data** (a capture keyed by song position, stems per source): read the regions of its playback renderer from the link, take each source's audio with `Link::read_audio` once per `content`, and place it with `Region::song_samples` and `Region::source_samples` at the instance's rate (resample when `Source::sample_rate` differs). The source is the clip before the host's clip gain and fades, and before anything in front of the plugin.
+- **A plugin that maps the song to its own data** (a capture keyed by song position, stems per source): read the regions of its playback renderer from the link, take each source's audio with `Link::read_audio` once per `content`, and place it with `Region::song_samples` and `Region::source_samples` at the instance's rate, by the rules of [What a playback renderer hears](#what-a-playback-renderer-hears): a source at another rate is silence there, so leave it out. The source is the clip before the host's clip gain and fades, and before anything in front of the plugin. Parameters that decide such work (whether the part that uses it is on, say) reach the plugin with the next block; see the last limit below.
