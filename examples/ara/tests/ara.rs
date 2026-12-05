@@ -3,7 +3,7 @@
 //! called as a format entry calls it. The native proofs (`native/ara`) run the
 //! same plugin through the real VST3, Audio Unit and CLAP shells.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use example_ara::{decode_count, decode_peak, report, AraExample};
@@ -14,12 +14,14 @@ use openplugin::prelude::*;
 const RATE: f64 = 48_000.0;
 const BLOCK: usize = 256;
 
-/// The host's audio: per source key, one channel.
-struct Audio(Vec<(u64, Vec<f32>)>);
+/// The host's audio: per source key, one channel. The test changes it as a
+/// host whose user edits a source's samples.
+struct Audio(Mutex<Vec<(u64, Vec<f32>)>>);
 
 impl Host for Audio {
     fn read(&self, source: SourceKey, start: u64, out: &mut [&mut [f32]]) -> bool {
-        let Some((_, data)) = self.0.iter().find(|(k, _)| *k == source.0) else { return false };
+        let audio = self.0.lock().unwrap();
+        let Some((_, data)) = audio.iter().find(|(k, _)| *k == source.0) else { return false };
         for channel in out.iter_mut() {
             let n = channel.len();
             channel.copy_from_slice(&data[start as usize..start as usize + n]);
@@ -113,7 +115,8 @@ fn analyses_each_source_once_and_plays_back_per_region() {
 
     // A document with two sources and two regions; the instance plays both.
     let doc = DocumentKey(0xE1A0_0001);
-    entry::open(doc, Some(Arc::new(Audio(vec![(1, a.clone()), (2, b.clone())]))));
+    let host = Arc::new(Audio(Mutex::new(vec![(1, a.clone()), (2, b.clone())])));
+    entry::open(doc, Some(host.clone()));
     entry::editing(doc, true);
     entry::source_set(doc, source(1, "take-a", a.len()));
     entry::source_set(doc, source(2, "take-b", b.len()));
@@ -165,12 +168,23 @@ fn analyses_each_source_once_and_plays_back_per_region() {
     entry::editing(doc, false);
     until_plays(&mut plugin, frames, &expected(frames, &[(&a, 1.0, 0.25, 0.5, target / peak_a)]));
 
+    // The host changes take A's samples: the peak stored for them is old, so
+    // they are measured again and the new peak replaces it.
+    let a2 = sine(0.75, 550.0, RATE as usize);
+    let peak_a2 = peak(&a2);
+    host.0.lock().unwrap()[0].1 = a2.clone();
+    entry::source_samples(doc, 1, true);
+    until_plays(&mut plugin, frames, &expected(frames, &[(&a2, 1.0, 0.25, 0.5, target / peak_a2)]));
+    assert!(report().contains("measured=3 "), "measured again: {}", report());
+    let data = entry::link(id).unwrap().document().unwrap();
+    assert_eq!(data.source_data(SourceKey(1)).and_then(decode_peak), Some(peak_a2), "the new result is in the archive");
+
     // The archive, then the session again with other audio under the same
     // persistent ID: the stored peak is used, nothing is measured.
     let archive = entry::store(doc, true, &[SourceKey(1), SourceKey(2)]).unwrap();
     let quieter = sine(0.125, 440.0, RATE as usize);
     let doc2 = DocumentKey(0xE1A0_0002);
-    entry::open(doc2, Some(Arc::new(Audio(vec![(21, quieter.clone())]))));
+    entry::open(doc2, Some(Arc::new(Audio(Mutex::new(vec![(21, quieter.clone())])))));
     entry::editing(doc2, true);
     entry::source_set(doc2, source(21, "take-a", quieter.len()));
     entry::region_set(doc2, region(31, 21, 0.0, 0.0, 1.0, "S1"));
@@ -184,9 +198,9 @@ fn analyses_each_source_once_and_plays_back_per_region() {
     let mut reopened = AraExample::default();
     reopened.prepare(RATE as f32, BLOCK, 2);
     reopened.set_ara(entry::link(id3).unwrap());
-    until_plays(&mut reopened, frames, &expected(frames, &[(&quieter, 0.0, 0.0, 1.0, target / peak_a)]));
-    assert!(report().contains("measured=2 "), "nothing measured again: {}", report());
-    assert!(report().contains("link roles=PEV playback=S1 editor=- view=- document=2"), "{}", report());
+    until_plays(&mut reopened, frames, &expected(frames, &[(&quieter, 0.0, 0.0, 1.0, target / peak_a2)]));
+    assert!(report().contains("measured=3 "), "nothing measured again: {}", report());
+    assert!(report().contains("link roles=PEV playback=S1 editor=- view=- document=3"), "{}", report());
 
     // Instances go: their links leave the report.
     drop((plugin, editor, reopened));

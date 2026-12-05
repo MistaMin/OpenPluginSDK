@@ -109,16 +109,24 @@ fn analyse(link: &Link, doc: &Document) {
         if !source.samples_readable || source.deactivated || source.sample_count > MAX_FRAMES || source.channels == 0 {
             continue;
         }
-        if lock(&CLIPS).iter().any(|c| c.1 == source.key && c.2 == source.content) {
-            continue;
-        }
+        // Measured at this content already: nothing to do. Measured at another content in this run:
+        // the samples changed under it, so the stored result is old and is measured again.
+        let changed = {
+            let clips = lock(&CLIPS);
+            if clips.iter().any(|c| c.1 == source.key && c.2 == source.content) {
+                continue;
+            }
+            clips.iter().any(|c| c.1 == source.key)
+        };
         let mut audio = vec![vec![0.0f32; source.sample_count as usize]; source.channels.min(2) as usize];
         let mut out: Vec<&mut [f32]> = audio.iter_mut().map(Vec::as_mut_slice).collect();
         if !link.read_audio(source.key, 0, &mut out) {
             continue;
         }
-        // The session's stored result if it has one, else measure and store it.
-        let peak = match doc.source_data(source.key).and_then(decode_peak) {
+        // The session's stored result if it has one (a reopened session) and the samples did not
+        // change since; else measure and store it.
+        let stored = if changed { None } else { doc.source_data(source.key).and_then(decode_peak) };
+        let peak = match stored {
             Some(peak) => peak,
             None => {
                 let peak = audio.iter().flatten().fold(0.0f32, |m, x| m.max(x.abs()));
@@ -156,6 +164,9 @@ fn table(link: &Link) -> Table {
 struct Main {
     loader: Loader<Arc<Table>>,
     doc: Option<DocumentKey>,
+    /// The newest table. Every job queued hands over the newest when it runs, so a change whose
+    /// job the full queue refused is not lost: a job already queued delivers it.
+    latest: Arc<Mutex<Arc<Table>>>,
 }
 
 impl Main {
@@ -168,9 +179,10 @@ impl Main {
             self.doc = Some(doc.key());
             analyse(link, doc);
         }
-        let table = Arc::new(table(link));
-        // A full queue keeps the table there is; the next change sends a newer one.
-        let _ = self.loader.submit(move || table);
+        *lock(&self.latest) = Arc::new(table(link));
+        let latest = self.latest.clone();
+        // A full queue refuses the job; one of those queued hands this table over all the same.
+        let _ = self.loader.submit(move || lock(&latest).clone());
     }
 
     fn heard(&mut self, link: &Link, event: &Event) {
@@ -246,7 +258,7 @@ impl Plugin for AraExample {
     fn set_ara(&mut self, link: Link) {
         let (loader, slot) = loader(Arc::new(Table::default()), QUEUE);
         self.slot = Some(slot);
-        let mut main = Main { loader, doc: None };
+        let mut main = Main { loader, doc: None, latest: Arc::new(Mutex::new(Arc::new(Table::default()))) };
         main.refresh(&link);
         link.set_listener(move |link, event| main.heard(link, event));
         let mut links = lock(&LINKS);
@@ -352,3 +364,74 @@ pub unsafe extern "C" fn op_stub_ara_report(buf: *mut c_char, cap: usize) -> usi
 openplugin::targets::export_clap!(AraExample);
 openplugin::targets::export_shell!(AraExample);
 openplugin::targets::export_ara!("https://github.com/MistaMin/OpenPluginSDK/blob/main/docs/ARA.md");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openplugin::core::ara::entry::{self, Host, RegionFields, SourceFields};
+    use openplugin::core::ara::{DocumentKey, Role, SourceKey};
+    use openplugin::core::worker::{with_executor, Executor, Step, Task, Waker};
+
+    // An executor that runs the loader's task only when the test says so.
+    type Held = Arc<Mutex<Option<Box<dyn Task>>>>;
+    #[derive(Default)]
+    struct Manual(Held);
+    struct Wake;
+    impl Waker for Wake {
+        fn wake(&self) {}
+        fn detach(&self) {}
+    }
+    impl Executor for Manual {
+        fn spawn(&self, task: Box<dyn Task>) -> Result<Arc<dyn Waker>, Box<dyn Task>> {
+            *self.0.lock().unwrap() = Some(task);
+            Ok(Arc::new(Wake))
+        }
+    }
+
+    struct Level;
+    impl Host for Level {
+        fn read(&self, _: SourceKey, _: u64, out: &mut [&mut [f32]]) -> bool {
+            out.iter_mut().for_each(|c| c.fill(0.25));
+            true
+        }
+        fn data_changed(&self) {}
+    }
+
+    /// A change whose job the full queue refuses still reaches the audio side: the jobs already
+    /// queued hand over the newest table when they run. As the independent review stages it: the
+    /// worker held, its queue filled with edits, then a final removal.
+    #[test]
+    fn the_newest_table_arrives_though_the_queue_was_full() {
+        let doc = DocumentKey(0xE1A0_0F01);
+        entry::open(doc, Some(Arc::new(Level)));
+        entry::source_set(doc, SourceFields { key: 1, persistent_id: "q".into(), sample_rate: 48_000.0, sample_count: 480, channels: 1, ..Default::default() });
+        entry::source_samples(doc, 1, true);
+        let id = entry::link_new();
+        entry::link_bind(id, doc, 7, 7);
+        let link = entry::link(id).unwrap();
+        let executor = Arc::new(Manual::default());
+        let (loader, mut slot) = with_executor(executor.clone(), || loader(Arc::new(Table::default()), 2));
+        let mut main = Main { loader, doc: None, latest: Arc::new(Mutex::new(Arc::new(Table::default()))) };
+        // Two edits fill the queue while the worker does not run; the final removal finds it full.
+        for n in 1..=2u64 {
+            let fields = RegionFields { key: 10 + n, source: 1, start_in_song: n as f64, duration_in_song: 0.005, duration_in_source: 0.005, ..Default::default() };
+            entry::region_set(doc, fields);
+            entry::link_assign(id, Role::PlaybackRenderer, &[11, 12][..n as usize], &[]);
+            main.refresh(&link);
+        }
+        entry::region_remove(doc, 11);
+        main.refresh(&link);
+        // Now the worker runs what was queued.
+        loop {
+            let step = executor.0.lock().unwrap().as_mut().unwrap().work();
+            while slot.poll() {}
+            if step == Step::Idle {
+                break;
+            }
+        }
+        let plays: Vec<u64> = slot.get().plays.iter().map(|play| play.0.key.0).collect();
+        assert_eq!(plays, [12], "the audio side has the table after the removal");
+        entry::link_free(id);
+        entry::close(doc);
+    }
+}
