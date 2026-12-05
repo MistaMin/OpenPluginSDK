@@ -536,6 +536,9 @@ constexpr const char* kEngineMessage = "openplugin.engine";
 // changed. Attribute "flags" (int, OP_CHANGE_*). Sent from the processor's
 // main-thread timer; the controller answers with restartComponent.
 constexpr const char* kChangesMessage = "openplugin.changes";
+// A flag of kChangesMessage beside the library's OP_CHANGE_* ones: the plugin set new session data,
+// so the instance's state changed (the controller tells the host: IComponentHandler2::setDirty).
+constexpr uint32_t kSessionChanged = 1u << 16;
 // Controller to processor: the host's track (name, colour, kind), from
 // IInfoListener::setChannelContextInfos. Attributes: "name" (TChar string,
 // absent for none), "rgba" (int, 0xRRGGBBAA), "flags" (int, OP_TRACK_*).
@@ -687,6 +690,7 @@ public:
         retire();
         dropScratch();
         bury(true);
+        op_shell_session_data_free(sessionData_);
     }
     static FUnknown* create(void*) { return static_cast<IAudioProcessor*>(new Processor); }
 
@@ -813,8 +817,12 @@ public:
         // The plugin's state set while inactive, or kept from the engine that
         // just went away, goes into the new engine, then the values held here.
         // The reset applies them, so the latency the host reads next (after a
-        // kLatencyChanged restart, too) is the latency of these values.
-        if (!adopted && !pendingBlob_.empty()) op_shell_load_state(engine_, pendingBlob_.data(), static_cast<uint32_t>(pendingBlob_.size()));
+        // kLatencyChanged restart, too) is the latency of these values. It carries
+        // the session data held now, which the plugin may have set since it was kept.
+        if (!adopted && !pendingBlob_.empty()) {
+            const std::vector<uint8_t> kept = withSessionData(pendingBlob_);
+            op_shell_load_state(engine_, kept.data(), static_cast<uint32_t>(kept.size()));
+        }
         pendingBlob_.clear();
         pushValues(engine_);
         op_shell_reset(engine_);
@@ -1023,7 +1031,7 @@ public:
             pushValues(engine_);
             if (!save_blob(engine_, blob)) return kResultFalse;
         } else {
-            blob = pendingBlob_;
+            blob = withSessionData(pendingBlob_);
         }
         IBStreamer writer(stream, kLittleEndian);
         // Pinned parameter IDs: each value is written under its ID (version 2).
@@ -1289,13 +1297,27 @@ private:
                 processSetup.maxSamplesPerBlock >= 1 ? static_cast<uint32_t>(processSetup.maxSamplesPerBlock) : 512u, channels_, layoutIndex_};
     }
     // A new engine on the selected layout, or null.
-    static void* makeEngine(const EngineSetup& setup) {
+    void* makeEngine(const EngineSetup& setup) {
         void* engine = op_shell_create(setup.rate, setup.block, setup.channels);
         if (engine && setup.layout != kLegacyLayout && !op_shell_set_layout(engine, setup.layout)) {
             op_shell_destroy(engine);
             engine = nullptr;
         }
+        // Every engine of the instance shares its session data (ABI 12), before its first block.
+        if (engine) op_shell_session_data_attach(engine, sessionData_);
         return engine;
+    }
+    // The state kept from the last engine (or loaded), carrying the session data held now: what
+    // getState writes while there is no engine. Unchanged when there is nothing to carry it in.
+    std::vector<uint8_t> withSessionData(const std::vector<uint8_t>& kept) const {
+        if (kept.empty()) return kept;
+        uint32_t needed = 0;
+        const auto length = static_cast<uint32_t>(kept.size());
+        if (op_shell_session_data_compose(sessionData_, kept.data(), length, nullptr, 0, &needed) != OP_STATE_TOO_SMALL) return kept;
+        std::vector<uint8_t> out(needed);
+        if (op_shell_session_data_compose(sessionData_, kept.data(), length, out.data(), needed, &needed) != OP_STATE_OK) return kept;
+        out.resize(needed);
+        return out;
     }
     // Offers a state the old plugin saved to the plugin (ABI 10). With an engine the plugin
     // loads it there; without one a scratch engine takes it, as checkBlob does, and the plugin's
@@ -1310,7 +1332,10 @@ private:
             if (!scratch_) {
                 scratch_ = makeEngine(setup);
                 scratchSetup_ = setup;
-                if (scratch_ && !pendingBlob_.empty()) op_shell_load_state(scratch_, pendingBlob_.data(), static_cast<uint32_t>(pendingBlob_.size()));
+                if (scratch_ && !pendingBlob_.empty()) {
+                    const std::vector<uint8_t> kept = withSessionData(pendingBlob_);
+                    op_shell_load_state(scratch_, kept.data(), static_cast<uint32_t>(kept.size()));
+                }
             }
             target = scratch_;
             if (!target) return false;
@@ -1356,6 +1381,8 @@ private:
         if (engine_ && !save_blob(engine_, pendingBlob_)) pendingBlob_.clear();
     }
     std::vector<uint8_t> pendingBlob_;
+    // The instance's session data (ABI 12): made here, attached to every engine (makeEngine).
+    void* const sessionData_ = op_shell_session_data_new();
     // ---- layouts -----------------------------------------------------------
     void loadLayouts() {
         const uint32_t n = std::min<uint32_t>(op_shell_layout_count(), 64);
@@ -1813,6 +1840,7 @@ public:
                 return;
             }
             flags = op_shell_take_changes(engine_) & (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO);
+            if (op_shell_session_data_take_changed(sessionData_)) flags |= kSessionChanged;
         }
         if (flags == 0) return;
         if (IPtr<IMessage> message = owned(allocateMessage())) {
@@ -2322,6 +2350,8 @@ public:
             }
         }
         if (restart && componentHandler) componentHandler->restartComponent(restart);
+        // The plugin set new session data: the state the host saves changed (IComponentHandler2).
+        if (flags & kSessionChanged) setDirty(true);
     }
     // A value from the host: the editor shows it, and the processor hears it (kEditMessage).
     tresult PLUGIN_API setParamNormalized(ParamID tag, ParamValue value) SMTG_OVERRIDE {

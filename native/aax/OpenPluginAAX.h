@@ -97,6 +97,9 @@ struct Config {
 std::vector<Config> buildConfigs(const OpShellInfo& info);
 struct ProcessState {
     void* engine = nullptr;
+    // The instance's session data (ABI 12): every engine prepareStems makes shares it, before its
+    // first block, and the chunk carries it for a parameters-only plugin.
+    void* const sessionData = op_shell_session_data_new();
     uint32_t channels = 2;     // AAX output channels
     uint32_t sampleRate = 48000;
     uint32_t paramCount = 0;

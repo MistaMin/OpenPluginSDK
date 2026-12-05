@@ -14,6 +14,7 @@
 // 1 instrument, 2 note effect (no audio at all).
 #include "events_probe.h"
 #include "stub_text.h"
+#include "stub_session.h"
 #include <cmath>
 #include <cstring>
 #include <new>

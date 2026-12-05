@@ -45,6 +45,8 @@ enum Fault {
     LatencyComesLateSlowly,
     /// Correct, with 40 dB of gain after its clipper: peaks of up to 800.
     Loud,
+    /// Reads its session data as the text it wrote, and panics on bytes that are not.
+    SessionDataPanics,
 }
 
 struct Faulty {
@@ -60,11 +62,26 @@ struct Faulty {
     /// Frames until the latency follows the gain, and whether the clock was held up for them.
     late_wait: Option<u64>,
     late_slept: bool,
+    /// The listener of its session data (Fault::SessionDataPanics).
+    listening: Option<openplugin::core::OnLoad>,
 }
 
 impl Faulty {
     fn new(fault: Fault) -> Self {
-        Self { fault, gain: 1.0, calls: 0, state: 0.0, delay: vec![0.0; 32], pos: 0, lag_latency: 0, lag_wait: 0, rate: 48_000.0, late_wait: None, late_slept: false }
+        Self {
+            fault,
+            gain: 1.0,
+            calls: 0,
+            state: 0.0,
+            delay: vec![0.0; 32],
+            pos: 0,
+            lag_latency: 0,
+            lag_wait: 0,
+            rate: 48_000.0,
+            late_wait: None,
+            late_slept: false,
+            listening: None,
+        }
     }
 }
 
@@ -234,6 +251,14 @@ impl Plugin for Faulty {
     fn save_state(&mut self) -> Option<Vec<u8>> {
         (self.fault == Fault::WrongState).then(|| self.gain.to_le_bytes().to_vec())
     }
+    fn set_session_data(&mut self, data: SessionData) {
+        if self.fault == Fault::SessionDataPanics {
+            self.listening = Some(data.on_load(|bytes| {
+                // Bug: trusts that the data is the text it wrote.
+                let _ = std::str::from_utf8(bytes).unwrap();
+            }));
+        }
+    }
     fn load_state(&mut self, data: &[u8]) -> bool {
         if self.fault != Fault::WrongState {
             return false;
@@ -371,6 +396,11 @@ fn an_unusable_identity_pin_fails_param_fuzz() {
 #[test]
 fn wrong_state_round_trip_fails_state() {
     only(Fault::WrongState, Check::State);
+}
+
+#[test]
+fn a_session_data_listener_that_panics_fails_state() {
+    only(Fault::SessionDataPanics, Check::State);
 }
 
 #[test]

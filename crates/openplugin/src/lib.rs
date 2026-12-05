@@ -45,8 +45,8 @@ pub use openplugin_testing as testing;
 pub mod prelude {
     pub use openplugin_core::{
         Category, Channels, ChannelsMut, Editor, EditorFactory, EditorHost, EditorState, Frame, HostSpace, IoConfig,
-        MeterFrame, NotePorts, ParamFlags, ParamInfo, Plugin, PluginInfo, SpeakerLayout, Skew, Tail, Taper,
-        Transport, Unit,
+        MeterFrame, NotePorts, ParamFlags, ParamInfo, Plugin, PluginInfo, SessionData, SpeakerLayout, Skew, Tail,
+        Taper, Transport, Unit,
     };
     pub use openplugin_targets::{export_clap, export_lv2, export_shell};
 }

@@ -75,6 +75,8 @@ use openplugin_core::{
 };
 
 use openplugin_core::EditorState;
+use openplugin_core::session_data::decode_record;
+use openplugin_core::SessionData;
 
 use crate::clap::STATE_WAIT;
 
@@ -245,6 +247,8 @@ struct Urids {
     /// `state:interface`: the key the chunk is stored under, and its type.
     state_chunk: u32,
     chunk: u32,
+    /// `state:interface`: the key a parameters-only plugin's session data is stored under.
+    state_session: u32,
 }
 
 #[repr(C)]
@@ -288,6 +292,7 @@ impl Urids {
             blank: get(c"http://lv2plug.in/ns/ext/atom#Blank"),
             state_chunk: get(STATE_KEY),
             chunk: get(c"http://lv2plug.in/ns/ext/atom#Chunk"),
+            state_session: get(SESSION_KEY),
         }
     }
 
@@ -822,6 +827,9 @@ struct Instance {
     /// [`openplugin_core::has_state_chunk`], asked once: only then does `state:interface`
     /// call `save_state` and `load_state`.
     has_chunk: bool,
+    /// The instance's session data ([`Plugin::set_session_data`]), stored under its own key for a
+    /// parameters-only plugin. Not touched by `run`.
+    session_data: SessionData,
     /// Keeps `run` and a `state:interface` call out of the plugin object at the same time.
     gate: PluginGate,
 }
@@ -911,6 +919,9 @@ fn new_instance(sample_rate: f64, features: *const *const Lv2Feature) -> Option<
     let mpe = MpeReceiver::for_plugin(inner.as_ref());
     let flush_denormals = inner.flush_denormals();
     let has_chunk = openplugin_core::has_state_chunk(inner.as_mut());
+    let session_data = SessionData::new();
+    session_data.set_parameters_only(!has_chunk);
+    inner.set_session_data(session_data.clone());
     let controls = vec![std::ptr::null(); plane.len()];
     let sidechain = map.sidechain as usize;
     Some(Box::new(Instance {
@@ -943,6 +954,7 @@ fn new_instance(sample_rate: f64, features: *const *const Lv2Feature) -> Option<
         mpe,
         flush_denormals,
         has_chunk,
+        session_data,
         gate: PluginGate::new(),
     }))
 }
@@ -1344,6 +1356,9 @@ extern "C" fn lv2_extension(uri: *const c_char) -> *const c_void {
 const STATE_INTERFACE: &[u8] = b"http://lv2plug.in/ns/ext/state#interface";
 /// The one property a plugin's chunk is stored under.
 const STATE_KEY: &CStr = c"urn:openplugin:state#chunk";
+/// The property a parameters-only plugin's session data is stored under (a record, as in the
+/// other formats' states). Older builds ask only for the keys they know.
+const SESSION_KEY: &CStr = c"urn:openplugin:state#session";
 const STATE_SUCCESS: u32 = 0;
 const STATE_ERR_UNKNOWN: u32 = 1;
 const STATE_ERR_BAD_TYPE: u32 = 2;
@@ -1391,7 +1406,7 @@ unsafe extern "C" fn lv2_state_save(
     guarded_on(handle, STATE_ERR_UNKNOWN, || {
         let raw = match unsafe { state_target(handle) } {
             Ok(Some(raw)) => raw,
-            Ok(None) => return STATE_SUCCESS,
+            Ok(None) => return unsafe { save_session_data(handle as *mut Instance, store, store_handle) },
             Err(status) => return status,
         };
         let Some(store) = store else { return STATE_ERR_UNKNOWN };
@@ -1417,7 +1432,7 @@ unsafe extern "C" fn lv2_state_restore(
     guarded_on(handle, STATE_ERR_UNKNOWN, || {
         let raw = match unsafe { state_target(handle) } {
             Ok(Some(raw)) => raw,
-            Ok(None) => return STATE_SUCCESS,
+            Ok(None) => return unsafe { restore_session_data(handle as *mut Instance, retrieve, retrieve_handle) },
             Err(status) => return status,
         };
         let Some(retrieve) = retrieve else { return STATE_ERR_UNKNOWN };
@@ -1450,6 +1465,36 @@ unsafe extern "C" fn lv2_state_restore(
         instance.cursor.invalidate();
         STATE_SUCCESS
     })
+}
+
+/// A parameters-only plugin's session data, from the SDK's copy: stored under its own key when
+/// there is any. Never touches the plugin object. `raw` is an instance `state_target` accepted.
+unsafe fn save_session_data(raw: *mut Instance, store: Option<StoreFn>, store_handle: *mut c_void) -> u32 {
+    let record = unsafe { &*std::ptr::addr_of!((*raw).session_data) }.record();
+    let urids = unsafe { *std::ptr::addr_of!((*raw).urids) };
+    if record.is_empty() || urids.state_session == 0 || urids.chunk == 0 {
+        return STATE_SUCCESS;
+    }
+    let Some(store) = store else { return STATE_ERR_UNKNOWN };
+    unsafe { store(store_handle, urids.state_session, record.as_ptr().cast(), record.len(), urids.chunk, STATE_FLAGS) }
+}
+
+/// A parameters-only plugin's session data into the SDK's copy: the stored record, or none (a
+/// session saved without, or a value that is not a record). Never touches the plugin object, and
+/// never fails the restore: the control ports are restored by the host either way.
+unsafe fn restore_session_data(raw: *mut Instance, retrieve: Option<RetrieveFn>, retrieve_handle: *mut c_void) -> u32 {
+    let data = unsafe { &*std::ptr::addr_of!((*raw).session_data) };
+    let urids = unsafe { *std::ptr::addr_of!((*raw).urids) };
+    let (Some(retrieve), false) = (retrieve, urids.state_session == 0) else { return STATE_SUCCESS };
+    let (mut size, mut kind, mut flags) = (0usize, 0u32, 0u32);
+    let value = unsafe { retrieve(retrieve_handle, urids.state_session, &mut size, &mut kind, &mut flags) };
+    if value.is_null() || kind != urids.chunk {
+        data.load(&[]);
+        return STATE_SUCCESS;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(value as *const u8, size) };
+    data.load(decode_record(bytes).unwrap_or(&[]));
+    STATE_SUCCESS
 }
 
 fn published() -> &'static Lv2Descriptor {

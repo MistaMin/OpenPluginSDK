@@ -93,6 +93,25 @@ Some `openplugin-dsp` helpers that are designed around studio rates (K-weighting
 - A plugin whose `save_state` returned `None` at creation but starts returning a chunk later has that chunk ignored; a plugin that ever saves a chunk returns `Some` from a new instance.
 - `tests/clap_state_concurrency.rs` runs `process` on a second thread during hundreds of saves and loads. It checks that no saved state and no block is torn, that the audio thread allocates nothing, that a plugin without a chunk (declared or not) never loses a block and never has `save_state` or `load_state` called by a state call, that a plugin chunk round-trips with the parameters beside it, that the notes of a block skipped by a save reach the next block, and that the two older forms of CLAP state still load.
 
+## Session data
+
+A plugin's session data (`openplugin_core::session_data`, [SHELL.md](SHELL.md#session-data-abi-12)) travels wherever the format keeps the plugin's state. This first version saves it for parameters-only plugins; a plugin with its own chunk gets the handle, and its data stays in memory.
+
+| Format | Carried in | The host is told it changed by |
+|---|---|---|
+| VST3 | the component state's trailer: the OPCH session, the record in its chunk field | `IComponentHandler2::setDirty(true)`, through the controller |
+| Audio Unit | the `OpenPluginState` key of `kAudioUnitProperty_ClassInfo` | a `kAudioUnitProperty_ClassInfo` notice |
+| AAX | the plugin's chunk (payload version 2) | nothing: AAX has no call for it; the host reads the data at its next save |
+| CLAP | the `clap.state` stream: the OPCH session with the record, in place of the bare snapshot; without data the bare snapshot, as before | `clap_host_state.mark_dirty`, from the main-thread callback the entry asks for (`request_callback`) |
+| LV2 | the property `urn:openplugin:state#session` (`atom:Chunk`, POD, portable), beside the control ports; nothing without data | nothing: LV2 has no call for it |
+| No format | an application that runs a plugin itself makes a `SessionData` and hands it over with `set_session_data`; with no session, the data lives in memory | |
+
+- Presets, duplicates, undo. A host saves the whole state for its presets, for a duplicated track and, where it keeps plugin states in its undo history, for an undo point, as it does for the session. So a preset the host saves (a .vstpreset, an .aupreset, a Pro Tools .tfx, a CLAP or LV2 host preset) carries the data of its moment, loading it hands the plugin that data (`SessionData::on_load`), and a duplicated track starts with the same data. A preset is not a session: a plugin treats the data as a reference it checks (a folder may be gone, a key may not match), never as the truth. The SDK's own presets (`PresetBank`) never touch it. Leaving the data out of the presets a host saves, where the format says that one is being saved (CLAP's state context, VST3's stream attributes), is possible later; this version does not.
+- Older states and builds. A state saved before session data, or without any, loads with empty data. A session saved with data loads in an older build of the same plugin with its parameters and without the data: in VST3, the Audio Unit and AAX the record is in the field those builds skip, in CLAP the same for a build on SDK 1e22b11 (16 November 2026) or later (an earlier CLAP build reads only the bare snapshot and refuses the state, parameters included), and an older LV2 build asks only for the keys it knows. The other way round, a plugin that has a chunk in a later build still opens its parameters-only sessions: a chunk field that holds a record is not its chunk; the parameters load and the record goes to the SDK's copy, for the plugin to take into its own state.
+- Damaged data. A record with another magic or version, a length that is not what follows, or more than 64 KiB is dropped: the data is empty, and the parameters load. Nothing allocates beyond the input's real size.
+- A load is not a change: it tells the host nothing.
+- Tests: `tests/clap_session_data.rs` (round trip without a call of the plugin's state methods, one `mark_dirty` per change on the main thread, nothing after the instance is gone, the bare snapshot without data, old and damaged records), `tests/clap_state_concurrency.rs` (saves and loads with changing data beside the audio thread: no block lost, nothing allocated on the audio thread), `tests/lv2_state.rs` (its own key, missing, damaged or mistyped values, a plugin with a chunk stores none yet), and the native proofs in [SHELL.md](SHELL.md#session-data-abi-12).
+
 ## AAX
 
 The adapter links an AAX SDK that stays outside this repository. The SDK is not copied into the tree. The built bundle is not an MIT-only artifact. The build copies the SDK license into the bundle resources. Nothing in the build signs the bundle or copies it into a plug-in folder.
