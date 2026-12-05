@@ -372,7 +372,9 @@ if [ -n "$SHELLS" ]; then
     fi
   done
   # The CLAP entry finds ARA next to itself, in its bundle's Resources; it is signed before the bundle.
-  if has_format clap && [ -f "$CM/libOpenPluginARA.dylib" ]; then
+  # Only a build with ARA carries the library: one left in the work folder by an earlier ARA build
+  # is not packaged into a build without it.
+  if has_format clap && [ -n "$ARA_SDK" ] && [ -f "$CM/libOpenPluginARA.dylib" ]; then
     R="$OUT/$NAME.clap/Contents/Resources"
     run mkdir -p "$R"
     run cp "$CM/libOpenPluginARA.dylib" "$R/libOpenPluginARA.dylib"
