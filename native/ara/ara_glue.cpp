@@ -189,6 +189,13 @@ public:
     // whenever it shows, so the view counts as open from the start.
     explicit View(ARA::PlugIn::DocumentController* controller) noexcept : ARA::PlugIn::EditorView(controller) { setEditorOpen(true); }
     void setLink(uint64_t link) noexcept { link_ = link; }
+    // The view's regions are ARA's effective selection (the explicit regions, else the regions of
+    // the selected lanes inside the time range), worked out again from the host's last selection
+    // whenever the document may have changed (Controller::didEndEditing): a region added to a
+    // selected lane joins it.
+    void refresh() noexcept {
+        if (link_) assign(link_, OP_ARA_ROLE_VIEW, getViewSelection().getEffectivePlaybackRegions(), nullptr);
+    }
 
 protected:
     void doNotifySelection(const ARA::PlugIn::ViewSelection* selection) noexcept override {
@@ -251,6 +258,9 @@ protected:
     }
     void didEndEditing() noexcept override {
         open();
+        // Before the edit's end is told: a listener that acts on it reads the views' regions as
+        // they are now.
+        for (auto* view : getEditorViews<View>()) view->refresh();
         op_ara_document(key_, OP_ARA_EDIT_END, nullptr);
     }
     void willDestroyDocument(ARA::PlugIn::Document*) noexcept override { op_ara_document(key_, OP_ARA_DOCUMENT_CLOSE, nullptr); }

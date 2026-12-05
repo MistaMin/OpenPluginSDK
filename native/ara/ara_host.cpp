@@ -708,6 +708,11 @@ void run(Format& format) {
     editor->activate();
     expectReport(format, "link roles=-EV playback=- editor=R1,R2,R3 view=R3 document=2");
     expectReport(format, "measured=2 clips=2");
+    // The selection a lane: the view's regions are the lane's (ARA's effective selection).
+    ARA::ARARegionSequenceRef lane = doc->lanes[1];
+    const ARA::ARAViewSelection byLane{sizeof(ARA::ARAViewSelection), 0, nullptr, 1, &lane, nullptr};
+    editing->editorViewInterface->notifySelection(editing->editorViewRef, &byLane);
+    expectReport(format, "link roles=-EV playback=- editor=R1,R2,R3 view=R2,R3 document=2");
 
     // A region moved while playing.
     doc->begin();
@@ -726,7 +731,8 @@ void run(Format& format) {
     player->activate();
     expectPlayback(*player, expected({{sourceA, 1.0, 0.25, 0.5, peakA}, {sourceB, 2.5, 0.0, 0.25, peakB}}), "R2 removed, R4 added");
     expectReport(format, "link roles=PEV playback=R1,R4 editor=- view=- document=2");
-    expectReport(format, "link roles=-EV playback=- editor=R1,R3,R4 view=R3 document=2");
+    // R4 went onto the selected lane with no new selection: it joins the view, as the editor's lane.
+    expectReport(format, "link roles=-EV playback=- editor=R1,R3,R4 view=R3,R4 document=2");
 
     // The archive: whole, and in part (take-a alone, no document data).
     Archive whole = doc->store(nullptr);
