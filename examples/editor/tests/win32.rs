@@ -51,13 +51,14 @@ fn main() {
     win::lv2_ui_lifecycle();
     win::closing_the_view_inside_a_host_callback_waits_for_the_call();
     win::a_key_the_parent_hands_back_is_not_sent_again();
-    println!("win32: 9 passed");
+    win::folder_dialog_requests();
+    println!("win32: 10 passed");
 }
 
 #[cfg(windows)]
 mod win {
     use example_editor::*;
-    use openplugin::core::editor::{FileDialog, ParamMenu};
+    use openplugin::core::editor::{FileDialog, FolderDialog, ParamMenu};
     use openplugin::core::EditorHost;
     use openplugin::dri::win32::testing::{self, Bitmap};
     use openplugin::dri::win32::{EditorView, Hwnd, PARAM_MENU_ITEMS};
@@ -525,6 +526,68 @@ mod win {
             testing::destroy_window(parent);
         }
         println!("view menu, tooltips and files: ok");
+    }
+
+    /// The answers a [`Folders`] editor got: tag and folder.
+    type FolderAnswers = Rc<RefCell<Vec<(u32, Option<PathBuf>)>>>;
+
+    /// An editor that asks for a folder dialog whenever `ask` holds one, and keeps the answers.
+    struct Folders {
+        ask: Rc<RefCell<Option<FolderDialog>>>,
+        answers: FolderAnswers,
+    }
+
+    impl openplugin::core::Editor for Folders {
+        fn size(&self) -> (u32, u32) {
+            (40, 30)
+        }
+        fn param_changed(&mut self, _: usize, _: f32) {}
+        fn render(&mut self, _: f32) -> openplugin::core::Frame<'_> {
+            openplugin::core::Frame::new(&[0], 1, 1)
+        }
+        fn take_folder_dialog(&mut self) -> Option<FolderDialog> {
+            self.ask.borrow_mut().take()
+        }
+        fn folder_dialog_done(&mut self, tag: u32, folder: Option<PathBuf>) {
+            self.answers.borrow_mut().push((tag, folder));
+        }
+    }
+
+    /// A folder request reaches the view after a tick, the hook stands in for the system
+    /// dialog, and the answer (a folder, then a cancel) reaches the editor on a later tick.
+    pub fn folder_dialog_requests() {
+        unsafe {
+            let ask: Rc<RefCell<Option<FolderDialog>>> = Rc::default();
+            let answers: FolderAnswers = Rc::default();
+            let view = EditorView::new(Box::new(Folders { ask: ask.clone(), answers: answers.clone() }), None).expect("a view");
+            assert!(view.set_scale(1.0));
+            let parent = testing::parent_window("OpenPlugin folders", 400, 300, 40, 30);
+            assert!(view.attach(parent));
+            let seen: Rc<RefCell<Vec<FolderDialog>>> = Rc::default();
+            let reply: Rc<RefCell<Option<Option<PathBuf>>>> = Rc::new(RefCell::new(Some(Some(PathBuf::from(r"C:\stems")))));
+            {
+                let (seen, reply) = (seen.clone(), reply.clone());
+                view.set_folder_dialog_hook(Some(Box::new(move |req| {
+                    seen.borrow_mut().push(req.clone());
+                    reply.borrow_mut().take()
+                })));
+            }
+            let request = FolderDialog { tag: 3, title: "Where should the files go?".into() };
+            *ask.borrow_mut() = Some(request.clone());
+            assert!(testing::pump_until(5000, || !answers.borrow().is_empty()), "no answer");
+            assert_eq!(seen.borrow().as_slice(), std::slice::from_ref(&request));
+            assert_eq!(*answers.borrow(), [(3, Some(PathBuf::from(r"C:\stems")))]);
+            // A cancel is None.
+            *reply.borrow_mut() = Some(None);
+            *ask.borrow_mut() = Some(FolderDialog { tag: 4, ..request });
+            assert!(testing::pump_until(5000, || answers.borrow().len() >= 2), "no second answer");
+            assert_eq!(answers.borrow()[1], (4, None));
+            let hwnd = view.raw();
+            drop(view);
+            assert!(!testing::is_window(hwnd));
+            testing::destroy_window(parent);
+        }
+        println!("folder dialog requests: ok");
     }
 
     /// What a [`Modal`] editor saw.
