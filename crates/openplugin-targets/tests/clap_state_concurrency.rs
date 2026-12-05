@@ -464,6 +464,26 @@ fn chunk_state_beside_process_is_never_torn() {
 }
 
 #[test]
+fn offline_no_block_is_skipped_for_a_chunk_saved_and_loaded_beside_process() {
+    let adapter = activated(Stateful { a: 1, b: 1, level: 0.0 });
+    let plugin = adapter.as_plugin();
+    // The host renders offline (`clap.render`): a block that meets a state call waits for it.
+    let render = unsafe { (*plugin).get_extension.unwrap()(plugin, EXT_RENDER.as_ptr() as *const std::ffi::c_char) } as *const clap_plugin_render;
+    assert!(!render.is_null());
+    assert!(unsafe { (*render).set.unwrap()(plugin, RENDER_OFFLINE) });
+    let audio = start_audio(PluginPtr(plugin));
+    for round in 0..400u32 {
+        assert!(load(plugin, &chunk(round + 2, 0.5)), "load {round} is accepted");
+        assert!(save(plugin).is_some(), "save {round}");
+    }
+    let report = audio.finish();
+    assert!(report.blocks > 0);
+    assert_eq!(report.torn, 0, "no block saw half a state");
+    assert_eq!(report.dry, 0, "offline not one block passed dry ({} blocks)", report.blocks);
+    assert_eq!(adapter.dry_blocks(), 0, "and the entry counted none");
+}
+
+#[test]
 fn parameter_state_beside_process_is_never_torn_and_never_touches_the_plugin() {
     // A plugin that declares its state is its parameters, and one that only leaves
     // `save_state` at `None`: neither is gated.

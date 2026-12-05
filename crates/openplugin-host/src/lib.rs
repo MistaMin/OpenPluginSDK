@@ -374,12 +374,22 @@ impl HostSession {
         })
     }
 
-    /// Audio side of the gate. `None` when a state call holds or wants the
-    /// plugin object (or another block is somehow in flight): the caller
-    /// skips. Never blocks, never allocates. Sets flush-to-zero for as long as
-    /// the guard lives. Runs a deferred reset first.
+    /// Audio side of the gate for one block (`PluginGate::enter_block`): `None` when the block
+    /// is skipped (a state call holds the plugin longer than the gate's spin in real time, or
+    /// longer than its offline wait). Never allocates. Sets flush-to-zero for as long as the guard
+    /// lives. Runs a deferred reset first.
+    fn enter_block(&self) -> Option<AudioGuard<'_>> {
+        self.audio_guard(self.gate.enter_block()?)
+    }
+
+    /// The same without waiting (`PluginGate::enter_audio`), for what is not a block: a reset
+    /// asked from the render thread, MIDI taken after a block.
     fn enter_audio(&self) -> Option<AudioGuard<'_>> {
-        let guard = AudioGuard { _hold: self.gate.enter_audio()?, _flush: DenormalGuard::new_if(self.flush_denormals) };
+        self.audio_guard(self.gate.enter_audio()?)
+    }
+
+    fn audio_guard<'a>(&'a self, hold: openplugin_core::gate::AudioHold<'a>) -> Option<AudioGuard<'a>> {
+        let guard = AudioGuard { _hold: hold, _flush: DenormalGuard::new_if(self.flush_denormals) };
         if self.reset_pending.swap(false, Ordering::AcqRel) {
             let audio = unsafe { &mut *self.audio.get() };
             audio.inner.reset();
@@ -388,6 +398,13 @@ impl HostSession {
             }
         }
         Some(guard)
+    }
+
+    /// Blocks passed through dry since the engine was made, because a state call held the plugin
+    /// ([`openplugin_core::gate`]: in real time only a call longer than its spin, offline only one
+    /// that hangs). Any thread.
+    pub fn dry_blocks(&self) -> u64 {
+        self.gate.dry_blocks()
     }
 
     /// Run `f` with exclusive access to the audio state. Message thread.
@@ -650,9 +667,10 @@ impl HostSession {
     }
 
     /// Tell the plugin about the host's track ([`Plugin::track_info_changed`]).
-    /// Message thread. The plugin object is taken between blocks, as for a
-    /// state call: a block that starts meanwhile is passed through dry, and
-    /// the call waits at most [`STATE_WAIT`] for one already running. Returns
+    /// Message thread. The plugin object is taken in a gap between blocks
+    /// ([`openplugin_core::gate`]), so no block is passed dry for it unless the
+    /// plugin's method holds it longer than the gate's spin; the call waits at
+    /// most [`STATE_WAIT`]. Returns
     /// false when it gave up (nothing was delivered) or the plugin panicked.
     pub fn set_track_info(&self, info: &openplugin_core::TrackInfo) -> bool {
         catch_unwind(AssertUnwindSafe(|| {
@@ -685,6 +703,8 @@ impl HostSession {
     /// Offline rendering on or off ([`Plugin::set_offline`]); the audio
     /// thread applies it at the start of the next block.
     pub fn set_offline(&self, offline: bool) {
+        // Offline a block waits for a state call instead of passing dry.
+        self.gate.set_offline(offline);
         self.offline
             .store(if offline { 2 } else { 1 }, Ordering::Release);
     }
@@ -865,7 +885,7 @@ impl HostSession {
             return false;
         }
         let frames = left.len();
-        let Some(_gate) = self.enter_audio() else {
+        let Some(_gate) = self.enter_block() else {
             return true;
         };
         let audio = unsafe { &mut *self.audio.get() };
@@ -904,7 +924,7 @@ impl HostSession {
         }
         let frames = channels[0].len();
         let count = channels.len();
-        let Some(_gate) = self.enter_audio() else {
+        let Some(_gate) = self.enter_block() else {
             return true;
         };
         let audio = unsafe { &mut *self.audio.get() };
@@ -935,7 +955,7 @@ impl HostSession {
             return false;
         }
         let frames = samples.len() / channels;
-        let Some(_gate) = self.enter_audio() else {
+        let Some(_gate) = self.enter_block() else {
             return true;
         };
         let audio = unsafe { &mut *self.audio.get() };
@@ -976,7 +996,7 @@ impl HostSession {
         }
         let frames = main[0].len();
         let count = main.len();
-        let Some(_gate) = self.enter_audio() else {
+        let Some(_gate) = self.enter_block() else {
             return true;
         };
         let audio = unsafe { &mut *self.audio.get() };
