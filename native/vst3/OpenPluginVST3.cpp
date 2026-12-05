@@ -626,12 +626,11 @@ public:
         polled_.push_back(polled);
         if (!timer_) timer_ = Timer::create(this, kChangesPollMs);
     }
-    // A processor going away waits until a poll of it in progress has returned (unless that poll
-    // is what removes it), so the timer never calls one that is gone.
+    // Never waits: a poll in progress holds its own reference to the processor (onTimer), so a
+    // processor removed meanwhile, even released, lives until that poll returns.
     void remove(Polled* polled) {
-        std::unique_lock<std::mutex> lock(lock_);
+        std::lock_guard<std::mutex> lock(lock_);
         polled_.erase(std::remove(polled_.begin(), polled_.end(), polled), polled_.end());
-        idle_.wait(lock, [&] { return polling_ != polled || pollingThread_ == std::this_thread::get_id(); });
         if (polled_.empty() && timer_) {
             timer_->stop();
             timer_->release();
@@ -645,22 +644,15 @@ public:
             {
                 std::lock_guard<std::mutex> lock(lock_);
                 if (i >= polled_.size()) return;
-                polled = polling_ = polled_[i];
-                pollingThread_ = std::this_thread::get_id();
+                polled = polled_[i];
+                polled->addRef();
             }
             polled->pollChanges();
-            {
-                std::lock_guard<std::mutex> lock(lock_);
-                polling_ = nullptr;
-            }
-            idle_.notify_all();
+            polled->release();
         }
     }
 
 private:
-    std::condition_variable idle_;
-    Polled* polling_ = nullptr;
-    std::thread::id pollingThread_;
     std::mutex lock_;
     std::vector<Polled*> polled_;
     Timer* timer_ = nullptr;
@@ -786,6 +778,8 @@ public:
     }
     tresult PLUGIN_API canProcessSampleSize(int32 size) SMTG_OVERRIDE { return size == kSample32 ? kResultTrue : kResultFalse; }
     tresult PLUGIN_API setupProcessing(ProcessSetup& setup) SMTG_OVERRIDE {
+        if (reentered()) return kResultFalse;
+        std::lock_guard<std::recursive_mutex> life(life_);
         if (setup.symbolicSampleSize != kSample32 || setup.maxSamplesPerBlock < 1 || setup.maxSamplesPerBlock > 65536) return kInvalidArgument;
         if (!std::isfinite(setup.sampleRate) || setup.sampleRate < 8000.0 || setup.sampleRate > 768000.0) return kInvalidArgument;
         return AudioEffect::setupProcessing(setup);
@@ -803,12 +797,14 @@ public:
         {
             std::lock_guard<std::recursive_mutex> life(life_);
             if (!active) {
-                stopPolling();
                 withdraw();
                 keepChunk();
                 retire();
                 announce_ = true;
-                bury(false);
+                // On the main thread the controller hears it now (flushMain) and polling ends;
+                // on another the poll stays until a tick on the main thread has told it.
+                if (std::this_thread::get_id() == main_) stopPolling();
+                else startPolling();
                 result = AudioEffect::setActive(active);
             } else {
                 result = activate();
@@ -828,7 +824,7 @@ public:
         void* next = scratch_;
         const bool adopted = next && scratchSetup_ == setup;
         scratch_ = nullptr;
-        if (next && !adopted) retired_.push_back(next);
+        if (next && !adopted) retire(next);
         if (!adopted) next = makeEngine(setup);
         if (!next) return kResultFalse;
         withdraw();
@@ -855,7 +851,6 @@ public:
         // Blocks may use the new engine from here on.
         live_.store(engine_, std::memory_order_seq_cst);
         announce_ = true;
-        bury(false);
         return AudioEffect::setActive(true);
     }
 #if OP_HAS_ARA
@@ -969,9 +964,10 @@ public:
         return kResultOk;
     }
     uint32 PLUGIN_API getLatencySamples() SMTG_OVERRIDE {
-        // From inside a block, the engine that block runs on cannot go: no lock needed or taken.
+        // From inside a block: the engine that block was admitted with, which cannot go while it
+        // runs (the slot may already be empty for a withdrawal waiting on that block). No lock.
         if (reentered()) {
-            void* const engine = live_.load(std::memory_order_seq_cst);
+            void* const engine = running_.load(std::memory_order_relaxed);
             return engine ? op_shell_latency(engine) : 0;
         }
         std::lock_guard<std::recursive_mutex> life(life_);
@@ -981,7 +977,7 @@ public:
     uint32 PLUGIN_API getTailSamples() SMTG_OVERRIDE {
         std::unique_lock<std::recursive_mutex> life(life_, std::defer_lock);
         if (!reentered()) life.lock();
-        void* const engine = reentered() ? live_.load(std::memory_order_seq_cst) : engine_;
+        void* const engine = reentered() ? running_.load(std::memory_order_relaxed) : engine_;
         if (!engine) return kNoTail;
         const double samples = op_shell_tail_seconds(engine) * processSetup.sampleRate;
         if (!(samples < 4.0e9)) return kInfiniteTail;
@@ -1083,8 +1079,10 @@ public:
             p.inside_.fetch_add(1, std::memory_order_seq_cst);
             p.thread_.store(std::this_thread::get_id(), std::memory_order_relaxed);
             engine = p.live_.load(std::memory_order_seq_cst);
+            p.running_.store(engine, std::memory_order_relaxed);
         }
         ~Admission() {
+            p.running_.store(nullptr, std::memory_order_relaxed);
             p.thread_.store(std::thread::id(), std::memory_order_relaxed);
             p.inside_.fetch_sub(1, std::memory_order_seq_cst);
         }
@@ -1362,7 +1360,7 @@ private:
         return false;
     }
     void dropScratch() {
-        if (scratch_) retired_.push_back(scratch_);
+        if (scratch_) retire(scratch_);
         scratch_ = nullptr;
     }
     // Holds pendingBlob_ whenever it exists; only while there is no engine.
@@ -1828,7 +1826,12 @@ public:
         uint32_t flags = 0;
         {
             std::unique_lock<std::recursive_mutex> life(life_, std::try_to_lock);
-            if (!life.owns_lock() || !engine_) return;  // a lifecycle call runs: the next tick
+            if (!life.owns_lock()) return;  // a lifecycle call runs: the next tick
+            if (!engine_) {
+                // Inactive, and the controller told (flushMain): nothing left to poll for.
+                if (!announce_) stopPolling();
+                return;
+            }
             flags = op_shell_take_changes(engine_) & (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO);
         }
         if (flags == 0) return;
@@ -1864,29 +1867,32 @@ private:
         live_.store(nullptr, std::memory_order_seq_cst);
         while (inside_.load(std::memory_order_seq_cst) != 0) std::this_thread::yield();
     }
-    // The engine, withdrawn, goes out of use: `bury` destroys it.
+    // The engine, withdrawn, goes out of use.
     void retire() {
-        if (engine_) retired_.push_back(engine_);
+        if (engine_) retire(engine_);
         engine_ = nullptr;
     }
-    // Destroys engines out of use: on the main thread all of them (after the controller was told,
-    // `flushMain`), or `always` (the destructor, on whatever thread releases the instance). On
-    // another thread (REAPER's audio thread) at most kRetired wait for the main thread, so toggles
-    // with no main loop running keep no more than that alive; destroying one frees its memory and
-    // joins its threads, there and then.
-    void bury(bool always) {
-        if (always || std::this_thread::get_id() == main_) {
-            for (void* engine : retired_) op_shell_destroy(engine);
-            retired_.clear();
-            return;
-        }
+    // Every engine out of use passes here (the current one, scratch ones): it waits for the main
+    // thread (`flushMain`), and at most kRetired wait: an older one is destroyed here and now
+    // (freeing it joins its threads), so a host that never runs the main loop keeps no more alive.
+    void retire(void* engine) {
+        retired_.push_back(engine);
         while (retired_.size() > kRetired) {
             op_shell_destroy(retired_.front());
             retired_.erase(retired_.begin());
         }
     }
+    // Destroys every engine out of use: on the main thread after the controller was told
+    // (flushMain), and in the destructor (`always`, on whatever thread releases the instance).
+    void bury(bool always) {
+        if (!always && std::this_thread::get_id() != main_) return;
+        for (void* engine : retired_) op_shell_destroy(engine);
+        retired_.clear();
+    }
     // Main thread: the controller (and an open editor) hears of the engine it should show, then
-    // engines out of use are destroyed. The message goes out with no lock held.
+    // engines out of use are destroyed. The message goes out with no lock held; the processor holds
+    // a reference to itself meanwhile, so a host that releases it from that callback cannot destroy
+    // it under this call.
     void flushMain() {
         if (std::this_thread::get_id() != main_) return;
         void* engine = nullptr;
@@ -1896,9 +1902,13 @@ private:
             announce_ = false;
             engine = engine_;
         }
+        addRef();
         announce(engine);
-        std::unique_lock<std::recursive_mutex> life(life_, std::try_to_lock);
-        if (life.owns_lock()) bury(false);
+        {
+            std::unique_lock<std::recursive_mutex> life(life_, std::try_to_lock);
+            if (life.owns_lock()) bury(false);
+        }
+        release();
     }
     static constexpr size_t kRetired = 4;
     void* engine_ = nullptr;
@@ -1909,6 +1919,8 @@ private:
     std::atomic<void*> live_{nullptr};
     std::atomic<int> inside_{0};
     std::atomic<std::thread::id> thread_{};
+    // The engine the block in flight was admitted with (for its re-entrant queries).
+    std::atomic<void*> running_{nullptr};
     std::vector<void*> retired_;
     std::thread::id main_;
     // The controller has not heard of the current engine yet (`flushMain`).

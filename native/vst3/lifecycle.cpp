@@ -14,6 +14,12 @@
 //                                      change for the next activation
 //   VST3LifeProof <bundle> offline    an offline block held while another thread activates
 //                                      (for the thread sanitizer: no shared state changes under it)
+//   VST3LifeProof <bundle> bridge     the engine notice of the main-thread poll reaches a host that
+//                                      deactivates on another thread and waits: both complete
+//   VST3LifeProof <bundle> notice     a deactivation off the main thread: the controller still
+//                                      hears that there is no engine, on the main thread
+//   VST3LifeProof <bundle> latency    a block held while another thread withdraws its engine: the
+//                                      block's own latency query sees that engine (a latency stub)
 // Run from the native build (see native/CMakeLists.txt):
 //   ctest --test-dir build-shell -R vst3_lifecycle --output-on-failure
 #include <CoreFoundation/CoreFoundation.h>
@@ -25,6 +31,8 @@
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "public.sdk/source/common/memorystream.h"
+#include "public.sdk/source/vst/hosting/hostclasses.h"
+#include "pluginterfaces/vst/ivstmessage.h"
 #include "public.sdk/source/vst/hosting/parameterchanges.h"
 #include <atomic>
 #include <cctype>
@@ -105,7 +113,7 @@ struct Instance {
     ParamID param = 0;  // the first parameter the controller lists
 };
 
-static Instance open(const char* path) {
+static Instance open(const char* path, FUnknown* host = nullptr) {
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(nullptr, reinterpret_cast<const UInt8*>(path), static_cast<CFIndex>(std::strlen(path)), true);
     CHECK(url);
     CFBundleRef bundle = CFBundleCreate(nullptr, url);
@@ -129,7 +137,7 @@ static Instance open(const char* path) {
     }
     CHECK(found);
     CHECK(in.factory->createInstance(id, IComponent::iid, reinterpret_cast<void**>(&in.component)) == kResultOk && in.component);
-    CHECK(in.component->initialize(nullptr) == kResultOk);
+    CHECK(in.component->initialize(host) == kResultOk);
     CHECK(in.component->queryInterface(IAudioProcessor::iid, reinterpret_cast<void**>(&in.processor)) == kResultOk && in.processor);
     SpeakerArrangement stereo = SpeakerArr::kStereo;
     CHECK(in.processor->setBusArrangements(&stereo, 1, &stereo, 1) == kResultOk);
@@ -190,9 +198,114 @@ static void point(ParameterChanges& changes, ParamID id, double value) {
     queue->addPoint(0, value, index);
 }
 
+// The controller's side of the connection: the engine notices the processor sends it.
+struct Peer final : IConnectionPoint {
+    IComponent* component = nullptr;
+    bool deactivateOnNotice = false;
+    std::atomic<int> engines{0}, nulls{0};
+    std::atomic<bool> workerDone{false};
+    uint32 PLUGIN_API addRef() override { return 1; }
+    uint32 PLUGIN_API release() override { return 1; }
+    tresult PLUGIN_API queryInterface(const TUID, void** out) override {
+        *out = nullptr;
+        return kNoInterface;
+    }
+    tresult PLUGIN_API connect(IConnectionPoint*) override { return kResultOk; }
+    tresult PLUGIN_API disconnect(IConnectionPoint*) override { return kResultOk; }
+    tresult PLUGIN_API notify(IMessage* message) override {
+        if (std::strcmp(message->getMessageID(), "openplugin.engine") != 0) return kResultOk;
+        int64 engine = 0;
+        CHECK(message->getAttributes()->getInt("engine", engine) == kResultOk);
+        (engine ? engines : nulls).fetch_add(1);
+        if (engine && deactivateOnNotice) {
+            // A host that hands the deactivation to another thread and waits for it.
+            deactivateOnNotice = false;
+            std::thread worker([&] {
+                CHECK(component->setActive(false) == kResultOk);
+                workerDone.store(true);
+            });
+            worker.join();
+        }
+        return kResultOk;
+    }
+};
+
+// Runs the main run loop (where the shell's change timer ticks) for `seconds`.
+static void runMainLoop(double seconds) { CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false); }
+
+static int notices(const char* path, bool bridge) {
+    IPtr<HostApplication> app = owned(new HostApplication);
+    Instance in = open(path, app);
+    Peer peer;
+    peer.component = in.component;
+    peer.deactivateOnNotice = bridge;
+    IConnectionPoint* point = nullptr;
+    CHECK(in.component->queryInterface(IConnectionPoint::iid, reinterpret_cast<void**>(&point)) == kResultOk && point);
+    CHECK(point->connect(&peer) == kResultOk);
+    if (bridge) {
+        // Activated off the main thread: the main thread's poll sends the engine notice, and the
+        // host deactivates on a worker from inside that notice and waits for it.
+        std::thread worker([&] { CHECK(in.component->setActive(true) == kResultOk); });
+        worker.join();
+        std::atomic<bool> done{false};
+        std::thread dog = watchdog(done, 3.0, "the main poll's notice and the worker's deactivation");
+        runMainLoop(0.5);
+        done.store(true);
+        dog.join();
+        std::printf("VST3 lifecycle proof (bridge): engine notices %d; the deactivation on the worker %s\n", peer.engines.load(), peer.workerDone.load() ? "completed" : "did not run");
+        CHECK(peer.engines.load() >= 1 && peer.workerDone.load());
+    } else {
+        CHECK(in.component->setActive(true) == kResultOk);
+        CHECK(peer.engines.load() == 1);
+        std::thread worker([&] { CHECK(in.component->setActive(false) == kResultOk); });
+        worker.join();
+        runMainLoop(0.5);
+        std::printf("VST3 lifecycle proof (notice): after a deactivation off the main thread: engine notices %d, notices of no engine %d\n", peer.engines.load(), peer.nulls.load());
+        CHECK(peer.nulls.load() == 1);
+    }
+    CHECK(point->disconnect(&peer) == kResultOk);
+    point->release();
+    close(in);
+    return 0;
+}
+
+static int latency(const char* path) {
+    Instance in = open(path);
+    CHECK(in.component->setActive(true) == kResultOk);
+    CHECK(in.processor->setProcessing(true) == kResultOk);
+    const uint32 active = in.processor->getLatencySamples();
+    CHECK(active > 0);
+    std::atomic<bool> entered{false}, release{false}, started{false};
+    uint32 during = 0;
+    Probe probe;
+    probe.inside = [&] {
+        entered.store(true);
+        while (!release.load()) std::this_thread::yield();
+        during = in.processor->getLatencySamples();
+    };
+    std::thread audio([&] { CHECK(block(in.processor, &probe) == kResultOk); });
+    while (!entered.load()) std::this_thread::yield();
+    std::thread other([&] {
+        started.store(true);
+        CHECK(in.component->setActive(false) == kResultOk);
+    });
+    while (!started.load()) std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));  // the withdrawal waits on the held block
+    release.store(true);
+    audio.join();
+    other.join();
+    std::printf("VST3 lifecycle proof (latency): latency %u when active, %u asked from the held block while its engine was withdrawn\n", active, during);
+    CHECK(during == active);
+    CHECK(in.processor->setProcessing(false) == kResultOk);
+    close(in);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     CHECK(argc == 2 || argc == 3);
     const char* mode = argc == 3 && !std::isdigit(static_cast<unsigned char>(argv[2][0])) ? argv[2] : "toggle";
+    if (std::strcmp(mode, "bridge") == 0 || std::strcmp(mode, "notice") == 0) return notices(argv[1], std::strcmp(mode, "bridge") == 0);
+    if (std::strcmp(mode, "latency") == 0) return latency(argv[1]);
     Instance in = open(argv[1]);
     CHECK(in.component->setActive(true) == kResultOk);
     CHECK(in.processor->setProcessing(true) == kResultOk);

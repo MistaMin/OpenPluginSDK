@@ -294,12 +294,14 @@ if(OP_BUILD_VST3)
   # up a hidden ARA instance): the shell destroys no engine twice and runs no block on a dying one.
   add_executable(VST3LifeProof vst3/lifecycle.cpp
     "${OP_VST3_SDK}/public.sdk/source/vst/hosting/parameterchanges.cpp"
+    "${OP_VST3_SDK}/public.sdk/source/vst/hosting/hostclasses.cpp"
+    "${OP_VST3_SDK}/public.sdk/source/vst/hosting/pluginterfacesupport.cpp"
     "${OP_VST3_SDK}/public.sdk/source/common/memorystream.cpp")
   target_include_directories(VST3LifeProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
   target_link_libraries(VST3LifeProof PRIVATE sdk "-framework CoreFoundation")
   add_dependencies(VST3LifeProof OpenPluginVST3)
   add_test(NAME vst3_lifecycle_proof COMMAND VST3LifeProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3>" 200)
-  foreach(mode reenter hold flush offline)
+  foreach(mode reenter hold flush offline bridge notice)
     add_test(NAME vst3_lifecycle_${mode}_proof COMMAND VST3LifeProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3>" ${mode})
   endforeach()
   if(NOT OP_EDITOR)
@@ -327,6 +329,8 @@ if(OP_BUILD_VST3)
     target_include_directories(VST3BypassLatencyProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_link_libraries(VST3BypassLatencyProof PRIVATE sdk "-framework CoreFoundation")
     add_dependencies(VST3BypassLatencyProof OpenPluginVST3Latency)
+    # A block's own latency query sees the engine it runs on while another thread withdraws it.
+    add_test(NAME vst3_lifecycle_latency_proof COMMAND VST3LifeProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Latency>" latency)
     add_test(NAME vst3_bypass_latency_proof COMMAND VST3BypassLatencyProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Latency>")
     add_executable(VST3BlockSizeProof vst3/block_size.cpp)
     target_include_directories(VST3BlockSizeProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
