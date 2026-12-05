@@ -75,7 +75,7 @@ An instance bound as a playback renderer does not get the host's input: in each 
 
 ## What is called when
 
-Every call below arrives on the host's ARA model thread, which in every host is its main thread, never on the audio thread. A listener (`Link::set_listener`) hears the events; document events reach every instance bound to the document, `Bound` and `Assigned` only the instance they are about.
+Every call below arrives on the host's ARA model thread: the thread the host made the document on. In the hosts tested that is the main thread, but ARA lets a host use another, so this text says model thread where that matters. Never the audio thread. A listener (`Link::set_listener`) hears the events; document events reach every instance bound to the document, `Bound` and `Assigned` only the instance they are about.
 
 | The host | The listener hears |
 |---|---|
@@ -97,8 +97,8 @@ The model is level-triggered: a listener hears what happens after it is set, and
 Threads:
 
 - `Link::generation()` is the only call for the audio thread: one atomic load, no lock, no allocation (`crates/openplugin-core/tests/ara_no_alloc.rs`).
-- `Link::read_audio(source, start, out)` copies samples from the shell's in-memory copy of the source. ARA model thread only; anywhere else it returns `false`. To analyse on a worker, copy on the main thread first.
-- Every other call of `Link` takes a lock and may allocate: main thread, or a worker, never the audio thread. Hand the audio thread what it needs through `openplugin::core::worker::loader`, as the example does.
+- The calls that reach the host are taken on the ARA model thread only: `Link::read_audio(source, start, out)` (it copies samples from the shell's in-memory copy of the source), `Link::set_document_data` and `Link::set_source_data` (they tell the host to save). Anywhere else they return `false`, change nothing and call nothing, and a link kept after its document closed calls nothing either. To analyse on a worker, copy on the model thread first; to store a worker's result, hand it back to the model thread (a listener runs there).
+- Every other call of `Link` (the snapshot, roles, regions, setting a listener) takes a lock and may allocate: any thread but the audio thread. Hand the audio thread what it needs through `openplugin::core::worker::loader`, as the example does.
 
 ## The archive
 

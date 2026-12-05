@@ -493,7 +493,7 @@ impl Link {
             let Some(doc) = reg.link(self.shared.id).and_then(|l| l.doc).and_then(|d| reg.doc(d)) else { return false };
             let Some(s) = doc.state.sources.iter().find(|s| s.key == source) else { return false };
             let in_range = start.checked_add(frames as u64).is_some_and(|end| end <= s.sample_count);
-            if !s.samples_readable || !in_range || out.len() > s.channels as usize {
+            if !s.samples_readable || !in_range || out.len() > s.channels as usize || std::thread::current().id() != doc.model {
                 return false;
             }
             doc.host.clone()
@@ -504,10 +504,11 @@ impl Link {
     /// Stores `data` as the plugin's document data in the host's ARA archive,
     /// replacing what was there; empty `data` removes it. Tells the host the
     /// document changed, so it saves it. Returns `false` when the instance is
-    /// not bound to a live document or `data` is over [`MAX_DATA`]. Every
-    /// instance of the document hears [`Event::DataChanged`] (called from a
-    /// listener: once the event being delivered has reached every listener).
-    /// Main thread.
+    /// not bound to a live document, `data` is over [`MAX_DATA`], or the call is
+    /// not on the ARA model thread (the thread the host made the document on;
+    /// elsewhere nothing changes and the host is not called). Every instance of
+    /// the document hears [`Event::DataChanged`] (called from a listener: once
+    /// the event being delivered has reached every listener).
     pub fn set_document_data(&self, data: Vec<u8>) -> bool {
         self.set_data(None, data)
     }
@@ -515,8 +516,8 @@ impl Link {
     /// Stores `data` for `source` in the host's ARA archive, under the source's
     /// persistent ID, replacing what was there; empty `data` removes it. Returns
     /// `false` when the instance is not bound to a live document, the document
-    /// has no such source, or `data` is over [`MAX_DATA`]. Otherwise as
-    /// [`Self::set_document_data`]. Main thread.
+    /// has no such source, `data` is over [`MAX_DATA`], or the call is not on the
+    /// ARA model thread. Otherwise as [`Self::set_document_data`].
     pub fn set_source_data(&self, source: SourceKey, data: Vec<u8>) -> bool {
         self.set_data(Some(source), data)
     }
@@ -529,7 +530,7 @@ impl Link {
             let mut reg = registry();
             let Some(doc) = reg.link(self.shared.id).and_then(|l| l.doc) else { return false };
             let Some(entry) = reg.doc_mut(doc) else { return false };
-            if source.is_some_and(|s| !entry.state.sources.iter().any(|x| x.key == s)) {
+            if std::thread::current().id() != entry.model || source.is_some_and(|s| !entry.state.sources.iter().any(|x| x.key == s)) {
                 return false;
             }
             let state = Arc::make_mut(&mut entry.state);
@@ -558,6 +559,9 @@ impl Link {
 struct DocEntry {
     state: Arc<DocState>,
     host: Option<Arc<dyn entry::Host>>,
+    /// The host's ARA model thread: the one it made the document on. Calls that reach the host
+    /// (reads, the data setters) are taken on it only.
+    model: std::thread::ThreadId,
 }
 
 #[derive(Default)]
@@ -757,7 +761,7 @@ pub mod entry {
     pub fn open(doc: DocumentKey, host: Option<Arc<dyn Host>>) {
         let mut reg = registry();
         reg.docs.retain(|d| d.state.key != doc);
-        reg.docs.push(DocEntry { state: Arc::new(DocState { key: doc, ..DocState::default() }), host });
+        reg.docs.push(DocEntry { state: Arc::new(DocState { key: doc, ..DocState::default() }), host, model: std::thread::current().id() });
     }
 
     /// The host destroyed a document: its links hear [`Event::Closed`].
@@ -1239,10 +1243,13 @@ mod tests {
         changed: AtomicUsize,
         /// Sample value = source key + position / 1e6.
         reads: AtomicUsize,
+        /// The thread of every call.
+        threads: Mutex<Vec<std::thread::ThreadId>>,
     }
     impl Host for FakeHost {
         fn read(&self, source: SourceKey, start: u64, out: &mut [&mut [f32]]) -> bool {
             self.reads.fetch_add(1, Ordering::Relaxed);
+            self.threads.lock().unwrap().push(std::thread::current().id());
             for (c, channel) in out.iter_mut().enumerate() {
                 for (i, x) in channel.iter_mut().enumerate() {
                     *x = source.0 as f32 * 1000.0 + c as f32 * 100.0 + (start as usize + i) as f32;
@@ -1252,6 +1259,7 @@ mod tests {
         }
         fn data_changed(&self) {
             self.changed.fetch_add(1, Ordering::Relaxed);
+            self.threads.lock().unwrap().push(std::thread::current().id());
         }
     }
 
@@ -1651,6 +1659,47 @@ mod tests {
         // Limits: an id over the limit is not written.
         let long = "x".repeat(archive::MAX_ID + 1);
         assert!(encode(&[Section { source: Some(&long), data: b"" }]).is_none());
+    }
+
+    /// The calls that reach the host (the data setters, reads) are taken on the ARA model thread
+    /// only, the one that made the document: from another thread they change nothing and call
+    /// nothing, and a link kept past its document's close calls nothing either.
+    #[test]
+    fn host_calls_stay_on_the_model_thread() {
+        let d = doc(44);
+        let host = Arc::new(FakeHost::default());
+        entry::open(d, Some(host.clone()));
+        entry::source_set(d, source(440, "src", true));
+        let id = entry::link_new();
+        entry::link_bind(id, d, 7, 7);
+        let link = entry::link(id).unwrap();
+        let model = std::thread::current().id();
+        let worker = link.clone();
+        let from_worker = std::thread::spawn(move || {
+            let mut out = [0.0f32; 4];
+            [
+                worker.set_document_data(b"from a worker".to_vec()),
+                worker.set_source_data(SourceKey(440), b"w".to_vec()),
+                worker.read_audio(SourceKey(440), 0, &mut [&mut out[..]]),
+            ]
+        })
+        .join()
+        .unwrap();
+        assert_eq!(from_worker, [false; 3], "nothing from another thread");
+        assert!(host.threads.lock().unwrap().is_empty(), "the host was not called from it");
+        assert!(link.document().unwrap().data().is_none());
+        // On the model thread: done, and the host called there.
+        assert!(link.set_document_data(b"model".to_vec()));
+        let mut out = [0.0f32; 4];
+        assert!(link.read_audio(SourceKey(440), 0, &mut [&mut out[..]]));
+        let threads = host.threads.lock().unwrap().clone();
+        assert!(threads.len() == 2 && threads.iter().all(|t| *t == model));
+        // A clone kept past the close of its document calls nothing.
+        let kept = link.clone();
+        entry::close(d);
+        assert!(!kept.set_document_data(b"late".to_vec()) && !kept.read_audio(SourceKey(440), 0, &mut [&mut out[..]]));
+        assert_eq!(host.threads.lock().unwrap().len(), 2);
+        entry::link_free(id);
     }
 
     /// A listener's own change (a data setter inside a listener) reaches every listener after the
