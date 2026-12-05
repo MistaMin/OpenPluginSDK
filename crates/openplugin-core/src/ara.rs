@@ -505,7 +505,9 @@ impl Link {
     /// replacing what was there; empty `data` removes it. Tells the host the
     /// document changed, so it saves it. Returns `false` when the instance is
     /// not bound to a live document or `data` is over [`MAX_DATA`]. Every
-    /// instance of the document hears [`Event::DataChanged`]. Main thread.
+    /// instance of the document hears [`Event::DataChanged`] (called from a
+    /// listener: once the event being delivered has reached every listener).
+    /// Main thread.
     pub fn set_document_data(&self, data: Vec<u8>) -> bool {
         self.set_data(None, data)
     }
@@ -614,10 +616,49 @@ fn registry() -> MutexGuard<'static, Registry> {
     lock(&REGISTRY)
 }
 
-/// Calls each link's listener, outside the registry lock.
+/// Events waiting on one thread: to whom, and what.
+type Pending = std::collections::VecDeque<(Vec<Arc<LinkShared>>, Event)>;
+
+// Events raised on this thread while it delivers another one (a listener that sets data):
+// delivered after it, in the order they were raised.
+thread_local! {
+    static PENDING: std::cell::RefCell<Option<Pending>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Every listener of `links` hears `event`. An event raised from inside a listener waits until the
+/// one being delivered has reached every listener, and is then delivered to every listener, the
+/// one that raised it included: all of them hear all events, in one order. The generation rises
+/// at once.
 fn deliver(links: &[Arc<LinkShared>], event: &Event) {
     for shared in links {
         shared.generation.fetch_add(1, Ordering::AcqRel);
+    }
+    let outermost = PENDING.with(|pending| {
+        let mut pending = pending.borrow_mut();
+        match pending.as_mut() {
+            Some(queue) => {
+                queue.push_back((links.to_vec(), event.clone()));
+                false
+            }
+            None => {
+                *pending = Some(Pending::new());
+                true
+            }
+        }
+    });
+    if !outermost {
+        return;
+    }
+    call_listeners(links, event);
+    while let Some((links, event)) = PENDING.with(|pending| pending.borrow_mut().as_mut().and_then(std::collections::VecDeque::pop_front)) {
+        call_listeners(&links, &event);
+    }
+    PENDING.with(|pending| *pending.borrow_mut() = None);
+}
+
+/// Calls each link's listener, outside the registry lock.
+fn call_listeners(links: &[Arc<LinkShared>], event: &Event) {
+    for shared in links {
         let taken = lock(&shared.listener).take();
         if let Some(mut listener) = taken {
             let link = Link { shared: shared.clone() };
@@ -1610,6 +1651,38 @@ mod tests {
         // Limits: an id over the limit is not written.
         let long = "x".repeat(archive::MAX_ID + 1);
         assert!(encode(&[Section { source: Some(&long), data: b"" }]).is_none());
+    }
+
+    /// A listener's own change (a data setter inside a listener) reaches every listener after the
+    /// event being delivered has reached all of them, the one that made it included: everyone
+    /// hears every event, in one order.
+    #[test]
+    fn nested_changes_reach_every_listener_in_order() {
+        let d = doc(43);
+        entry::open(d, None);
+        let ids = [entry::link_new(), entry::link_new()];
+        for id in ids {
+            entry::link_bind(id, d, 7, 7);
+        }
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        for (n, id) in ids.iter().enumerate() {
+            let log = heard.clone();
+            entry::link(*id).unwrap().set_listener(move |link, event| {
+                log.lock().unwrap().push((n + 1, event.clone()));
+                if n == 0 && *event == Event::EditEnded {
+                    assert!(link.set_document_data(b"from a listener".to_vec()));
+                }
+            });
+        }
+        entry::editing(d, true);
+        heard.lock().unwrap().clear();
+        entry::editing(d, false);
+        let got = heard.lock().unwrap().clone();
+        assert_eq!(got, [(1, Event::EditEnded), (2, Event::EditEnded), (1, Event::DataChanged), (2, Event::DataChanged)]);
+        for id in ids {
+            entry::link_free(id);
+        }
+        entry::close(d);
     }
 
     /// An archive made by hand: `(kind, id, data)` per section, sealed with its checksum.
