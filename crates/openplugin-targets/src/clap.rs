@@ -1687,25 +1687,37 @@ fn watch_tail(instance: &mut Instance) {
     }
 }
 
-fn apply_transport(instance: &mut Instance, transport: *const clap_event_transport, steady_time: i64) {
+/// Whether a block plays and where it is: the one answer the plugin's transport and the ARA
+/// renderer both use. The song position comes from the host's seconds timeline when it has one;
+/// without one (a host that gives beats only) there is no song position, and both use the host's
+/// steady sample counter, which counts samples since activation; with no transport at all (a
+/// free-running host) the block is not playing, at the steady counter.
+fn block_position(transport: *const clap_event_transport, steady_time: i64, rate: f32) -> (bool, i64) {
+    let steady = steady_time.max(0);
     if transport.is_null() {
+        return (false, steady);
+    }
+    let transport = unsafe { &*transport };
+    let position = if transport.flags & TRANSPORT_HAS_SECONDS != 0 {
+        (transport.song_pos_seconds as f64 / (1i64 << 31) as f64 * f64::from(rate)).round() as i64
+    } else {
+        steady
+    };
+    (transport.flags & TRANSPORT_IS_PLAYING != 0, position)
+}
+
+fn apply_transport(instance: &mut Instance, transport: *const clap_event_transport, steady_time: i64) {
+    let mut info = Transport::default();
+    (info.playing, info.sample_pos) = block_position(transport, steady_time, instance.sample_rate);
+    // No transport (a free-running host): not playing, and nothing else known. The plugin hears it,
+    // rather than keep the last block's transport.
+    if transport.is_null() {
+        instance.inner.set_transport(&info);
         return;
     }
     let transport = unsafe { &*transport };
     let flags = transport.flags;
-    let mut info = Transport::default();
-    info.playing = flags & TRANSPORT_IS_PLAYING != 0;
     info.recording = flags & TRANSPORT_IS_RECORDING != 0;
-    // The song position, as the other formats give it: from the seconds timeline when the
-    // host has one (the position the ARA renderer plays the regions at), else the host's
-    // steady counter, which counts samples processed, not the song.
-    info.sample_pos = if flags & TRANSPORT_HAS_SECONDS != 0 {
-        (transport.song_pos_seconds as f64 / (1i64 << 31) as f64 * f64::from(instance.sample_rate)).round() as i64
-    } else if steady_time >= 0 {
-        steady_time
-    } else {
-        0
-    };
     if flags & TRANSPORT_HAS_TEMPO != 0 && transport.tempo.is_finite() {
         info.tempo = transport.tempo;
     }
@@ -2754,14 +2766,8 @@ fn ara_render(instance: &mut Instance, process: &clap_process, frames: usize) ->
     if !instance.ara.rendering || instance.ara.buf.first().is_none_or(|c| c.len() < frames) {
         return AraBlock::Host;
     }
-    let (mut playing, mut position) = (false, 0i64);
-    if !process.transport.is_null() {
-        let t = unsafe { &*process.transport };
-        playing = t.flags & TRANSPORT_IS_PLAYING != 0;
-        if t.flags & TRANSPORT_HAS_SECONDS != 0 {
-            position = (t.song_pos_seconds as f64 / (1i64 << 31) as f64 * f64::from(instance.sample_rate)).round() as i64;
-        }
-    }
+    // The plugin's transport says the same (block_position).
+    let (playing, position) = block_position(process.transport, process.steady_time, instance.sample_rate);
     match unsafe { (lib.render)(instance.ara.ext, instance.ara.ptrs.as_ptr(), position, frames as i64, i32::from(playing)) } {
         1 => AraBlock::Process,
         2 => AraBlock::Through,
@@ -4088,5 +4094,30 @@ mod tests {
         assert_eq!(std::mem::offset_of!(clap_audio_ports_config, has_main_output), 288);
         assert_eq!(std::mem::offset_of!(clap_audio_ports_config, main_output_channel_count), 292);
         assert_eq!(std::mem::offset_of!(clap_audio_ports_config, main_output_port_type), 296);
+    }
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::*;
+
+    fn transport(flags: u32, seconds: f64) -> clap_event_transport {
+        let mut t: clap_event_transport = unsafe { std::mem::zeroed() };
+        t.flags = flags;
+        t.song_pos_seconds = (seconds * (1i64 << 31) as f64) as i64;
+        t
+    }
+
+    /// The plugin's transport and the ARA renderer take their position from this one function: the
+    /// seconds timeline when there is one, else the steady counter; no transport: not playing.
+    /// (Before, the renderer used 0 where the plugin used the steady counter.)
+    #[test]
+    fn one_position_for_the_plugin_and_the_renderer() {
+        let seconds = transport(TRANSPORT_IS_PLAYING | TRANSPORT_HAS_SECONDS, 2.5);
+        assert_eq!(block_position(&seconds, 7, 48_000.0), (true, 120_000));
+        let beats = transport(TRANSPORT_IS_PLAYING | TRANSPORT_HAS_BEATS, 0.0);
+        assert_eq!(block_position(&beats, 135, 48_000.0), (true, 135));
+        assert_eq!(block_position(&beats, -5, 48_000.0), (true, 0));
+        assert_eq!(block_position(std::ptr::null(), 199, 48_000.0), (false, 199));
     }
 }

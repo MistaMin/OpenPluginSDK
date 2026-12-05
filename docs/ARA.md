@@ -71,6 +71,7 @@ An instance bound as a playback renderer does not get the host's input: in each 
 - Only a source whose samples are readable and whose `sample_rate` is the instance's rate plays. A source at another rate plays as silence: nothing resamples it yet.
 - A source with as many channels as the plugin's input plays channel by channel; any other plays the mean of its channels on every channel.
 - Regions that overlap add up. Where no region plays, and while the host is stopped or editing the document, the input is silence.
+- The position is the plugin's `Transport::sample_pos`, from one computation in every format. In CLAP it comes from the host's seconds timeline; a host that gives beats only has no song position, and then both the renderer and the plugin use its steady sample counter (an ARA host gives seconds); a block with no transport is not playing.
 - The VST3 shell renders blocks of up to 65536 samples, the Audio Unit and CLAP shells blocks up to the host's largest block; a longer block keeps the host's own input.
 
 ## What is called when

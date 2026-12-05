@@ -76,8 +76,9 @@ fn the_sample_position_is_the_song_position() {
     // No seconds timeline: the steady counter is all there is.
     block(plugin, Some(&transport(TRANSPORT_IS_PLAYING, 0.0)), 135);
     block(plugin, Some(&transport(0, 0.0)), -1);
-    // No transport at all: the plugin keeps the last one, whatever the steady counter says.
+    // No transport at all (a free-running host): not playing, at the steady counter. Before, the
+    // plugin kept the last block's transport.
     block(plugin, None, 199);
     let seen = seen.lock().unwrap().clone();
-    assert_eq!(seen, [(true, 120_000, 2.5), (true, 24_000, 0.5), (true, 135, 0.0), (false, 0, 0.0)]);
+    assert_eq!(seen, [(true, 120_000, 2.5), (true, 24_000, 0.5), (true, 135, 0.0), (false, 0, 0.0), (false, 199, 0.0)]);
 }

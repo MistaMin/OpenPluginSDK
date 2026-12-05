@@ -922,7 +922,10 @@ pub struct Transport {
     /// position in seconds (`song_pos_seconds`), turned into samples at the
     /// rate of the last `activate`; a CLAP host without a seconds timeline
     /// gives none, and then this is its steady sample counter, which counts
-    /// samples processed since activation, not the song.
+    /// samples processed since activation, not the song (the shell's ARA
+    /// renderer then plays its regions at that same position). A CLAP block
+    /// with no transport at all (a free-running host) is not playing, at the
+    /// steady counter.
     pub sample_pos: i64,
     /// Timeline position of the block's first sample, in seconds.
     pub seconds: f64,
