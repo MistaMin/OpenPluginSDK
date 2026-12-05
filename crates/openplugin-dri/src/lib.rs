@@ -31,6 +31,10 @@ pub mod styles;
 pub mod win32;
 #[cfg(target_os = "linux")]
 pub mod x11;
+// The X11 view's dialogs; built in the tests of any Unix too, so they run on macOS.
+#[cfg(any(target_os = "linux", all(unix, test)))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod dialog_helper;
 
 pub use canvas::{DrawCmd, DrawList};
 /// GoodLookin DRI's `goodlookindri::draw::KnobMode` under the SDK's name: `Lit`, `Classic`

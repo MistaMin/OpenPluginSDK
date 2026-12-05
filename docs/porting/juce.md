@@ -80,7 +80,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `mouseDown`, `mouseDrag`, `mouseUp`, `mouseWheelMove`, `keyPressed` | `mouse_down`, `mouse_move`, `mouse_up`, `wheel`, `key_down` | Keys arrive only when `wants_keys` returns `true` |
 | `LookAndFeel` | The knob, plate and meter styles of `openplugin::dri`; an editor built from a design file | |
 | `AccessibilityHandler` | `Editor::accessibility_nodes`, `accessibility_action` | `ControlSet` provides them |
-| `FileChooser`, `FileDragAndDropTarget`, `TooltipWindow` | `take_file_dialog`, `files_dropped`, `tooltips` | |
+| `FileChooser`, `FileDragAndDropTarget`, `TooltipWindow` | `take_file_dialog`, `take_folder_dialog` (a `FileChooser` that picks a directory), `files_dropped`, `tooltips` | |
 | The host's context menu for a parameter | `EditorHost::context_menu` | |
 | A reference to the processor held by the editor | The `Arc` returned by `Plugin::editor_state`, handed to `Editor::bind` | The engine can be replaced while the editor is open |
 | OpenGL rendering, a web view | Not available | See the list at the end |

@@ -115,12 +115,19 @@
 //! followed by one round trip to the server, so they are done when the call
 //! returns; nothing else waits for the server.
 //!
+//! - Open-file and folder dialogs ([`Editor::take_file_dialog`],
+//!   [`Editor::take_folder_dialog`], `dialog_helper.rs`): a helper program the
+//!   view starts and does not wait on, `zenity`, else `kdialog`; the answer
+//!   reaches the editor on a later tick. With neither there, the request is
+//!   answered as cancelled.
+//!
 //! Not served here (the view never calls these [`Editor`] hooks):
-//! `take_file_dialog`, `wants_drops`/`files_dropped` (no XDND), and the
-//! accessibility nodes (no AT-SPI).
+//! `wants_drops`/`files_dropped` (no XDND), and the accessibility nodes (no
+//! AT-SPI).
 //!
 //! Main thread only: the thread that made the view makes every call.
 
+use crate::dialog_helper::{self, Answer, Request, Running};
 use openplugin_core::editor::{DamageRect, Key, Modifiers, SizeRange};
 use openplugin_core::Editor;
 use std::os::fd::{AsRawFd, RawFd};
@@ -488,6 +495,12 @@ pub struct EditorView {
     menu_hook: Option<MenuHook>,
     clip: clipboard::Clipboard,
     tips: tooltip::Tips,
+    /// File and folder dialogs whose helper has not answered yet.
+    dialogs: Vec<Running>,
+    /// Answers to give the editor at the next tick (a request no helper could show).
+    dialog_answers: Vec<Answer>,
+    /// The helper programs, in the order they are tried ([`dialog_helper::HELPERS`]).
+    dialog_helpers: Vec<String>,
 }
 
 /// Run an X request; a lost connection marks the view dead.
@@ -620,6 +633,9 @@ impl EditorView {
             menu_hook: None,
             clip,
             tips: tooltip::Tips::default(),
+            dialogs: Vec::new(),
+            dialog_answers: Vec::new(),
+            dialog_helpers: dialog_helper::HELPERS.iter().map(|h| h.to_string()).collect(),
         })
     }
 
@@ -887,6 +903,21 @@ impl EditorView {
                 poll(v.editor.as_mut());
             }
             v.editor.tick(dt.min(0.1));
+            // Answers to dialogs arrive here, never inside the call that asked.
+            let mut answers = std::mem::take(&mut v.dialog_answers);
+            v.dialogs.retain(|dialog| match dialog.poll() {
+                Some(answer) => {
+                    answers.push(answer);
+                    false
+                }
+                None => true,
+            });
+            for answer in answers {
+                match answer {
+                    Answer::File(tag, paths) => v.editor.file_dialog_done(tag, paths),
+                    Answer::Folder(tag, folder) => v.editor.folder_dialog_done(tag, folder),
+                }
+            }
         });
         // An editor may change its own size (a poll hook resized it).
         self.follow(true);
@@ -1198,18 +1229,33 @@ impl EditorView {
     }
 
     /// Requests the editor made during its last call: the parameter menu, the
-    /// type-in field. Never called inside an editor call.
+    /// type-in field, a file or folder dialog. Never called inside an editor call.
     fn poll_requests(&mut self) {
         if std::mem::take(&mut self.field_cancel) {
             self.close_field(true);
         }
-        let (edit, menu) = self.guarded(|v| (v.editor.take_text_edit(), v.editor.take_param_menu()));
+        let (edit, menu, file, folder) =
+            self.guarded(|v| (v.editor.take_text_edit(), v.editor.take_param_menu(), v.editor.take_file_dialog(), v.editor.take_folder_dialog()));
         if let Some(menu) = menu {
             self.show_param_menu(menu);
         }
         if let Some(edit) = edit {
             self.open_field(edit);
         }
+        for request in [file.map(Request::File), folder.map(Request::Folder)].into_iter().flatten() {
+            let helpers: Vec<&str> = self.dialog_helpers.iter().map(String::as_str).collect();
+            match Running::start(request.clone(), &helpers) {
+                Some(running) => self.dialogs.push(running),
+                None => self.dialog_answers.push(request.answer(None)),
+            }
+        }
+    }
+
+    /// The programs tried for file and folder dialogs, in order, in place of
+    /// `zenity` and `kdialog`; for tests.
+    #[doc(hidden)]
+    pub fn set_dialog_helpers(&mut self, helpers: Vec<String>) {
+        self.dialog_helpers = helpers;
     }
 
     /// What waits on time, not on events: an unanswered clipboard request, a
