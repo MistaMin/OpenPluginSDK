@@ -309,3 +309,55 @@ fn the_archive_goes_through_the_glue() {
         document_event(DOC2, DOCUMENT_CLOSE, std::ptr::null());
     }
 }
+
+/// A structure shorter than this ABI's (an older caller's) is ignored, read no further than its
+/// leading size: each prefix here is all there is of it, aligned as the structure. The bridge reads
+/// `struct_size` through the raw pointer and makes no reference to a whole structure before its
+/// size says it is there (an interpreter that checks references, such as Miri, shows the
+/// difference; a plain run shows the behaviour).
+#[test]
+fn short_structures_are_ignored() {
+    use std::alloc::{alloc_zeroed, dealloc, Layout};
+    const DOC: u64 = 0xC0DE_0004;
+    // An 8-byte prefix: the size it claims, then its flags.
+    fn prefix<T>(claims: u32, flags: u32) -> (*mut u8, Layout) {
+        let layout = Layout::from_size_align(8, std::mem::align_of::<T>()).unwrap();
+        let at = unsafe { alloc_zeroed(layout) };
+        assert!(!at.is_null());
+        unsafe {
+            at.cast::<u32>().write(claims);
+            at.cast::<u32>().add(1).write(flags);
+        }
+        (at, layout)
+    }
+    let (host, host_layout) = prefix::<OpAraHost>(8, 0);
+    let (src, src_layout) = prefix::<OpAraSource>(8, SOURCE_READABLE);
+    let (reg, reg_layout) = prefix::<OpAraRegion>(8, 0);
+    unsafe {
+        document_event(DOC, DOCUMENT_OPEN, host.cast::<OpAraHost>());
+        source_event(DOC, SET, src.cast::<OpAraSource>());
+        region_event(DOC, SET, reg.cast::<OpAraRegion>());
+    }
+    let id = link_new();
+    link_bind(id, DOC, ROLE_PLAYBACK, ROLE_PLAYBACK);
+    let link = openplugin_core::ara::entry::link(id).expect("a link");
+    let doc = link.document().expect("the document opened, without a host");
+    assert!(doc.sources().is_empty() && doc.regions().is_empty(), "short structures change nothing");
+    // Whole ones do, afterwards.
+    unsafe {
+        source_event(DOC, SET, &source(1, c"take-1", SOURCE_READABLE));
+        region_event(DOC, SET, &region(2, 1, 0.0));
+    }
+    let doc = link.document().unwrap();
+    assert_eq!((doc.sources().len(), doc.regions().len()), (1, 1));
+    // No host: reading fails cleanly.
+    let mut out = [0.0f32; 4];
+    assert!(!link.read_audio(SourceKey(1), 0, &mut [&mut out[..]]));
+    link_free(id);
+    unsafe {
+        document_event(DOC, DOCUMENT_CLOSE, std::ptr::null());
+        dealloc(host, host_layout);
+        dealloc(src, src_layout);
+        dealloc(reg, reg_layout);
+    }
+}

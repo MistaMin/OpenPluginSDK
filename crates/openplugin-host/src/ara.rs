@@ -61,6 +61,22 @@ pub type OpAraWrite = unsafe extern "C" fn(context: *mut c_void, data: *const u8
 /// 0 for none.
 pub type OpAraMap = unsafe extern "C" fn(context: *mut c_void, persistent_id: *const c_char) -> u64;
 
+/// The structure behind `ptr` when it is the whole one: `None` for null and for a shorter one (an
+/// older caller's), which is ignored as `op_shell.h` promises. The leading `struct_size` is read on
+/// its own first, so no reference to the whole structure exists before its size says it is there.
+///
+/// # Safety
+/// `ptr` is null, or points to a structure that starts with its own size as a `u32`, readable for
+/// that many bytes.
+unsafe fn whole<'a, T: Sized>(ptr: *const T) -> Option<&'a T> {
+    if ptr.is_null() {
+        return None;
+    }
+    // Every `OpAra*` structure starts with `struct_size: u32` (repr(C)), so this reads its first field.
+    let size = unsafe { ptr.cast::<u32>().read() } as usize;
+    (size >= std::mem::size_of::<T>()).then(|| unsafe { &*ptr })
+}
+
 /// What the glue does for one document (`OpAraHost` in C).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -178,15 +194,15 @@ impl entry::Host for CHost {
 /// Other values are ignored.
 ///
 /// # Safety
-/// `host` is null or a valid [`OpAraHost`] whose context and functions stay
-/// valid until [`DOCUMENT_CLOSE`].
+/// `host` is null, or a structure that starts with its size: a shorter one than
+/// [`OpAraHost`] is ignored; a whole one's context and functions stay valid until
+/// [`DOCUMENT_CLOSE`].
 pub unsafe extern "C" fn document_event(document: u64, what: u32, host: *const OpAraHost) {
     guard(|| {
         let doc = DocumentKey(document);
         match what {
             DOCUMENT_OPEN => {
-                let host = unsafe { host.as_ref() }
-                    .filter(|h| h.struct_size as usize >= std::mem::size_of::<OpAraHost>())
+                let host = unsafe { whole(host) }
                     .map(|h| Arc::new(CHost { context: h.context as usize, read: h.read, data_changed: h.data_changed }) as Arc<dyn entry::Host>);
                 entry::open(doc, host);
             }
@@ -202,11 +218,11 @@ pub unsafe extern "C" fn document_event(document: u64, what: u32, host: *const O
 /// or short struct, or another value, is ignored.
 ///
 /// # Safety
-/// `source` is null or a valid [`OpAraSource`] whose strings are null or
-/// NUL-terminated.
+/// `source` is null, or a structure that starts with its size: a shorter one than
+/// [`OpAraSource`] is ignored; a whole one's strings are null or NUL-terminated.
 pub unsafe extern "C" fn source_event(document: u64, what: u32, source: *const OpAraSource) {
     guard(|| {
-        let Some(s) = (unsafe { source.as_ref() }).filter(|s| s.struct_size as usize >= std::mem::size_of::<OpAraSource>()) else { return };
+        let Some(s) = (unsafe { whole(source) }) else { return };
         let doc = DocumentKey(document);
         match what {
             SET => entry::source_set(
@@ -233,11 +249,11 @@ pub unsafe extern "C" fn source_event(document: u64, what: u32, source: *const O
 /// struct, or another value, is ignored.
 ///
 /// # Safety
-/// `region` is null or a valid [`OpAraRegion`] whose name is null or
-/// NUL-terminated.
+/// `region` is null, or a structure that starts with its size: a shorter one than
+/// [`OpAraRegion`] is ignored; a whole one's name is null or NUL-terminated.
 pub unsafe extern "C" fn region_event(document: u64, what: u32, region: *const OpAraRegion) {
     guard(|| {
-        let Some(r) = (unsafe { region.as_ref() }).filter(|r| r.struct_size as usize >= std::mem::size_of::<OpAraRegion>()) else { return };
+        let Some(r) = (unsafe { whole(region) }) else { return };
         let doc = DocumentKey(document);
         match what {
             SET => entry::region_set(
