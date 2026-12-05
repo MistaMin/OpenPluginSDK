@@ -2,8 +2,9 @@
 // ARA 2 for the CLAP entry (crates/openplugin-targets/src/clap.rs), as a small library the CLAP
 // bundle carries (Contents/Resources/libOpenPluginARA.dylib) and loads at run time. The CLAP entry
 // is Rust built by cargo with no C++; this library holds ara_glue.cpp and the ARA Library behind
-// a C interface. What ara_glue.cpp asks the plugin (op_shell_info, op_ara_analyze, op_ara_url)
-// comes from the callbacks the CLAP entry passes in op_ara_clap_init.
+// a C interface. What ara_glue.cpp asks the plugin (op_shell_info, op_ara_analyze, op_ara_url, and
+// the ABI 11 calls op_ara_document .. op_ara_archive_restore) comes from the callbacks the CLAP
+// entry passes in op_ara_clap_init.
 #if OP_HAS_ARA
 
 #include <cstddef>
@@ -22,6 +23,16 @@ struct Callbacks {
     std::string name, vendor, version, id, url;
     void (*analyze)(const char*, uint32_t, uint64_t, double, const float* const*) = nullptr;
     void (*select)(const char* const*, uint32_t) = nullptr;
+    // ABI 11, from the third version of OpAraClapInit; all or none.
+    void (*document)(uint64_t, uint32_t, const OpAraHost*) = nullptr;
+    void (*source)(uint64_t, uint32_t, const OpAraSource*) = nullptr;
+    void (*region)(uint64_t, uint32_t, const OpAraRegion*) = nullptr;
+    uint64_t (*link_new)(void) = nullptr;
+    void (*link_free)(uint64_t) = nullptr;
+    void (*link_bind)(uint64_t, uint64_t, uint32_t, uint32_t) = nullptr;
+    void (*link_assign)(uint64_t, uint32_t, const uint64_t*, size_t, const uint64_t*, size_t) = nullptr;
+    uint32_t (*archive_store)(uint64_t, uint32_t, const uint64_t*, size_t, OpAraWrite, void*) = nullptr;
+    uint32_t (*archive_restore)(uint64_t, uint32_t, const uint8_t*, size_t, OpAraMap, void*) = nullptr;
 };
 Callbacks& callbacks() {
     static Callbacks c;
@@ -30,7 +41,7 @@ Callbacks& callbacks() {
 
 // One CLAP instance: its ARA binding and the buffers a renderer plays the regions into.
 struct Ext {
-    ARA::PlugIn::PlugInExtension ext;
+    openplugin_ara::Extension ext;
 };
 }  // namespace
 
@@ -52,6 +63,33 @@ extern "C" const char* op_ara_url(void) { return callbacks().url.c_str(); }
 extern "C" void op_ara_select(const char* const* ids, uint32_t count) {
     if (callbacks().select) callbacks().select(ids, count);
 }
+// ABI 11. Without the callbacks (a CLAP entry from before ABI 11) the glue behaves as it did:
+// no links, and an archive with nothing in it.
+extern "C" void op_ara_document(uint64_t document, uint32_t what, const OpAraHost* host) {
+    if (callbacks().document) callbacks().document(document, what, host);
+}
+extern "C" void op_ara_source(uint64_t document, uint32_t what, const OpAraSource* source) {
+    if (callbacks().source) callbacks().source(document, what, source);
+}
+extern "C" void op_ara_region(uint64_t document, uint32_t what, const OpAraRegion* region) {
+    if (callbacks().region) callbacks().region(document, what, region);
+}
+extern "C" uint64_t op_ara_link_new(void) { return callbacks().link_new ? callbacks().link_new() : 0; }
+extern "C" void op_ara_link_free(uint64_t link) {
+    if (callbacks().link_free) callbacks().link_free(link);
+}
+extern "C" void op_ara_link_bind(uint64_t link, uint64_t document, uint32_t known, uint32_t assigned) {
+    if (callbacks().link_bind) callbacks().link_bind(link, document, known, assigned);
+}
+extern "C" void op_ara_link_assign(uint64_t link, uint32_t role, const uint64_t* regions, size_t region_count, const uint64_t* sequences, size_t sequence_count) {
+    if (callbacks().link_assign) callbacks().link_assign(link, role, regions, region_count, sequences, sequence_count);
+}
+extern "C" uint32_t op_ara_archive_store(uint64_t document, uint32_t flags, const uint64_t* sources, size_t count, OpAraWrite write, void* context) {
+    return callbacks().archive_store ? callbacks().archive_store(document, flags, sources, count, write, context) : 1;
+}
+extern "C" uint32_t op_ara_archive_restore(uint64_t document, uint32_t flags, const uint8_t* data, size_t size, OpAraMap map, void* context) {
+    return callbacks().archive_restore ? callbacks().archive_restore(document, flags, data, size, map, context) : 1;
+}
 
 struct OpAraClapInit {
     uint32_t struct_size;
@@ -63,11 +101,22 @@ struct OpAraClapInit {
     void (*analyze)(const char*, uint32_t, uint64_t, double, const float* const*);
     // Since the second version of this struct (struct_size tells): the selection, or NULL.
     void (*select)(const char* const*, uint32_t);
+    // Since the third version (shell ABI 11): the library's ARA calls (op_shell.h), or NULL.
+    void (*document)(uint64_t, uint32_t, const OpAraHost*);
+    void (*source)(uint64_t, uint32_t, const OpAraSource*);
+    void (*region)(uint64_t, uint32_t, const OpAraRegion*);
+    uint64_t (*link_new)(void);
+    void (*link_free)(uint64_t);
+    void (*link_bind)(uint64_t, uint64_t, uint32_t, uint32_t);
+    void (*link_assign)(uint64_t, uint32_t, const uint64_t*, size_t, const uint64_t*, size_t);
+    uint32_t (*archive_store)(uint64_t, uint32_t, const uint64_t*, size_t, OpAraWrite, void*);
+    uint32_t (*archive_restore)(uint64_t, uint32_t, const uint8_t*, size_t, OpAraMap, void*);
 };
 
 // Called once by the CLAP entry before anything else.
 OP_ARA_EXPORT int op_ara_clap_init(const OpAraClapInit* init) {
     constexpr size_t kFirst = offsetof(OpAraClapInit, select);
+    constexpr size_t kSecond = offsetof(OpAraClapInit, document);
     if (!init || init->struct_size < kFirst || !init->name || !init->id) return 0;
     Callbacks& c = callbacks();
     c.name = init->name;
@@ -76,7 +125,20 @@ OP_ARA_EXPORT int op_ara_clap_init(const OpAraClapInit* init) {
     c.id = init->id;
     c.url = init->url ? init->url : "";
     c.analyze = init->analyze;
-    c.select = init->struct_size >= sizeof(OpAraClapInit) ? init->select : nullptr;
+    c.select = init->struct_size >= kSecond ? init->select : nullptr;
+    const bool third = init->struct_size >= sizeof(OpAraClapInit) && init->document && init->source && init->region && init->link_new &&
+                       init->link_free && init->link_bind && init->link_assign && init->archive_store && init->archive_restore;
+    if (third) {
+        c.document = init->document;
+        c.source = init->source;
+        c.region = init->region;
+        c.link_new = init->link_new;
+        c.link_free = init->link_free;
+        c.link_bind = init->link_bind;
+        c.link_assign = init->link_assign;
+        c.archive_store = init->archive_store;
+        c.archive_restore = init->archive_restore;
+    }
     return 1;
 }
 
@@ -90,6 +152,10 @@ OP_ARA_EXPORT const void* op_ara_clap_bind(void* ext, void* documentController, 
     if (!ext) return nullptr;
     return static_cast<Ext*>(ext)->ext.bindToARA(static_cast<ARA::ARADocumentControllerRef>(documentController), knownRoles, assignedRoles);
 }
+
+// ABI 11: the instance's link after op_ara_clap_bind, 0 when there is none. The CLAP entry hands
+// it to the plugin (Plugin::set_ara).
+OP_ARA_EXPORT uint64_t op_ara_clap_link(void* ext) { return ext ? static_cast<Ext*>(ext)->ext.link() : 0; }
 
 // At activation: 1 if the instance is a playback renderer (its input comes from the regions).
 OP_ARA_EXPORT int op_ara_clap_enable(void* ext, double sampleRate, int channels) {

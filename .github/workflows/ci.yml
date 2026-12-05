@@ -237,6 +237,13 @@ jobs:
     env:
       # VST3 SDK v3.8.0_build_66, as in the vst3-shell job.
       VST3_SDK_REF: v3.8.0_build_66
+      # The public ARA SDK, for the ARA build of the shell (docs/ARA.md): the commit the tag
+      # releases/2.3.0 names, and the revisions of its modules, checked after the checkout
+      # (a moved tag or module fails the job instead of building something else).
+      ARA_SDK_REF: 0005c532bb03eb210e7bb490329fc6d7ba1792c7
+      ARA_API_REV: 65ec5c43b943a48cb5446f448a0492db6af8534b
+      ARA_LIBRARY_REV: d18a6a5e489816316be84a9de0eaf7307bc1abe4
+      ARA_EXAMPLES_REV: abd7c8aa5854591995e1fbf16f854c65b0998e8d
     steps:
       - name: Check out OpenPluginSDK
         uses: actions/checkout@v4
@@ -290,11 +297,49 @@ jobs:
           $env:OPENPLUGIN_PORT_FIXTURES = "$PWD\build-shell"
           cargo test -p openplugin-port --no-fail-fast
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # ARA (docs/ARA.md): the shell built as an ARA 2 VST3 over ARA Example, with
+      # the public ARA SDK: the ARA glue and the ARA Library compiled and linked
+      # for Windows. What it does is proven on macOS (ara_vst3_proof).
+      - name: Check out the public ARA SDK
+        uses: actions/checkout@v4
+        with:
+          repository: Celemony/ARA_SDK
+          ref: ${{ env.ARA_SDK_REF }}
+          submodules: true
+          path: ARA_SDK
+      - name: Check the ARA SDK revisions
+        working-directory: ARA_SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          check() { test "$1" = "$2" || { echo "ARA SDK: $3 is $1, expected $2"; exit 1; }; }
+          check "$(git rev-parse HEAD)" "$ARA_SDK_REF" ARA_SDK
+          check "$(git -C ARA_API rev-parse HEAD)" "$ARA_API_REV" ARA_API
+          check "$(git -C ARA_Library rev-parse HEAD)" "$ARA_LIBRARY_REV" ARA_Library
+          check "$(git -C ARA_Examples rev-parse HEAD)" "$ARA_EXAMPLES_REV" ARA_Examples
+      - name: Build ARA Example as an ARA VST3
+        working-directory: OpenPluginSDK
+        shell: pwsh
+        run: |
+          cargo build --release --lib -p example-ara
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $ara = ($env:GITHUB_WORKSPACE -replace '\\', '/') + '/ARA_SDK'
+          cmake -S native -B build-ara -A x64 `
+            "-DOP_RUST_LIB=$PWD\target\release\example_ara.lib" `
+            "-DOP_VST3_SDK=$env:GITHUB_WORKSPACE\vst3sdk" `
+            "-DOP_ARA_SDK=$ara" `
+            "-DOP_BUILD_AAX=OFF" `
+            "-DOP_PRODUCT=ARA Example" "-DOP_BUNDLE_ID=com.opengrid.example.ara" `
+            "-DOP_VERSION=1.0.0" "-DOP_MANUFACTURER=OpenGrid" `
+            "-DOP_EDITOR=OFF"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build-ara --config Release -j 4 --target OpenPluginVST3
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # The shells, the VST3 SDK's libraries and the Rust library are linked
       # against the static C runtime (MultiThreaded, +crt-static). The self-test
       # shows the check catches a /MD build; then every binary of this job: the
-      # VST3 bundles, the proofs and their stand-in plug-ins (build-shell), and
-      # openplugin-port with its tests (target).
+      # VST3 bundles, the proofs and their stand-in plug-ins (build-shell), the
+      # ARA build (build-ara), and openplugin-port with its tests (target).
       - name: Import check self-test (a /MD build is caught)
         working-directory: OpenPluginSDK
         shell: pwsh
@@ -305,7 +350,7 @@ jobs:
         working-directory: OpenPluginSDK
         shell: pwsh
         run: |
-          & .\scripts\windows\check_imports.ps1 -Path build-shell, target\debug, target\release
+          & .\scripts\windows\check_imports.ps1 -Path build-shell, build-ara, target\debug, target\release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   # The VST3 shell on Linux (native/cmake/linux.cmake, native/vst3/linux): the same
@@ -320,6 +365,13 @@ jobs:
     env:
       # VST3 SDK v3.8.0_build_66, as in the vst3-shell job.
       VST3_SDK_REF: v3.8.0_build_66
+      # The public ARA SDK, for the ARA build of the shell (docs/ARA.md): the commit the tag
+      # releases/2.3.0 names, and the revisions of its modules, checked after the checkout
+      # (a moved tag or module fails the job instead of building something else).
+      ARA_SDK_REF: 0005c532bb03eb210e7bb490329fc6d7ba1792c7
+      ARA_API_REV: 65ec5c43b943a48cb5446f448a0492db6af8534b
+      ARA_LIBRARY_REV: d18a6a5e489816316be84a9de0eaf7307bc1abe4
+      ARA_EXAMPLES_REV: abd7c8aa5854591995e1fbf16f854c65b0998e8d
     steps:
       - name: Check out OpenPluginSDK
         uses: actions/checkout@v4
@@ -416,6 +468,41 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" \
             "$VALIDATOR" -e "$RUNNER_TEMP/linux-vst3/Example Gain.vst3" | tee "$RUNNER_TEMP/validator.log"
           grep -Eq "Result: [1-9][0-9]* tests passed, 0 tests failed" "$RUNNER_TEMP/validator.log"
+      # ARA (docs/ARA.md): the shell built as an ARA 2 VST3 over ARA Example, with
+      # the public ARA SDK, then the validator on it. What it does is proven on
+      # macOS (ara_vst3_proof); this builds and loads the Linux module.
+      - name: Check out the public ARA SDK
+        uses: actions/checkout@v4
+        with:
+          repository: Celemony/ARA_SDK
+          ref: ${{ env.ARA_SDK_REF }}
+          submodules: true
+          path: ARA_SDK
+      - name: Check the ARA SDK revisions
+        working-directory: ARA_SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          check() { test "$1" = "$2" || { echo "ARA SDK: $3 is $1, expected $2"; exit 1; }; }
+          check "$(git rev-parse HEAD)" "$ARA_SDK_REF" ARA_SDK
+          check "$(git -C ARA_API rev-parse HEAD)" "$ARA_API_REV" ARA_API
+          check "$(git -C ARA_Library rev-parse HEAD)" "$ARA_LIBRARY_REV" ARA_Library
+          check "$(git -C ARA_Examples rev-parse HEAD)" "$ARA_EXAMPLES_REV" ARA_Examples
+      - name: Build ARA Example as an ARA VST3 and validate it
+        working-directory: OpenPluginSDK
+        run: |
+          set -euo pipefail
+          cargo build --release --lib -p example-ara
+          cmake -S native -B build-ara -DCMAKE_BUILD_TYPE=Release \
+            -DOP_RUST_LIB="$PWD/target/release/libexample_ara.a" \
+            -DOP_VST3_SDK="$GITHUB_WORKSPACE/vst3sdk" \
+            -DOP_ARA_SDK="$GITHUB_WORKSPACE/ARA_SDK" \
+            -DOP_PRODUCT="ARA Example" -DOP_BUNDLE_ID=com.opengrid.example.ara \
+            -DOP_VERSION=1.0.0 -DOP_MANUFACTURER=OpenGrid -DOP_EDITOR=OFF
+          cmake --build build-ara -j 4 --target OpenPluginVST3
+          VALIDATOR="$(find build-shell -type f -name validator -perm -u+x | head -1)"
+          "$VALIDATOR" "$PWD/build-ara/ARA Example.vst3" | tee "$RUNNER_TEMP/validator-ara.log"
+          grep -Eq "Result: [1-9][0-9]* tests passed, 0 tests failed" "$RUNNER_TEMP/validator-ara.log"
 
   # The minimum Rust version on Windows: the Windows-only code (cfg(windows))
   # must build with 1.85 too, which the macOS msrv job cannot see.

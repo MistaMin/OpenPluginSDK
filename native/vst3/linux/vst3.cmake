@@ -134,6 +134,12 @@ op_vst3_proof(VST3NoAllocProof noalloc.cpp
   "${OP_SDK_SOURCE}/vst/hosting/parameterchanges.cpp")
 add_dependencies(VST3NoAllocProof OpenPluginVST3)
 add_test(NAME vst3_noalloc_proof COMMAND VST3NoAllocProof "${OP_VST3_DIR_OpenPluginVST3}")
+# The change timer's rules with stand-ins, as on macOS (native/CMakeLists.txt): among them, the
+# platform timer is made and stopped on the main thread only. Loads no plugin.
+op_vst3_proof(VST3TimerProof changes_timer_proof.cpp)
+foreach(mode timer timerthreads teardown)
+  add_test(NAME vst3_lifecycle_${mode}_proof COMMAND VST3TimerProof ${mode})
+endforeach()
 
 if(NOT OP_EDITOR)
   # The stand-in plugins do not export the editor ABI, so these are built without

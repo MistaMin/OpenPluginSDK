@@ -170,6 +170,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-ara"
+version = "1.0.0-beta"
+dependencies = [
+ "openplugin",
+]
+
+[[package]]
 name = "example-console-eq"
 version = "1.0.0-beta"
 dependencies = [

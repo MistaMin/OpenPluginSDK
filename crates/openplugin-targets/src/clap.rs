@@ -1687,16 +1687,37 @@ fn watch_tail(instance: &mut Instance) {
     }
 }
 
-fn apply_transport(instance: &mut Instance, transport: *const clap_event_transport, steady_time: i64) {
+/// Whether a block plays and where it is: the one answer the plugin's transport and the ARA
+/// renderer both use. The song position comes from the host's seconds timeline when it has one;
+/// without one (a host that gives beats only) there is no song position, and both use the host's
+/// steady sample counter, which counts samples since activation; with no transport at all (a
+/// free-running host) the block is not playing, at the steady counter.
+fn block_position(transport: *const clap_event_transport, steady_time: i64, rate: f32) -> (bool, i64) {
+    let steady = steady_time.max(0);
     if transport.is_null() {
+        return (false, steady);
+    }
+    let transport = unsafe { &*transport };
+    let position = if transport.flags & TRANSPORT_HAS_SECONDS != 0 {
+        (transport.song_pos_seconds as f64 / (1i64 << 31) as f64 * f64::from(rate)).round() as i64
+    } else {
+        steady
+    };
+    (transport.flags & TRANSPORT_IS_PLAYING != 0, position)
+}
+
+fn apply_transport(instance: &mut Instance, transport: *const clap_event_transport, steady_time: i64) {
+    let mut info = Transport::default();
+    (info.playing, info.sample_pos) = block_position(transport, steady_time, instance.sample_rate);
+    // No transport (a free-running host): not playing, and nothing else known. The plugin hears it,
+    // rather than keep the last block's transport.
+    if transport.is_null() {
+        instance.inner.set_transport(&info);
         return;
     }
     let transport = unsafe { &*transport };
     let flags = transport.flags;
-    let mut info = Transport::default();
-    info.playing = flags & TRANSPORT_IS_PLAYING != 0;
     info.recording = flags & TRANSPORT_IS_RECORDING != 0;
-    info.sample_pos = if steady_time >= 0 { steady_time } else { 0 };
     if flags & TRANSPORT_HAS_TEMPO != 0 && transport.tempo.is_finite() {
         info.tempo = transport.tempo;
     }
@@ -2507,8 +2528,12 @@ mod ara {
     const RTLD_LOCAL: i32 = 0x4;
     const RTLD_NOLOAD: i32 = 0x10;
 
+    use openplugin_host::ara as abi;
+
     type Analyze = unsafe extern "C" fn(*const c_char, u32, u64, f64, *const *const f32);
     type Select = unsafe extern "C" fn(*const *const c_char, u32);
+    /// `OpAraClapInit` of `native/ara/ara_c.cpp`, third version: the ABI 11 calls follow the
+    /// selection, so the library keeps the plugin's model of the document and its links.
     #[repr(C)]
     struct Init {
         struct_size: u32,
@@ -2519,6 +2544,15 @@ mod ara {
         url: *const c_char,
         analyze: Option<Analyze>,
         select: Option<Select>,
+        document: Option<unsafe extern "C" fn(u64, u32, *const abi::OpAraHost)>,
+        source: Option<unsafe extern "C" fn(u64, u32, *const abi::OpAraSource)>,
+        region: Option<unsafe extern "C" fn(u64, u32, *const abi::OpAraRegion)>,
+        link_new: Option<extern "C" fn() -> u64>,
+        link_free: Option<extern "C" fn(u64)>,
+        link_bind: Option<extern "C" fn(u64, u64, u32, u32)>,
+        link_assign: Option<unsafe extern "C" fn(u64, u32, *const u64, usize, *const u64, usize)>,
+        archive_store: Option<unsafe extern "C" fn(u64, u32, *const u64, usize, Option<abi::OpAraWrite>, *mut c_void) -> u32>,
+        archive_restore: Option<unsafe extern "C" fn(u64, u32, *const u8, usize, Option<abi::OpAraMap>, *mut c_void) -> u32>,
     }
 
     pub struct Lib {
@@ -2528,6 +2562,8 @@ mod ara {
         pub bind: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u32) -> *const c_void,
         pub enable: unsafe extern "C" fn(*mut c_void, f64, i32) -> i32,
         pub render: unsafe extern "C" fn(*mut c_void, *const *mut f32, i64, i64, i32) -> i32,
+        /// The instance's link after `bind` (ABI 11); absent in a library from before it.
+        pub link: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
         pub plugin_id: CString,
     }
     // Function pointers and an owned string, set once.
@@ -2584,6 +2620,15 @@ mod ara {
             url: if url.is_null() { identity[4].as_ptr() } else { url },
             analyze: Some(analyze),
             select,
+            document: Some(abi::document_event),
+            source: Some(abi::source_event),
+            region: Some(abi::region_event),
+            link_new: Some(abi::link_new),
+            link_free: Some(abi::link_free),
+            link_bind: Some(abi::link_bind),
+            link_assign: Some(abi::link_assign),
+            archive_store: Some(abi::archive_store),
+            archive_restore: Some(abi::archive_restore),
         };
         // The library copies the strings.
         if unsafe { init(&data) } == 0 {
@@ -2596,6 +2641,7 @@ mod ara {
             bind: unsafe { sym(handle, c"op_ara_clap_bind") }?,
             enable: unsafe { sym(handle, c"op_ara_clap_enable") }?,
             render: unsafe { sym(handle, c"op_ara_clap_render") }?,
+            link: unsafe { sym(handle, c"op_ara_clap_link") },
             plugin_id: identity[0].to_owned(),
         })
     }
@@ -2665,8 +2711,27 @@ unsafe extern "C" fn ara_plugin_bind(plugin: *const clap_plugin, document: *mut 
         if instance.ara.ext.is_null() {
             return std::ptr::null();
         }
-        unsafe { (lib.bind)(instance.ara.ext, document, known, assigned) }
+        let bound = unsafe { (lib.bind)(instance.ara.ext, document, known, assigned) };
+        // ABI 11: the plugin learns its binding (Plugin::set_ara), taken between blocks like a
+        // state call. The binding comes before `activate`, so no block waits.
+        let link = lib.link.map_or(0, |link| unsafe { link(instance.ara.ext) });
+        if let (false, Some(link)) = (bound.is_null(), openplugin_core::ara::entry::link(link)) {
+            ara_give_link(plugin, link);
+        }
+        bound
     })
+}
+
+/// Hands the plugin its ARA link on the main thread, between blocks.
+#[cfg(target_os = "macos")]
+fn ara_give_link(plugin: *const clap_plugin, link: openplugin_core::ara::Link) {
+    let Some(raw) = (unsafe { state_target(plugin) }) else { return };
+    let inst = unsafe { &mut *raw };
+    let _serial = inst.state_lock.lock();
+    let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
+    if let Some(_held) = gate.enter_state(STATE_WAIT) {
+        unsafe { &mut *std::ptr::addr_of_mut!((*raw).inner) }.set_ara(link);
+    }
 }
 
 /// At activation: a playback renderer gets its buffers and the delay a renderer-only instance
@@ -2701,14 +2766,8 @@ fn ara_render(instance: &mut Instance, process: &clap_process, frames: usize) ->
     if !instance.ara.rendering || instance.ara.buf.first().is_none_or(|c| c.len() < frames) {
         return AraBlock::Host;
     }
-    let (mut playing, mut position) = (false, 0i64);
-    if !process.transport.is_null() {
-        let t = unsafe { &*process.transport };
-        playing = t.flags & TRANSPORT_IS_PLAYING != 0;
-        if t.flags & TRANSPORT_HAS_SECONDS != 0 {
-            position = (t.song_pos_seconds as f64 / (1i64 << 31) as f64 * f64::from(instance.sample_rate)).round() as i64;
-        }
-    }
+    // The plugin's transport says the same (block_position).
+    let (playing, position) = block_position(process.transport, process.steady_time, instance.sample_rate);
     match unsafe { (lib.render)(instance.ara.ext, instance.ara.ptrs.as_ptr(), position, frames as i64, i32::from(playing)) } {
         1 => AraBlock::Process,
         2 => AraBlock::Through,
@@ -4035,5 +4094,30 @@ mod tests {
         assert_eq!(std::mem::offset_of!(clap_audio_ports_config, has_main_output), 288);
         assert_eq!(std::mem::offset_of!(clap_audio_ports_config, main_output_channel_count), 292);
         assert_eq!(std::mem::offset_of!(clap_audio_ports_config, main_output_port_type), 296);
+    }
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::*;
+
+    fn transport(flags: u32, seconds: f64) -> clap_event_transport {
+        let mut t: clap_event_transport = unsafe { std::mem::zeroed() };
+        t.flags = flags;
+        t.song_pos_seconds = (seconds * (1i64 << 31) as f64) as i64;
+        t
+    }
+
+    /// The plugin's transport and the ARA renderer take their position from this one function: the
+    /// seconds timeline when there is one, else the steady counter; no transport: not playing.
+    /// (Before, the renderer used 0 where the plugin used the steady counter.)
+    #[test]
+    fn one_position_for_the_plugin_and_the_renderer() {
+        let seconds = transport(TRANSPORT_IS_PLAYING | TRANSPORT_HAS_SECONDS, 2.5);
+        assert_eq!(block_position(&seconds, 7, 48_000.0), (true, 120_000));
+        let beats = transport(TRANSPORT_IS_PLAYING | TRANSPORT_HAS_BEATS, 0.0);
+        assert_eq!(block_position(&beats, 135, 48_000.0), (true, 135));
+        assert_eq!(block_position(&beats, -5, 48_000.0), (true, 0));
+        assert_eq!(block_position(std::ptr::null(), 199, 48_000.0), (false, 199));
     }
 }

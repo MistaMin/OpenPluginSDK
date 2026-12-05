@@ -290,6 +290,27 @@ if(OP_BUILD_VST3)
   target_link_libraries(VST3NoAllocProof PRIVATE sdk "-framework CoreFoundation")
   add_dependencies(VST3NoAllocProof OpenPluginVST3)
   add_test(NAME vst3_noalloc_proof COMMAND VST3NoAllocProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3>")
+  # A host that calls setActive from two threads at once while a third processes (REAPER, setting
+  # up a hidden ARA instance): the shell destroys no engine twice and runs no block on a dying one.
+  add_executable(VST3LifeProof vst3/lifecycle.cpp
+    "${OP_VST3_SDK}/public.sdk/source/vst/hosting/parameterchanges.cpp"
+    "${OP_VST3_SDK}/public.sdk/source/vst/hosting/hostclasses.cpp"
+    "${OP_VST3_SDK}/public.sdk/source/vst/hosting/pluginterfacesupport.cpp"
+    "${OP_VST3_SDK}/public.sdk/source/common/memorystream.cpp")
+  target_include_directories(VST3LifeProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  target_link_libraries(VST3LifeProof PRIVATE sdk "-framework CoreFoundation")
+  add_dependencies(VST3LifeProof OpenPluginVST3)
+  # The change timer's own rules with stand-ins (no plugin loaded); built on Windows and Linux too.
+  add_executable(VST3TimerProof vst3/changes_timer_proof.cpp)
+  target_include_directories(VST3TimerProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  target_link_libraries(VST3TimerProof PRIVATE sdk)
+  foreach(mode timer timerthreads teardown)
+    add_test(NAME vst3_lifecycle_${mode}_proof COMMAND VST3TimerProof ${mode})
+  endforeach()
+  add_test(NAME vst3_lifecycle_proof COMMAND VST3LifeProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3>" 200)
+  foreach(mode reenter hold flush offline bridge notice retry last)
+    add_test(NAME vst3_lifecycle_${mode}_proof COMMAND VST3LifeProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3>" ${mode})
+  endforeach()
   if(NOT OP_EDITOR)
     # The same shell over a stub ABI that reports 37 samples of latency, because
     # the SDK examples report none and cannot show the bypass delay. The stub
@@ -315,6 +336,12 @@ if(OP_BUILD_VST3)
     target_include_directories(VST3BypassLatencyProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_link_libraries(VST3BypassLatencyProof PRIVATE sdk "-framework CoreFoundation")
     add_dependencies(VST3BypassLatencyProof OpenPluginVST3Latency)
+    # A block's own latency query sees the engine it runs on while another thread withdraws it.
+    add_test(NAME vst3_lifecycle_latency_proof COMMAND VST3LifeProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Latency>" latency)
+    # The engine a notice names lives until a later notice replaced it (the stub tells which live).
+    add_test(NAME vst3_lifecycle_pin_proof COMMAND VST3LifeProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Latency>" pin)
+    # What a flush could not bury after its notice goes on the next tick.
+    add_test(NAME vst3_lifecycle_strand_proof COMMAND VST3LifeProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Latency>" strand)
     add_test(NAME vst3_bypass_latency_proof COMMAND VST3BypassLatencyProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Latency>")
     add_executable(VST3BlockSizeProof vst3/block_size.cpp)
     target_include_directories(VST3BlockSizeProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -1039,6 +1066,103 @@ if(OP_BUILD_AU)
   add_test(NAME au_track_proof COMMAND AUTrackProof "$<TARGET_BUNDLE_DIR:OpenPluginAUTrack>")
 endif()
 
+# ARA proofs (shell ABI 11, docs/ARA.md): the VST3, Audio Unit and CLAP shells built with ARA
+# over ARA Example (examples/ara), driven by an in-process ARA host (ara/ara_host.cpp) through
+# each format's own binding: sources and regions added, moved and removed, the roles and regions
+# of two instances, the plugin's playback per region, the archive stored, restored, refused when
+# damaged. They need an ARA SDK checkout as -DOP_ARA_PROOF_SDK (OP_ARA_SDK stays the switch that
+# makes the plugin's own shells ARA plug-ins) and ARA Example next to OP_RUST_LIB:
+# cargo build --release --lib -p example-ara (libexample_ara.a for the VST3 and the Audio Unit,
+# libexample_ara.dylib for the CLAP bundle), or -DOP_ARA_LIB. Without them the proofs are not
+# built (and say so). ARA Example has no editor, so, like the stand-ins, they are built without
+# OP_EDITOR only.
+set(OP_ARA_PROOF_SDK "" CACHE PATH "ARA SDK checkout for the ARA proofs over examples/ara")
+set(OP_ARA_LIB "" CACHE FILEPATH "Static library of examples/ara, for the ARA proofs")
+if(NOT OP_ARA_LIB)
+  get_filename_component(OP_RUST_LIB_DIR "${OP_RUST_LIB}" DIRECTORY)
+  set(OP_ARA_LIB "${OP_RUST_LIB_DIR}/libexample_ara.a")
+endif()
+get_filename_component(OP_ARA_LIB_DIR "${OP_ARA_LIB}" DIRECTORY)
+set(OP_ARA_CLAP_LIB "${OP_ARA_LIB_DIR}/libexample_ara.dylib")
+if(OP_ARA_PROOF_SDK AND NOT OP_EDITOR AND OP_BUILD_VST3 AND OP_BUILD_AU AND EXISTS "${OP_ARA_LIB}" AND EXISTS "${OP_ARA_CLAP_LIB}")
+  if(NOT EXISTS "${OP_ARA_PROOF_SDK}/ARA_Library/PlugIn/ARAPlug.cpp")
+    message(FATAL_ERROR "OP_ARA_PROOF_SDK must point at an ARA SDK checkout (ARA_API, ARA_Library)")
+  endif()
+  message(STATUS "ARA proofs over ${OP_ARA_LIB}")
+  set(OP_ARA_PROOF_SOURCES
+    ara/ara_glue.cpp
+    "${OP_ARA_PROOF_SDK}/ARA_Library/PlugIn/ARAPlug.cpp"
+    "${OP_ARA_PROOF_SDK}/ARA_Library/Dispatch/ARAPlugInDispatch.cpp"
+    "${OP_ARA_PROOF_SDK}/ARA_Library/Utilities/ARAChannelFormat.cpp"
+    "${OP_ARA_PROOF_SDK}/ARA_Library/Utilities/ARAPitchInterpretation.cpp"
+    "${OP_ARA_PROOF_SDK}/ARA_Library/Debug/ARADebug.c")
+  function(op_ara_proof_vst3 target)
+    set(OP_PRODUCT "ARA Example")
+    set(OP_BUNDLE_ID "com.opengrid.example.ara")
+    configure_file(vst3/Info.plist.in "${CMAKE_BINARY_DIR}/${target}-Info.plist" @ONLY)
+    add_library(${target} MODULE vst3/OpenPluginVST3.cpp "${OP_VST3_SDK}/public.sdk/source/main/macmain.cpp" ${OP_ARA_PROOF_SOURCES})
+    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${OP_ARA_PROOF_SDK}")
+    target_compile_definitions(${target} PRIVATE OP_HAS_ARA=1 OP_ARA_VST3=1 ARA_VALIDATE_API_CALLS=0)
+    set_target_properties(${target} PROPERTIES
+      OUTPUT_NAME "ARA Example"
+      BUNDLE TRUE
+      BUNDLE_EXTENSION vst3
+      PREFIX ""
+      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/${target}-Info.plist")
+    target_link_libraries(${target} PRIVATE sdk)
+    op_link_rust(${target} "${OP_ARA_LIB}")
+  endfunction()
+  function(op_ara_proof_au target)
+    set(OP_PRODUCT "ARA Example")
+    set(OP_BUNDLE_ID "com.opengrid.example.ara")
+    set(OP_VERSION "1")
+    set(OP_MANUFACTURER "OpenGrid")
+    set(OP_AU_SUBTYPE "ExAr")
+    set(OP_AU_MANUFACTURER "OpGd")
+    set(OP_AU_TYPE "aufx")
+    set(OP_AU_EXTRA "<key>tags</key><array><string>ARA</string></array>")
+    configure_file(au/Info.plist.in "${CMAKE_BINARY_DIR}/${target}-Info.plist" @ONLY)
+    add_library(${target} MODULE au/OpenPluginAU.cpp ${OP_ARA_PROOF_SOURCES})
+    op_au_set_type(${target} aufx)
+    target_compile_features(${target} PRIVATE cxx_std_23)
+    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${OP_AU_SDK}/include" "${OP_ARA_PROOF_SDK}")
+    target_compile_definitions(${target} PRIVATE OP_HAS_ARA=1 ARA_VALIDATE_API_CALLS=0)
+    set_target_properties(${target} PROPERTIES
+      OUTPUT_NAME "ARA Example"
+      BUNDLE TRUE
+      BUNDLE_EXTENSION component
+      PREFIX ""
+      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/${target}-Info.plist")
+    target_link_libraries(${target} PRIVATE openplugin_au_sdk)
+    op_link_rust(${target} "${OP_ARA_LIB}")
+  endfunction()
+  op_ara_proof_vst3(OpenPluginVST3Ara)
+  op_ara_proof_au(OpenPluginAUAra)
+  # The CLAP bundle: the example's cdylib, with the ARA library in its Resources as
+  # scripts/build_plugin.sh lays it out.
+  add_library(OpenPluginARAProof SHARED ara/ara_c.cpp ${OP_ARA_PROOF_SOURCES})
+  target_include_directories(OpenPluginARAProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${OP_ARA_PROOF_SDK}")
+  target_compile_definitions(OpenPluginARAProof PRIVATE OP_HAS_ARA=1 ARA_VALIDATE_API_CALLS=0)
+  target_compile_features(OpenPluginARAProof PRIVATE cxx_std_17)
+  set_target_properties(OpenPluginARAProof PROPERTIES CXX_VISIBILITY_PRESET hidden C_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  set(OP_ARA_CLAP_BUNDLE "${CMAKE_BINARY_DIR}/ARA Example.clap")
+  add_custom_target(OpenPluginCLAPAra ALL
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${OP_ARA_CLAP_BUNDLE}/Contents/MacOS" "${OP_ARA_CLAP_BUNDLE}/Contents/Resources"
+    COMMAND ${CMAKE_COMMAND} -E copy "${OP_ARA_CLAP_LIB}" "${OP_ARA_CLAP_BUNDLE}/Contents/MacOS/ARA Example"
+    COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:OpenPluginARAProof>" "${OP_ARA_CLAP_BUNDLE}/Contents/Resources/libOpenPluginARA.dylib"
+    DEPENDS OpenPluginARAProof "${OP_ARA_CLAP_LIB}"
+    VERBATIM)
+  add_executable(AraProof ara/ara_host.cpp)
+  target_include_directories(AraProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/au" "${OP_ARA_PROOF_SDK}")
+  target_link_libraries(AraProof PRIVATE sdk "-framework AudioToolbox" "-framework CoreFoundation")
+  add_dependencies(AraProof OpenPluginVST3Ara OpenPluginAUAra OpenPluginCLAPAra)
+  add_test(NAME ara_vst3_proof COMMAND AraProof vst3 "$<TARGET_BUNDLE_DIR:OpenPluginVST3Ara>")
+  add_test(NAME ara_au_proof COMMAND AraProof au "$<TARGET_BUNDLE_DIR:OpenPluginAUAra>")
+  add_test(NAME ara_clap_proof COMMAND AraProof clap "${OP_ARA_CLAP_BUNDLE}")
+else()
+  message(STATUS "ARA proofs not built: they need -DOP_ARA_PROOF_SDK, OP_EDITOR off, the VST3 and Audio Unit shells, and libexample_ara.a and libexample_ara.dylib next to OP_RUST_LIB (cargo build --release --lib -p example-ara)")
+endif()
+
 if(OP_BUILD_AAX)
   if(NOT APPLE OR NOT EXISTS "${OP_AAX_SDK}/Interfaces/AAX.h")
     message(FATAL_ERROR "OP_AAX_SDK must point at an existing AAX SDK")
@@ -1206,6 +1330,17 @@ if(OP_BUILD_AAX)
   add_dependencies(AAXBundleProof OpenPluginAAX)
   # Parameter groups in the page table: the page table writer (aax/pages.cpp, without its main)
   # over the real plugin, read back. Built whether or not OP_AAX_PAGES writes a table into the bundle.
+  # The three ABI gates (main, state table, page table) accept the same libraries: a stand-in
+  # library reports an older, the same and a newer ABI to the real state and page code.
+  add_executable(AAXAbiGatesProof aax/abi_gates.cpp aax/OpenPluginAAXState.cpp aax/pages.cpp)
+  target_include_directories(AAXAbiGatesProof PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/aax"
+    "${OP_AAX_SDK}/Interfaces"
+    "${OP_AAX_SDK}/Interfaces/ACF"
+    "${OP_AAX_SDK}/Libs/AAXLibrary/include")
+  target_compile_definitions(AAXAbiGatesProof PRIVATE OP_AAX_PAGES_NO_MAIN=1)
+  add_test(NAME aax_abi_gates_proof COMMAND AAXAbiGatesProof "${CMAKE_BINARY_DIR}/aax-abi-gates.xml")
   add_executable(AAXPagesProof aax/host_pages.cpp aax/pages.cpp)
   target_include_directories(AAXPagesProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/aax")
   target_compile_definitions(AAXPagesProof PRIVATE OP_AAX_PAGES_NO_MAIN=1)

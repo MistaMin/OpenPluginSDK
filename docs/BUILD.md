@@ -58,6 +58,7 @@ Each option has an environment variable (shown in `--help`), so a plugin can kee
 | `--archs` | `arm64`, `x86_64` or `universal`. Default: the host's |
 | `--deployment-target` | Minimum macOS version. Default 11.0 |
 | `--vst3-sdk`, `--au-sdk`, `--aax-sdk` | SDK checkouts, or `VST3_SDK`, `AU_SDK`, `AAX_SDK`. Each is needed only for its own format. They are never copied into the output |
+| `--ara-sdk` | An ARA SDK checkout (`OP_ARA_SDK`): the VST3, the Audio Unit and the CLAP are ARA 2 plug-ins. The plugin exports `op_ara_url`, `op_ara_analyze` and `op_ara_select`, its own or through `export_ara!` ([ARA.md](ARA.md)) |
 | `--out`, `--work-dir`, `--jobs` | Output folder, build folder, parallel jobs |
 | `--dry-run`, `--no-verify` | Print without running; skip the final checks |
 

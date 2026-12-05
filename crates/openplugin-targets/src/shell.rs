@@ -32,7 +32,11 @@ pub use openplugin_host::shell::{
     params,
     // ABI 10: states the plugin replaces.
     foreign_kinds, load_foreign_state,
+    // ABI 11: the instance's ARA link.
+    set_ara_link,
 };
+/// ABI 11: the ARA calls `export_shell!` exports as `op_ara_*`.
+pub use openplugin_host::ara;
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub use editor::OpEditorHost;
@@ -866,6 +870,78 @@ macro_rules! export_shell {
             unsafe { $crate::shell::latency_now(instance as *const $crate::shell::ShellInstance) }
         }
 
+        // ---- ABI 11: ARA document model, instance binding and archive ----
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_ara_document(document: u64, what: u32, host: *const $crate::shell::ara::OpAraHost) {
+            unsafe { $crate::shell::ara::document_event(document, what, host) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_ara_source(document: u64, what: u32, source: *const $crate::shell::ara::OpAraSource) {
+            unsafe { $crate::shell::ara::source_event(document, what, source) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_ara_region(document: u64, what: u32, region: *const $crate::shell::ara::OpAraRegion) {
+            unsafe { $crate::shell::ara::region_event(document, what, region) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_ara_link_new() -> u64 {
+            $crate::shell::ara::link_new()
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_ara_link_free(link: u64) {
+            $crate::shell::ara::link_free(link)
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_ara_link_bind(link: u64, document: u64, known: u32, assigned: u32) {
+            $crate::shell::ara::link_bind(link, document, known, assigned)
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_ara_link_assign(
+            link: u64,
+            role: u32,
+            regions: *const u64,
+            region_count: usize,
+            sequences: *const u64,
+            sequence_count: usize,
+        ) {
+            unsafe { $crate::shell::ara::link_assign(link, role, regions, region_count, sequences, sequence_count) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_ara_archive_store(
+            document: u64,
+            flags: u32,
+            sources: *const u64,
+            count: usize,
+            write: ::std::option::Option<$crate::shell::ara::OpAraWrite>,
+            context: *mut ::std::ffi::c_void,
+        ) -> u32 {
+            unsafe { $crate::shell::ara::archive_store(document, flags, sources, count, write, context) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_ara_archive_restore(
+            document: u64,
+            flags: u32,
+            data: *const u8,
+            size: usize,
+            map: ::std::option::Option<$crate::shell::ara::OpAraMap>,
+            context: *mut ::std::ffi::c_void,
+        ) -> u32 {
+            unsafe { $crate::shell::ara::archive_restore(document, flags, data, size, map, context) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_set_ara_link(instance: *mut ::std::ffi::c_void, link: u64) -> u32 {
+            unsafe { $crate::shell::set_ara_link(instance as *mut $crate::shell::ShellInstance, link) }
+        }
+
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn op_shell_create(
             sample_rate: f64,
@@ -987,5 +1063,44 @@ macro_rules! export_shell {
                 frames,
             )
         }
+    };
+}
+
+/// The three ARA hooks a plugin built with an ARA SDK (`--ara-sdk`) must export
+/// (`op_ara_url`, `op_ara_analyze`, `op_ara_select` in `native/include/op_shell.h`),
+/// for a plugin that reads the host's audio sources, regions and selection
+/// through [`Plugin::set_ara`](openplugin_core::Plugin::set_ara) instead:
+/// `op_ara_url` returns `url`, the web page ARA requires of a factory, and the
+/// other two do nothing. A plugin that implements the three itself (as
+/// plugins written before ABI 11 do) does not use this macro. Use it once per
+/// library, next to `export_shell!` and `export_clap!`.
+///
+/// ```
+/// openplugin_targets::export_ara!("https://example.com/my-plugin");
+/// # fn main() {
+/// # let url = unsafe { std::ffi::CStr::from_ptr(op_ara_url()) };
+/// # assert_eq!(url.to_str(), Ok("https://example.com/my-plugin"));
+/// # }
+/// ```
+#[macro_export]
+macro_rules! export_ara {
+    ($url:literal) => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn op_ara_url() -> *const ::std::ffi::c_char {
+            ::std::concat!($url, "\0").as_ptr() as *const ::std::ffi::c_char
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_ara_analyze(
+            _id: *const ::std::ffi::c_char,
+            _channels: u32,
+            _frames: u64,
+            _sample_rate: f64,
+            _data: *const *const f32,
+        ) {
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_ara_select(_ids: *const *const ::std::ffi::c_char, _count: u32) {}
     };
 }

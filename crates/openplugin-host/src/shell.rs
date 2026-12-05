@@ -16,7 +16,7 @@ use openplugin_core::{
 use crate::{HostSession, Plugin};
 
 /// Version of the whole `op_shell_*` ABI. Additions raise it; see docs/SHELL.md.
-pub const ABI: u32 = 10;
+pub const ABI: u32 = 11;
 pub use crate::block::{
     OpEvent, OpMidiEvent, OpProcess, OpTransport, EVENT_MIDI, EVENT_NOTE_OFF, EVENT_NOTE_ON,
     EVENT_NOTE_EXPRESSION, EVENT_NOTE_OFF_ID, EVENT_NOTE_ON_ID, NOTE_ANY,
@@ -506,6 +506,22 @@ pub unsafe fn set_track_info(ptr: *mut ShellInstance, name: *const std::ffi::c_c
     }
     let info = unsafe { track_info_from_abi(name, rgba, flags) };
     u32::from(unsafe { (*ptr).ffi.set_track_info(&info) })
+}
+
+/// Hand the plugin its ARA link (ABI 11, [`crate::ara`]): the link the glue
+/// made with `op_ara_link_new` for the shell's instance. Message thread; waits
+/// for a running block like a state call. Returns 1 when delivered; 0 for a
+/// null instance, a link that is not live, or when the plugin could not be
+/// taken in time.
+///
+/// # Safety
+/// `ptr` is null or a live [`ShellInstance`].
+pub unsafe fn set_ara_link(ptr: *mut ShellInstance, link: u64) -> u32 {
+    if ptr.is_null() {
+        return 0;
+    }
+    let Some(link) = openplugin_core::ara::entry::link(link) else { return 0 };
+    u32::from(unsafe { (*ptr).ffi.set_ara(link) })
 }
 
 /// Offline (bounce) flag; applied at the start of the next block.
