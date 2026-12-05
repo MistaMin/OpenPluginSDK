@@ -1,6 +1,7 @@
 //! The conformance suite. See the crate docs and `docs/TESTING_PLUGINS.md`.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::time::Instant;
 
 use openplugin_core::session_data::{decode_record, encode_record, MAX_SESSION_DATA};
 use openplugin_core::{
@@ -78,6 +79,20 @@ pub struct Options {
     /// [`LATENCY_SETTLE_MS`] after it (a plugin that fades out before it
     /// switches to a mode with another latency). Default false.
     pub latency_depends_on_params: bool,
+    /// With `latency_depends_on_params`, the same allowance on the clock, in
+    /// milliseconds of real time: a latency change also counts as caused by a
+    /// parameter write or a state load when its block starts this soon after
+    /// it. For a plugin whose latency follows work done off the audio thread:
+    /// a parameter asks for something another thread has to build, and the
+    /// new latency is reported when that is ready. The kit does not play in
+    /// real time, so how many frames pass until then depends on the machine,
+    /// and only the clock bounds it.
+    ///
+    /// It makes the result depend on the clock, and inside the allowance every
+    /// latency change passes. Derive the number from a measurement of that
+    /// work, with what you allow for a slower machine; do not guess it.
+    /// Default 0: only [`LATENCY_SETTLE_MS`] of audio counts.
+    pub latency_settle_wall_ms: f64,
     /// Also measure latency with an impulse and compare it with `latency()`.
     /// Only meaningful for plugins whose impulse response peaks at the
     /// reported latency (delays, linear-phase filters, look-ahead limiters).
@@ -115,6 +130,7 @@ impl Default for Options {
             max_tail_seconds: 20.0,
             tail_sample_rates: vec![44_100.0, 48_000.0, 96_000.0],
             latency_depends_on_params: false,
+            latency_settle_wall_ms: 0.0,
             verify_latency_by_impulse: false,
             fuzz_sessions: 3,
             skip: Vec::new(),
@@ -405,6 +421,10 @@ struct Session<'s, P: Plugin> {
     params_moved: bool,
     /// `frames_done` after the last block with a parameter write or a state load.
     moved_at: Option<u64>,
+    /// The same on the clock, and when the block being checked began. Both
+    /// stay `None` without `latency_settle_wall_ms`: the clock is not read.
+    moved_wall: Option<Instant>,
+    block_wall: Option<Instant>,
     parity: bool,
     pos: i64,
     note_ports: openplugin_core::NotePorts,
@@ -461,6 +481,8 @@ impl<'s, P: Plugin> Session<'s, P> {
             prepared_latency: 0,
             params_moved: false,
             moved_at: None,
+            moved_wall: None,
+            block_wall: None,
             parity: false,
             pos: 0,
             note_ports: openplugin_core::NotePorts { input: false, output: false },
@@ -739,6 +761,7 @@ impl<'s, P: Plugin> Session<'s, P> {
         if self.dead || frames == 0 {
             return 0.0;
         }
+        self.block_wall = (self.opts.latency_settle_wall_ms > 0.0).then(Instant::now);
         sg.fill(&mut self.rng, self.rate, &mut self.io, self.nin, frames);
         for ch in &mut self.side {
             for s in &mut ch[..frames] {
@@ -828,12 +851,18 @@ impl<'s, P: Plugin> Session<'s, P> {
         let Some(now) = self.catching("latency", |p| p.latency()) else { return };
         if had_params {
             self.moved_at = Some(self.frames_done);
+            self.moved_wall = self.block_wall.map(|_| Instant::now());
         }
         // The block began this soon after the last write or load (a change at its start was caused by it).
         let settling = self.moved_at.is_some_and(|at| {
             let start = self.frames_done.saturating_sub(frames as u64);
             start.saturating_sub(at) as f64 <= LATENCY_SETTLE_MS * 1e-3 * f64::from(self.rate)
         });
+        // Or this soon on the clock (`latency_settle_wall_ms`).
+        let settling = settling
+            || self.moved_wall.zip(self.block_wall).is_some_and(|(at, start)| {
+                start.saturating_duration_since(at).as_secs_f64() * 1e3 <= self.opts.latency_settle_wall_ms
+            });
         if now == self.latency {
             self.rec.pass(Check::Latency);
         } else if (had_params || settling) && self.opts.latency_depends_on_params {
@@ -1056,6 +1085,7 @@ impl<'s, P: Plugin> Session<'s, P> {
         for ch in &mut self.side {
             ch[..frames].fill(0.0);
         }
+        self.block_wall = (self.opts.latency_settle_wall_ms > 0.0).then(Instant::now);
         self.process_range(0, frames, true);
         self.frames_done += frames as u64;
         self.blocks += 1;

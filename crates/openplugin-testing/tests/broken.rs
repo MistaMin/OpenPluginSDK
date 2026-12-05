@@ -38,6 +38,11 @@ enum Fault {
     BadPin,
     /// Latency follows the gain two process calls after it is written (a fade before a mode switch).
     LatencyLags,
+    /// Latency follows the gain 60 ms of audio after it is written, in no time on the clock
+    /// (what another thread prepared arrives): too late for the 50 ms of audio.
+    LatencyComesLate,
+    /// The same, and 5 ms on the clock pass in between.
+    LatencyComesLateSlowly,
     /// Correct, with 40 dB of gain after its clipper: peaks of up to 800.
     Loud,
     /// Reads its session data as the text it wrote, and panics on bytes that are not.
@@ -53,13 +58,30 @@ struct Faulty {
     pos: usize,
     lag_latency: usize,
     lag_wait: u32,
+    rate: f32,
+    /// Frames until the latency follows the gain, and whether the clock was held up for them.
+    late_wait: Option<u64>,
+    late_slept: bool,
     /// The listener of its session data (Fault::SessionDataPanics).
     listening: Option<openplugin::core::OnLoad>,
 }
 
 impl Faulty {
     fn new(fault: Fault) -> Self {
-        Self { fault, gain: 1.0, calls: 0, state: 0.0, delay: vec![0.0; 32], pos: 0, lag_latency: 0, lag_wait: 0, listening: None }
+        Self {
+            fault,
+            gain: 1.0,
+            calls: 0,
+            state: 0.0,
+            delay: vec![0.0; 32],
+            pos: 0,
+            lag_latency: 0,
+            lag_wait: 0,
+            rate: 48_000.0,
+            late_wait: None,
+            late_slept: false,
+            listening: None,
+        }
     }
 }
 
@@ -77,10 +99,11 @@ impl Plugin for Faulty {
             _ => &INFO,
         }
     }
-    fn prepare(&mut self, _: f32, _: usize, _: usize) {
+    fn prepare(&mut self, rate: f32, _: usize, _: usize) {
         self.calls = 0;
         self.lag_latency = Self::lag_target(self.gain);
         self.lag_wait = 0;
+        (self.rate, self.late_wait, self.late_slept) = (rate, None, false);
         self.state = 0.0;
         self.pos = 0;
         self.delay.iter_mut().for_each(|s| *s = 0.0);
@@ -94,6 +117,7 @@ impl Plugin for Faulty {
         if id == "gain" {
             self.gain = PARAMS[0].clamp(value);
             self.lag_wait = 2;
+            (self.late_wait, self.late_slept) = (Some((0.060 * self.rate) as u64), false);
             true
         } else {
             false
@@ -109,8 +133,22 @@ impl Plugin for Faulty {
         self.calls += 1;
         if self.lag_wait > 0 {
             self.lag_wait -= 1;
-            if self.lag_wait == 0 {
+            if self.lag_wait == 0 && self.fault == Fault::LatencyLags {
                 self.lag_latency = Self::lag_target(self.gain);
+            }
+        }
+        if let (Some(wait), true) = (self.late_wait, matches!(self.fault, Fault::LatencyComesLate | Fault::LatencyComesLateSlowly)) {
+            let wait = wait.saturating_sub(frames as u64);
+            self.late_wait = Some(wait);
+            let moves = Self::lag_target(self.gain) != self.lag_latency;
+            // Halfway there the clock is held up once: the block in which the latency moves
+            // then starts at least that long after the write.
+            if self.fault == Fault::LatencyComesLateSlowly && moves && !self.late_slept && wait <= (0.030 * self.rate) as u64 {
+                self.late_slept = true;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            } else if wait == 0 {
+                self.lag_latency = Self::lag_target(self.gain);
+                self.late_wait = None;
             }
         }
         match self.fault {
@@ -196,7 +234,7 @@ impl Plugin for Faulty {
     fn latency(&self) -> usize {
         match self.fault {
             Fault::LatencyFlaps if self.calls > 3 => 64,
-            Fault::LatencyLags => self.lag_latency,
+            Fault::LatencyLags | Fault::LatencyComesLate | Fault::LatencyComesLateSlowly => self.lag_latency,
             _ => 0,
         }
     }
@@ -303,6 +341,30 @@ fn latency_that_settles_after_a_parameter_write_passes_when_allowed() {
 #[test]
 fn latency_that_settles_after_a_parameter_write_fails_when_not_allowed() {
     only(Fault::LatencyLags, Check::Latency);
+}
+
+/// A plugin that prepares what a parameter needs on another thread moves its latency when that
+/// is ready: many frames after the write when the kit plays faster than real time, and soon on
+/// the clock. The 50 ms of audio do not cover it, at the default as before.
+#[test]
+fn latency_that_comes_late_fails_without_an_allowance_on_the_clock() {
+    only_with(Fault::LatencyComesLate, Check::Latency, Options { latency_depends_on_params: true, ..Options::quick() });
+    // The allowance is part of `latency_depends_on_params`: alone it allows nothing.
+    only_with(Fault::LatencyComesLate, Check::Latency, Options { latency_settle_wall_ms: 60_000.0, ..Options::quick() });
+}
+
+#[test]
+fn latency_that_comes_late_passes_inside_the_allowance_on_the_clock() {
+    let report = run(Fault::LatencyComesLate, Options { latency_depends_on_params: true, latency_settle_wall_ms: 60_000.0, ..Options::quick() });
+    assert!(report.failed_checks().is_empty(), "{report}");
+}
+
+#[test]
+fn latency_that_comes_late_fails_outside_the_allowance_on_the_clock() {
+    // 5 ms on the clock pass before the block in which the latency moves; 2 ms are allowed.
+    only_with(Fault::LatencyComesLateSlowly, Check::Latency, Options { latency_depends_on_params: true, latency_settle_wall_ms: 2.0, ..Options::quick() });
+    let report = run(Fault::LatencyComesLateSlowly, Options { latency_depends_on_params: true, latency_settle_wall_ms: 60_000.0, ..Options::quick() });
+    assert!(report.failed_checks().is_empty(), "{report}");
 }
 
 #[test]

@@ -588,6 +588,15 @@ pub struct FileDialog {
     pub multiple: bool,
 }
 
+/// A request for a choose-folder dialog (see [`Editor::take_folder_dialog`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderDialog {
+    /// The editor's own number for this request, handed back with the answer.
+    pub tag: u32,
+    /// The message shown in the dialog. Empty for none.
+    pub title: String,
+}
+
 /// What the user chose in the SDK's own parameter menu (see
 /// [`Editor::take_param_menu`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -866,6 +875,21 @@ pub trait Editor {
     /// user cancelled. Arrives on the main thread, never inside the call that
     /// asked.
     fn file_dialog_done(&mut self, _tag: u32, _paths: Option<Vec<PathBuf>>) {}
+
+    /// The editor wants a choose-folder dialog. Called after every input call
+    /// and tick, like [`Self::take_file_dialog`]; return the request once. The
+    /// view shows the system's folder chooser and answers later, on the main
+    /// thread, with [`Self::folder_dialog_done`]. Where the view takes drops
+    /// (macOS, Windows), dropping a folder on it ([`Self::files_dropped`]) gives
+    /// one without a dialog.
+    fn take_folder_dialog(&mut self) -> Option<FolderDialog> {
+        None
+    }
+
+    /// The answer to a [`FolderDialog`]: the chosen folder, or `None` when the
+    /// user cancelled or no dialog could be shown. Arrives on the main thread,
+    /// never inside the call that asked.
+    fn folder_dialog_done(&mut self, _tag: u32, _folder: Option<PathBuf>) {}
 }
 
 /// Makes the plugin's editor. Passed to `export_clap!`, `export_lv2!` and
@@ -1124,7 +1148,8 @@ mod tests {
         assert!(probe.take_text_edit().is_none() && !probe.text_edit_commit("1"));
         assert!(probe.tooltips().is_empty() && !probe.wants_drops());
         assert!(!probe.accepts_drop(1.0, 1.0) && !probe.files_dropped(&[], 1.0, 1.0));
-        assert!(probe.take_file_dialog().is_none());
+        assert!(probe.take_file_dialog().is_none() && probe.take_folder_dialog().is_none());
+        probe.folder_dialog_done(1, None);
     }
 
     #[test]

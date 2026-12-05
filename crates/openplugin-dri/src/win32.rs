@@ -2,7 +2,8 @@
 //! of its own, a 30 Hz timer, and a GDI blit of the frame the editor renders
 //! (the frame is a top-down 32-bit `0x00RRGGBB` bitmap, which is what a
 //! `BI_RGB` DIB is). Pure Rust; it links user32, gdi32, kernel32, shell32,
-//! comdlg32 and comctl32 through hand-written declarations and nothing else.
+//! comdlg32, comctl32 and ole32 (the folder dialog) through hand-written
+//! declarations and nothing else.
 //!
 //! [`EditorView`] goes inside a host's parent window (CLAP `clap.gui` with the
 //! `win32` API, the VST3 and AAX shells through `op_editor_*`).
@@ -48,7 +49,7 @@
 
 #![allow(unsafe_code, clippy::missing_safety_doc)]
 
-use openplugin_core::editor::{DamageRect, FileDialog, Key, Modifiers, ParamMenu, ParamMenuAction, SizeRange, TextEdit};
+use openplugin_core::editor::{DamageRect, FileDialog, FolderDialog, Key, Modifiers, ParamMenu, ParamMenuAction, SizeRange, TextEdit};
 use openplugin_core::Editor;
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -380,6 +381,14 @@ unsafe extern "system" {
     fn InitCommonControlsEx(info: *const InitCommonControlsExInfo) -> i32;
 }
 
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoInitializeEx(reserved: *mut c_void, model: u32) -> i32;
+    fn CoUninitialize();
+    fn CoCreateInstance(class: *const Guid, outer: *mut c_void, context: u32, iid: *const Guid, out: *mut *mut c_void) -> i32;
+    fn CoTaskMemFree(memory: *mut c_void);
+}
+
 const WM_DESTROY: u32 = 0x0002;
 const WM_SIZE: u32 = 0x0005;
 const WM_SETFOCUS: u32 = 0x0007;
@@ -531,6 +540,11 @@ pub type MenuHook = Box<dyn FnMut(&ParamMenu) -> bool>;
 #[doc(hidden)]
 pub type FileHook = Box<dyn FnMut(&FileDialog) -> Option<Option<Vec<PathBuf>>>>;
 
+/// Stands in for the system folder dialog (tests): `Some(answer)` resolves the
+/// request, `None` lets the real dialog open.
+#[doc(hidden)]
+pub type FolderHook = Box<dyn FnMut(&FolderDialog) -> Option<Option<PathBuf>>>;
+
 struct State {
     /// The child window; null before [`EditorView::attach`] and after the
     /// host destroyed the parent.
@@ -585,6 +599,9 @@ struct State {
     /// Answers to file dialogs, delivered on the next tick.
     file_results: Vec<(u32, Option<Vec<PathBuf>>)>,
     file_hook: Option<FileHook>,
+    /// Answers to folder dialogs, delivered on the next tick.
+    folder_results: Vec<(u32, Option<PathBuf>)>,
+    folder_hook: Option<FolderHook>,
     /// The parameter the SDK's menu was last shown for.
     menu_param: u32,
     menu_hook: Option<MenuHook>,
@@ -1003,6 +1020,9 @@ unsafe fn tick(sp: *mut State) {
             for (tag, paths) in std::mem::take(&mut st.file_results) {
                 st.editor.file_dialog_done(tag, paths);
             }
+            for (tag, folder) in std::mem::take(&mut st.folder_results) {
+                st.editor.folder_dialog_done(tag, folder);
+            }
         });
         if !ran || !alive(hwnd, sp) {
             return;
@@ -1065,10 +1085,12 @@ unsafe fn poll_requests(sp: *mut State) {
         }
         let mut edit = None;
         let mut dialog = None;
+        let mut folder = None;
         let mut menu = None;
         guarded(sp, |st| {
             edit = st.editor.take_text_edit();
             dialog = st.editor.take_file_dialog();
+            folder = st.editor.take_folder_dialog();
             menu = st.editor.take_param_menu();
         });
         if let Some(menu) = menu {
@@ -1082,6 +1104,12 @@ unsafe fn poll_requests(sp: *mut State) {
         }
         if let Some(dialog) = dialog {
             open_file_dialog(sp, dialog);
+            if !alive(hwnd, sp) {
+                return;
+            }
+        }
+        if let Some(folder) = folder {
+            open_folder_dialog(sp, folder);
         }
     }
 }
@@ -1506,6 +1534,106 @@ unsafe fn open_file_dialog(sp: *mut State, req: FileDialog) {
     }
 }
 
+/// Show the system's folder dialog (it runs its own message loop), or ask the
+/// test hook. The answer is delivered on the next tick.
+unsafe fn open_folder_dialog(sp: *mut State, req: FolderDialog) {
+    unsafe {
+        let st = &mut *sp;
+        let hwnd = st.hwnd;
+        if let Some(hook) = st.folder_hook.as_mut() {
+            if let Some(answer) = hook(&req) {
+                st.folder_results.push((req.tag, answer));
+                return;
+            }
+        }
+        let folder = pick_folder(hwnd, &req.title);
+        if !alive(hwnd, sp) {
+            return;
+        }
+        (*sp).folder_results.push((req.tag, folder));
+    }
+}
+
+/// A COM interface ID or class ID.
+#[repr(C)]
+struct Guid(u32, u16, u16, [u8; 8]);
+
+const CLSID_FILE_OPEN_DIALOG: Guid = Guid(0xdc1c_5a9c, 0xe88a, 0x4dde, [0xa5, 0xa1, 0x60, 0xf8, 0x2a, 0x20, 0xae, 0xf7]);
+const IID_FILE_OPEN_DIALOG: Guid = Guid(0xd57c_7288, 0xd4ad, 0x4768, [0xbe, 0x02, 0x9d, 0x96, 0x95, 0x32, 0xd9, 0x60]);
+const CLSCTX_INPROC_SERVER: u32 = 0x1;
+const COINIT_APARTMENTTHREADED: u32 = 0x2;
+const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+const FOS_NOCHANGEDIR: u32 = 0x8;
+const FOS_PICKFOLDERS: u32 = 0x20;
+const FOS_FORCEFILESYSTEM: u32 = 0x40;
+const SIGDN_FILESYSPATH: u32 = 0x8005_8000;
+
+// The slots of IFileOpenDialog (IUnknown, IModalWindow, IFileDialog) and IShellItem this
+// file calls, in the order the interfaces declare their methods.
+const SLOT_RELEASE: usize = 2;
+const SLOT_SHOW: usize = 3;
+const SLOT_SET_OPTIONS: usize = 9;
+const SLOT_GET_OPTIONS: usize = 10;
+const SLOT_SET_TITLE: usize = 17;
+const SLOT_GET_RESULT: usize = 20;
+const SLOT_GET_DISPLAY_NAME: usize = 5;
+
+/// Method `slot` of the COM object `object`, as the function type `F`.
+unsafe fn com_method<F: Copy>(object: *mut c_void, slot: usize) -> F {
+    unsafe {
+        let table = *(object as *const *const usize);
+        std::mem::transmute_copy::<usize, F>(&*table.add(slot))
+    }
+}
+
+/// The system's folder chooser (`IFileOpenDialog` with `FOS_PICKFOLDERS`),
+/// modal on `owner`. `None` when the user cancelled or there was no dialog to
+/// show.
+unsafe fn pick_folder(owner: Hwnd, title: &str) -> Option<PathBuf> {
+    type Release = unsafe extern "system" fn(*mut c_void) -> u32;
+    type Show = unsafe extern "system" fn(*mut c_void, Hwnd) -> i32;
+    type SetOptions = unsafe extern "system" fn(*mut c_void, u32) -> i32;
+    type GetOptions = unsafe extern "system" fn(*mut c_void, *mut u32) -> i32;
+    type SetTitle = unsafe extern "system" fn(*mut c_void, *const u16) -> i32;
+    type GetResult = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32;
+    type GetDisplayName = unsafe extern "system" fn(*mut c_void, u32, *mut *mut u16) -> i32;
+    unsafe {
+        // COM on this thread for the dialog; a thread the host made multithreaded stays so
+        // (RPC_E_CHANGED_MODE, negative: nothing to undo).
+        let init = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let mut dialog: *mut c_void = null_mut();
+        let mut folder = None;
+        if CoCreateInstance(&CLSID_FILE_OPEN_DIALOG, null_mut(), CLSCTX_INPROC_SERVER, &IID_FILE_OPEN_DIALOG, &mut dialog) >= 0 && !dialog.is_null() {
+            let mut options = 0u32;
+            let title = wide(title);
+            let ready = com_method::<GetOptions>(dialog, SLOT_GET_OPTIONS)(dialog, &mut options) >= 0
+                && com_method::<SetOptions>(dialog, SLOT_SET_OPTIONS)(dialog, options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR) >= 0
+                && (title.len() <= 1 || com_method::<SetTitle>(dialog, SLOT_SET_TITLE)(dialog, title.as_ptr()) >= 0);
+            // Show fails with HRESULT_FROM_WIN32(ERROR_CANCELLED) when the user cancels.
+            let mut item: *mut c_void = null_mut();
+            if ready
+                && com_method::<Show>(dialog, SLOT_SHOW)(dialog, owner) >= 0
+                && com_method::<GetResult>(dialog, SLOT_GET_RESULT)(dialog, &mut item) >= 0
+                && !item.is_null()
+            {
+                let mut name: *mut u16 = null_mut();
+                if com_method::<GetDisplayName>(item, SLOT_GET_DISPLAY_NAME)(item, SIGDN_FILESYSPATH, &mut name) >= 0 && !name.is_null() {
+                    let length = (0..).take_while(|&i| *name.add(i) != 0).count();
+                    let text = std::slice::from_raw_parts(name, length);
+                    folder = Some(PathBuf::from(<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(text)));
+                    CoTaskMemFree(name.cast());
+                }
+                com_method::<Release>(item, SLOT_RELEASE)(item);
+            }
+            com_method::<Release>(dialog, SLOT_RELEASE)(dialog);
+        }
+        if init >= 0 {
+            CoUninitialize();
+        }
+        folder
+    }
+}
+
 // ---- The view's window procedure -------------------------------------------
 
 unsafe extern "system" fn view_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
@@ -1768,6 +1896,8 @@ impl EditorView {
             drags: false,
             file_results: Vec::new(),
             file_hook: None,
+            folder_results: Vec::new(),
+            folder_hook: None,
             menu_param: 0,
             menu_hook: None,
             top: null_mut(),
@@ -1976,6 +2106,13 @@ impl EditorView {
     #[doc(hidden)]
     pub fn set_file_dialog_hook(&self, hook: Option<FileHook>) {
         self.st().file_hook = hook;
+    }
+
+    /// Answer folder dialog requests with `hook` instead of showing the system
+    /// dialog, for tests. See [`FolderHook`].
+    #[doc(hidden)]
+    pub fn set_folder_dialog_hook(&self, hook: Option<FolderHook>) {
+        self.st().folder_hook = hook;
     }
 
     /// Answer the SDK's parameter menu with `hook` instead of showing a popup

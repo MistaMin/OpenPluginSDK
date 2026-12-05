@@ -37,14 +37,15 @@ fn main() {
     mac::tooltips_follow_layout_and_values();
     mac::dropped_files_reach_the_editor();
     mac::file_dialog_requests();
-    println!("typing (editor): 6 passed");
+    mac::folder_dialog_requests();
+    println!("typing (editor): 7 passed");
 }
 
 #[cfg(target_os = "macos")]
 mod mac {
     use super::a11y_support::*;
     use example_editor::{layout, make_editor, HEIGHT, WIDTH};
-    use openplugin::core::editor::FileDialog;
+    use openplugin::core::editor::{FileDialog, FolderDialog};
     use openplugin::dri::cocoa::NSViewPtr as Id;
     use openplugin::core::{Editor, EditorHost, Frame};
     use std::cell::RefCell;
@@ -341,6 +342,8 @@ mod mac {
         dropped: Vec<(Vec<PathBuf>, f32, f32)>,
         answers: Vec<(u32, Option<Vec<PathBuf>>)>,
         ask: Option<FileDialog>,
+        folders: Vec<(u32, Option<PathBuf>)>,
+        ask_folder: Option<FolderDialog>,
     }
 
     struct Files(Rc<RefCell<Log>>, Vec<u32>);
@@ -370,6 +373,12 @@ mod mac {
         fn file_dialog_done(&mut self, tag: u32, paths: Option<Vec<PathBuf>>) {
             self.1.push(tag);
             self.0.borrow_mut().answers.push((tag, paths));
+        }
+        fn take_folder_dialog(&mut self) -> Option<FolderDialog> {
+            self.0.borrow_mut().ask_folder.take()
+        }
+        fn folder_dialog_done(&mut self, tag: u32, folder: Option<PathBuf>) {
+            self.0.borrow_mut().folders.push((tag, folder));
         }
     }
 
@@ -460,6 +469,51 @@ mod mac {
             run_until(|| log.borrow().answers.len() >= 3, 5.0);
             assert_eq!(log.borrow().answers[2], (9, None));
             assert_eq!(log.borrow().answers.len(), 3);
+        }
+    }
+
+    pub fn folder_dialog_requests() {
+        unsafe {
+            let (rig, log) = files_rig();
+            let seen: Rc<RefCell<Vec<FolderDialog>>> = Rc::new(RefCell::new(Vec::new()));
+            let answer = Rc::new(RefCell::new(Some(Some(PathBuf::from("/a/stems")))));
+            {
+                let (seen, answer) = (seen.clone(), answer.clone());
+                rig.view.as_ref().unwrap().set_folder_dialog_hook(Some(Box::new(move |req: &FolderDialog| {
+                    seen.borrow_mut().push(req.clone());
+                    answer.borrow_mut().take()
+                })));
+            }
+            let request = FolderDialog { tag: 3, title: "Where should the files go?".into() };
+            log.borrow_mut().ask_folder = Some(request.clone());
+            run_until(|| !log.borrow().folders.is_empty(), 5.0);
+            // The request reached the view once; the answer came on a later tick, as a folder
+            // dialog's (no file dialog answered).
+            assert_eq!(seen.borrow().as_slice(), std::slice::from_ref(&request));
+            assert_eq!(log.borrow().folders, [(3, Some(PathBuf::from("/a/stems")))]);
+            assert!(log.borrow().answers.is_empty());
+
+            // A cancel is None.
+            *answer.borrow_mut() = Some(None);
+            log.borrow_mut().ask_folder = Some(FolderDialog { tag: 4, ..request.clone() });
+            run_until(|| log.borrow().folders.len() >= 2, 5.0);
+            assert_eq!(log.borrow().folders[1], (4, None));
+
+            // The real panel: one folder, folders only, a new one may be made there, the message.
+            let panel = openplugin::dri::cocoa::EditorView::folder_panel_for(&request);
+            assert!(!bool_of(panel, c"allowsMultipleSelection"));
+            assert!(!bool_of(panel, c"canChooseFiles"));
+            assert!(bool_of(panel, c"canChooseDirectories"));
+            assert!(bool_of(panel, c"canCreateDirectories"));
+            assert_eq!(string_of(panel, c"message"), "Where should the files go?");
+
+            // The real completion block delivers a cancel to the folder answer, not the file one.
+            rig.view.as_ref().unwrap().set_folder_dialog_hook(None);
+            rig.view.as_ref().unwrap().simulate_folder_panel_response(&FolderDialog { tag: 5, ..request }, 0);
+            run_until(|| log.borrow().folders.len() >= 3, 5.0);
+            assert_eq!(log.borrow().folders[2], (5, None));
+            assert_eq!(log.borrow().folders.len(), 3);
+            assert!(log.borrow().answers.is_empty());
         }
     }
 
