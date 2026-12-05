@@ -237,8 +237,13 @@ jobs:
     env:
       # VST3 SDK v3.8.0_build_66, as in the vst3-shell job.
       VST3_SDK_REF: v3.8.0_build_66
-      # The public ARA SDK, for the ARA build of the shell (docs/ARA.md).
-      ARA_SDK_REF: releases/2.3.0
+      # The public ARA SDK, for the ARA build of the shell (docs/ARA.md): the commit the tag
+      # releases/2.3.0 names, and the revisions of its modules, checked after the checkout
+      # (a moved tag or module fails the job instead of building something else).
+      ARA_SDK_REF: 0005c532bb03eb210e7bb490329fc6d7ba1792c7
+      ARA_API_REV: 65ec5c43b943a48cb5446f448a0492db6af8534b
+      ARA_LIBRARY_REV: d18a6a5e489816316be84a9de0eaf7307bc1abe4
+      ARA_EXAMPLES_REV: abd7c8aa5854591995e1fbf16f854c65b0998e8d
     steps:
       - name: Check out OpenPluginSDK
         uses: actions/checkout@v4
@@ -302,6 +307,16 @@ jobs:
           ref: ${{ env.ARA_SDK_REF }}
           submodules: true
           path: ARA_SDK
+      - name: Check the ARA SDK revisions
+        working-directory: ARA_SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          check() { test "$1" = "$2" || { echo "ARA SDK: $3 is $1, expected $2"; exit 1; }; }
+          check "$(git rev-parse HEAD)" "$ARA_SDK_REF" ARA_SDK
+          check "$(git -C ARA_API rev-parse HEAD)" "$ARA_API_REV" ARA_API
+          check "$(git -C ARA_Library rev-parse HEAD)" "$ARA_LIBRARY_REV" ARA_Library
+          check "$(git -C ARA_Examples rev-parse HEAD)" "$ARA_EXAMPLES_REV" ARA_Examples
       - name: Build ARA Example as an ARA VST3
         working-directory: OpenPluginSDK
         shell: pwsh
@@ -350,8 +365,13 @@ jobs:
     env:
       # VST3 SDK v3.8.0_build_66, as in the vst3-shell job.
       VST3_SDK_REF: v3.8.0_build_66
-      # The public ARA SDK, for the ARA build of the shell (docs/ARA.md).
-      ARA_SDK_REF: releases/2.3.0
+      # The public ARA SDK, for the ARA build of the shell (docs/ARA.md): the commit the tag
+      # releases/2.3.0 names, and the revisions of its modules, checked after the checkout
+      # (a moved tag or module fails the job instead of building something else).
+      ARA_SDK_REF: 0005c532bb03eb210e7bb490329fc6d7ba1792c7
+      ARA_API_REV: 65ec5c43b943a48cb5446f448a0492db6af8534b
+      ARA_LIBRARY_REV: d18a6a5e489816316be84a9de0eaf7307bc1abe4
+      ARA_EXAMPLES_REV: abd7c8aa5854591995e1fbf16f854c65b0998e8d
     steps:
       - name: Check out OpenPluginSDK
         uses: actions/checkout@v4
@@ -458,6 +478,16 @@ jobs:
           ref: ${{ env.ARA_SDK_REF }}
           submodules: true
           path: ARA_SDK
+      - name: Check the ARA SDK revisions
+        working-directory: ARA_SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          check() { test "$1" = "$2" || { echo "ARA SDK: $3 is $1, expected $2"; exit 1; }; }
+          check "$(git rev-parse HEAD)" "$ARA_SDK_REF" ARA_SDK
+          check "$(git -C ARA_API rev-parse HEAD)" "$ARA_API_REV" ARA_API
+          check "$(git -C ARA_Library rev-parse HEAD)" "$ARA_LIBRARY_REV" ARA_Library
+          check "$(git -C ARA_Examples rev-parse HEAD)" "$ARA_EXAMPLES_REV" ARA_Examples
       - name: Build ARA Example as an ARA VST3 and validate it
         working-directory: OpenPluginSDK
         run: |
