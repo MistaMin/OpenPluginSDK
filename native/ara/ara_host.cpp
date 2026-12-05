@@ -400,6 +400,7 @@ struct ClapFormat final : Format {
 struct Source {
     std::string id;
     std::vector<float> samples;  // mono
+    bool failing = false;        // every read of it fails
     ARA::ARAAudioSourceRef ref = nullptr;
     ARA::ARAAudioModificationRef modification = nullptr;
 };
@@ -421,6 +422,7 @@ ARA::ARAAudioReaderHostRef ARA_CALL createReader(ARA::ARAAudioAccessControllerHo
 }
 ARA::ARABool ARA_CALL readSamples(ARA::ARAAudioAccessControllerHostRef, ARA::ARAAudioReaderHostRef readerRef, ARA::ARASamplePosition position, ARA::ARASampleCount count, void* const buffers[]) {
     const auto* reader = reinterpret_cast<const Reader*>(readerRef);
+    if (reader->source->failing) return ARA::kARAFalse;
     const auto& samples = reader->source->samples;
     for (ARA::ARASampleCount i = 0; i < count; ++i) {
         const ARA::ARASamplePosition at = position + i;
@@ -799,6 +801,22 @@ void run(Format& format) {
     again->end();
     expectPlayback(*reopened, expected({{sourceA2, 0.0, 0.0, 0.5, peakA}, {sourceB2, 1.0, 0.0, 0.5, peakA}}), "after a mapped partial restore");
     expectReport(format, "link roles=PEV playback=S1,S2 editor=- view=- document=2");
+
+    // A source whose reads fail: the plugin hears it is not readable and measures nothing (no
+    // result of silence stored); once the host updates its content and the read succeeds, it is.
+    again->begin();
+    Source* sourceC = again->add("take-c", sine(0.4f, 330.0, 48000));
+    again->end();
+    sourceC->failing = true;
+    again->enable(sourceC);
+    expectReport(format, "measured=2 ");
+    expectReport(format, "link roles=PEV playback=S1,S2 editor=- view=- document=2");
+    sourceC->failing = false;
+    again->begin();
+    again->dc->updateAudioSourceContent(again->ref, sourceC->ref, nullptr, ARA::kARAContentUpdateEverythingChanged);
+    again->end();
+    expectReport(format, "measured=3 ");
+    expectReport(format, "link roles=PEV playback=S1,S2 editor=- view=- document=3");
 
     reopened->deactivate();
     reopened.reset();

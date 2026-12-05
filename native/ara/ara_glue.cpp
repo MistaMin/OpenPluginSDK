@@ -57,24 +57,34 @@ uint64_t nextKey() noexcept {
 class Source : public ARA::PlugIn::AudioSource {
 public:
     using ARA::PlugIn::AudioSource::AudioSource;
+    // A read the host reports as failed leaves nothing behind: no copy, nothing analysed or played,
+    // and the model hears the samples are not readable (describe) until a later read succeeds.
     void read() {
         const auto channels = static_cast<size_t>(std::max<ARA::ARAChannelCount>(getChannelCount(), 0));
         const auto frames = static_cast<size_t>(std::max<ARA::ARASampleCount>(getSampleCount(), 0));
         cache_.assign(channels * frames, 0.0f);
         std::vector<void*> ptrs(channels);
         for (size_t c = 0; c < channels; ++c) ptrs[c] = cache_.data() + c * frames;
+        bool ok = true;
         if (channels && frames) {
             ARA::PlugIn::HostAudioReader reader(this);
-            reader.readAudioSamples(0, static_cast<ARA::ARASampleCount>(frames), ptrs.data());
+            ok = reader.readAudioSamples(0, static_cast<ARA::ARASampleCount>(frames), ptrs.data());
+        }
+        if (!ok) {
+            drop();
+            failed_ = true;
+            return;
         }
         frames_ = frames;
         channels_ = channels;
+        failed_ = false;
     }
     void drop() {
         cache_.clear();
         cache_.shrink_to_fit();
         frames_ = 0;
         channels_ = 0;
+        failed_ = false;
     }
     // The plugin sees each source once per change of its samples.
     void analyze() {
@@ -95,7 +105,7 @@ public:
     OpAraSource describe() const noexcept {
         OpAraSource s{};
         s.struct_size = sizeof(s);
-        s.flags = (isSampleAccessEnabled() ? OP_ARA_SOURCE_READABLE : 0u) | (isDeactivatedForUndoHistory() ? OP_ARA_SOURCE_DEACTIVATED : 0u);
+        s.flags = (isSampleAccessEnabled() && !failed_ ? OP_ARA_SOURCE_READABLE : 0u) | (isDeactivatedForUndoHistory() ? OP_ARA_SOURCE_DEACTIVATED : 0u);
         s.key = key_;
         s.persistent_id = getPersistentID().c_str();
         s.name = getName();
@@ -108,6 +118,7 @@ public:
 private:
     std::vector<float> cache_;
     size_t frames_ = 0, channels_ = 0;
+    bool failed_ = false;
     const uint64_t key_ = nextKey();
 };
 
@@ -234,23 +245,27 @@ public:
 
     // Renderers read the sources only while no edit is under way: the host edits the
     // document on the main thread, renderers run on the audio thread.
+    // A render counts itself in, then reads the gate; an edit closes the gate, then reads the count.
+    // Sequentially consistent on both sides, so one of them always sees the other: a render either
+    // finds the gate closed or is waited for (with acquire and release alone, on separate atomics,
+    // both could miss each other on a weakly ordered machine).
     bool rendererEnter() noexcept {
-        if (!open_.load(std::memory_order_acquire)) return false;
-        inside_.fetch_add(1, std::memory_order_acq_rel);
-        if (!open_.load(std::memory_order_acquire)) {
-            inside_.fetch_sub(1, std::memory_order_acq_rel);
+        if (!open_.load(std::memory_order_relaxed)) return false;
+        inside_.fetch_add(1, std::memory_order_seq_cst);
+        if (!open_.load(std::memory_order_seq_cst)) {
+            inside_.fetch_sub(1, std::memory_order_seq_cst);
             return false;
         }
         return true;
     }
-    void rendererLeave() noexcept { inside_.fetch_sub(1, std::memory_order_acq_rel); }
+    void rendererLeave() noexcept { inside_.fetch_sub(1, std::memory_order_seq_cst); }
 
 protected:
     void close() noexcept {
-        open_.store(false, std::memory_order_release);
-        while (inside_.load(std::memory_order_acquire) > 0) std::this_thread::yield();
+        open_.store(false, std::memory_order_seq_cst);
+        while (inside_.load(std::memory_order_seq_cst) > 0) std::this_thread::yield();
     }
-    void open() noexcept { open_.store(true, std::memory_order_release); }
+    void open() noexcept { open_.store(true, std::memory_order_seq_cst); }
 
     void willBeginEditing() noexcept override {
         close();
