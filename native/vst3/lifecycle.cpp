@@ -20,6 +20,15 @@
 //                                      hears that there is no engine, on the main thread
 //   VST3LifeProof <bundle> latency    a block held while another thread withdraws its engine: the
 //                                      block's own latency query sees that engine (a latency stub)
+//   VST3LifeProof <bundle> timer      the change timer (changes_timer.h) with a counting fixture:
+//                                      a tick between the last release and the destructor's removal
+//                                      takes no reference from zero (the bundle is not loaded)
+//   VST3LifeProof <bundle> retry      the host refuses the message for the notice of no engine
+//                                      once: a later tick of the main loop sends it
+//   VST3LifeProof <bundle> pin        a notice held while a worker swaps five engines: the engine
+//                                      it names lives until a later notice replaced it (latency stub)
+//   VST3LifeProof <bundle> last       the host drops its last references inside a notice: the
+//                                      processor goes once, after the notice, on the main thread
 // Run from the native build (see native/CMakeLists.txt):
 //   ctest --test-dir build-shell -R vst3_lifecycle --output-on-failure
 #include <CoreFoundation/CoreFoundation.h>
@@ -34,6 +43,7 @@
 #include "public.sdk/source/vst/hosting/hostclasses.h"
 #include "pluginterfaces/vst/ivstmessage.h"
 #include "public.sdk/source/vst/hosting/parameterchanges.h"
+#include "changes_timer.h"
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -107,6 +117,7 @@ static std::thread watchdog(std::atomic<bool>& done, double seconds, const char*
 }
 
 struct Instance {
+    CFBundleRef bundle = nullptr;
     IPluginFactory* factory = nullptr;
     IComponent* component = nullptr;
     IAudioProcessor* processor = nullptr;
@@ -123,6 +134,7 @@ static Instance open(const char* path, FUnknown* host = nullptr) {
     auto getFactory = reinterpret_cast<IPluginFactory* (*)()>(CFBundleGetFunctionPointerForName(bundle, CFSTR("GetPluginFactory")));
     CHECK(entry && getFactory && entry(bundle));
     Instance in;
+    in.bundle = bundle;
     in.factory = getFactory();
     CHECK(in.factory);
     TUID id{};
@@ -198,14 +210,29 @@ static void point(ParameterChanges& changes, ParamID id, double value) {
     queue->addPoint(0, value, index);
 }
 
-// The controller's side of the connection: the engine notices the processor sends it.
+// The controller's side of the connection: the engine notices the processor sends it. It counts
+// the references the processor holds on it, so a test sees when the processor lets it go (its
+// destructor does), on which thread, and whether that was inside a notice.
 struct Peer final : IConnectionPoint {
     IComponent* component = nullptr;
     bool deactivateOnNotice = false;
     std::atomic<int> engines{0}, nulls{0};
     std::atomic<bool> workerDone{false};
-    uint32 PLUGIN_API addRef() override { return 1; }
-    uint32 PLUGIN_API release() override { return 1; }
+    std::function<void(void*)> onEngine;  // inside each notice of an engine
+    std::atomic<void*> last{nullptr};     // the engine of the latest notice of one
+    std::atomic<int> refs{0}, letGo{0};
+    std::atomic<bool> inside{false}, letGoInside{false};
+    std::thread::id letGoOn;
+    uint32 PLUGIN_API addRef() override { return static_cast<uint32>(refs.fetch_add(1) + 1); }
+    uint32 PLUGIN_API release() override {
+        const int left = refs.fetch_sub(1) - 1;
+        if (left == 0) {
+            letGo.fetch_add(1);
+            letGoOn = std::this_thread::get_id();
+            letGoInside.store(inside.load());
+        }
+        return static_cast<uint32>(left);
+    }
     tresult PLUGIN_API queryInterface(const TUID, void** out) override {
         *out = nullptr;
         return kNoInterface;
@@ -217,6 +244,15 @@ struct Peer final : IConnectionPoint {
         int64 engine = 0;
         CHECK(message->getAttributes()->getInt("engine", engine) == kResultOk);
         (engine ? engines : nulls).fetch_add(1);
+        if (engine) {
+            last.store(reinterpret_cast<void*>(static_cast<intptr_t>(engine)));
+            if (onEngine) {
+                auto hook = onEngine;  // a copy: the hook may reset onEngine
+                inside.store(true);
+                hook(reinterpret_cast<void*>(static_cast<intptr_t>(engine)));
+                inside.store(false);
+            }
+        }
         if (engine && deactivateOnNotice) {
             // A host that hands the deactivation to another thread and waits for it.
             deactivateOnNotice = false;
@@ -269,6 +305,154 @@ static int notices(const char* path, bool bridge) {
     return 0;
 }
 
+// A host application whose message allocation fails while `refuse` counts down.
+struct RefusingHost final : IHostApplication {
+    IPtr<HostApplication> inner = owned(new HostApplication);
+    std::atomic<int> refuse{0};
+    uint32 PLUGIN_API addRef() override { return 1; }
+    uint32 PLUGIN_API release() override { return 1; }
+    tresult PLUGIN_API queryInterface(const TUID iid, void** out) override {
+        if (FUID::fromTUID(iid) == IHostApplication::iid || FUID::fromTUID(iid) == FUnknown::iid) {
+            *out = static_cast<IHostApplication*>(this);
+            return kResultOk;
+        }
+        return inner->queryInterface(iid, out);
+    }
+    tresult PLUGIN_API getName(String128 name) override { return inner->getName(name); }
+    tresult PLUGIN_API createInstance(TUID cid, TUID iid, void** out) override {
+        if (FUID::fromTUID(cid) == IMessage::iid && refuse.load() > 0) {
+            refuse.fetch_sub(1);
+            *out = nullptr;
+            return kResultFalse;
+        }
+        return inner->createInstance(cid, iid, out);
+    }
+};
+
+static IConnectionPoint* connectPeer(Instance& in, Peer& peer) {
+    IConnectionPoint* point = nullptr;
+    CHECK(in.component->queryInterface(IConnectionPoint::iid, reinterpret_cast<void**>(&point)) == kResultOk && point);
+    CHECK(point->connect(&peer) == kResultOk);
+    return point;
+}
+
+// A notice that could not be sent is sent later (the independent review's section 13): the host
+// refuses the message for the notice of a deactivation on the main thread once. Nothing while the
+// host runs no main loop; once it runs one, a tick sends the notice.
+static int retry(const char* path) {
+    RefusingHost host;
+    Instance in = open(path, &host);
+    Peer peer;
+    IConnectionPoint* point = connectPeer(in, peer);
+    CHECK(in.component->setActive(true) == kResultOk);
+    CHECK(peer.engines.load() == 1);
+    host.refuse.store(1);
+    CHECK(in.component->setActive(false) == kResultOk);
+    const int refused = 1 - host.refuse.load(), before = peer.nulls.load();
+    runMainLoop(0.5);
+    std::printf("VST3 lifecycle proof (retry): the notice of no engine refused %d time(s); received %d time(s) before the main loop ran, %d after\n", refused, before, peer.nulls.load());
+    CHECK(refused == 1 && before == 0 && peer.nulls.load() == 1);
+    CHECK(point->disconnect(&peer) == kResultOk);
+    point->release();
+    close(in);
+    return 0;
+}
+
+// The engine a notice names lives while the notice is out and until a later notice replaced it
+// (the independent review's section 13): the notice of the first engine is held while a worker
+// switches the instance off and on five times, so five engines retire, more than the four the
+// shell keeps. Then the main loop runs: the last notice names a live engine, and the first engine
+// is gone. Over the latency stub, which tells which engines are alive.
+static int pin(const char* path) {
+    IPtr<HostApplication> app = owned(new HostApplication);
+    Instance in = open(path, app);
+    auto alive = reinterpret_cast<int (*)(const void*)>(CFBundleGetFunctionPointerForName(in.bundle, CFSTR("op_stub_engine_alive")));
+    CHECK(alive);
+    Peer peer;
+    IConnectionPoint* point = connectPeer(in, peer);
+    void* first = nullptr;
+    int deadOnArrival = 0, firstAliveAfterSwaps = -1;
+    peer.onEngine = [&](void* engine) {
+        if (!alive(engine)) ++deadOnArrival;
+        if (first) return;
+        first = engine;
+        std::thread worker([&] {
+            for (int i = 0; i < 5; ++i) {
+                CHECK(in.component->setActive(false) == kResultOk);
+                CHECK(in.component->setActive(true) == kResultOk);
+            }
+        });
+        worker.join();
+        firstAliveAfterSwaps = alive(engine);
+    };
+    CHECK(in.component->setActive(true) == kResultOk);
+    runMainLoop(0.5);
+    void* latest = peer.last.load();
+    std::printf("VST3 lifecycle proof (pin): the first engine %s at the end of its notice; %d notice(s) named a dead engine; the latest notice names %s engine; the first one %s\n",
+                firstAliveAfterSwaps == 1 ? "alive" : "destroyed", deadOnArrival, latest != first && alive(latest) ? "a newer, live" : "a stale", alive(first) ? "still alive" : "freed");
+    CHECK(firstAliveAfterSwaps == 1 && deadOnArrival == 0 && latest != first && alive(latest) && !alive(first));
+
+    // Inside a notice the host deactivates on the main thread (a host that acts on the notice
+    // there): that deactivation's own notice waits for the next tick, so the engine of the notice
+    // that is out lives until it returns, and goes after the next notice.
+    peer.onEngine = nullptr;
+    CHECK(in.component->setActive(false) == kResultOk);
+    const int nullsBefore = peer.nulls.load();
+    void* outer = nullptr;
+    int outerAlive = -1;
+    peer.onEngine = [&](void* engine) {
+        peer.onEngine = nullptr;
+        outer = engine;
+        CHECK(in.component->setActive(false) == kResultOk);
+        outerAlive = alive(engine);
+    };
+    CHECK(in.component->setActive(true) == kResultOk);
+    const int nullsInside = peer.nulls.load() - nullsBefore;
+    runMainLoop(0.3);
+    std::printf("VST3 lifecycle proof (pin, nested): after a deactivation inside its notice the engine %s; notices of no engine inside it %d, after the main loop ran %d; the engine then %s\n",
+                outerAlive == 1 ? "alive" : "destroyed", nullsInside, peer.nulls.load() - nullsBefore, alive(outer) ? "still alive" : "freed");
+    CHECK(outerAlive == 1 && nullsInside == 0 && peer.nulls.load() - nullsBefore == 1 && !alive(outer));
+    CHECK(point->disconnect(&peer) == kResultOk);
+    point->release();
+    close(in);
+    return 0;
+}
+
+// A host that drops its last references to the processor from inside the processor's notice (the
+// independent review's section 13): the processor outlives the notice, then goes once, on the
+// main thread (it lets the peer go then). First the notice of an activation on the main thread,
+// inside setActive; then the notice a tick of the main loop sends after an activation elsewhere.
+static int last(const char* path) {
+    const std::thread::id mainThread = std::this_thread::get_id();
+    for (const bool tick : {false, true}) {
+        IPtr<HostApplication> app = owned(new HostApplication);
+        Instance in = open(path, app);
+        Peer peer;
+        IConnectionPoint* point = connectPeer(in, peer);
+        point->release();  // the host keeps its component and processor references only
+        bool releasedInside = false;
+        peer.onEngine = [&](void*) {
+            peer.onEngine = nullptr;
+            in.processor->release();
+            in.component->release();
+            releasedInside = true;
+        };
+        if (tick) {
+            std::thread worker([&] { CHECK(in.component->setActive(true) == kResultOk); });
+            worker.join();
+            runMainLoop(0.5);
+        } else {
+            CHECK(in.component->setActive(true) == kResultOk);
+        }
+        std::printf("VST3 lifecycle proof (last, notice %s): the host's references went inside the notice: %s; the processor let its peer go %d time(s), %s the notice, on the %s thread\n",
+                    tick ? "from a tick" : "inside setActive", releasedInside ? "yes" : "no", peer.letGo.load(), peer.letGoInside.load() ? "inside" : "after",
+                    peer.letGoOn == mainThread ? "main" : "another");
+        CHECK(releasedInside && peer.letGo.load() == 1 && !peer.letGoInside.load() && peer.letGoOn == mainThread && peer.refs.load() == 0);
+        in.factory->release();
+    }
+    return 0;
+}
+
 static int latency(const char* path) {
     Instance in = open(path);
     CHECK(in.component->setActive(true) == kResultOk);
@@ -301,9 +485,56 @@ static int latency(const char* path) {
     return 0;
 }
 
+// A processor as the change timer sees it, counting its references. Its "destructor" (the count
+// reaching zero) is counted, and so is a reference taken while the count was zero.
+struct Counted {
+    std::atomic<int32> refs{1};
+    int destroyed = 0, polls = 0, fromZero = 0;
+    uint32 PLUGIN_API addRef() {
+        if (refs.fetch_add(1) == 0) ++fromZero;
+        return static_cast<uint32>(refs.load());
+    }
+    uint32 PLUGIN_API release() {
+        const int32 left = refs.fetch_sub(1) - 1;
+        if (left == 0) ++destroyed;
+        return static_cast<uint32>(left);
+    }
+    bool tryRetain() {
+        int32 n = refs.load();
+        while (n > 0)
+            if (refs.compare_exchange_weak(n, n + 1)) return true;
+        return false;
+    }
+    void pollChanges() { ++polls; }
+};
+
+// The registration in the change timer is no reference. Staged as the independent review's
+// section 13 describes it: the last reference goes, and before the destructor removes the
+// registration (in the shell it waits for the lifecycle lock meanwhile) a tick selects it. The
+// tick must leave it alone: a reference counted up from zero is given back after the poll and
+// destroys the processor a second time.
+static int timerRace() {
+    openplugin_vst3::ChangesTimer<Counted> timer;
+    Counted counted;
+    timer.add(&counted);
+    timer.onTimer(nullptr);
+    CHECK(counted.polls == 1 && counted.refs.load() == 1 && counted.destroyed == 0);
+    counted.release();       // the last reference: the destructor is on its way
+    timer.onTimer(nullptr);  // a tick before it removes the registration
+    timer.remove(&counted);  // the destructor removes it
+    std::printf("VST3 lifecycle proof (timer): a tick after the last release polled %d time(s), took %d reference(s) from zero; destroyed %d time(s)\n",
+                counted.polls - 1, counted.fromZero, counted.destroyed);
+    CHECK(counted.fromZero == 0 && counted.polls == 1 && counted.destroyed == 1);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     CHECK(argc == 2 || argc == 3);
     const char* mode = argc == 3 && !std::isdigit(static_cast<unsigned char>(argv[2][0])) ? argv[2] : "toggle";
+    if (std::strcmp(mode, "timer") == 0) return timerRace();
+    if (std::strcmp(mode, "retry") == 0) return retry(argv[1]);
+    if (std::strcmp(mode, "pin") == 0) return pin(argv[1]);
+    if (std::strcmp(mode, "last") == 0) return last(argv[1]);
     if (std::strcmp(mode, "bridge") == 0 || std::strcmp(mode, "notice") == 0) return notices(argv[1], std::strcmp(mode, "bridge") == 0);
     if (std::strcmp(mode, "latency") == 0) return latency(argv[1]);
     Instance in = open(argv[1]);

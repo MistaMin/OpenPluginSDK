@@ -2,16 +2,24 @@
 // A stand-in for a plugin's op_shell_* ABI with a non-zero latency, used only by
 // the bypass proofs. The SDK examples report no latency, so they cannot show that
 // a bypassed signal is delayed to match. This one halves the signal and reports
-// kLatency samples. It is not a plugin and is never shipped.
+// kLatency samples. It is not a plugin and is never shipped. It also tells which of its
+// engines are alive (op_stub_engine_alive), for the lifecycle proof's mode pin: it keeps the
+// memory of a destroyed engine, so no later engine is made at its address and an address names
+// one engine only.
 #include "op_shell.h"
+#include <algorithm>
 #include <cstring>
+#include <mutex>
 #include <new>
+#include <vector>
 
 namespace {
 constexpr uint32_t kLatency = 37;
 struct Stub {
     float level = 0.5f;
 };
+std::mutex liveLock;
+std::vector<void*> live;
 void put(char* dst, size_t size, const char* src) {
     std::memset(dst, 0, size);
     std::strncpy(dst, src, size - 1);
@@ -49,8 +57,21 @@ uint32_t op_shell_param(uint32_t index, OpParamDesc* out) {
 }
 double op_shell_to_plain(uint32_t, double normalized) { return normalized; }
 double op_shell_to_normalized(uint32_t, double plain) { return plain; }
-void* op_shell_create(double, uint32_t, uint32_t) { return new (std::nothrow) Stub; }
-void op_shell_destroy(void* instance) { delete static_cast<Stub*>(instance); }
+void* op_shell_create(double, uint32_t, uint32_t) {
+    Stub* stub = new (std::nothrow) Stub;
+    std::lock_guard<std::mutex> lock(liveLock);
+    if (stub) live.push_back(stub);
+    return stub;
+}
+void op_shell_destroy(void* instance) {
+    std::lock_guard<std::mutex> lock(liveLock);
+    live.erase(std::remove(live.begin(), live.end(), instance), live.end());
+}
+// 1 while `engine` was made and not yet destroyed, else 0.
+int op_stub_engine_alive(const void* engine) {
+    std::lock_guard<std::mutex> lock(liveLock);
+    return std::find(live.begin(), live.end(), engine) != live.end() ? 1 : 0;
+}
 void op_shell_reset(void*) {}
 uint32_t op_shell_latency(void*) { return kLatency; }
 uint32_t op_shell_set_plain(void* instance, uint32_t index, float plain) {

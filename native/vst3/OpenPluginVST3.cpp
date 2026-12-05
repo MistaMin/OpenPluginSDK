@@ -31,6 +31,7 @@
 #include "pluginterfaces/vst/vstspeaker.h"
 #include "base/source/fstreamer.h"
 #include "base/source/timer.h"
+#include "changes_timer.h"
 #include "pluginterfaces/base/ibstream.h"
 #include <algorithm>
 #include <atomic>
@@ -535,8 +536,6 @@ constexpr const char* kEngineMessage = "openplugin.engine";
 // changed. Attribute "flags" (int, OP_CHANGE_*). Sent from the processor's
 // main-thread timer; the controller answers with restartComponent.
 constexpr const char* kChangesMessage = "openplugin.changes";
-// How often the processor asks its engine what changed (op_shell_take_changes).
-constexpr uint32 kChangesPollMs = 30;
 // Controller to processor: the host's track (name, colour, kind), from
 // IInfoListener::setChannelContextInfos. Attributes: "name" (TChar string,
 // absent for none), "rgba" (int, 0xRRGGBBAA), "flags" (int, OP_TRACK_*).
@@ -609,54 +608,8 @@ bool save_blob(void* instance, std::vector<uint8_t>& out) {
 }
 
 // ---- telling the host about changes (ABI 6) -----------------------------------
-// One main-thread timer for every processor in the process, running while any
-// of them has an engine. Each tick asks each engine what changed
-// (Processor::pollChanges). The lock is never held during a poll: a poll leads
-// to restartComponent, in which a host may activate or deactivate processors.
-// A template only because Processor is defined below.
-template <class Polled> class ChangesTimer final : public ITimerCallback {
-public:
-    static ChangesTimer& shared() {
-        static ChangesTimer* timer = new ChangesTimer;  // never destroyed: no order to get wrong at exit
-        return *timer;
-    }
-    void add(Polled* polled) {
-        std::lock_guard<std::mutex> lock(lock_);
-        if (std::find(polled_.begin(), polled_.end(), polled) != polled_.end()) return;
-        polled_.push_back(polled);
-        if (!timer_) timer_ = Timer::create(this, kChangesPollMs);
-    }
-    // Never waits: a poll in progress holds its own reference to the processor (onTimer), so a
-    // processor removed meanwhile, even released, lives until that poll returns.
-    void remove(Polled* polled) {
-        std::lock_guard<std::mutex> lock(lock_);
-        polled_.erase(std::remove(polled_.begin(), polled_.end(), polled), polled_.end());
-        if (polled_.empty() && timer_) {
-            timer_->stop();
-            timer_->release();
-            timer_ = nullptr;
-        }
-    }
-    void onTimer(Timer*) SMTG_OVERRIDE {
-        // By index: a poll may add or remove processors.
-        for (size_t i = 0;; ++i) {
-            Polled* polled = nullptr;
-            {
-                std::lock_guard<std::mutex> lock(lock_);
-                if (i >= polled_.size()) return;
-                polled = polled_[i];
-                polled->addRef();
-            }
-            polled->pollChanges();
-            polled->release();
-        }
-    }
-
-private:
-    std::mutex lock_;
-    std::vector<Polled*> polled_;
-    Timer* timer_ = nullptr;
-};
+// The change timer (ChangesTimer) is in changes_timer.h.
+using openplugin_vst3::ChangesTimer;
 
 class Processor final : public AudioEffect
 #if OP_HAS_ARA
@@ -670,7 +623,6 @@ public:
         DEF_INTERFACE(ARA::IPlugInEntryPoint)
         DEF_INTERFACE(ARA::IPlugInEntryPoint2)
     END_DEFINE_INTERFACES(AudioEffect)
-    REFCOUNT_METHODS(AudioEffect)
     const ARA::ARAFactory* PLUGIN_API getFactory() SMTG_OVERRIDE { return openplugin_ara::factory(); }
     // ARA 1 binding: not offered (ARA 2 hosts call the call below).
     const ARA::ARAPlugInExtensionInstance* PLUGIN_API bindToDocumentController(ARA::ARADocumentControllerRef) SMTG_OVERRIDE { return nullptr; }
@@ -692,6 +644,22 @@ public:
         return bound;
     }
 #endif
+    // The reference count is the processor's own, so that the change timer, which holds no
+    // reference, can turn its registration into one safely (`tryRetain`, changes_timer.h): a count
+    // that reached zero never counts up again, so no tick revives a processor whose last release
+    // has decided to destroy it.
+    uint32 PLUGIN_API addRef() SMTG_OVERRIDE { return static_cast<uint32>(refs_.fetch_add(1, std::memory_order_relaxed) + 1); }
+    uint32 PLUGIN_API release() SMTG_OVERRIDE {
+        const int32 left = refs_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (left == 0) delete this;
+        return static_cast<uint32>(left);
+    }
+    bool tryRetain() noexcept {
+        int32 n = refs_.load(std::memory_order_relaxed);
+        while (n > 0)
+            if (refs_.compare_exchange_weak(n, n + 1, std::memory_order_acq_rel, std::memory_order_relaxed)) return true;
+        return false;
+    }
     Processor() {
         OpShellInfo info{};
         if (!load_info(info)) return;
@@ -800,11 +768,11 @@ public:
                 withdraw();
                 keepChunk();
                 retire();
-                announce_ = true;
-                // On the main thread the controller hears it now (flushMain) and polling ends;
-                // on another the poll stays until a tick on the main thread has told it.
-                if (std::this_thread::get_id() == main_) stopPolling();
-                else startPolling();
+                announce_.store(true);
+                // The poll stays until the controller has been told: by flushMain, now on the main
+                // thread, else on a tick there, also when the notice cannot be sent at once. Then
+                // it ends itself (pollChanges).
+                startPolling();
                 result = AudioEffect::setActive(active);
             } else {
                 result = activate();
@@ -850,7 +818,7 @@ public:
 #endif
         // Blocks may use the new engine from here on.
         live_.store(engine_, std::memory_order_seq_cst);
-        announce_ = true;
+        announce_.store(true);
         return AudioEffect::setActive(true);
     }
 #if OP_HAS_ARA
@@ -1829,7 +1797,7 @@ public:
             if (!life.owns_lock()) return;  // a lifecycle call runs: the next tick
             if (!engine_) {
                 // Inactive, and the controller told (flushMain): nothing left to poll for.
-                if (!announce_) stopPolling();
+                if (!announce_.load()) stopPolling();
                 return;
             }
             flags = op_shell_take_changes(engine_) & (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO);
@@ -1848,12 +1816,17 @@ private:
     // Tells the controller which engine an open editor should show and whose
     // parameter table it reads (ABI 9). The pointer only means something in this
     // process; the editor and the library check it is live before they use it.
-    void announce(void* engine) {
-        if (IPtr<IMessage> message = owned(allocateMessage())) {
-            message->setMessageID(kEngineMessage);
-            message->getAttributes()->setInt("engine", static_cast<int64>(reinterpret_cast<intptr_t>(engine)));
-            sendMessage(message);
-        }
+    // False only when the host gave no message for it (to try again later); with no peer or no
+    // host application there is nobody to tell, or no way to, and nothing to try again.
+    bool announce(void* engine) {
+        FUnknownPtr<IHostApplication> host(hostContext);
+        if (!getPeer() || !host) return true;
+        IPtr<IMessage> message = owned(allocateMessage());
+        if (!message) return false;
+        message->setMessageID(kEngineMessage);
+        message->getAttributes()->setInt("engine", static_cast<int64>(reinterpret_cast<intptr_t>(engine)));
+        sendMessage(message);
+        return true;
     }
     // Gives the host's track to the engine, if there is one and the host has told.
     void applyTrack() {
@@ -1875,40 +1848,59 @@ private:
     // Every engine out of use passes here (the current one, scratch ones): it waits for the main
     // thread (`flushMain`), and at most kRetired wait: an older one is destroyed here and now
     // (freeing it joins its threads), so a host that never runs the main loop keeps no more alive.
+    // A pinned engine is never the one destroyed.
     void retire(void* engine) {
         retired_.push_back(engine);
         while (retired_.size() > kRetired) {
-            op_shell_destroy(retired_.front());
-            retired_.erase(retired_.begin());
+            const auto oldest = std::find_if(retired_.begin(), retired_.end(), [this](void* e) { return !pinned(e); });
+            if (oldest == retired_.end()) break;
+            op_shell_destroy(*oldest);
+            retired_.erase(oldest);
         }
     }
-    // Destroys every engine out of use: on the main thread after the controller was told
-    // (flushMain), and in the destructor (`always`, on whatever thread releases the instance).
+    // Destroys every engine out of use but the pinned ones: on the main thread after the
+    // controller was told (flushMain); every one in the destructor (`always`, on whatever thread
+    // releases the instance).
     void bury(bool always) {
         if (!always && std::this_thread::get_id() != main_) return;
-        for (void* engine : retired_) op_shell_destroy(engine);
-        retired_.clear();
+        const auto doomed = std::stable_partition(retired_.begin(), retired_.end(), [&](void* e) { return !always && pinned(e); });
+        for (auto it = doomed; it != retired_.end(); ++it) op_shell_destroy(*it);
+        retired_.erase(doomed, retired_.end());
+    }
+    // The engine the controller was last told of, and the one a notice names while it is out: the
+    // controller holds that address until a later notice, so the engine stays (no other engine
+    // can be made at that address meanwhile).
+    bool pinned(void* engine) const {
+        void* const telling = telling_.load();  // first: flushMain sets told_ before it clears telling_
+        return engine && (engine == telling || engine == told_.load());
     }
     // Main thread: the controller (and an open editor) hears of the engine it should show, then
     // engines out of use are destroyed. The message goes out with no lock held; the processor holds
-    // a reference to itself meanwhile, so a host that releases it from that callback cannot destroy
-    // it under this call.
+    // a reference to itself meanwhile (scoped), so a host that releases it from that callback
+    // destroys it when this returns. The engine named is pinned while the notice is out and after
+    // it, until a later notice. A notice the host gave no message for stays due (`announce_`): the
+    // poll, registered while one is due, tries again on its next tick. Not re-entered from inside
+    // its own notice (a host that activates from there): that notice waits for the next tick, so
+    // one engine at a time is the one out.
     void flushMain() {
-        if (std::this_thread::get_id() != main_) return;
+        if (std::this_thread::get_id() != main_ || noticing_) return;
         void* engine = nullptr;
         {
             std::unique_lock<std::recursive_mutex> life(life_, std::try_to_lock);
-            if (!life.owns_lock() || !announce_) return;
-            announce_ = false;
+            if (!life.owns_lock() || !announce_.load()) return;
+            announce_.store(false);
             engine = engine_;
+            telling_.store(engine);
         }
-        addRef();
-        announce(engine);
-        {
-            std::unique_lock<std::recursive_mutex> life(life_, std::try_to_lock);
-            if (life.owns_lock()) bury(false);
-        }
-        release();
+        IPtr<Processor> keep(this);
+        noticing_ = true;
+        const bool told = announce(engine);
+        noticing_ = false;
+        if (told) told_.store(engine);
+        else announce_.store(true);
+        telling_.store(nullptr);
+        std::unique_lock<std::recursive_mutex> life(life_, std::try_to_lock);
+        if (life.owns_lock()) bury(false);
     }
     static constexpr size_t kRetired = 4;
     void* engine_ = nullptr;
@@ -1924,7 +1916,12 @@ private:
     std::vector<void*> retired_;
     std::thread::id main_;
     // The controller has not heard of the current engine yet (`flushMain`).
-    bool announce_ = false;
+    std::atomic<bool> announce_{false};
+    // The engine the controller was last told of, and the one a notice is out for (`pinned`); a
+    // notice is out (main thread only).
+    std::atomic<void*> told_{nullptr}, telling_{nullptr};
+    bool noticing_ = false;
+    std::atomic<int32> refs_{1};
     TrackState track_;
     uint32_t count_ = 0;
     ParamIds ids_;
