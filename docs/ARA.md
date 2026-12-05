@@ -126,7 +126,7 @@ The container, version 1, little-endian:
 | id, then data | the persistent ID (UTF-8, 1 to 4096 bytes) and the plugin's bytes |
 | 4 | CRC-32 (IEEE) of everything before it |
 
-At most one document section and one section per persistent ID.
+One rule for the writer and the reader: the document section has no id and 0 to 256 MiB of data; a source section's persistent ID is 1 to 4096 bytes of UTF-8 without a NUL, and its data 1 byte to 256 MiB (a source without data has no section). At most one document section, one section per persistent ID, and 1,048,576 sections. A store leaves out a source whose persistent ID cannot be held, so it never writes what a restore refuses; a restore refuses anything else, whole.
 
 ## Worked example: analyse each source once, play back per region
 

@@ -933,13 +933,17 @@ pub mod entry {
         if document {
             sections.push(archive::Section { source: None, data: state.data.as_deref().unwrap_or(&[]) });
         }
+        // A source whose persistent ID an archive cannot hold (empty, over 4 KiB, a NUL) is left
+        // out, so the writer never writes what the reader refuses (`archive::valid`).
+        let mut seen = std::collections::HashSet::new();
         for key in sources {
             let Some(source) = state.sources.iter().find(|s| s.key == *key) else { continue };
             let Some((_, data)) = state.source_data.iter().find(|(k, _)| k == key) else { continue };
-            if sections.iter().any(|s| s.source == Some(source.persistent_id.as_str())) {
+            let id = source.persistent_id.as_str();
+            if !archive::valid(Some(id.as_bytes()), data.len()) || !seen.insert(id) {
                 continue;
             }
-            sections.push(archive::Section { source: Some(&source.persistent_id), data: &data[..] });
+            sections.push(archive::Section { source: Some(id), data: &data[..] });
         }
         if sections.is_empty() {
             return Some(Vec::new());
@@ -995,10 +999,15 @@ pub mod entry {
 /// u32 CRC-32 (IEEE) of every byte before it
 /// ```
 ///
-/// A document section has an empty id; a source section the source's
-/// persistent ID. At most one document section and one section per id.
+/// A document section has an empty id and 0 to [`MAX_DATA`] bytes of data; a
+/// source section the source's persistent ID (1 to 4096 bytes of UTF-8 without
+/// a NUL) and 1 to [`MAX_DATA`] bytes. At most one document section, one section
+/// per id, and 1,048,576 sections. The writer writes nothing else (a source
+/// whose ID cannot be held is left out of a store) and the reader refuses
+/// anything else, whole.
 mod archive {
-    use super::MAX_ARCHIVE;
+    use super::{MAX_ARCHIVE, MAX_DATA};
+    use std::collections::HashSet;
 
     pub const MAGIC: &[u8; 4] = b"OPAR";
     pub const VERSION: u32 = 1;
@@ -1006,6 +1015,20 @@ mod archive {
     const KIND_SOURCE: u8 = 2;
     /// The longest persistent ID kept, in bytes.
     pub const MAX_ID: usize = 4096;
+    /// The most sections an archive holds (a document's sources and the document).
+    pub const MAX_SECTIONS: usize = 1 << 20;
+
+    /// What a section may be: the one rule of the writer and the reader. The document section
+    /// (no id) holds 0 to [`MAX_DATA`] bytes; a source section's id is 1 to [`MAX_ID`] bytes of
+    /// UTF-8 with no NUL (it reaches C as a string), and its data 1 to [`MAX_DATA`] bytes (a source
+    /// without data has no section, as an empty setter call removes it).
+    pub fn valid(source: Option<&[u8]>, data_len: usize) -> bool {
+        data_len <= MAX_DATA
+            && match source {
+                None => true,
+                Some(id) => (1..=MAX_ID).contains(&id.len()) && !id.contains(&0) && std::str::from_utf8(id).is_ok() && data_len > 0,
+            }
+    }
     const HEAD: usize = 12;
     const SECTION_HEAD: usize = 12;
 
@@ -1047,13 +1070,18 @@ mod archive {
         !bytes.iter().fold(!0u32, |c, &b| CRC[((c ^ u32::from(b)) & 0xFF) as usize] ^ (c >> 8))
     }
 
-    /// `None` when the archive would be over [`MAX_ARCHIVE`] or a field over
-    /// its limit.
+    /// `None` when a section breaks [`valid`], two have the same id (or both are the document's),
+    /// there are more than [`MAX_SECTIONS`], or the archive would be over [`MAX_ARCHIVE`]: the
+    /// writer writes nothing [`decode`] would refuse.
     pub fn encode(sections: &[Section<'_>]) -> Option<Vec<u8>> {
+        if sections.len() > MAX_SECTIONS {
+            return None;
+        }
         let mut size = HEAD + 4;
+        let mut seen = HashSet::with_capacity(sections.len());
         for s in sections {
             let id = s.source.unwrap_or("");
-            if id.len() > MAX_ID || u32::try_from(s.data.len()).is_err() {
+            if !valid(s.source.map(str::as_bytes), s.data.len()) || !seen.insert(s.source) {
                 return None;
             }
             size = size.checked_add(SECTION_HEAD + id.len())?.checked_add(s.data.len())?;
@@ -1110,7 +1138,11 @@ mod archive {
         if count > (body - HEAD) / SECTION_HEAD {
             return Err(Error::Truncated);
         }
-        let mut sections: Vec<Section<'_>> = Vec::with_capacity(count);
+        if count > MAX_SECTIONS {
+            return Err(Error::Section);
+        }
+        let mut sections: Vec<Section<'_>> = Vec::with_capacity(count.min(1024));
+        let mut seen = HashSet::with_capacity(count.min(1024));
         let mut at = HEAD;
         for _ in 0..count {
             let head = bytes.get(at..at + SECTION_HEAD).filter(|_| at + SECTION_HEAD <= body).ok_or(Error::Truncated)?;
@@ -1129,10 +1161,13 @@ mod archive {
             let data = &bytes[at + id_len..end];
             let source = match kind {
                 KIND_DOCUMENT if id_len == 0 => None,
-                KIND_SOURCE if (1..=MAX_ID).contains(&id_len) => Some(std::str::from_utf8(id).map_err(|_| Error::Section)?),
+                KIND_SOURCE if valid(Some(id), data.len()) => Some(std::str::from_utf8(id).map_err(|_| Error::Section)?),
                 _ => return Err(Error::Section),
             };
-            if sections.iter().any(|s| s.source == source) {
+            if !valid(source.map(str::as_bytes), data.len()) {
+                return Err(Error::Section);
+            }
+            if !seen.insert(source) {
                 return Err(Error::Duplicate);
             }
             sections.push(Section { source, data });
@@ -1515,7 +1550,7 @@ mod tests {
         let sections = [
             Section { source: None, data: b"document" },
             Section { source: Some("src-a"), data: &[1, 2, 3] },
-            Section { source: Some("src-\u{e9}"), data: &[] },
+            Section { source: Some("src-\u{e9}"), data: &[4] },
         ];
         let bytes = encode(&sections).unwrap();
         assert_eq!(&bytes[..4], b"OPAR");
@@ -1565,11 +1600,9 @@ mod tests {
         let mut huge = body.clone();
         huge[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(decode(&reseal(huge)), Err(Error::Truncated));
-        let twice = encode(&[Section { source: Some("a"), data: b"1" }, Section { source: Some("a"), data: b"2" }]).unwrap();
-        assert_eq!(decode(&twice), Err(Error::Duplicate));
-        let docs = encode(&[Section { source: None, data: b"1" }, Section { source: None, data: b"2" }]).unwrap();
-        assert_eq!(decode(&docs), Err(Error::Duplicate));
-        let mut utf = encode(&[Section { source: Some("ab"), data: b"" }]).unwrap();
+        assert_eq!(decode(&raw(&[(2, b"a", b"1"), (2, b"a", b"2")])), Err(Error::Duplicate));
+        assert_eq!(decode(&raw(&[(1, b"", b"1"), (1, b"", b"2")])), Err(Error::Duplicate));
+        let mut utf = encode(&[Section { source: Some("ab"), data: b"1" }]).unwrap();
         utf.truncate(utf.len() - 4);
         let at = utf.len() - 2;
         utf[at] = 0xFF;
@@ -1577,6 +1610,76 @@ mod tests {
         // Limits: an id over the limit is not written.
         let long = "x".repeat(archive::MAX_ID + 1);
         assert!(encode(&[Section { source: Some(&long), data: b"" }]).is_none());
+    }
+
+    /// An archive made by hand: `(kind, id, data)` per section, sealed with its checksum.
+    fn raw(sections: &[(u8, &[u8], &[u8])]) -> Vec<u8> {
+        let mut out = b"OPAR".to_vec();
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&(sections.len() as u32).to_le_bytes());
+        for (kind, id, data) in sections {
+            out.extend_from_slice(&[*kind, 0, 0, 0]);
+            out.extend_from_slice(&(id.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(id);
+            out.extend_from_slice(data);
+        }
+        let crc = archive::crc32(&out);
+        out.extend_from_slice(&crc.to_le_bytes());
+        out
+    }
+
+    /// One rule (`archive::valid`) for the writer and the reader: the writer writes nothing the
+    /// reader refuses, the reader refuses what the writer never writes, and a store leaves out a
+    /// source whose persistent ID an archive cannot hold, so what it writes restores.
+    #[test]
+    fn writer_and_reader_keep_one_rule() {
+        use super::archive::{valid, MAX_ID, MAX_SECTIONS};
+        assert!(valid(None, 0) && valid(None, MAX_DATA) && !valid(None, MAX_DATA + 1));
+        assert!(valid(Some(b"a"), 1) && !valid(Some(b"a"), 0) && !valid(Some(b""), 1));
+        assert!(!valid(Some(b"a\0b"), 1) && !valid(Some(&[0xFF]), 1) && !valid(Some(b"a"), MAX_DATA + 1));
+        assert!(!valid(Some("x".repeat(MAX_ID + 1).as_bytes()), 1));
+        // The writer.
+        assert!(encode(&[Section { source: Some(""), data: b"1" }]).is_none(), "an empty id");
+        assert!(encode(&[Section { source: Some("a\0b"), data: b"1" }]).is_none(), "a NUL in the id");
+        assert!(encode(&[Section { source: Some("a"), data: b"" }]).is_none(), "an empty source section");
+        assert!(encode(&[Section { source: Some("a"), data: b"1" }, Section { source: Some("a"), data: b"2" }]).is_none(), "an id twice");
+        assert!(encode(&[Section { source: None, data: b"" }, Section { source: None, data: b"" }]).is_none(), "two documents");
+        // The reader, on archives made by hand.
+        assert_eq!(decode(&raw(&[(2, b"", b"1")])), Err(Error::Section));
+        assert_eq!(decode(&raw(&[(2, b"a\0b", b"1")])), Err(Error::Section));
+        assert_eq!(decode(&raw(&[(2, b"a", b"")])), Err(Error::Section));
+        assert_eq!(decode(&raw(&[(1, b"", b"")])).unwrap(), [Section { source: None, data: b"" }], "an empty document section is fine");
+        let mut many = raw(&[]);
+        many.truncate(many.len() - 4);
+        many[8..12].copy_from_slice(&((MAX_SECTIONS + 1) as u32).to_le_bytes());
+        many.resize(many.len() + 12 * (MAX_SECTIONS + 1), 0);
+        let crc = archive::crc32(&many);
+        many.extend_from_slice(&crc.to_le_bytes());
+        assert_eq!(decode(&many), Err(Error::Section), "more sections than an archive holds");
+        // A store leaves out what an archive cannot name; the rest restores.
+        let d = doc(41);
+        let host = Arc::new(FakeHost::default());
+        entry::open(d, Some(host.clone()));
+        entry::source_set(d, source(410, "", true));
+        entry::source_set(d, source(411, "a\0b", true));
+        entry::source_set(d, source(412, "kept", true));
+        let id = entry::link_new();
+        entry::link_bind(id, d, 7, 7);
+        let link = entry::link(id).unwrap();
+        for key in [410, 411, 412] {
+            assert!(link.set_source_data(SourceKey(key), b"data".to_vec()));
+        }
+        let bytes = entry::store(d, true, &[SourceKey(410), SourceKey(411), SourceKey(412)]).unwrap();
+        assert_eq!(decode(&bytes).unwrap(), [Section { source: None, data: b"" }, Section { source: Some("kept"), data: b"data" }]);
+        let d2 = doc(42);
+        entry::open(d2, Some(host));
+        entry::source_set(d2, source(420, "kept", false));
+        let mut map = |persistent: &str| fresh_map(d2, persistent);
+        assert!(entry::restore(d2, true, &bytes, &mut map), "what the store wrote restores");
+        entry::link_free(id);
+        entry::close(d);
+        entry::close(d2);
     }
 
     /// The plugin's data goes through the archive and back: by persistent ID,
