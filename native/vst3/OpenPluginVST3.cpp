@@ -42,6 +42,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../ara/ara_glue.h"
@@ -669,6 +670,7 @@ public:
     // ARA 1 binding: not offered (ARA 2 hosts call the call below).
     const ARA::ARAPlugInExtensionInstance* PLUGIN_API bindToDocumentController(ARA::ARADocumentControllerRef) SMTG_OVERRIDE { return nullptr; }
     const ARA::ARAPlugInExtensionInstance* PLUGIN_API bindToDocumentControllerWithRoles(ARA::ARADocumentControllerRef ref, ARA::ARAPlugInInstanceRoleFlags known, ARA::ARAPlugInInstanceRoleFlags assigned) SMTG_OVERRIDE {
+        std::lock_guard<std::recursive_mutex> life(life_);
         const ARA::ARAPlugInExtensionInstance* bound = ara_.bindToARA(ref, known, assigned);
         // ABI 11: the plugin learns its binding. An engine made before it (a host that
         // activates first) gets the link now; every later engine at setActive.
@@ -696,14 +698,17 @@ public:
         expressions_.load();
     }
     ~Processor() override {
+        std::lock_guard<std::recursive_mutex> life(life_);
         stopPolling();
         destroy();
         dropScratch();
+        bury(true);
     }
     static FUnknown* create(void*) { return static_cast<IAudioProcessor*>(new Processor); }
 
     tresult PLUGIN_API initialize(FUnknown* context) SMTG_OVERRIDE {
         if (count_ == 0) return kResultFalse;
+        main_ = std::this_thread::get_id();
         tresult result = AudioEffect::initialize(context);
         if (result != kResultOk) return result;
         // Buses follow the plugin's layouts: a main input and output when any
@@ -723,6 +728,7 @@ public:
     // the current arrangement back through getBusArrangement.
     tresult PLUGIN_API setBusArrangements(SpeakerArrangement* inputs, int32 inputCount, SpeakerArrangement* outputs, int32 outputCount) SMTG_OVERRIDE {
         // The bypass buffers are sized for the layout the engine was made with.
+        std::lock_guard<std::recursive_mutex> life(life_);
         if (engine_) return kResultFalse;
         const int32 mainIn = hasIn_ ? 1 : 0;
         const int32 fullIn = mainIn + (hasSide_ ? 1 : 0);
@@ -760,12 +766,18 @@ public:
         if (!std::isfinite(setup.sampleRate) || setup.sampleRate < 8000.0 || setup.sampleRate > 768000.0) return kInvalidArgument;
         return AudioEffect::setupProcessing(setup);
     }
+    // A host may call this from two threads at once, and while a block runs on a third (REAPER
+    // does both when it sets up a hidden ARA instance): one call at a time (`life_`), the old
+    // engine leaves `live_` before anything a block uses changes, and it is destroyed on the
+    // main thread only (`bury`), never on a host's audio thread.
     tresult PLUGIN_API setActive(TBool active) SMTG_OVERRIDE {
+        std::lock_guard<std::recursive_mutex> life(life_);
         if (!active) {
             stopPolling();
             announce(nullptr);
             keepChunk();
             destroy();
+            bury(false);
             return AudioEffect::setActive(active);
         }
         if (processSetup.maxSamplesPerBlock < 1) return kResultFalse;
@@ -775,7 +787,7 @@ public:
         void* next = scratch_;
         const bool adopted = next && scratchSetup_ == setup;
         scratch_ = nullptr;
-        if (next && !adopted) op_shell_destroy(next);
+        if (next && !adopted) retired_.push_back(next);
         if (!adopted) next = makeEngine(setup);
         if (!next) return kResultFalse;
         offline_ = false;
@@ -806,11 +818,15 @@ public:
             for (uint32_t c = 0; c < inCh_; ++c) araPtrs_[c] = araBuf_.data() + static_cast<size_t>(c) * kAraFrames;
         }
 #endif
+        // Blocks may use the new engine from here on.
+        live_.store(engine_, std::memory_order_seq_cst);
+        bury(false);
         return AudioEffect::setActive(active);
     }
     // The controller's message with the host's track. Message thread. Kept for
     // an engine made later, and given to the one that exists now.
     tresult PLUGIN_API notify(IMessage* message) SMTG_OVERRIDE {
+        std::lock_guard<std::recursive_mutex> life(life_);
         if (message && message->getMessageID() && std::strcmp(message->getMessageID(), kValuesMessage) == 0) {
             // The controller's values (a session was loaded). A host that does not process a
             // bypassed plug-in never carries parameter changes to the processor, so the processor's
@@ -902,9 +918,13 @@ public:
         }
         return kResultOk;
     }
-    uint32 PLUGIN_API getLatencySamples() SMTG_OVERRIDE { return engine_ ? op_shell_latency(engine_) : 0; }
+    uint32 PLUGIN_API getLatencySamples() SMTG_OVERRIDE {
+        std::lock_guard<std::recursive_mutex> life(life_);
+        return engine_ ? op_shell_latency(engine_) : 0;
+    }
 #if OP_HAS_TAIL
     uint32 PLUGIN_API getTailSamples() SMTG_OVERRIDE {
+        std::lock_guard<std::recursive_mutex> life(life_);
         if (!engine_) return kNoTail;
         const double samples = op_shell_tail_seconds(engine_) * processSetup.sampleRate;
         if (!(samples < 4.0e9)) return kInfiniteTail;
@@ -916,6 +936,7 @@ public:
     // validates before it applies, and the parameter values and bypass change
     // only after that.
     tresult PLUGIN_API setState(IBStream* stream) SMTG_OVERRIDE {
+        std::lock_guard<std::recursive_mutex> life(life_);
         if (!stream || count_ == 0) return kResultFalse;
         // A state the old plugin wrote goes to the plugin first (ABI 10): only a plugin that
         // reads that kind is asked, and it refuses what it does not recognise, so a state this
@@ -960,6 +981,7 @@ public:
         return kResultOk;
     }
     tresult PLUGIN_API getState(IBStream* stream) SMTG_OVERRIDE {
+        std::lock_guard<std::recursive_mutex> life(life_);
         if (!stream || count_ == 0) return kResultFalse;
         // The plugin's state first, so a failure writes nothing. The engine
         // gets the values held here before it is saved, so head and blob agree.
@@ -991,19 +1013,28 @@ public:
     // switch cuts the block here instead, because the crossfade is the shell's.
     // A block longer than the prepared size, or with more than OP_MAX_EVENTS
     // events, is passed to the engine in consecutive chunks.
+    // The engine a block uses stays alive while the block runs: a tear-down takes it out of
+    // `live_` first and then waits until `inside_` is 0. The audio thread never waits.
     tresult PLUGIN_API process(ProcessData& data) SMTG_OVERRIDE {
+        inside_.fetch_add(1, std::memory_order_seq_cst);
+        void* const engine = live_.load(std::memory_order_seq_cst);
+        const tresult result = engine ? run(data, engine) : (data.numSamples == 0 ? kResultOk : kResultFalse);
+        inside_.fetch_sub(1, std::memory_order_seq_cst);
+        return result;
+    }
+    tresult run(ProcessData& data, void* const engine) {
         lastBlockMs_.store(steady_ms(), std::memory_order_relaxed);
         const int32 numSamples = std::max<int32>(data.numSamples, 0);
         collect(data, numSamples);
         if (data.numSamples == 0) {
-            applyHeld(0);
+            applyHeld(0, engine);
             return kResultOk;
         }
-        if (!engine_ || data.symbolicSampleSize != kSample32 || data.numSamples < 0) return kResultFalse;
+        if (data.symbolicSampleSize != kSample32 || data.numSamples < 0) return kResultFalse;
         // The first block of a stream that setProcessing(true) started: reset here, on the
         // audio thread, before any of it runs (see setProcessing).
         if (stream_.exchange(kStreamRunning, std::memory_order_acq_rel) == kStreamResetWanted) {
-            op_shell_reset(engine_);
+            op_shell_reset(engine);
             clearBypassLine();
             // A fresh start has nothing to fade from.
             mix_ = bypass_.load() ? 1.0f : 0.0f;
@@ -1051,7 +1082,7 @@ public:
 #endif
         const bool offline = data.processMode == kOffline;
         if (offline != offline_) {
-            op_shell_set_offline(engine_, offline ? 1 : 0);
+            op_shell_set_offline(engine, offline ? 1 : 0);
             offline_ = offline;
         }
         // Start from the values held at the end of the previous block, then
@@ -1063,7 +1094,7 @@ public:
         const bool all = generation != pushed_;
         for (uint32_t i = 0; i < count_; ++i) {
             if (!all && !repush_[i]) continue;
-            if (!op_shell_set_normalized(engine_, i, static_cast<float>(values_[i].load()))) return kResultFalse;
+            if (!op_shell_set_normalized(engine, i, static_cast<float>(values_[i].load()))) return kResultFalse;
             repush_[i] = 0;
         }
         pushed_ = generation;
@@ -1123,14 +1154,14 @@ public:
             // The delayed dry signal is taken before the engine runs, because the
             // host may have given the same buffer for input and output.
             if (hostOut) captureDry(hostIn, start, frames);
-            if (!op_shell_process_events(engine_, &args)) return kResultFalse;
+            if (!op_shell_process_events(engine, &args)) return kResultFalse;
             if (hostOut) applyBypass(*hostOut, start, frames, target);
-            emitMidi(data.outputEvents, start);
+            emitMidi(data.outputEvents, start, engine);
             next += count;
             start = end;
         }
         // Points at the very end of the block hold for the next one.
-        applyHeld(next);
+        applyHeld(next, engine);
         if (hostOut) hostOut->silenceFlags = 0;
         return kResultOk;
     }
@@ -1233,7 +1264,7 @@ private:
         return false;
     }
     void dropScratch() {
-        if (scratch_) op_shell_destroy(scratch_);
+        if (scratch_) retired_.push_back(scratch_);
         scratch_ = nullptr;
     }
     // Holds pendingBlob_ whenever it exists; only while there is no engine.
@@ -1543,9 +1574,9 @@ private:
     // MIDI the plugin wrote in the chunk just processed, as VST3 events on the
     // output bus: notes as note on and off, polyphonic pressure as its event,
     // everything else as legacy MIDI CC events (the VST3 form of raw MIDI).
-    void emitMidi(IEventList* out, int32 chunkStart) {
+    void emitMidi(IEventList* out, int32 chunkStart, void* const engine) {
         if (!noteOut_) return;
-        const uint32_t count = op_shell_midi_out(engine_, midi_, OP_MAX_MIDI_OUT);
+        const uint32_t count = op_shell_midi_out(engine, midi_, OP_MAX_MIDI_OUT);
         if (!out) return;
         for (uint32_t i = 0; i < count; ++i) {
             const OpMidiEvent& m = midi_[i];
@@ -1602,12 +1633,12 @@ private:
     }
     // A block with no samples: the host only sets values. They reach the
     // engine and are held for the next block.
-    void applyHeld(uint32_t from) {
+    void applyHeld(uint32_t from, void* const engine) {
         for (uint32_t i = from; i < nTagged_; ++i) {
             const OpEvent& ev = tagged_[i].ev;
             if (ev.kind != OP_EVENT_PARAM_NORMALIZED) continue;
             values_[ev.index].store(ev.value);
-            if (engine_) op_shell_set_normalized(engine_, ev.index, ev.value);
+            if (engine) op_shell_set_normalized(engine, ev.index, ev.value);
         }
         if (nBypass_ > 0) bypass_.store(bypassPoints_[nBypass_ - 1].on);
     }
@@ -1692,6 +1723,8 @@ public:
     // says changed goes to the controller, which owns the host's
     // IComponentHandler and calls restartComponent. Never on the audio thread.
     void pollChanges() {
+        std::lock_guard<std::recursive_mutex> life(life_);
+        bury(false);
         if (!engine_) return;
         const uint32_t flags = op_shell_take_changes(engine_) & (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO);
         if (flags == 0) return;
@@ -1719,13 +1752,33 @@ private:
     void applyTrack() {
         if (engine_ && track_.valid) op_shell_set_track_info(engine_, track_.nameOrNull(), track_.rgba, track_.flags);
     }
+    // Takes the engine out of use: no block may pick it up from now on, and the one in flight
+    // has finished when this returns. `bury` destroys it later, on the main thread.
     void destroy() {
-        if (engine_) {
-            op_shell_destroy(engine_);
-            engine_ = nullptr;
-        }
+        void* const old = engine_;
+        engine_ = nullptr;
+        live_.store(nullptr, std::memory_order_seq_cst);
+        while (inside_.load(std::memory_order_seq_cst) != 0) std::this_thread::yield();
+        if (old) retired_.push_back(old);
+    }
+    // Destroys the engines taken out of use, on the main thread only (or `always`, from the
+    // destructor): destroying one frees its memory and joins its threads, which is not for a
+    // host's audio thread, and an editor on the main thread may still hold the old pointer
+    // until the controller has been told (`announce`).
+    void bury(bool always) {
+        if (!always && std::this_thread::get_id() != main_) return;
+        for (void* engine : retired_) op_shell_destroy(engine);
+        retired_.clear();
     }
     void* engine_ = nullptr;
+    // One lifecycle call at a time (setActive, state, notify, binding, polling), whatever the
+    // threads a host uses; the engine that blocks may use; the blocks using it now; engines out
+    // of use, waiting for the main thread (`bury`); the thread of `initialize`.
+    std::recursive_mutex life_;
+    std::atomic<void*> live_{nullptr};
+    std::atomic<int> inside_{0};
+    std::vector<void*> retired_;
+    std::thread::id main_;
     TrackState track_;
     uint32_t count_ = 0;
     ParamIds ids_;
