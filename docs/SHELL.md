@@ -61,6 +61,8 @@ Class IDs are 16 bytes from a 128-bit mix of the plugin id. VST3 prints them wit
 | `op_shell_load_foreign_state` (ABI 10) | message | yes |
 | `op_shell_foreign_kinds` (ABI 10) | message | yes (it builds a plugin to ask it) |
 | `op_ara_*`, `op_shell_set_ara_link` (ABI 11) | message: the host's ARA model thread | yes |
+| `op_shell_session_data_new`, `_free`, `_attach`, `_compose` (ABI 12) | message | yes |
+| `op_shell_session_data_take_changed` (ABI 12) | message (the shells poll on their main thread) | no |
 | `op_shell_process_events` | audio | no |
 | `op_shell_midi_out`, `op_shell_midi_dropped` | audio thread, after the block | no |
 
@@ -68,7 +70,7 @@ Class IDs are 16 bytes from a 128-bit mix of the plugin id. VST3 prints them wit
 
 `OP_SHELL_ABI` in the header is the ABI version the shell was written for; `op_shell_abi_version()` and `OpShellInfo.abi` are the version of the library. The rule:
 
-- A version only adds: functions, enum values, struct fields at the end of a struct that carries `struct_size`. Nothing is removed, renamed or changed in meaning. Adding anything raises the number (1 was everything up to save/load state, 2 adds this section, 3 adds the parameter text calls below, 4 adds the host's track, 5 adds parameter groups, 6 adds telling the host about changes, 7 adds per-note expression, 8 adds identity pins, 9 adds the instance's own parameter table and its largest latency, 10 adds states the plugin replaces, 11 adds ARA).
+- A version only adds: functions, enum values, struct fields at the end of a struct that carries `struct_size`. Nothing is removed, renamed or changed in meaning. Adding anything raises the number (1 was everything up to save/load state, 2 adds this section, 3 adds the parameter text calls below, 4 adds the host's track, 5 adds parameter groups, 6 adds telling the host about changes, 7 adds per-note expression, 8 adds identity pins, 9 adds the instance's own parameter table and its largest latency, 10 adds states the plugin replaces, 11 adds ARA, 12 adds session data).
 - A shell built against `OP_SHELL_ABI = N` works with any library of version N or higher, and must refuse a library below N (`op_shell_abi_version() < OP_SHELL_ABI`) instead of calling symbols that are missing. The shells that existed before ABI 2 compare `info.abi` for equality; they are built from the same header as the library, so that still holds. The Audio Unit shell (whose test stand-ins report the current ABI, and one reports an older one that must be refused) checks `op_shell_abi_version() >= OP_SHELL_ABI` and `info.abi >= OP_SHELL_ABI`; a library that fails the check leaves the unit without parameters, and `AudioUnitInitialize` returns `kAudioUnitErr_FailedInitialization`.
 - A change that cannot be additive gets new symbol names (a new prefix), so a mismatch fails at load instead of misbehaving.
 
@@ -258,6 +260,34 @@ The stand-in plugins need none of these: the shells call them only when built wi
 
 Proofs: `ara_vst3_proof`, `ara_au_proof` and `ara_clap_proof` over `examples/ara` ([ARA.md](ARA.md#proofs); `-DOP_ARA_PROOF_SDK`, see Build), and on the Rust side `crates/openplugin-host/tests/shell_ara.rs` and the `ara` tests of `openplugin-core`.
 
+### Session data (ABI 12)
+
+Session data (`openplugin_core::session_data`) is a few bytes a plugin keeps with the host's session beside its parameters, without a state chunk: a reference it needs to find its own things again, such as a folder and an identifier, as text. The SDK holds the bytes (`SessionData`, at most 64 KiB). The plugin gets the handle through `Plugin::set_session_data`, on the main thread, before the first block of every plugin object a shell builds, and sets and reads the bytes from the main thread or a worker. The shells save the bytes from the SDK's copy and load them into it: no call into the plugin object, no gate, no skipped block.
+
+Session data is not for what belongs to the audio of an ARA document. An instance bound to ARA keeps that in the host's ARA archive (`Link::set_document_data`, `Link::set_source_data`; [ARA.md](ARA.md#the-archive)): under ARA the document is what the host saves, and playback and editor renderers are transient. Session data is for instances without ARA: a master bus, an ordinary insert, hosts and formats with no ARA.
+
+This first version saves the data of parameters-only plugins (see Parameter-only plugins): the record rides in the chunk field of their saved state, which every older build of such a plugin skips. A plugin with its own chunk gets the handle too, and its data stays in memory: saving it beside a chunk needs a new envelope version, which an older build of that plugin would refuse, so it is left for later. None of the calls below is specific to parameters-only plugins, so widening it changes no signature.
+
+| Call | What |
+|---|---|
+| `op_shell_session_data_new()`, `op_shell_session_data_free(data)` | One holder per plugin instance: per VST3 processor, Audio Unit, AAX process state. Engines the holder was attached to keep their own share, so freeing it first is safe |
+| `op_shell_session_data_attach(instance, data)` | Hands the holder's data to an engine before its first block: the engine's plugin gets it (`Plugin::set_session_data`), and from then on `op_shell_save_state` writes it with the parameters and `op_shell_load_state` puts the saved record (or none: empty data) into it. 1 when the plugin was given it |
+| `op_shell_session_data_compose(data, blob, length, out, capacity, needed)` | A state the shell kept (from its last engine, or from the host) with the record of the data held now in place of the one it carries; the size protocol of `op_shell_save_state`. For a plugin with a chunk, or bytes that are not such a state, the bytes unchanged |
+| `op_shell_session_data_take_changed(data)` | 1 once after the plugin set new data, then 0 until it sets data again. A load is not a change |
+
+What each shell does:
+
+| Shell | |
+|---|---|
+| VST3 | The processor makes the holder and attaches it to every engine it makes, the scratch engine of `setState` and `loadForeign` included. Without an engine, `getState` writes the kept state through `compose`, and the engine `setActive(true)` makes loads the kept state through `compose` too: data the plugin set while the processor was inactive is neither missing from a save nor undone by the next engine. The change poll adds a flag to the message it sends the controller, which calls `setDirty(true)` (`IComponentHandler2`). The poll runs while there is an engine: data set while the processor is inactive is told once it is active again |
+| Audio Unit | The same, with `Initialize`, `Uninitialize` and the class info. `RestoreState` without an engine checks the state with the data held now and loads its record only once the base class has accepted the dictionary, so a dictionary the base class refuses changes nothing (with an engine the state from before is loaded back, as before). The poll sends a `kAudioUnitProperty_ClassInfo` notice |
+| AAX | The process state makes the holder and attaches it to every engine `prepareStems` makes; the chunk (payload version 2) carries the data through `op_shell_save_state`. AAX has no call that tells the host the state changed: it reads the data at its next save |
+| CLAP, LV2 | The Rust entries hold the data themselves; see [FORMATS.md](FORMATS.md#session-data) |
+
+Where the data travels in each format, presets and older builds: [FORMATS.md](FORMATS.md#session-data). The record: [VERSIONING.md](VERSIONING.md#3-saved-state-formats).
+
+Proofs: `vst3_session_data_proof`, `au_session_data_proof` and `aax_session_data_proof` over `examples/session_data`, built when `libexample_session_data.a` is next to `OP_RUST_LIB` (or given as `-DOP_SESSION_LIB`): every engine has the data before its first block, the data set while inactive included; saves and loads with changing data beside a running audio thread (400 rounds) lose no block; the state carries the data and a new instance that loads it has it; a state without data leaves the data empty; VST3 and the Audio Unit tell the host on the main thread, once per change; a class info the Audio Unit's base class refuses changes nothing, with and without an engine. On the Rust side `crates/openplugin-host/tests/session_data.rs`. The C++ stand-in plugins answer the calls with a holder that keeps nothing (`native/vst3/stub_session.h`).
+
 ### Channel order
 
 ABI channel order is canonical; shells reorder. Every bus the ABI carries (main in, main out, sidechain) lists its channels in the SDK's order: the CLAP surround order of `openplugin_core::layout` (`SpeakerLayout::surround_map`), ambisonic buses in ACN. The ABI never exposes a host's order (VST3 speaker arrangements, Audio Unit layout tags, Pro Tools film order). A shell reorders at its own edge, between the host's buffers and the pointer arrays it hands to `op_shell_process_events`.
@@ -414,7 +444,7 @@ A host calls get and set state on the main thread while its audio thread may be 
 
 ### Parameter-only plugins
 
-A plugin has no chunk when it returns `true` from `Plugin::state_is_parameters_only` (the SDK's examples do) or when its `save_state` returns `None` as the instance is built (`openplugin_core::has_state_chunk`). Its saves and loads never take the gate: a save reads the parameter plane, which the audio thread only reads, and a load validates the whole session and stores the values in the plane, which the engine pulls at the start of its next block. No block is ever skipped. A block that starts while a load is storing values can see some new values and some old ones for that one block. A chunk found in a saved session is ignored, because the plugin has none. The answer is read once, when the instance is built: a plugin that ever saves a chunk must return `Some` from `save_state` on a new instance, before `prepare`, or its `save_state` and `load_state` are never called again. CLAP follows the same rule, through the same gate (`openplugin_core::PluginGate`). Tests: `crates/openplugin-host/tests/state_param_only.rs` (audio over 4000 blocks is bit-identical to an untouched run while another thread saves and loads; round trips and hostile sessions for both kinds of plugin) and `state_param_only_no_alloc.rs`.
+A plugin has no chunk when it returns `true` from `Plugin::state_is_parameters_only` (the SDK's examples do) or when its `save_state` returns `None` as the instance is built (`openplugin_core::has_state_chunk`). Its saves and loads never take the gate: a save reads the parameter plane, which the audio thread only reads, and a load validates the whole session and stores the values in the plane, which the engine pulls at the start of its next block. No block is ever skipped. A block that starts while a load is storing values can see some new values and some old ones for that one block. The chunk field of a saved session carries the plugin's session data record (see Session data); a load puts that record, or empty data when there is none, into the SDK's copy, and anything else found there is ignored, because the plugin has no chunk. The answer is read once, when the instance is built: a plugin that ever saves a chunk must return `Some` from `save_state` on a new instance, before `prepare`, or its `save_state` and `load_state` are never called again. CLAP follows the same rule, through the same gate (`openplugin_core::PluginGate`). Tests: `crates/openplugin-host/tests/state_param_only.rs` (audio over 4000 blocks is bit-identical to an untouched run while another thread saves and loads; round trips and hostile sessions for both kinds of plugin) and `state_param_only_no_alloc.rs`.
 
 Cost: a block is lost (replaced by dry audio) only when it starts during a call, for as long as `save_state` or `load_state` takes. A host that needs gap-free audio calls these while the transport is stopped or the unit is inactive, when no block is running. Never call them from the audio thread: they allocate and may wait. Before a save the gate holder applies the parameter plane to the plugin, so the chunk matches the values saved beside it; after a load every parameter is pushed to the plugin again on the next block.
 

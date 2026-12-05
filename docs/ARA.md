@@ -103,6 +103,8 @@ Threads:
 
 ## The archive
 
+What belongs to the audio of an ARA document (a reference to files made from a source's samples, a key per source) goes here, not into the plugin's session data ([SHELL.md](SHELL.md#session-data-abi-12)): under ARA the document is what the host saves, and the playback and editor renderers are transient, so an instance bound to ARA finds the document's data in the archive before anything plays. Session data is for instances without ARA.
+
 `Link::set_document_data(bytes)` keeps the plugin's bytes for the document, `Link::set_source_data(source, bytes)` for one source, stored under the source's persistent ID. Each call tells the host the document changed (`notifyDocumentDataChanged`), so it saves it, and every instance hears `DataChanged`. Empty bytes remove the data. Read them back from the snapshot: `Document::data()` and `source_data(source)`.
 
 When the host stores the document (`storeObjectsToArchive`), the shell writes the plugin's data in the SDK's container; when it restores one (`restoreObjectsFromArchive`, inside an edit) it reads it back. The host's filters are honoured:
