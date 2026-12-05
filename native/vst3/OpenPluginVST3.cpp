@@ -682,6 +682,7 @@ public:
     ~Processor() override {
         std::lock_guard<std::recursive_mutex> life(life_);
         stopPolling();
+        if (attached_.exchange(false)) ChangesTimer<Processor>::shared().detach();
         withdraw();
         retire();
         dropScratch();
@@ -703,7 +704,13 @@ public:
         if (noteIn_) addEventInput(STR16("MIDI In"), 16);
         if (noteOut_) addEventOutput(STR16("MIDI Out"), 16);
         select(0);
+        // The change timer runs while processors are initialized; made here, on the main thread.
+        if (!attached_.exchange(true)) ChangesTimer<Processor>::shared().attach();
         return kResultOk;
+    }
+    tresult PLUGIN_API terminate() SMTG_OVERRIDE {
+        if (attached_.exchange(false)) ChangesTimer<Processor>::shared().detach();
+        return AudioEffect::terminate();
     }
     // Accepts an arrangement set when it equals the buses of one of the
     // plugin's layouts (op_shell_layout*); that layout is then selected for the
@@ -1795,6 +1802,8 @@ public:
         {
             std::unique_lock<std::recursive_mutex> life(life_, std::try_to_lock);
             if (!life.owns_lock()) return;  // a lifecycle call runs: the next tick
+            // Engines a flush could not bury after its notice (the lock was taken) go now.
+            bury(false);
             if (!engine_) {
                 // Inactive, and the controller told (flushMain): nothing left to poll for.
                 if (!announce_.load()) stopPolling();
@@ -1921,6 +1930,8 @@ private:
     // notice is out (main thread only).
     std::atomic<void*> told_{nullptr}, telling_{nullptr};
     bool noticing_ = false;
+    // Counted by the change timer (initialize to terminate).
+    std::atomic<bool> attached_{false};
     std::atomic<int32> refs_{1};
     TrackState track_;
     uint32_t count_ = 0;
