@@ -319,6 +319,7 @@ public:
         }
 #endif
         destroy();
+        op_shell_session_data_free(sessionData_);
     }
 
     // ---- properties --------------------------------------------------------------------
@@ -638,7 +639,11 @@ public:
         // this is the engine that checked it. It was checked when it arrived, so a refusal here
         // is not expected. The parameters need no sync: the unit's values are already the
         // blob's, and the render thread pushes them.
-        if (!adopted && !pending_.empty()) op_shell_load_state(engine_, pending_.data(), static_cast<uint32_t>(pending_.size()));
+        // It carries the session data held now, which the plugin may have set since it was kept.
+        if (!adopted && !pending_.empty()) {
+            const std::vector<uint8_t> kept = withSessionData(pending_);
+            op_shell_load_state(engine_, kept.data(), static_cast<uint32_t>(kept.size()));
+        }
         pending_.clear();
         pushAll_.store(true, std::memory_order_release);
         // A new engine has not heard about the track.
@@ -719,7 +724,7 @@ public:
         bool have = false;
         if (engine_) have = saveBlob(engine_, blob);
         else if (!pending_.empty()) {
-            blob = pending_;
+            blob = withSessionData(pending_);
             have = true;
         }
         if (have) {
@@ -771,12 +776,17 @@ public:
         }
         EngineSetup setup = engineSetup(plan);
         if (!(setup.rate > 0.0)) setup.rate = 44100.0;
-        // A refusal, of the blob or by the base class, takes the scratch engine with it.
+        // A refusal, of the blob or by the base class, takes the scratch engine with it. The blob
+        // is checked with the session data held now, so a refusal by the base class leaves the
+        // data alone too; once both accept, the blob's own session data goes in.
         std::unique_ptr<void, EngineDeleter> scratch = std::move(scratch_);
         if (!scratch || !(scratchSetup_ == setup)) scratch.reset(makeEngine(setup));
-        if (!scratch || !op_shell_load_state(scratch.get(), bytes, size)) return kAudioUnitErr_InvalidPropertyValue;
+        const std::vector<uint8_t> given(bytes, bytes + size);
+        const std::vector<uint8_t> checked = withSessionData(given);
+        if (!scratch || !op_shell_load_state(scratch.get(), checked.data(), static_cast<uint32_t>(checked.size()))) return kAudioUnitErr_InvalidPropertyValue;
         const OSStatus status = Base::RestoreState(plist);
         if (status != noErr) return status;
+        if (checked != given) op_shell_load_state(scratch.get(), bytes, size);
         syncParameters(scratch.get());
         pending_.assign(bytes, bytes + size);
         scratch_ = std::move(scratch);
@@ -1480,13 +1490,27 @@ private:
     // A new engine on its layout, or null. The layout is always selected, layout 0 included: a
     // new engine reports layout 0 but has not been prepared for it (the plugin saw only prepare
     // with one or two channels).
-    static void* makeEngine(const EngineSetup& setup) {
+    void* makeEngine(const EngineSetup& setup) {
         void* engine = op_shell_create(setup.rate, setup.frames, setup.channels);
         if (engine && setup.layout != kNoLayout && !op_shell_set_layout(engine, setup.layout)) {
             op_shell_destroy(engine);
             engine = nullptr;
         }
+        // Every engine of the instance shares its session data (ABI 12), before its first render.
+        if (engine) op_shell_session_data_attach(engine, sessionData_);
         return engine;
+    }
+    // The state kept from the last engine (or restored), carrying the session data held now: what
+    // SaveState writes while there is no engine. Unchanged when there is nothing to carry it in.
+    std::vector<uint8_t> withSessionData(const std::vector<uint8_t>& kept) const {
+        if (kept.empty()) return kept;
+        uint32_t needed = 0;
+        const auto length = static_cast<uint32_t>(kept.size());
+        if (op_shell_session_data_compose(sessionData_, kept.data(), length, nullptr, 0, &needed) != OP_STATE_TOO_SMALL) return kept;
+        std::vector<uint8_t> out(needed);
+        if (op_shell_session_data_compose(sessionData_, kept.data(), length, out.data(), needed, &needed) != OP_STATE_OK) return kept;
+        out.resize(needed);
+        return out;
     }
     // Holds pending_ whenever it exists; only while there is no engine.
     std::unique_ptr<void, EngineDeleter> scratch_;
@@ -1506,6 +1530,8 @@ private:
     void stopPolling() { Poller::remove(this); }
     // Main thread. Returns the OP_CHANGE_* bits it told the host about.
     uint32_t pollChanges() {
+        // The plugin set new session data: the class info the host saves changed.
+        if (op_shell_session_data_take_changed(sessionData_)) this->PropertyChanged(kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0);
         if (!engine_) return 0;
         const uint32_t flags = op_shell_take_changes(engine_) & (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO);
         if (flags & OP_CHANGE_LATENCY) this->PropertyChanged(kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0);
@@ -1657,6 +1683,8 @@ private:
     std::vector<std::string> clumps_;
     // A blob accepted while there was no engine, loaded at the next Initialize.
     std::vector<uint8_t> pending_;
+    // The instance's session data (ABI 12): made here, attached to every engine (makeEngine).
+    void* const sessionData_ = op_shell_session_data_new();
 };
 
 #if OP_AU_TYPE_CODE == 1

@@ -15,6 +15,7 @@ members = [
     "examples/perf_guide",
     "examples/cpp_bridge",
     "examples/role_tags",
+    "examples/session_data",
     "examples/expression_synth",
     "examples/ara",
     "examples/porting_guides",

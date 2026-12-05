@@ -18,6 +18,7 @@
 // instance do not; op_stub_set_max_latency makes the engines made after it
 // declare a largest latency (default: none, so the largest is the latency).
 #include "op_shell.h"
+#include "../vst3/stub_session.h"
 #include "proof_stub.h"
 #define OP_STUB_OWN_ABI9 1
 #include "stub_identity.h"
