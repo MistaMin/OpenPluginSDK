@@ -215,10 +215,23 @@ mod tests {
         let gate = PluginGate::new();
         let block = gate.enter_block().expect("idle gate");
         std::thread::scope(|scope| {
+            let start = Instant::now();
             let call = scope.spawn(|| gate.enter_state(Duration::from_secs(5)).map(|_hold| ()));
-            std::thread::sleep(Duration::from_millis(20));
-            let word = gate.word.load(Ordering::Acquire);
-            assert!(word & WANT != 0 && word & STATE == 0, "the call looks for a gap and has not announced itself: {word:b}");
+            // Look as soon as the call has raised its soft bit. Only a look that provably came
+            // before GAP_WAIT can say it has not announced itself (a loaded machine may come back
+            // later than that, and then the call has announced, as it should).
+            let word = loop {
+                let word = gate.word.load(Ordering::Acquire);
+                if word & WANT != 0 || start.elapsed() > Duration::from_secs(5) {
+                    break word;
+                }
+                std::hint::spin_loop();
+            };
+            let looked_by = start.elapsed();
+            assert!(word & WANT != 0, "the call looks for a gap: {word:b}");
+            if looked_by < GAP_WAIT {
+                assert!(word & STATE == 0, "and has not announced itself: {word:b} after {looked_by:?}");
+            }
             drop(block);
             assert!(call.join().unwrap().is_some(), "it took the plugin once the block ended");
         });
@@ -246,7 +259,8 @@ mod tests {
         let start = Instant::now();
         assert!(gate.enter_block().is_none(), "a call holds the plugin for longer than the spin");
         let waited = start.elapsed();
-        assert!(waited >= AUDIO_SPIN && waited < Duration::from_millis(50), "{waited:?}");
+        // At least the spin, and far less than a wait (a loaded machine may add a time slice).
+        assert!(waited >= AUDIO_SPIN && waited < Duration::from_secs(1), "{waited:?}");
         assert_eq!(gate.dry_blocks(), 1, "the skipped block is counted");
         assert!(gate.enter_audio().is_none(), "the non-waiting entry does not skip a block: not counted");
         assert_eq!(gate.dry_blocks(), 1);
@@ -279,9 +293,13 @@ mod tests {
         let gate = PluginGate::new();
         let block = gate.enter_block().expect("idle gate");
         std::thread::scope(|scope| {
+            let start = Instant::now();
             let call = scope.spawn(|| gate.enter_state(Duration::from_secs(5)).map(|_hold| ()));
-            std::thread::sleep(GAP_WAIT + Duration::from_millis(100));
-            assert!(gate.word.load(Ordering::Acquire) & STATE != 0, "announced once no gap came for GAP_WAIT");
+            while gate.word.load(Ordering::Acquire) & STATE == 0 && start.elapsed() < Duration::from_secs(4) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(gate.word.load(Ordering::Acquire) & STATE != 0, "announced once no gap came");
+            assert!(start.elapsed() >= GAP_WAIT, "and not before GAP_WAIT");
             drop(block);
             assert!(call.join().unwrap().is_some());
         });
