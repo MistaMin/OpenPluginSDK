@@ -34,10 +34,11 @@ struct SdkTimer {
 // stopping it from another thread changes the SDK's unlocked list of timers; on Linux the host's
 // run loop is for the main thread), while a host may activate, deactivate or release a processor
 // on any thread (REAPER does on its audio thread). So the timer runs while processors are
-// initialized: the first `attach` (initialize, on the main thread by the standard) makes it, the
-// last `detach` (terminate, or the destructor) stops it when it runs on the timer's thread, and
-// otherwise the timer's own next tick does. `add` and `remove`, from any thread, only change the
-// registrations.
+// initialized or registered: the first `attach` (initialize, on the main thread by the standard)
+// makes it; it stops on the timer's thread once nothing is initialized and nothing registered any
+// more, at the last `detach` or `remove` there, else at its own next tick; and the module's exit
+// stops it in any case (`shutdown`), so no tick can come into an unloaded module. From any other
+// thread `add`, `remove` and `detach` only change the counts and the registrations.
 //
 // A registration is no reference: the processor's destructor removes it. A tick turns it into a
 // reference only while the processor still holds one (`tryRetain`, which never counts up from
@@ -60,12 +61,21 @@ public:
             owner_ = std::this_thread::get_id();
         }
     }
-    // A processor was terminated or destroyed. The last one stops the timer, on the timer's thread;
-    // from another thread the timer's next tick does.
+    // A processor was terminated or destroyed. On the timer's thread the timer stops if nothing is
+    // left; from another thread its next tick (or the module's exit) stops it.
     void detach() {
         std::lock_guard<std::mutex> lock(lock_);
         if (users_ > 0) --users_;
         if (std::this_thread::get_id() == owner_) stopIfUnused();
+    }
+    // The module's exit: the timer stops, whatever is still counted, when this runs on the timer's
+    // thread (the host's main thread, by the standard; from another one it cannot be stopped).
+    void shutdown() {
+        std::lock_guard<std::mutex> lock(lock_);
+        if (timer_ && std::this_thread::get_id() == owner_) {
+            Platform::destroy(timer_);
+            timer_ = nullptr;
+        }
     }
     void add(Polled* polled) {
         std::lock_guard<std::mutex> lock(lock_);
@@ -75,6 +85,7 @@ public:
     void remove(Polled* polled) {
         std::lock_guard<std::mutex> lock(lock_);
         polled_.erase(std::remove(polled_.begin(), polled_.end(), polled), polled_.end());
+        if (std::this_thread::get_id() == owner_) stopIfUnused();
     }
     void onTimer(Steinberg::Timer*) SMTG_OVERRIDE {
         // By index: a poll may add or remove processors.

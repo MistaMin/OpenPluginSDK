@@ -708,7 +708,10 @@ public:
         if (!attached_.exchange(true)) ChangesTimer<Processor>::shared().attach();
         return kResultOk;
     }
+    // The registration goes before the count, so on the main thread the last terminate finds nothing
+    // left and the change timer stops then.
     tresult PLUGIN_API terminate() SMTG_OVERRIDE {
+        stopPolling();
         if (attached_.exchange(false)) ChangesTimer<Processor>::shared().detach();
         return AudioEffect::terminate();
     }
@@ -2564,7 +2567,13 @@ IPlugView* PLUGIN_API Controller::createView(FIDString name) {
 }
 
 bool InitModule() { return true; }
-bool DeinitModule() { return true; }
+// The change timer stops with the module, so no tick comes into unloaded code (it is made at the
+// first initialize and stops on the main thread once nothing is left; this covers a last
+// terminate or release off the main thread with no tick since).
+bool DeinitModule() {
+    openplugin_vst3::ChangesTimer<openplugin_vst::Processor>::shared().shutdown();
+    return true;
+}
 
 extern "C" SMTG_EXPORT_SYMBOL IPluginFactory* GetPluginFactory() {
     if (!gPluginFactory) {

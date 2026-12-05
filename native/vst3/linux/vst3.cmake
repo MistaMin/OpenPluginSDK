@@ -137,7 +137,7 @@ add_test(NAME vst3_noalloc_proof COMMAND VST3NoAllocProof "${OP_VST3_DIR_OpenPlu
 # The change timer's rules with stand-ins, as on macOS (native/CMakeLists.txt): among them, the
 # platform timer is made and stopped on the main thread only. Loads no plugin.
 op_vst3_proof(VST3TimerProof changes_timer_proof.cpp)
-foreach(mode timer timerthreads)
+foreach(mode timer timerthreads teardown)
   add_test(NAME vst3_lifecycle_${mode}_proof COMMAND VST3TimerProof ${mode})
 endforeach()
 

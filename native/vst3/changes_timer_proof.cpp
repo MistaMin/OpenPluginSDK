@@ -5,8 +5,11 @@
 //                                 takes no reference from zero (a counting fixture)
 //   VST3TimerProof timerthreads   the platform timer is made and stopped on the main thread only,
 //                                 whatever thread activates, deactivates or terminates
+//   VST3TimerProof teardown       after the standard teardown, and after the module's exit, no
+//                                 platform timer is left armed to fire into an unloaded module
 // Run from the native build: ctest -R vst3_lifecycle_timer --output-on-failure
 #include "changes_timer.h"
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -63,25 +66,46 @@ static int timerRace() {
 }
 
 // A stand-in for the VST3 SDK's platform timer: it records the threads it is made and stopped on.
+// It also keeps the timers that are armed, and fires them as a run loop would.
 struct CountingPlatform {
-    struct Handle {};
+    struct Handle {
+        ITimerCallback* callback;
+    };
     static std::mutex lock;
     static std::vector<std::pair<bool, std::thread::id>> events;  // (made, thread)
-    static Handle* create(ITimerCallback*, uint32) {
+    static std::vector<Handle*> armed;
+    static Handle* create(ITimerCallback* callback, uint32) {
         std::lock_guard<std::mutex> hold(lock);
         events.emplace_back(true, std::this_thread::get_id());
-        return new Handle;
+        armed.push_back(new Handle{callback});
+        return armed.back();
     }
     static void destroy(Handle* timer) {
         {
             std::lock_guard<std::mutex> hold(lock);
             events.emplace_back(false, std::this_thread::get_id());
+            armed.erase(std::remove(armed.begin(), armed.end(), timer), armed.end());
         }
         delete timer;
+    }
+    static int armedCount() {
+        std::lock_guard<std::mutex> hold(lock);
+        return static_cast<int>(armed.size());
+    }
+    // Every armed timer fires once; how many did.
+    static int fire() {
+        std::vector<Handle*> now;
+        {
+            std::lock_guard<std::mutex> hold(lock);
+            now = armed;
+        }
+        for (Handle* timer : now) timer->callback->onTimer(nullptr);
+        return static_cast<int>(now.size());
     }
 };
 std::mutex CountingPlatform::lock;
 std::vector<std::pair<bool, std::thread::id>> CountingPlatform::events;
+std::vector<CountingPlatform::Handle*> CountingPlatform::armed;
 
 // The platform timer is made and stopped on the main thread only (the independent review's round
 // 4, B-1): the VST3 SDK's timers are not thread-safe (on Windows one made on a thread without a
@@ -115,10 +139,59 @@ static int timerThreads() {
     return 0;
 }
 
+// No platform timer is left armed after the standard teardown, so none fires into a module the
+// host unloads next (round 4's confirmation of the timer fix). Initialize, activate, deactivate,
+// terminate and release on the main thread, the processor's calls in either order: terminate while
+// the processor is still registered (it stays registered after a deactivation until the controller
+// was told) and the destructor removing the registration afterwards, or the registration removed
+// first. Then the last detach on another thread, which leaves the timer to its next tick, and the
+// module's exit on the main thread before any tick.
+static int teardown() {
+    using Timer = openplugin_vst3::ChangesTimer<Counted, CountingPlatform>;
+    int armedAfter[2] = {}, firedAfter = 0, armedBeforeExit = 0, armedAfterExit = 0;
+    for (const bool registeredAtTerminate : {true, false}) {
+        Timer timer;
+        Counted polled;
+        timer.attach();       // initialize
+        timer.add(&polled);   // activate
+        timer.add(&polled);   // deactivate: registered until the controller was told
+        if (registeredAtTerminate) {
+            timer.detach();         // terminate
+            timer.remove(&polled);  // release: the destructor
+        } else {
+            timer.remove(&polled);  // terminate: polling stops first
+            timer.detach();
+        }
+        armedAfter[registeredAtTerminate ? 0 : 1] = CountingPlatform::armedCount();
+        firedAfter += CountingPlatform::fire();
+        timer.shutdown();
+    }
+    {
+        Timer timer;
+        Counted polled;
+        timer.attach();
+        std::thread([&] {
+            timer.add(&polled);
+            timer.remove(&polled);
+            timer.detach();
+        }).join();
+        armedBeforeExit = CountingPlatform::armedCount();
+        timer.shutdown();  // the module's exit, on the main thread
+        armedAfterExit = CountingPlatform::armedCount();
+        firedAfter += CountingPlatform::fire();
+    }
+    std::printf("VST3 lifecycle proof (teardown): timers armed after terminate and release: %d (terminate while registered), %d (registration removed first); "
+                "after the last detach off the main thread: %d, after the module's exit: %d; ticks into a torn-down timer: %d\n",
+                armedAfter[0], armedAfter[1], armedBeforeExit, armedAfterExit, firedAfter);
+    CHECK(armedAfter[0] == 0 && armedAfter[1] == 0 && armedAfterExit == 0 && firedAfter == 0);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     CHECK(argc == 2);
     if (std::strcmp(argv[1], "timer") == 0) return timerRace();
     if (std::strcmp(argv[1], "timerthreads") == 0) return timerThreads();
+    if (std::strcmp(argv[1], "teardown") == 0) return teardown();
     std::fprintf(stderr, "VST3 timer proof: unknown mode %s\n", argv[1]);
     return 1;
 }
