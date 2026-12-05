@@ -104,10 +104,10 @@ fn session_data_round_trips_with_the_parameters() {
 
     let data_b = SessionData::new();
     let heard = Arc::new(Mutex::new(Vec::new()));
-    {
+    let _listening = {
         let heard = Arc::clone(&heard);
-        data_b.on_load(move |bytes| heard.lock().unwrap().push(bytes.to_vec()));
-    }
+        data_b.on_load(move |bytes| heard.lock().unwrap().push(bytes.to_vec()))
+    };
     let b = engine(Keeper::default(), Some(&data_b));
     assert!(b.load_bytes(&bytes));
     assert_eq!(b.load_param(0), 3.5);

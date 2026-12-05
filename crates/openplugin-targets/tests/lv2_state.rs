@@ -5,7 +5,7 @@
 mod common;
 
 use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -320,6 +320,48 @@ fn a_parameters_only_plugin_keeps_its_session_data_under_its_own_key() {
         assert_eq!(second.restore(&damaged), 0);
         assert!(data.get().is_empty());
     }
+}
+
+#[test]
+fn saves_with_session_data_during_run_never_cost_a_block() {
+    let _g = serial();
+    let host = Host::new();
+    let rig = Rig::new(params_only, host.features());
+    let data = newest_handle();
+    assert_eq!(rig.run(), 7.0, "processed: the input times the plugin's gain");
+    // A host may call save while run runs (restore it may not: LV2 puts it with instantiation).
+    let (run, instance, out) = (rig.desc.run as usize, rig.instance as usize, rig.output[0].as_ptr() as usize);
+    let stop = AtomicBool::new(false);
+    let played = AtomicU64::new(0);
+    let (dry, rounds) = std::thread::scope(|scope| {
+        let audio = scope.spawn(|| {
+            let run: extern "C" fn(*mut c_void, u32) = unsafe { std::mem::transmute(run) };
+            let mut dry = 0u64;
+            while !stop.load(Ordering::Acquire) {
+                run(instance as *mut c_void, 64);
+                if unsafe { *(out as *const f32).add(63) } != 7.0 {
+                    dry += 1;
+                }
+                played.fetch_add(1, Ordering::Release);
+            }
+            dry
+        });
+        while played.load(Ordering::Acquire) == 0 {
+            std::thread::yield_now();
+        }
+        let mut rounds = 0u64;
+        while rounds < 300 || played.load(Ordering::Acquire) < 300 {
+            let text = format!("round {rounds}");
+            assert!(data.set(text.as_bytes()));
+            let mut saved = Store::new();
+            assert_eq!(rig.save(&mut saved), 0);
+            assert_eq!(decode_record(&saved[0].1), Some(text.as_bytes()), "round {rounds}: the save has its data");
+            rounds += 1;
+        }
+        stop.store(true, Ordering::Release);
+        (audio.join().unwrap(), rounds)
+    });
+    assert_eq!(dry, 0, "{dry} of {} blocks passed dry during {rounds} saves", played.load(Ordering::Acquire));
 }
 
 #[test]

@@ -79,9 +79,33 @@ struct Shared {
     bytes: Mutex<Arc<[u8]>>,
     generation: AtomicU64,
     changed: AtomicBool,
-    listeners: Mutex<Vec<Listener>>,
+    /// Each with the number its [`OnLoad`] removes it by.
+    listeners: Mutex<Vec<(u64, Listener)>>,
+    next_listener: AtomicU64,
     hook: Mutex<Option<Hook>>,
     kind: AtomicU8,
+}
+
+/// A listener of [`SessionData::on_load`], registered while this lives: dropping it removes the
+/// listener. Keep it in the plugin object that registered the listener.
+#[must_use = "the listener is removed when this is dropped: keep it in the plugin object"]
+pub struct OnLoad {
+    shared: std::sync::Weak<Shared>,
+    id: u64,
+}
+
+impl Drop for OnLoad {
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.upgrade() {
+            lock(&shared.listeners).retain(|(id, _)| *id != self.id);
+        }
+    }
+}
+
+impl std::fmt::Debug for OnLoad {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OnLoad").field("id", &self.id).finish()
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -125,6 +149,7 @@ impl SessionData {
                 generation: AtomicU64::new(0),
                 changed: AtomicBool::new(false),
                 listeners: Mutex::new(Vec::new()),
+                next_listener: AtomicU64::new(0),
                 hook: Mutex::new(None),
                 kind: AtomicU8::new(KIND_UNKNOWN),
             }),
@@ -162,9 +187,17 @@ impl SessionData {
 
     /// Calls `listener` with the new data whenever the host loads a session or a preset whose data
     /// differs from what is held, on the thread the host loads on (the main thread, in every format's
-    /// rules). Not for the plugin's own [`Self::set`].
-    pub fn on_load(&self, listener: impl Fn(&[u8]) + Send + Sync + 'static) {
-        lock(&self.shared.listeners).push(Arc::new(listener));
+    /// rules). Not for the plugin's own [`Self::set`]. The bytes may be anything a host hands over
+    /// (another build's data, damaged text), so check them; a listener that panics is stopped there,
+    /// and the load goes on.
+    ///
+    /// The listener stays while the returned [`OnLoad`] lives: keep it in the plugin object that
+    /// registered it. Formats build a new plugin object for every activation and hand each the same
+    /// data, so a listener that outlived its object would run for a plugin that is gone.
+    pub fn on_load(&self, listener: impl Fn(&[u8]) + Send + Sync + 'static) -> OnLoad {
+        let id = self.shared.next_listener.fetch_add(1, Ordering::Relaxed);
+        lock(&self.shared.listeners).push((id, Arc::new(listener)));
+        OnLoad { shared: Arc::downgrade(&self.shared), id }
     }
 
     /// Rises with every change, set or loaded. One atomic load: the one call for the audio thread.
@@ -174,23 +207,28 @@ impl SessionData {
 
     /// Format entries: data the host loaded (empty for a session without any; more than
     /// [`MAX_SESSION_DATA`] counts as none). Stores it and, when it differs, calls the
-    /// [`Self::on_load`] listeners on this thread. Does not tell the host.
+    /// [`Self::on_load`] listeners on this thread. Does not tell the host. A listener that panics
+    /// ends its own call only: the data stays loaded and the other listeners run. Returns whether
+    /// every listener returned (the conformance kit fails a plugin whose listener panics).
     #[doc(hidden)]
-    pub fn load(&self, data: &[u8]) {
+    pub fn load(&self, data: &[u8]) -> bool {
         let data = if data.len() > MAX_SESSION_DATA { &[][..] } else { data };
         let now: Arc<[u8]> = {
             let mut bytes = lock(&self.shared.bytes);
             if **bytes == *data {
-                return;
+                return true;
             }
             *bytes = Arc::from(data);
             self.shared.generation.fetch_add(1, Ordering::Release);
             Arc::clone(&bytes)
         };
-        let listeners: Vec<Listener> = lock(&self.shared.listeners).clone();
+        let listeners: Vec<Listener> = lock(&self.shared.listeners).iter().map(|(_, listener)| Arc::clone(listener)).collect();
+        let mut returned = true;
         for listener in listeners {
-            listener(&now);
+            // The plugin's code, inside the host's state call: a panic must not unwind into the host.
+            returned &= std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(&now))).is_ok();
         }
+        returned
     }
 
     /// Format entries: the record to save in the chunk field of a parameters-only plugin's state
@@ -289,9 +327,11 @@ mod tests {
             data.set_change_hook(move || {
                 told.fetch_add(1, Ordering::Relaxed);
             });
-            let heard = Arc::clone(&heard);
-            other.on_load(move |bytes| lock(&heard).push(bytes.to_vec()));
         }
+        let _listening = {
+            let heard = Arc::clone(&heard);
+            other.on_load(move |bytes| lock(&heard).push(bytes.to_vec()))
+        };
         assert_eq!(data.generation(), 0);
         assert!(data.set(b"a"));
         assert!(data.set(b"a"), "the same data is accepted and changes nothing");
@@ -308,5 +348,49 @@ mod tests {
         assert_eq!(data.parameters_only(), None);
         data.set_parameters_only(true);
         assert_eq!(other.parameters_only(), Some(true));
+    }
+
+    #[test]
+    fn a_listener_goes_with_the_object_that_registered_it() {
+        let data = SessionData::new();
+        let heard = Arc::new(AtomicUsize::new(0));
+        // A host that makes a new plugin object at every activation: each registers, then goes.
+        for _ in 0..100 {
+            let counter = Arc::clone(&heard);
+            let object = data.on_load(move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+            });
+            drop(object);
+        }
+        let counter = Arc::clone(&heard);
+        let live = data.on_load(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        assert_eq!(lock(&data.shared.listeners).len(), 1);
+        assert!(data.load(b"loaded"));
+        assert_eq!(heard.load(Ordering::SeqCst), 1, "only the live object's listener ran");
+        // A listener that outlives the data removes nothing and does not panic.
+        drop(data);
+        drop(live);
+    }
+
+    #[test]
+    fn a_listener_that_panics_stops_there_and_the_load_goes_on() {
+        let data = SessionData::new();
+        let after = Arc::new(AtomicUsize::new(0));
+        let _first = data.on_load(|bytes| {
+            // A plugin's bug: it trusts that the data is the text it wrote.
+            let _ = std::str::from_utf8(bytes).unwrap();
+        });
+        let counter = Arc::clone(&after);
+        let _second = data.on_load(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        assert!(!data.load(&[0xFF, 0xFE]), "the panic is reported");
+        assert_eq!(&*data.get(), &[0xFF, 0xFE], "the data stays loaded");
+        assert_eq!(after.load(Ordering::SeqCst), 1, "the next listener still ran");
+        assert!(data.load(b"text"), "a load every listener returns from");
+        assert!(data.load(b"text"), "the same data again calls nobody");
+        assert_eq!(after.load(Ordering::SeqCst), 2);
     }
 }
