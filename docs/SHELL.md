@@ -240,7 +240,7 @@ The calls `native/ara` makes to keep the plugin's model of an ARA host's documen
 | `op_ara_archive_store(document, flags, sources, n, write, context)` | the plugin's data for `storeObjectsToArchive`, through `write` (at most once); `OP_ARA_ARCHIVE_DOCUMENT` adds the document's section |
 | `op_ara_archive_restore(document, flags, data, size, map, context)` | the plugin's data from `restoreObjectsFromArchive`; `map` names the current source for an archived persistent ID (0 skips it); 0 with nothing restored for a damaged, truncated or newer archive |
 
-- Message thread only: the host's ARA model thread, never the audio thread. Each call takes the library's model lock briefly and may allocate; the audio thread never takes that lock (`Link::generation`, its one call, is an atomic load).
+- The host's ARA model thread only (the thread it made the document on: the main thread in the hosts tested, but ARA lets a host use another), never the audio thread. Each call takes the library's model lock briefly and may allocate; the audio thread never takes that lock (`Link::generation`, its one call, is an atomic load).
 - Keys are the glue's, unique in the process while it runs. The structs start with `struct_size`; a NULL or short struct, an unknown `what` or role, a key or link the library does not know, and a NULL array with a non-zero count are ignored. No call unwinds into C.
 - The glue reports a source or a region only once the host has added it: the ARA library calls the property hooks first while it creates one, and those are not news.
 - `op_ara_link_free` drops the link's listener (so nothing it holds outlives the instance); the plugin's own clones keep working.

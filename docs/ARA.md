@@ -53,13 +53,13 @@ Times are seconds, as ARA gives them. `Region::song_samples(rate)` and `Region::
 
 The host binds each instance to a document in one or more roles: a **playback renderer** plays the regions assigned to it, an **editor renderer** plays regions while the user edits them, an **editor view** shows the user's selection. A host that knows a role and does not assign it leaves the instance without it; a role the host does not know of is held (ARA's rule, `Roles::from_flags`).
 
-The shell makes one link per bound instance and hands a clone to the plugin through `Plugin::set_ara(link)`, on the main thread, between blocks (the plugin object is taken as for a state call):
+The shell makes one link per bound instance and hands a clone to the plugin through `Plugin::set_ara(link)`, between blocks (the plugin object is taken as for a state call), on the thread the host makes the call below on: its main thread as the formats ask, though a host may use another (REAPER calls a VST3's `setActive` from its audio thread too; the calls that reach the host then refuse there, see Threads, so act on the document from a listener). What the plugin has at that moment differs by format:
 
-| Format | `set_ara` is called |
-|---|---|
-| VST3 | at each `setActive(true)`, for the engine it makes; at the binding too, when an engine already exists |
-| Audio Unit | at each `Initialize`; at the binding too, when the unit is initialized |
-| CLAP | at the binding (`bind_to_document_controller`), before `activate` |
+| Format | `set_ara` is called | What the plugin has then |
+|---|---|---|
+| VST3 | at each `setActive(true)`, for the engine it makes; at the binding too, when an engine already exists (the engine is withdrawn while the binding changes) | at `setActive`: its prepared engine, the state the host set and every parameter value; at a late binding: the running engine as it is |
+| Audio Unit | at each `Initialize`; at the binding too, when the unit is initialized | its prepared engine and a restored state; other parameter values arrive with the next render |
+| CLAP | at the binding (`bind_to_document_controller`), before `activate` | no `prepare` yet (no sample rate) and no state: ARA binds before state and editor; the rest arrives with `activate` and the state calls |
 
 `Link::roles()` says which roles the instance has. `Link::regions(role)` gives the regions of one role, in document order: for the playback renderer the regions assigned to it, for the editor renderer the regions assigned to it and every region on a sequence assigned to it, for the editor view the host's current selection (its effective regions). A region the host removes leaves every role at once.
 
@@ -109,7 +109,7 @@ When the host stores the document (`storeObjectsToArchive`), the shell writes th
 
 - A store holds the sources the host names (all of them, without a filter), and the document's data only when the host asks for it (a copy and paste between documents does not). An archive stored with the document data always has its section, empty when there is none, so a restore can tell "no document data" from "not stored".
 - A restore merges: each archived source goes onto the source the host maps its persistent ID to (`ARARestoreObjectsFilter`), sources the host does not map or the document does not have are skipped, and the document data is replaced only by an archive that holds it. A host may restore several partial archives in one edit.
-- An archive that is damaged, truncated or from a newer SDK is refused whole: the restore returns false to the host and nothing changes. An empty archive (what every plugin wrote before ABI 11, and what one without data writes) holds no data.
+- An archive that is damaged, truncated or from a newer SDK is refused whole: the restore returns false to the host and nothing changes. An empty archive (what every plugin wrote before ABI 11) holds no data. A plugin without data now writes the container with an empty document section when the host asks for the document data, and nothing otherwise: no plugin data either way.
 
 The bytes inside are the plugin's own format: give them a version and read them as carefully as `Plugin::load_state` reads a chunk. Keep them small: one call takes at most `MAX_DATA` (256 MiB) and an archive at most `MAX_ARCHIVE` (1 GiB); large results belong in the plugin's own files, named by the persistent ID, with the archive holding what finds them again. The document archive ID stays `<plugin id>.ara.archive.1`.
 
@@ -213,5 +213,5 @@ In a DAW, once, by hand (the check is not one of the SDK's scripts): REAPER 7.80
 
 ## Moving a plugin to the region model
 
-- **A plugin that implements `op_ara_analyze`, `op_ara_url` and `op_ara_select` itself** (written before ABI 11, such as OpenDynamics): nothing to change. It builds against ABI 11 unchanged, its hooks are called as before, and its ARA archive stays empty. It may adopt the model one step at a time: implement `Plugin::set_ara` and read `Link::regions(Role::PlaybackRenderer)` to know which clips this instance plays, store its per-source results with `Link::set_source_data` so a reopened session does not measure again, and then replace the three hooks with `export_ara!`.
+- **A plugin that implements `op_ara_analyze`, `op_ara_url` and `op_ara_select` itself** (written before ABI 11, such as OpenDynamics): nothing to change. It builds against ABI 11 unchanged, its hooks are called as before, and its archive holds no plugin data (when the host asks for the document data, the container holds an empty document section). It may adopt the model one step at a time: implement `Plugin::set_ara` and read `Link::regions(Role::PlaybackRenderer)` to know which clips this instance plays, store its per-source results with `Link::set_source_data` so a reopened session does not measure again, and then replace the three hooks with `export_ara!`.
 - **A plugin that maps the song to its own data** (a capture keyed by song position, stems per source): read the regions of its playback renderer from the link, take each source's audio with `Link::read_audio` once per `content`, and place it with `Region::song_samples` and `Region::source_samples` at the instance's rate, by the rules of [What a playback renderer hears](#what-a-playback-renderer-hears): a source at another rate is silence there, so leave it out. The source is the clip before the host's clip gain and fades, and before anything in front of the plugin. Parameters that decide such work (whether the part that uses it is on, say) reach the plugin with the next block; see the last limit below.
