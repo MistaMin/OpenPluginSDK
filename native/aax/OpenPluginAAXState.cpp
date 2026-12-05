@@ -37,7 +37,8 @@ uint32_t layoutHash(uint32_t count) {
 Table readTable() {
     Table table;
     OpShellInfo info{};
-    if (!op_shell_info(&info) || info.abi != OP_SHELL_ABI || info.param_count == 0 || info.param_count > kMaxParams) return table;
+    // The library is at least as new as this header, as the main gate (abiOk) asks.
+    if (!op_shell_info(&info) || info.abi < OP_SHELL_ABI || info.param_count == 0 || info.param_count > kMaxParams) return table;
     for (uint32_t i = 0; i < info.param_count; ++i) {
         OpParamDesc desc{};
         if (!op_shell_param(i, &desc)) return table;

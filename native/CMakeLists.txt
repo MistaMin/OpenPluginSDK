@@ -1315,6 +1315,17 @@ if(OP_BUILD_AAX)
   add_dependencies(AAXBundleProof OpenPluginAAX)
   # Parameter groups in the page table: the page table writer (aax/pages.cpp, without its main)
   # over the real plugin, read back. Built whether or not OP_AAX_PAGES writes a table into the bundle.
+  # The three ABI gates (main, state table, page table) accept the same libraries: a stand-in
+  # library reports an older, the same and a newer ABI to the real state and page code.
+  add_executable(AAXAbiGatesProof aax/abi_gates.cpp aax/OpenPluginAAXState.cpp aax/pages.cpp)
+  target_include_directories(AAXAbiGatesProof PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/aax"
+    "${OP_AAX_SDK}/Interfaces"
+    "${OP_AAX_SDK}/Interfaces/ACF"
+    "${OP_AAX_SDK}/Libs/AAXLibrary/include")
+  target_compile_definitions(AAXAbiGatesProof PRIVATE OP_AAX_PAGES_NO_MAIN=1)
+  add_test(NAME aax_abi_gates_proof COMMAND AAXAbiGatesProof "${CMAKE_BINARY_DIR}/aax-abi-gates.xml")
   add_executable(AAXPagesProof aax/host_pages.cpp aax/pages.cpp)
   target_include_directories(AAXPagesProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/aax")
   target_compile_definitions(AAXPagesProof PRIVATE OP_AAX_PAGES_NO_MAIN=1)

@@ -102,7 +102,8 @@ std::string groupOf(uint32_t index) {
 
 int op_aax::write_page_table(const char* path) {
     OpShellInfo info{};
-    if (!op_shell_info(&info) || info.abi != OP_SHELL_ABI || info.param_count == 0) {
+    // The library is at least as new as this header, as the main gate (abiOk) asks.
+    if (!op_shell_info(&info) || info.abi < OP_SHELL_ABI || info.param_count == 0) {
         std::fprintf(stderr, "page table: the plugin did not describe itself\n");
         return 1;
     }
