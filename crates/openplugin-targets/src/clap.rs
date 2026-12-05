@@ -29,8 +29,9 @@ use openplugin_core::{
     Channels, ChannelsMut,
     decode_session, encode_params, encode_session, has_state_chunk, identity::clap_id_valid, mpe, release_momentary, sample_rate_supported, BusMeters, EditorFactory, EditorState, Expression,
     ExpressionSet, Gesture, GestureQueue, HostNotifier, HostSpace, IoConfig, MpeReceiver, NoteRef, MeterFrame, ParamCursor, ParamFlags, ParamIdMap, ParamInfo, ParamPlane, PinFormat, Plugin, PluginGate, PluginInfo, PortKind,
-    Seqlock, SpeakerLayout, Tail, TrackInfo, Transport, MAX_AUDIO_CHANNELS,
+    Seqlock, SessionData, SpeakerLayout, Tail, TrackInfo, Transport, MAX_AUDIO_CHANNELS,
 };
+use openplugin_core::session_data::decode_record;
 
 use crate::clap_abi::*;
 
@@ -256,6 +257,12 @@ struct Instance {
     restart_requested: AtomicBool,
     /// `request_callback` was called for pending changes; cleared by `on_main_thread`.
     callback_requested: AtomicBool,
+    /// The instance's session data ([`Plugin::set_session_data`]), saved in the state of a
+    /// parameters-only plugin. Main thread, but for the plugin's own `set` from any thread.
+    session_data: SessionData,
+    /// The host, for the session data's change hook (`request_callback`, from any thread); null
+    /// once the instance is destroyed, so no hook reaches the host after that.
+    session_host: Arc<Mutex<HostPtr>>,
     reported_tail: Option<u32>,
     layout_index: u32,
     activated: bool,
@@ -813,6 +820,9 @@ unsafe extern "C" fn plugin_destroy(plugin: *const clap_plugin) {
                 unsafe { (lib.ext_delete)(instance.ara.ext) };
                 instance.ara.ext = std::ptr::null_mut();
             }
+            // The plugin's workers may still hold its session data: from now on its change hook
+            // reaches no host (a hook running now finishes first, under the lock).
+            instance.session_host.lock().unwrap_or_else(|e| e.into_inner()).0 = std::ptr::null();
             drop(instance);
         }
     })
@@ -1401,10 +1411,12 @@ unsafe extern "C" fn state_save(plugin: *const clap_plugin, stream: *const clap_
             pull_params(unsafe { &mut *raw });
             unsafe { &mut *std::ptr::addr_of_mut!((*raw).inner) }.save_state().unwrap_or_default()
         } else {
-            Vec::new()
+            // A parameters-only plugin's chunk field holds its session data, if it has any; every
+            // build of such a plugin skips the field on load.
+            unsafe { &*std::ptr::addr_of!((*raw).session_data) }.record()
         };
-        // With a chunk, the session the shells write: the parameters, then the chunk.
-        // Without one, the bare snapshot CLAP always wrote, which older builds read.
+        // With a chunk (or session data), the session the shells write: the parameters, then
+        // the chunk. Without, the bare snapshot CLAP always wrote, which older builds read.
         let values: Vec<f32> = (0..plane.len()).map(|index| plane.load(index).unwrap_or(0.0)).collect();
         let bytes = if chunk.is_empty() { encode_params(info, &values) } else { encode_session(info, &values, &chunk) };
         let mut offset = 0usize;
@@ -1472,6 +1484,12 @@ unsafe extern "C" fn state_load(plugin: *const clap_plugin, stream: *const clap_
                 // Parameters alone go to the plane, and the engine pulls them before
                 // the next block.
                 store();
+                if !has_chunk {
+                    // A record the plugin's session data wrote, or none (a session without data,
+                    // or a damaged record): the data the SDK holds follows.
+                    let data = unsafe { &*std::ptr::addr_of!((*raw).session_data) };
+                    data.load(decode_record(&session.chunk).unwrap_or(&[]));
+                }
             }
         } else if has_chunk {
             // A session saved before CLAP wrote sessions: the plugin's chunk as it is.
@@ -1668,6 +1686,15 @@ unsafe fn main_thread_changes(raw: *mut Instance) {
     }
     if flags & HostNotifier::PARAM_INFO != 0 {
         notify_params_rescan_flags(host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT | CLAP_PARAM_RESCAN_INFO);
+    }
+    // The plugin set new session data: its state changed.
+    if unsafe { &*std::ptr::addr_of!((*raw).session_data) }.take_changed() {
+        let ext = host_call(host, EXT_STATE) as *const clap_host_state;
+        if !ext.is_null() {
+            if let Some(mark_dirty) = unsafe { (*ext).mark_dirty } {
+                unsafe { mark_dirty(host) };
+            }
+        }
     }
 }
 
@@ -2262,6 +2289,13 @@ fn feature_labels(plugin: &dyn Plugin) -> Vec<&'static str> {
     labels
 }
 
+/// A host pointer a hook may carry to another thread: `request_callback`, the only call made
+/// through it, is thread-safe in CLAP.
+struct HostPtr(*const clap_host);
+// SAFETY: used only for `request_callback` (thread-safe in CLAP) while the instance lives; the
+// pointer is cleared under its lock when the instance is destroyed.
+unsafe impl Send for HostPtr {}
+
 fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plugin {
     let notifier = HostNotifier::new();
     inner.set_host_notifier(notifier.clone());
@@ -2291,6 +2325,23 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
     plane.seed_from(inner.as_ref());
     let cursor = ParamCursor::new(plane.len());
     let has_chunk = has_state_chunk(inner.as_mut());
+    // Session data: the plugin's own `set`, from any thread, asks for a main-thread callback,
+    // which tells the host its state changed (`mark_dirty` is main-thread only).
+    let session_data = SessionData::new();
+    session_data.set_parameters_only(!has_chunk);
+    let session_host = Arc::new(Mutex::new(HostPtr(host)));
+    {
+        let session_host = Arc::clone(&session_host);
+        session_data.set_change_hook(move || {
+            let host = session_host.lock().unwrap_or_else(|e| e.into_inner());
+            if !host.0.is_null() {
+                if let Some(callback) = unsafe { (*host.0).request_callback } {
+                    unsafe { callback(host.0) };
+                }
+            }
+        });
+    }
+    inner.set_session_data(session_data.clone());
     let editor_state = inner.editor_state();
     let expressions = inner.note_expressions();
     let mpe = MpeReceiver::for_plugin(inner.as_ref());
@@ -2356,6 +2407,8 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
         notifier,
         restart_requested: AtomicBool::new(false),
         callback_requested: AtomicBool::new(false),
+        session_data,
+        session_host,
         reported_tail,
         layout_index: 0,
         activated: false,

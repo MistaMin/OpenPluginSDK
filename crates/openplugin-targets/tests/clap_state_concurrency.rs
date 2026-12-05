@@ -23,7 +23,8 @@ use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use openplugin_core::{decode_session, encode_params, encode_session, Category, ParamInfo, Plugin, PluginInfo, Unit};
+use openplugin_core::session_data::encode_record;
+use openplugin_core::{decode_session, encode_params, encode_session, Category, ParamInfo, Plugin, PluginInfo, SessionData, Unit};
 use openplugin_targets::clap_abi::*;
 use openplugin_targets::ClapAdapter;
 
@@ -491,6 +492,76 @@ fn parameter_state_beside_process_is_never_torn_and_never_touches_the_plugin() {
         assert_eq!(report.dry, 0, "a parameter-only state never costs the audio thread a block (declared: {declared})");
         assert_eq!(PAIR_STATE_CALLS.load(Ordering::SeqCst), baseline, "save and load never entered the plugin (declared: {declared})");
     }
+}
+
+/// [`Pair`] with session data: the handle goes to `KEPT_DATA`, and calls of its state methods to
+/// `KEPT_STATE_CALLS`, which only the test below reads.
+struct PairKeeping(Pair);
+static KEPT_DATA: std::sync::Mutex<Option<SessionData>> = std::sync::Mutex::new(None);
+static KEPT_STATE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+impl Plugin for PairKeeping {
+    fn info(&self) -> &'static PluginInfo {
+        self.0.info()
+    }
+    fn prepare(&mut self, rate: f32, block: usize, channels: usize) {
+        self.0.prepare(rate, block, channels)
+    }
+    fn reset(&mut self) {
+        self.0.reset()
+    }
+    fn set_param(&mut self, id: &str, value: f32) -> bool {
+        self.0.set_param(id, value)
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        self.0.param(id)
+    }
+    fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
+        self.0.process(io, frames)
+    }
+    fn state_is_parameters_only(&self) -> bool {
+        true
+    }
+    fn save_state(&mut self) -> Option<Vec<u8>> {
+        KEPT_STATE_CALLS.fetch_add(1, Ordering::SeqCst);
+        None
+    }
+    fn load_state(&mut self, _: &[u8]) -> bool {
+        KEPT_STATE_CALLS.fetch_add(1, Ordering::SeqCst);
+        false
+    }
+    fn set_session_data(&mut self, data: SessionData) {
+        *KEPT_DATA.lock().unwrap() = Some(data);
+    }
+}
+
+#[test]
+fn parameter_state_with_session_data_beside_process_never_costs_a_block() {
+    let adapter = activated(PairKeeping(Pair { p0: 0.0, p1: 0.0, declared: true }));
+    let plugin = adapter.as_plugin();
+    let data = KEPT_DATA.lock().unwrap().clone().expect("the plugin got its session data");
+    let plane = adapter.plane().unwrap();
+    let states: Vec<Vec<u8>> = (1..=40u32)
+        .map(|value| {
+            plane.store(0, value as f32);
+            plane.store(1, value as f32);
+            assert!(data.set(format!("folder {value}").as_bytes()));
+            save(plugin).expect("save")
+        })
+        .collect();
+    let audio = start_audio(PluginPtr(plugin));
+    for round in 0..1500usize {
+        let state = &states[round % states.len()];
+        assert!(load(plugin, state), "load {round}");
+        assert_eq!(decode_session(&PAIR_INFO, state).unwrap().chunk, encode_record(&data.get()), "load {round} brought its data");
+        assert!(data.set(format!("set {round}").as_bytes()));
+        assert!(save(plugin).is_some(), "save {round}");
+    }
+    let report = audio.finish();
+    assert_eq!(report.torn, 0, "no block saw one new and one old parameter ({} of {})", report.torn, report.blocks);
+    assert_eq!(report.dry, 0, "session data never costs the audio thread a block ({} blocks)", report.blocks);
+    assert_eq!(report.allocations, 0, "the audio thread allocated");
+    assert_eq!(KEPT_STATE_CALLS.load(Ordering::SeqCst), 0, "save and load never entered the plugin");
 }
 
 #[test]

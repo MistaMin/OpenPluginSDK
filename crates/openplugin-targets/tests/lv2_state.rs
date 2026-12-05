@@ -1,6 +1,6 @@
 //! The LV2 `state:interface` through the exported descriptor, driven by a fake
 //! host store: a plugin's chunk is saved as one property and restored into a
-//! new instance; a plugin without a chunk stores nothing.
+//! new instance; a plugin without a chunk stores nothing but its session data, under its own key.
 
 mod common;
 
@@ -10,7 +10,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use common::*;
-use openplugin_core::{Category, ParamInfo, Plugin, PluginInfo, Unit};
+use openplugin_core::session_data::decode_record;
+use openplugin_core::{Category, ParamInfo, Plugin, PluginInfo, SessionData, Unit};
 use openplugin_targets::lv2::{self, Lv2Descriptor, Lv2Feature};
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -76,6 +77,16 @@ impl Plugin for Loaded {
         self.data = data.to_vec();
         true
     }
+    fn set_session_data(&mut self, data: SessionData) {
+        HANDLES.lock().unwrap().push(data);
+    }
+}
+
+/// Every instance's session data handle, in the order they were made.
+static HANDLES: Mutex<Vec<SessionData>> = Mutex::new(Vec::new());
+
+fn newest_handle() -> SessionData {
+    HANDLES.lock().unwrap().last().expect("the plugin got its session data").clone()
 }
 
 /// Keeps `save_state` inside the plugin until cleared; `IN_SAVE` says it got there.
@@ -272,4 +283,52 @@ fn ttl_lists_the_state_interface() {
     let ttl = lv2::plugin_ttl(&Loaded::default(), false);
     assert!(ttl.contains("@prefix state: <http://lv2plug.in/ns/ext/state#> ."));
     assert!(ttl.contains("lv2:extensionData work:interface , state:interface ;"));
+}
+
+#[test]
+fn a_parameters_only_plugin_keeps_its_session_data_under_its_own_key() {
+    let _g = serial();
+    let mut host = Host::new();
+    let first = Rig::new(params_only, host.features());
+    let data = newest_handle();
+    let mut saved = Store::new();
+    assert_eq!(first.save(&mut saved), 0);
+    assert!(saved.is_empty(), "without data nothing is stored, as before");
+    assert!(data.set(b"folder=/stems;key=7"));
+    assert_eq!(first.save(&mut saved), 0);
+    assert_eq!(saved.len(), 1, "one property");
+    let (key, bytes, kind, flags) = saved[0].clone();
+    assert_eq!(key, host.urid("urn:openplugin:state#session"));
+    assert_eq!(kind, host.urid(CHUNK));
+    assert_eq!(flags, 1 | 2, "POD and portable");
+    assert_eq!(decode_record(&bytes), Some(&b"folder=/stems;key=7"[..]));
+    drop(first);
+
+    let second = Rig::new(params_only, host.features());
+    let data = newest_handle();
+    assert!(data.get().is_empty());
+    assert_eq!(second.restore(&saved), 0);
+    assert_eq!(&*data.get(), b"folder=/stems;key=7", "the reopened session has the data back");
+    // A session without the property: no data, and the restore succeeds.
+    assert_eq!(second.restore(&Store::new()), 0);
+    assert!(data.get().is_empty());
+    // Not a record, or another type: no data, and the restore still succeeds (the host restores
+    // the control ports either way).
+    for (value, kind) in [(b"not a record".to_vec(), host.urid(CHUNK)), (bytes.clone(), host.urid(INT))] {
+        data.load(b"before");
+        let damaged = vec![(host.urid("urn:openplugin:state#session"), value, kind, 3)];
+        assert_eq!(second.restore(&damaged), 0);
+        assert!(data.get().is_empty());
+    }
+}
+
+#[test]
+fn a_plugin_with_a_chunk_does_not_store_session_data_yet() {
+    let _g = serial();
+    let mut host = Host::new();
+    let rig = Rig::new(with_chunk, host.features());
+    assert!(newest_handle().set(b"kept in memory only"));
+    let mut saved = Store::new();
+    assert_eq!(rig.save(&mut saved), 0);
+    assert!(saved.iter().all(|entry| entry.0 != host.urid("urn:openplugin:state#session")));
 }
