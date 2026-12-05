@@ -60,7 +60,7 @@ rest runs.
 | `bounded_output` | Output stays under `Options::max_output` (default 64). Advisory: a peak over the bound is reported as `warn` with the first case, and the run still passes. The SDK aims for output under 64, but gain staging works as in analogue gear: with every gain at its maximum and a hot input, a correct plugin can exceed any fixed level. The headroom is up to the developer and the drive up to the user. |
 | `hostile_input` | After NaN and infinity bursts, output is finite again within one second plus latency plus tail. Passing NaN through is allowed (set `strict_hostile_output` to forbid it); a filter that keeps the NaN in its state is not. |
 | `param_fuzz` | `set_param` returns true for every parameter, `param` stays finite and inside `min..max` whatever was written. Also fails for a parameter group path hosts cannot show (case `param-groups`) and for an identity pin a format cannot carry (case `identity-pins`, from `identity::check_pins`; see [PORTING.md](PORTING.md#identity-pinning)). |
-| `latency` | `latency()` does not change while processing (unless `latency_depends_on_params`), does not depend on the `prepare` block size, and is under ten seconds. With `verify_latency_by_impulse` an impulse must peak at the reported latency, for plugins where that is meaningful. |
+| `latency` | `latency()` does not change while processing (unless `latency_depends_on_params`: then it may change in the block of a parameter write or a state load, in a block that starts within 50 ms of audio after it, or, with `latency_settle_wall_ms`, in a block that starts within that much real time after it), does not depend on the `prepare` block size, and is under ten seconds. With `verify_latency_by_impulse` an impulse must peak at the reported latency, for plugins where that is meaningful. |
 | `tail` | After input stops, output is below `silence_db` (default -90 dBFS) once latency + reported tail (+ `tail_slack_ms`, default 10 ms) have passed. Skipped for `Tail::Unknown` and `Tail::Infinite`. |
 | `reset` | After `reset` in the middle of a tail, silent input gives silent output. |
 | `state` | Writing back what `param()` returned changes nothing; `encode_params`, `decode_params` and `restore_params` restore every parameter bit for bit; the plugin's chunk loads into a fresh instance (`load_state` returns true), saves again byte for byte, and leaves the parameters unchanged; `state_is_parameters_only` plugins save no chunk; truncated and random bytes passed to `load_state` do not panic or break processing. |
@@ -94,8 +94,22 @@ A skipped check has a `note:` line saying why. In programmatic use, `Report::sta
 ### Options worth knowing
 
 `max_output`, `silence_db`, `tail_slack_ms`, `max_tail_seconds`, `latency_depends_on_params`,
-`verify_latency_by_impulse`, `strict_hostile_output`, `strict_denormals`, `skip` (leave checks out; they
-are reported as skipped), `sample_rates`, `block_sizes`, `fuzz_sessions`.
+`latency_settle_wall_ms`, `verify_latency_by_impulse`, `strict_hostile_output`, `strict_denormals`, `skip`
+(leave checks out; they are reported as skipped), `sample_rates`, `block_sizes`, `fuzz_sessions`.
+
+`latency_settle_wall_ms` is for a plugin whose latency follows work done off the audio thread: a parameter
+asks for something that another thread has to build, and the plugin reports the new latency when that is
+ready. The kit plays as fast as the machine goes, not in real time, so how many frames pass until that
+moment depends on the machine and the build: the 50 ms of audio after a write cannot cover it, and no number
+of frames can. The option counts the clock instead: a latency change also counts as caused by a write or a
+load when its block starts within that many milliseconds of real time after it. It is 0 by default, and it
+does nothing without `latency_depends_on_params`.
+
+Two things to know before setting it. It makes the result of `latency` depend on the clock: a machine that
+is slow enough fails a plugin that is right, and inside the allowance every latency change passes, whatever
+caused it. So derive the number, do not guess it: measure the longest the work takes from the write to the
+new latency (in the build the kit runs in, which for `cargo test` is a debug build), decide how much slower
+a machine you allow for, and write both beside the option.
 
 ### What it does not check
 
