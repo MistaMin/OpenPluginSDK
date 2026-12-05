@@ -1378,8 +1378,9 @@ pub trait Plugin: Send + 'static {
     /// keeps with the host's session beside its parameters, set and read from the main thread or
     /// a worker, saved and loaded without calling the plugin and without skipping a block. Called
     /// on the message thread for every plugin object a format entry builds for the instance (the
-    /// VST3 and Audio Unit shells build one at each activation), before its first block; every call
-    /// hands a clone of the same handle, already holding the data. Keep the [`session_data::OnLoad`]
+    /// VST3 and Audio Unit shells build one at each activation), before its first block: after
+    /// `prepare` in the VST3, Audio Unit and AAX shells (they build and prepare an engine first), before
+    /// it in CLAP and LV2. Every call hands a clone of the same handle, already holding the data. Keep the [`session_data::OnLoad`]
     /// of a listener registered here in the object, so the listener goes with it. This first
     /// version saves the data for parameters-only plugins only. The default drops it.
     fn set_session_data(&mut self, _data: SessionData) {}

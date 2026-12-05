@@ -835,10 +835,13 @@ impl HostSession {
             }
             return true;
         }
-        self.with_exclusive(|audio| {
-            let applied = catch_unwind(AssertUnwindSafe(|| {
-                session.chunk.is_empty() || audio.inner.load_state(&session.chunk)
-            }));
+        // A chunk field that holds a session data record was written by an earlier build of this
+        // plugin that had no chunk: its parameters load, and the record goes to the SDK's copy, not
+        // to `load_state`, which would refuse it and the whole session with it.
+        let record = decode_record(&session.chunk);
+        let chunk: &[u8] = if record.is_some() { &[] } else { &session.chunk };
+        let loaded = self.with_exclusive(|audio| {
+            let applied = catch_unwind(AssertUnwindSafe(|| chunk.is_empty() || audio.inner.load_state(chunk)));
             if !matches!(applied, Ok(true)) {
                 return false;
             }
@@ -851,7 +854,11 @@ impl HostSession {
             self.note_info(audio.inner.info());
             true
         })
-        .unwrap_or(false)
+        .unwrap_or(false);
+        if let (true, Some(record), Some(data)) = (loaded, record, self.session_data()) {
+            data.load(record);
+        }
+        loaded
     }
 
     /// Restore a state the plugin this one replaces saved ([`Plugin::load_foreign_state`]).

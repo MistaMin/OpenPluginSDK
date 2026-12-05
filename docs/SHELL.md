@@ -266,6 +266,8 @@ Session data (`openplugin_core::session_data`) is a few bytes a plugin keeps wit
 
 Session data is not for what belongs to the audio of an ARA document. An instance bound to ARA keeps that in the host's ARA archive (`Link::set_document_data`, `Link::set_source_data`; [ARA.md](ARA.md#the-archive)): under ARA the document is what the host saves, and playback and editor renderers are transient. Session data is for instances without ARA: a master bus, an ordinary insert, hosts and formats with no ARA.
 
+A load hands the plugin whatever the state carries, and `on_load` cannot tell a session restored from a preset recalled: a preset from before session data, or one saved without any, empties the data. A plugin keeps its own copy of what matters (a folder) and asks before it replaces it with what a load brought.
+
 This first version saves the data of parameters-only plugins (see Parameter-only plugins): the record rides in the chunk field of their saved state, which every older build of such a plugin skips. A plugin with its own chunk gets the handle too, and its data stays in memory: saving it beside a chunk needs a new envelope version, which an older build of that plugin would refuse, so it is left for later. None of the calls below is specific to parameters-only plugins, so widening it changes no signature.
 
 | Call | What |

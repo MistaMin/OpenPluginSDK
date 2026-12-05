@@ -192,6 +192,62 @@ fn session_data_is_saved_and_loaded_without_calling_the_plugin_and_marks_the_sta
     assert_eq!(CALLBACKS.load(Ordering::SeqCst), before);
 }
 
+/// A later build of [`Keeper`] with a chunk of its own: refuses any other chunk, counts loads.
+struct Grown {
+    level: f32,
+    handle: Arc<Mutex<Option<SessionData>>>,
+    loads: Arc<AtomicUsize>,
+}
+
+impl Plugin for Grown {
+    fn info(&self) -> &'static PluginInfo {
+        &INFO
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {}
+    fn set_param(&mut self, id: &str, value: f32) -> bool {
+        if id != "level" {
+            return false;
+        }
+        self.level = PARAMS[0].clamp(value);
+        true
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        (id == "level").then_some(self.level)
+    }
+    fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
+    fn save_state(&mut self) -> Option<Vec<u8>> {
+        Some(b"GRN1".to_vec())
+    }
+    fn load_state(&mut self, data: &[u8]) -> bool {
+        self.loads.fetch_add(1, Ordering::Relaxed);
+        data == b"GRN1"
+    }
+    fn set_session_data(&mut self, data: SessionData) {
+        *self.handle.lock().unwrap() = Some(data);
+    }
+}
+
+#[test]
+fn a_plugin_that_gets_a_chunk_later_opens_its_old_sessions() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // The earlier build, parameters only, with session data.
+    let (plugin, cell, _) = Keeper::new();
+    let old = ClapAdapter::new(plugin);
+    old.plane().unwrap().store(0, 0.25);
+    assert!(handle(&cell).set(b"folder=/stems;key=7"));
+    let bytes = save(old.as_plugin());
+    // The later build has a chunk: the old state opens, its parameters load, the record goes to the
+    // SDK's copy, and load_state never sees it.
+    let cell_new = Arc::new(Mutex::new(None));
+    let loads = Arc::new(AtomicUsize::new(0));
+    let new = ClapAdapter::new(Grown { level: 0.5, handle: Arc::clone(&cell_new), loads: Arc::clone(&loads) });
+    assert!(load(new.as_plugin(), &bytes), "the old state opens");
+    assert_eq!(new.plane().unwrap().load(0), Some(0.25));
+    assert_eq!(loads.load(Ordering::Relaxed), 0, "load_state was not handed the record");
+    assert_eq!(&*handle(&cell_new).get(), b"folder=/stems;key=7");
+}
+
 #[test]
 fn without_data_clap_writes_the_bare_snapshot_and_damaged_records_load_the_parameters() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

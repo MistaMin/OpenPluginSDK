@@ -87,7 +87,8 @@ struct Shared {
 }
 
 /// A listener of [`SessionData::on_load`], registered while this lives: dropping it removes the
-/// listener. Keep it in the plugin object that registered the listener.
+/// listener, so no new call starts; a load already running on another thread may still finish a
+/// call it began before. Keep it in the plugin object that registered the listener.
 #[must_use = "the listener is removed when this is dropped: keep it in the plugin object"]
 pub struct OnLoad {
     shared: std::sync::Weak<Shared>,
@@ -177,6 +178,11 @@ impl SessionData {
             *bytes = Arc::from(data);
             self.shared.generation.fetch_add(1, Ordering::Release);
         }
+        // The data of a plugin with its own chunk is kept in memory only (this first version): its
+        // session did not change, and telling the host would only ask for a save that takes the gate.
+        if self.parameters_only() == Some(false) {
+            return true;
+        }
         self.shared.changed.store(true, Ordering::Release);
         let hook = lock(&self.shared.hook).clone();
         if let Some(hook) = hook {
@@ -186,10 +192,13 @@ impl SessionData {
     }
 
     /// Calls `listener` with the new data whenever the host loads a session or a preset whose data
-    /// differs from what is held, on the thread the host loads on (the main thread, in every format's
-    /// rules). Not for the plugin's own [`Self::set`]. The bytes may be anything a host hands over
-    /// (another build's data, damaged text), so check them; a listener that panics is stopped there,
-    /// and the load goes on.
+    /// differs from what is held, on the thread the host loads on (the main thread in VST3, the Audio
+    /// Unit and CLAP; AAX's chunk call and an LV2 restore may come on another). Not for the plugin's
+    /// own [`Self::set`]. The bytes may be anything a host hands over (another build's data, damaged
+    /// text), so check them; a listener that panics is stopped there, and the load goes on. The
+    /// argument is the data as that load stored it: a [`Self::set`] on another thread may land just
+    /// after, so a listener that keeps the data reads [`Self::get`] rather than apply the argument
+    /// blindly.
     ///
     /// The listener stays while the returned [`OnLoad`] lives: keep it in the plugin object that
     /// registered it. Formats build a new plugin object for every activation and hand each the same
@@ -348,6 +357,23 @@ mod tests {
         assert_eq!(data.parameters_only(), None);
         data.set_parameters_only(true);
         assert_eq!(other.parameters_only(), Some(true));
+    }
+
+    #[test]
+    fn the_data_of_a_plugin_with_a_chunk_is_not_reported_changed() {
+        let data = SessionData::new();
+        let told = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&told);
+        data.set_change_hook(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        data.set_parameters_only(false);
+        assert!(data.set(b"kept in memory"));
+        assert_eq!(&*data.get(), b"kept in memory", "kept all the same");
+        assert!(!data.take_changed() && told.load(Ordering::SeqCst) == 0, "nothing told: nothing is saved");
+        data.set_parameters_only(true);
+        assert!(data.set(b"saved"));
+        assert!(data.take_changed() && told.load(Ordering::SeqCst) == 1, "a parameters-only plugin's change is told");
     }
 
     #[test]

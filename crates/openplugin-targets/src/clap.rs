@@ -1472,7 +1472,10 @@ unsafe extern "C" fn state_load(plugin: *const clap_plugin, stream: *const clap_
                     }
                 })
             };
-            if has_chunk && !session.chunk.is_empty() {
+            // A chunk field that holds a session data record was written by an earlier build of this
+            // plugin that had no chunk: not a chunk for this one (see `HostSession::load_bytes`).
+            let record = decode_record(&session.chunk);
+            if has_chunk && !session.chunk.is_empty() && record.is_none() {
                 let Some(_held) = gate.enter_state(STATE_WAIT) else { return false };
                 if !unsafe { &mut *std::ptr::addr_of_mut!((*raw).inner) }.load_state(&session.chunk) {
                     return false;
@@ -1484,11 +1487,14 @@ unsafe extern "C" fn state_load(plugin: *const clap_plugin, stream: *const clap_
                 // Parameters alone go to the plane, and the engine pulls them before
                 // the next block.
                 store();
+                let data = unsafe { &*std::ptr::addr_of!((*raw).session_data) };
                 if !has_chunk {
                     // A record the plugin's session data wrote, or none (a session without data,
                     // or a damaged record): the data the SDK holds follows.
-                    let data = unsafe { &*std::ptr::addr_of!((*raw).session_data) };
-                    data.load(decode_record(&session.chunk).unwrap_or(&[]));
+                    data.load(record.unwrap_or(&[]));
+                } else if let Some(record) = record {
+                    // The earlier build's data, for the plugin to take into its own state.
+                    data.load(record);
                 }
             }
         } else if has_chunk {

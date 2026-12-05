@@ -3,7 +3,7 @@
 //! skips no block, reaches every engine before its first block, and leaves the parameters alone
 //! when a record is missing or damaged. Also the C calls a shell uses (ABI 12).
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -145,6 +145,63 @@ fn without_data_the_state_is_what_it_was_and_an_older_build_ignores_the_data() {
     assert!(older.load_bytes(&new));
     assert_eq!(older.load_param(0), 11.0);
     assert_eq!(older.save_bytes().unwrap().len() + encode_record(b"x").len(), new.len(), "its own save drops the record");
+}
+
+/// A later build of the plugin [`Keeper`] that has a chunk of its own (`GRN1`): it refuses any
+/// other chunk, as ST-6 asks, and counts the calls of `load_state`.
+struct Grown {
+    gain: f32,
+    loads: Arc<AtomicUsize>,
+}
+
+impl Plugin for Grown {
+    fn info(&self) -> &'static PluginInfo {
+        &INFO
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {}
+    fn set_param(&mut self, id: &str, value: f32) -> bool {
+        if id != "gain" {
+            return false;
+        }
+        self.gain = PARAMS[0].clamp(value);
+        true
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        (id == "gain").then_some(self.gain)
+    }
+    fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
+    fn save_state(&mut self) -> Option<Vec<u8>> {
+        Some(b"GRN1".to_vec())
+    }
+    fn load_state(&mut self, data: &[u8]) -> bool {
+        self.loads.fetch_add(1, Ordering::SeqCst);
+        data == b"GRN1"
+    }
+}
+
+#[test]
+fn a_plugin_that_gets_a_chunk_later_opens_its_old_sessions() {
+    // An earlier build, without a chunk, saved its parameters and its session data.
+    let data_old = SessionData::new();
+    let old = engine(Keeper::default(), Some(&data_old));
+    assert!(old.store_param(0, 4.5));
+    assert!(data_old.set(b"folder=/stems;key=7"));
+    let bytes = old.save_bytes().unwrap();
+    // The later build has a chunk: the old session opens, its parameters load, and the record goes
+    // to the SDK's copy rather than to `load_state`, which would refuse it and the whole session.
+    let loads = Arc::new(AtomicUsize::new(0));
+    let data_new = SessionData::new();
+    let new = HostSession::new(Box::new(Grown { gain: -6.0, loads: Arc::clone(&loads) }), 48_000.0, BLOCK, 2).unwrap();
+    assert!(new.set_session_data(data_new.clone()));
+    assert!(new.load_bytes(&bytes), "the old session opens");
+    assert_eq!(new.load_param(0), 4.5);
+    assert_eq!(loads.load(Ordering::SeqCst), 0, "load_state was not handed the record");
+    assert_eq!(&*data_new.get(), b"folder=/stems;key=7", "the earlier build's data is there to take over");
+    // Its own sessions still go to load_state.
+    let own = new.save_bytes().unwrap();
+    assert!(new.load_bytes(&own));
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
 }
 
 #[test]
