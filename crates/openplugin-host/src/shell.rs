@@ -352,6 +352,18 @@ pub unsafe fn tail_seconds(ptr: *const ShellInstance) -> f64 {
     }
 }
 
+/// Blocks of `ptr` passed dry by its gate ([`HostSession::dry_blocks`]); 0 for a pointer that
+/// is not a live instance. Rust only, for tests; any thread.
+pub fn dry_blocks(ptr: *const ShellInstance) -> u64 {
+    with_live(ptr, |instance| instance.ffi.dry_blocks()).unwrap_or(0)
+}
+
+/// Blocks of `ptr` whose first exchange at the gate failed ([`HostSession::waited_blocks`]); 0
+/// for a pointer that is not a live instance. Rust only, for tests; any thread.
+pub fn waited_blocks(ptr: *const ShellInstance) -> u64 {
+    with_live(ptr, |instance| instance.ffi.waited_blocks()).unwrap_or(0)
+}
+
 // These queries build a plugin each call instead of caching in a generic
 // static (which would be shared by every plugin type in a process). They run
 // on the main thread, when a shell is described, never on the audio path.

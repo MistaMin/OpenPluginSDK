@@ -2542,8 +2542,9 @@ impl<P: Plugin + 'static> ClapAdapter<P> {
         self.field(|raw| unsafe { std::ptr::addr_of!((*raw).gate) }).map_or(0, PluginGate::dry_blocks)
     }
 
-    /// Blocks that met a state call at the gate and had to wait (`PluginGate::waited_blocks`).
-    /// For tests.
+    /// Blocks whose first compare-exchange at the gate failed: a call held the plugin, had
+    /// announced itself or only raised its soft bit, even one that cleared at once
+    /// (`PluginGate::waited_blocks`). For tests.
     pub fn waited_blocks(&self) -> u64 {
         self.field(|raw| unsafe { std::ptr::addr_of!((*raw).gate) }).map_or(0, PluginGate::waited_blocks)
     }
