@@ -2040,10 +2040,14 @@ unsafe extern "C" fn render_hard(_plugin: *const clap_plugin) -> bool {
 
 unsafe extern "C" fn render_set(plugin: *const clap_plugin, mode: u32) -> bool {
     guarded(std::ptr::null(), false, || {
-        let Some(instance) = instance(plugin) else { return false };
+        let Some(raw) = (unsafe { state_target(plugin) }) else { return false };
         let offline = mode == RENDER_OFFLINE;
+        // The plugin object is changed between blocks, as for a state call (`process` may run).
+        let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
+        let Some(_held) = gate.enter_state(STATE_WAIT) else { return false };
         // Offline a block waits for a state call instead of passing dry.
-        instance.gate.set_offline(offline);
+        gate.set_offline(offline);
+        let instance = unsafe { &mut *raw };
         instance.inner.set_offline(offline);
         release_offline_momentary(instance, offline);
         true

@@ -367,6 +367,7 @@ fn run_block_with(plugin: *const clap_plugin, out: &mut [Vec<f32>; 2], input: &m
 struct Audio {
     stop: Arc<AtomicBool>,
     handle: std::thread::JoinHandle<AudioReport>,
+    ran: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 #[derive(Default)]
@@ -416,10 +417,15 @@ fn start_audio(plugin: PluginPtr) -> Audio {
         assert!(std::time::Instant::now() < deadline, "the audio thread never started");
         std::thread::yield_now();
     }
-    Audio { stop, handle }
+    Audio { stop, handle, ran: running }
 }
 
 impl Audio {
+    /// Blocks run so far.
+    fn blocks(&self) -> usize {
+        self.ran.load(Ordering::Acquire)
+    }
+
     fn finish(self) -> AudioReport {
         self.stop.store(true, Ordering::Relaxed);
         self.handle.join().unwrap()
@@ -445,8 +451,12 @@ fn chunk_state_beside_process_is_never_torn() {
     let plugin = adapter.as_plugin();
     let audio = start_audio(PluginPtr(plugin));
     let mut saves = 0;
-    for round in 0..400u32 {
-        assert!(load(plugin, &chunk(round + 2, 0.5)), "load {round} is accepted");
+    // The calls go on until 400 blocks have run beside them (at most 60 s).
+    let (first, deadline) = (audio.blocks(), std::time::Instant::now() + std::time::Duration::from_secs(60));
+    let mut round = 0u32;
+    while round < 400 || (audio.blocks() - first < 400 && std::time::Instant::now() < deadline) {
+        round += 1;
+        assert!(load(plugin, &chunk(round + 1, 0.5)), "load {round} is accepted");
         let saved = save(plugin).expect("save succeeds beside process");
         let saved = decode_session(&STATEFUL_INFO, &saved).expect("a session").chunk;
         assert_eq!(saved.len(), 12);
@@ -456,9 +466,10 @@ fn chunk_state_beside_process_is_never_torn() {
         assert!(a >= 2, "and is a state that was loaded");
         saves += 1;
     }
+    let beside = audio.blocks() - first;
     let report = audio.finish();
-    assert_eq!(saves, 400);
-    assert!(report.blocks > 0);
+    assert_eq!(saves, round);
+    assert!(beside >= 400, "only {beside} blocks ran beside {round} rounds of loads and saves");
     assert_eq!(report.torn, 0, "no block saw half a state ({} of {} blocks)", report.torn, report.blocks);
     assert!(report.dry < report.blocks, "most blocks still run the plugin ({} dry of {})", report.dry, report.blocks);
 }
@@ -472,15 +483,75 @@ fn offline_no_block_is_skipped_for_a_chunk_saved_and_loaded_beside_process() {
     assert!(!render.is_null());
     assert!(unsafe { (*render).set.unwrap()(plugin, RENDER_OFFLINE) });
     let audio = start_audio(PluginPtr(plugin));
-    for round in 0..400u32 {
+    // The calls go on until 400 blocks have run beside them (at most 60 s).
+    let (first, deadline) = (audio.blocks(), std::time::Instant::now() + std::time::Duration::from_secs(60));
+    let mut round = 0u32;
+    while round < 400 || (audio.blocks() - first < 400 && std::time::Instant::now() < deadline) {
         assert!(load(plugin, &chunk(round + 2, 0.5)), "load {round} is accepted");
         assert!(save(plugin).is_some(), "save {round}");
+        round += 1;
     }
+    let beside = audio.blocks() - first;
     let report = audio.finish();
-    assert!(report.blocks > 0);
+    assert!(beside >= 400, "only {beside} blocks ran beside {round} rounds of saves and loads");
     assert_eq!(report.torn, 0, "no block saw half a state");
     assert_eq!(report.dry, 0, "offline not one block passed dry ({} blocks)", report.blocks);
     assert_eq!(adapter.dry_blocks(), 0, "and the entry counted none");
+}
+
+/// A plugin that counts `set_offline` calls that run while `process` does.
+struct ModeProbe {
+    busy: Arc<AtomicBool>,
+    overlaps: Arc<AtomicU32>,
+}
+
+impl Plugin for ModeProbe {
+    fn info(&self) -> &'static PluginInfo {
+        &STATEFUL_INFO
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {}
+    fn set_param(&mut self, id: &str, _: f32) -> bool {
+        id == "level"
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        (id == "level").then_some(0.0)
+    }
+    fn process(&mut self, _: &mut [&mut [f32]], _: usize) {
+        self.busy.store(true, Ordering::SeqCst);
+        pause();
+        self.busy.store(false, Ordering::SeqCst);
+    }
+    fn set_offline(&mut self, _: bool) {
+        for _ in 0..2 {
+            if self.busy.load(Ordering::SeqCst) {
+                self.overlaps.fetch_add(1, Ordering::SeqCst);
+            }
+            pause();
+        }
+    }
+}
+
+#[test]
+fn the_render_mode_reaches_the_plugin_between_blocks() {
+    let overlaps = Arc::new(AtomicU32::new(0));
+    let adapter = activated(ModeProbe { busy: Arc::new(AtomicBool::new(false)), overlaps: overlaps.clone() });
+    let plugin = adapter.as_plugin();
+    let render = unsafe { (*plugin).get_extension.unwrap()(plugin, EXT_RENDER.as_ptr() as *const std::ffi::c_char) } as *const clap_plugin_render;
+    assert!(!render.is_null());
+    let audio = start_audio(PluginPtr(plugin));
+    // The mode goes back and forth until 400 blocks have run beside it (at most 60 s).
+    let (first, deadline) = (audio.blocks(), std::time::Instant::now() + std::time::Duration::from_secs(60));
+    let mut round = 0u32;
+    while round < 400 || (audio.blocks() - first < 400 && std::time::Instant::now() < deadline) {
+        let mode = if round % 2 == 0 { RENDER_OFFLINE } else { RENDER_REALTIME };
+        assert!(unsafe { (*render).set.unwrap()(plugin, mode) }, "set {round}");
+        round += 1;
+    }
+    let beside = audio.blocks() - first;
+    audio.finish();
+    assert!(beside >= 400, "only {beside} blocks ran beside {round} mode changes");
+    assert_eq!(overlaps.load(Ordering::SeqCst), 0, "set_offline ran while process did");
 }
 
 #[test]

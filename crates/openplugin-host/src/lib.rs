@@ -14,21 +14,25 @@
 //!
 //! [`HostSession::save_bytes`] and [`HostSession::load_bytes`] need `&mut` access to the plugin object, which the audio
 //! thread uses inside `process_*`. A one-word gate
-//! ([`openplugin_core::PluginGate`], the one the CLAP entry uses) arbitrates,
-//! and the audio thread never waits on it:
+//! ([`openplugin_core::PluginGate`], the one the CLAP entry uses) arbitrates.
+//! The audio thread waits on it only as the gate's documentation says: in real
+//! time a few microseconds ([`openplugin_core::gate::AUDIO_SPIN`], at most
+//! about twice that), offline ([`HostSession::set_offline`]) for the call, at
+//! most [`openplugin_core::gate::OFFLINE_WAIT`]:
 //!
-//! - `process_*` and `reset` take the gate with one compare-exchange. If a
-//!   state call holds or has requested the gate, the block is **skipped**: the
-//!   input is copied to the output (dry), the plugin is not entered, and the
-//!   call still returns success. The skipped block's parameter events go to
-//!   the plane and its notes and MIDI are delivered at the start of the next
-//!   block. A `reset` that cannot enter is remembered and runs at the start
-//!   of the next block that can.
+//! - `process_*` take the gate per block ([`openplugin_core::PluginGate::enter_block`]).
+//!   A block that meets a state call holding the plugin longer than that is
+//!   **skipped**: the input is copied to the output (dry), the plugin is not
+//!   entered, the call still returns success, and [`HostSession::dry_blocks`]
+//!   counts it. The skipped block's parameter events go to the plane and its
+//!   notes and MIDI are delivered at the start of the next block. `reset`
+//!   takes the gate only if it is free; one that cannot enter is remembered
+//!   and runs at the start of the next block that can.
 //! - A state call (message thread) serialises with other state calls on a
-//!   mutex, raises a request bit, then waits for a block in flight to finish.
-//!   The wait is bounded by [`STATE_WAIT`]; on timeout the call fails and
-//!   changes nothing. New blocks see the request bit and skip, so the wait
-//!   cannot be starved.
+//!   mutex and takes the plugin in a gap between blocks, or announces itself
+//!   after [`openplugin_core::gate::GAP_WAIT`] and waits for the block in
+//!   flight. The wait is bounded by [`STATE_WAIT`]; on timeout the call fails
+//!   and changes nothing.
 //!
 //! The audio side allocates nothing. A plugin without a chunk
 //! ([`openplugin_core::has_state_chunk`]) saves and loads through the
