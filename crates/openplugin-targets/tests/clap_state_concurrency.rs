@@ -365,9 +365,21 @@ fn run_block_with(plugin: *const clap_plugin, out: &mut [Vec<f32>; 2], input: &m
     unsafe { ((*plugin).process.unwrap())(plugin, &process) }
 }
 
+/// The audio thread. Stopped and joined when dropped, so a failing assertion reports itself
+/// instead of freeing the instance under a running block.
 struct Audio {
     stop: Arc<AtomicBool>,
-    handle: std::thread::JoinHandle<AudioReport>,
+    handle: Option<std::thread::JoinHandle<AudioReport>>,
+    ran: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Drop for Audio {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -410,20 +422,26 @@ fn start_audio(plugin: PluginPtr) -> Audio {
         report.allocations = counted() - before;
         report
     });
+    let audio = Audio { stop, handle: Some(handle), ran: running };
     // The state calls must overlap processing: on a loaded machine the main thread could
     // otherwise finish every round before the audio thread is first scheduled.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while running.load(Ordering::Acquire) < 8 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while audio.blocks() < 8 {
         assert!(std::time::Instant::now() < deadline, "the audio thread never started");
         std::thread::yield_now();
     }
-    Audio { stop, handle }
+    audio
 }
 
 impl Audio {
-    fn finish(self) -> AudioReport {
+    /// Blocks run so far.
+    fn blocks(&self) -> usize {
+        self.ran.load(Ordering::Acquire)
+    }
+
+    fn finish(mut self) -> AudioReport {
         self.stop.store(true, Ordering::Relaxed);
-        self.handle.join().unwrap()
+        self.handle.take().unwrap().join().unwrap()
     }
 }
 
@@ -446,8 +464,12 @@ fn chunk_state_beside_process_is_never_torn() {
     let plugin = adapter.as_plugin();
     let audio = start_audio(PluginPtr(plugin));
     let mut saves = 0;
-    for round in 0..400u32 {
-        assert!(load(plugin, &chunk(round + 2, 0.5)), "load {round} is accepted");
+    // The calls go on until 400 blocks have run beside them (at most 60 s).
+    let (first, deadline) = (audio.blocks(), std::time::Instant::now() + std::time::Duration::from_secs(60));
+    let mut round = 0u32;
+    while round < 400 || ((audio.blocks() - first < 400 || adapter.waited_blocks() == 0) && std::time::Instant::now() < deadline) {
+        round += 1;
+        assert!(load(plugin, &chunk(round + 1, 0.5)), "load {round} is accepted");
         let saved = save(plugin).expect("save succeeds beside process");
         let saved = decode_session(&STATEFUL_INFO, &saved).expect("a session").chunk;
         assert_eq!(saved.len(), 12);
@@ -457,11 +479,211 @@ fn chunk_state_beside_process_is_never_torn() {
         assert!(a >= 2, "and is a state that was loaded");
         saves += 1;
     }
+    let beside = audio.blocks() - first;
     let report = audio.finish();
-    assert_eq!(saves, 400);
-    assert!(report.blocks > 0);
+    assert_eq!(saves, round);
+    assert!(beside >= 400, "only {beside} blocks ran beside {round} rounds of loads and saves");
+    assert!(adapter.waited_blocks() > 0, "no block met a call at the gate");
     assert_eq!(report.torn, 0, "no block saw half a state ({} of {} blocks)", report.torn, report.blocks);
     assert!(report.dry < report.blocks, "most blocks still run the plugin ({} dry of {})", report.dry, report.blocks);
+}
+
+#[test]
+fn offline_no_block_is_skipped_for_a_chunk_saved_and_loaded_beside_process() {
+    let adapter = activated(Stateful { a: 1, b: 1, level: 0.0 });
+    let plugin = adapter.as_plugin();
+    // The host renders offline (`clap.render`): a block that meets a state call waits for it.
+    let render = unsafe { (*plugin).get_extension.unwrap()(plugin, EXT_RENDER.as_ptr() as *const std::ffi::c_char) } as *const clap_plugin_render;
+    assert!(!render.is_null());
+    assert!(unsafe { (*render).set.unwrap()(plugin, RENDER_OFFLINE) });
+    let audio = start_audio(PluginPtr(plugin));
+    // The calls go on until 400 blocks have run beside them (at most 60 s).
+    let (first, deadline) = (audio.blocks(), std::time::Instant::now() + std::time::Duration::from_secs(60));
+    let mut round = 0u32;
+    while round < 400 || ((audio.blocks() - first < 400 || adapter.waited_blocks() == 0) && std::time::Instant::now() < deadline) {
+        assert!(load(plugin, &chunk(round + 2, 0.5)), "load {round} is accepted");
+        assert!(save(plugin).is_some(), "save {round}");
+        round += 1;
+    }
+    let beside = audio.blocks() - first;
+    let report = audio.finish();
+    assert!(beside >= 400, "only {beside} blocks ran beside {round} rounds of saves and loads");
+    assert!(adapter.waited_blocks() > 0, "no block met a call at the gate");
+    assert_eq!(report.torn, 0, "no block saw half a state");
+    assert_eq!(report.dry, 0, "offline not one block passed dry ({} blocks)", report.blocks);
+    assert_eq!(adapter.dry_blocks(), 0, "and the entry counted none");
+}
+
+/// A plugin that counts `set_offline` calls that run while `process` does.
+struct ModeProbe {
+    busy: Arc<AtomicBool>,
+    overlaps: Arc<AtomicU32>,
+}
+
+impl Plugin for ModeProbe {
+    fn info(&self) -> &'static PluginInfo {
+        &STATEFUL_INFO
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {}
+    fn set_param(&mut self, id: &str, _: f32) -> bool {
+        id == "level"
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        (id == "level").then_some(0.0)
+    }
+    fn process(&mut self, _: &mut [&mut [f32]], _: usize) {
+        self.busy.store(true, Ordering::SeqCst);
+        pause();
+        self.busy.store(false, Ordering::SeqCst);
+    }
+    fn set_offline(&mut self, _: bool) {
+        for _ in 0..2 {
+            if self.busy.load(Ordering::SeqCst) {
+                self.overlaps.fetch_add(1, Ordering::SeqCst);
+            }
+            pause();
+        }
+    }
+}
+
+/// The plugin and its render extension, for a plugin that calls the setter from its save.
+static REENTRY: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);
+/// What the setter answered inside the save: 1 true, 2 false.
+static REENTRY_ANSWER: AtomicU32 = AtomicU32::new(0);
+
+/// A plugin with a chunk whose save calls `clap.render`'s `set`, as a host might from inside a
+/// state callback.
+struct SetsModeInSave;
+
+impl Plugin for SetsModeInSave {
+    fn info(&self) -> &'static PluginInfo {
+        &STATEFUL_INFO
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {}
+    fn set_param(&mut self, id: &str, _: f32) -> bool {
+        id == "level"
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        (id == "level").then_some(0.0)
+    }
+    fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
+    fn save_state(&mut self) -> Option<Vec<u8>> {
+        if let Some((plugin, render)) = *REENTRY.lock().unwrap() {
+            let (plugin, render) = (plugin as *const clap_plugin, render as *const clap_plugin_render);
+            let answer = unsafe { (*render).set.unwrap()(plugin, RENDER_OFFLINE) };
+            REENTRY_ANSWER.store(if answer { 1 } else { 2 }, Ordering::SeqCst);
+        }
+        Some(vec![1; 12])
+    }
+    fn load_state(&mut self, _: &[u8]) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_render_setter_inside_a_state_call_is_refused() {
+    let adapter = activated(SetsModeInSave);
+    let plugin = adapter.as_plugin();
+    let render = unsafe { (*plugin).get_extension.unwrap()(plugin, EXT_RENDER.as_ptr() as *const std::ffi::c_char) } as *const clap_plugin_render;
+    assert!(!render.is_null());
+    *REENTRY.lock().unwrap() = Some((plugin as usize, render as usize));
+    let saved = save(plugin);
+    *REENTRY.lock().unwrap() = None;
+    assert!(saved.is_some(), "the save itself goes through");
+    // Taken, its hold would have ended the save's own hold while the save was in the plugin.
+    assert_eq!(REENTRY_ANSWER.load(Ordering::SeqCst), 2, "the setter refused, inside the save");
+    // The gate is whole again: a block runs, and the setter works outside a state call.
+    let mut out = [vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]];
+    let mut input = [vec![DRY; FRAMES], vec![DRY; FRAMES]];
+    assert_eq!(run_block(plugin, &mut out, &mut input), 1);
+    assert_eq!(adapter.dry_blocks(), 0);
+    assert!(unsafe { (*render).set.unwrap()(plugin, RENDER_REALTIME) });
+}
+
+/// The plugin, for a plugin whose `set_offline` makes the host save it.
+static SAVE_IN_MODE: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
+/// What that save answered: 1 saved, 2 refused.
+static SAVE_IN_MODE_ANSWER: AtomicU32 = AtomicU32::new(0);
+
+/// A plugin with a chunk that causes a state call of its own instance from inside `set_offline`.
+struct SavesInSetOffline;
+
+impl Plugin for SavesInSetOffline {
+    fn info(&self) -> &'static PluginInfo {
+        &STATEFUL_INFO
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {}
+    fn set_param(&mut self, id: &str, _: f32) -> bool {
+        id == "level"
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        (id == "level").then_some(0.0)
+    }
+    fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
+    fn set_offline(&mut self, _: bool) {
+        let plugin = *SAVE_IN_MODE.lock().unwrap();
+        if let Some(plugin) = plugin {
+            let answer = save(plugin as *const clap_plugin).is_some();
+            SAVE_IN_MODE_ANSWER.store(if answer { 1 } else { 2 }, Ordering::SeqCst);
+        }
+    }
+    fn save_state(&mut self) -> Option<Vec<u8>> {
+        Some(vec![1; 12])
+    }
+    fn load_state(&mut self, _: &[u8]) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_state_call_from_inside_set_offline_is_refused_not_hung() {
+    let adapter = activated(SavesInSetOffline);
+    let plugin = adapter.as_plugin();
+    let render = unsafe { (*plugin).get_extension.unwrap()(plugin, EXT_RENDER.as_ptr() as *const std::ffi::c_char) } as *const clap_plugin_render;
+    assert!(!render.is_null());
+    *SAVE_IN_MODE.lock().unwrap() = Some(plugin as usize);
+    // On its own thread, so a save that waits for itself fails this test instead of hanging it.
+    let (done, answer) = std::sync::mpsc::channel();
+    let (plugin_at, render_at) = (plugin as usize, render as usize);
+    std::thread::spawn(move || {
+        let (plugin, render) = (plugin_at as *const clap_plugin, render_at as *const clap_plugin_render);
+        let _ = done.send(unsafe { (*render).set.unwrap()(plugin, RENDER_OFFLINE) });
+    });
+    let set = answer.recv_timeout(std::time::Duration::from_secs(10)).expect("the setter returned (the save inside it did not wait for itself)");
+    *SAVE_IN_MODE.lock().unwrap() = None;
+    assert!(set, "the setter itself goes through");
+    assert_eq!(SAVE_IN_MODE_ANSWER.load(Ordering::SeqCst), 2, "the save inside set_offline was refused");
+    // Everything is free again: a block runs and a save outside goes through.
+    let mut out = [vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]];
+    let mut input = [vec![DRY; FRAMES], vec![DRY; FRAMES]];
+    assert_eq!(run_block(plugin, &mut out, &mut input), 1);
+    assert!(save(plugin).is_some());
+}
+
+#[test]
+fn the_render_mode_reaches_the_plugin_between_blocks() {
+    let overlaps = Arc::new(AtomicU32::new(0));
+    let adapter = activated(ModeProbe { busy: Arc::new(AtomicBool::new(false)), overlaps: overlaps.clone() });
+    let plugin = adapter.as_plugin();
+    let render = unsafe { (*plugin).get_extension.unwrap()(plugin, EXT_RENDER.as_ptr() as *const std::ffi::c_char) } as *const clap_plugin_render;
+    assert!(!render.is_null());
+    let audio = start_audio(PluginPtr(plugin));
+    // The mode goes back and forth until 400 blocks have run beside it (at most 60 s).
+    let (first, deadline) = (audio.blocks(), std::time::Instant::now() + std::time::Duration::from_secs(60));
+    let mut round = 0u32;
+    while round < 400 || ((audio.blocks() - first < 400 || adapter.waited_blocks() == 0) && std::time::Instant::now() < deadline) {
+        let mode = if round % 2 == 0 { RENDER_OFFLINE } else { RENDER_REALTIME };
+        assert!(unsafe { (*render).set.unwrap()(plugin, mode) }, "set {round}");
+        round += 1;
+    }
+    let beside = audio.blocks() - first;
+    audio.finish();
+    assert!(beside >= 400, "only {beside} blocks ran beside {round} mode changes");
+    assert!(adapter.waited_blocks() > 0, "no block met the setter at the gate");
+    assert_eq!(overlaps.load(Ordering::SeqCst), 0, "set_offline ran while process did");
 }
 
 #[test]

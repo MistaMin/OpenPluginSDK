@@ -518,6 +518,7 @@ dependencies = [
  "example-editor",
  "openplugin",
  "openplugin-core",
+ "openplugin-host",
 ]
 
 [[package]]

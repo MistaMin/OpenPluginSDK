@@ -14,21 +14,25 @@
 //!
 //! [`HostSession::save_bytes`] and [`HostSession::load_bytes`] need `&mut` access to the plugin object, which the audio
 //! thread uses inside `process_*`. A one-word gate
-//! ([`openplugin_core::PluginGate`], the one the CLAP entry uses) arbitrates,
-//! and the audio thread never waits on it:
+//! ([`openplugin_core::PluginGate`], the one the CLAP entry uses) arbitrates.
+//! The audio thread waits on it only as the gate's documentation says: in real
+//! time a few microseconds ([`openplugin_core::gate::AUDIO_SPIN`], at most
+//! about twice that), offline ([`HostSession::set_offline`]) for the call, at
+//! most [`openplugin_core::gate::OFFLINE_WAIT`]:
 //!
-//! - `process_*` and `reset` take the gate with one compare-exchange. If a
-//!   state call holds or has requested the gate, the block is **skipped**: the
-//!   input is copied to the output (dry), the plugin is not entered, and the
-//!   call still returns success. The skipped block's parameter events go to
-//!   the plane and its notes and MIDI are delivered at the start of the next
-//!   block. A `reset` that cannot enter is remembered and runs at the start
-//!   of the next block that can.
+//! - `process_*` take the gate per block ([`openplugin_core::PluginGate::enter_block`]).
+//!   A block that meets a state call holding the plugin longer than that is
+//!   **skipped**: the input is copied to the output (dry), the plugin is not
+//!   entered, the call still returns success, and [`HostSession::dry_blocks`]
+//!   counts it. The skipped block's parameter events go to the plane and its
+//!   notes and MIDI are delivered at the start of the next block. `reset`
+//!   takes the gate only if it is free; one that cannot enter is remembered
+//!   and runs at the start of the next block that can.
 //! - A state call (message thread) serialises with other state calls on a
-//!   mutex, raises a request bit, then waits for a block in flight to finish.
-//!   The wait is bounded by [`STATE_WAIT`]; on timeout the call fails and
-//!   changes nothing. New blocks see the request bit and skip, so the wait
-//!   cannot be starved.
+//!   mutex and takes the plugin in a gap between blocks, or announces itself
+//!   after [`openplugin_core::gate::GAP_WAIT`] and waits for the block in
+//!   flight. The wait is bounded by [`STATE_WAIT`]; on timeout the call fails
+//!   and changes nothing.
 //!
 //! The audio side allocates nothing. A plugin without a chunk
 //! ([`openplugin_core::has_state_chunk`]) saves and loads through the
@@ -379,12 +383,22 @@ impl HostSession {
         })
     }
 
-    /// Audio side of the gate. `None` when a state call holds or wants the
-    /// plugin object (or another block is somehow in flight): the caller
-    /// skips. Never blocks, never allocates. Sets flush-to-zero for as long as
-    /// the guard lives. Runs a deferred reset first.
+    /// Audio side of the gate for one block (`PluginGate::enter_block`): `None` when the block
+    /// is skipped (a state call holds the plugin longer than the gate's spin in real time, or
+    /// longer than its offline wait). Never allocates. Sets flush-to-zero for as long as the guard
+    /// lives. Runs a deferred reset first.
+    fn enter_block(&self) -> Option<AudioGuard<'_>> {
+        self.audio_guard(self.gate.enter_block()?)
+    }
+
+    /// The same without waiting (`PluginGate::enter_audio`), for what is not a block: a reset
+    /// asked from the render thread, MIDI taken after a block.
     fn enter_audio(&self) -> Option<AudioGuard<'_>> {
-        let guard = AudioGuard { _hold: self.gate.enter_audio()?, _flush: DenormalGuard::new_if(self.flush_denormals) };
+        self.audio_guard(self.gate.enter_audio()?)
+    }
+
+    fn audio_guard<'a>(&'a self, hold: openplugin_core::gate::AudioHold<'a>) -> Option<AudioGuard<'a>> {
+        let guard = AudioGuard { _hold: hold, _flush: DenormalGuard::new_if(self.flush_denormals) };
         if self.reset_pending.swap(false, Ordering::AcqRel) {
             let audio = unsafe { &mut *self.audio.get() };
             audio.inner.reset();
@@ -393,6 +407,20 @@ impl HostSession {
             }
         }
         Some(guard)
+    }
+
+    /// Blocks passed through dry since the engine was made, because a state call held the plugin
+    /// ([`openplugin_core::gate`]: in real time a call that held it longer than the spin, offline
+    /// calls that held it for the offline wait; the gate's documentation has the cases). Any thread.
+    pub fn dry_blocks(&self) -> u64 {
+        self.gate.dry_blocks()
+    }
+
+    /// Blocks that met a state call at the gate and had to wait, whether they then ran or were
+    /// passed dry ([`openplugin_core::PluginGate::waited_blocks`]): a test reads here that its
+    /// blocks met its calls. Any thread.
+    pub fn waited_blocks(&self) -> u64 {
+        self.gate.waited_blocks()
     }
 
     /// Run `f` with exclusive access to the audio state. Message thread.
@@ -655,9 +683,10 @@ impl HostSession {
     }
 
     /// Tell the plugin about the host's track ([`Plugin::track_info_changed`]).
-    /// Message thread. The plugin object is taken between blocks, as for a
-    /// state call: a block that starts meanwhile is passed through dry, and
-    /// the call waits at most [`STATE_WAIT`] for one already running. Returns
+    /// Message thread. The plugin object is taken in a gap between blocks
+    /// ([`openplugin_core::gate`]), so no block is passed dry for it unless the
+    /// plugin's method holds it longer than the gate's spin; the call waits at
+    /// most [`STATE_WAIT`]. Returns
     /// false when it gave up (nothing was delivered) or the plugin panicked.
     pub fn set_track_info(&self, info: &openplugin_core::TrackInfo) -> bool {
         catch_unwind(AssertUnwindSafe(|| {
@@ -704,8 +733,13 @@ impl HostSession {
     }
 
     /// Offline rendering on or off ([`Plugin::set_offline`]); the audio
-    /// thread applies it at the start of the next block.
+    /// thread applies it to the plugin at the start of the next block, and the
+    /// gate at a waiting block's next look. One setter at a time (the host's
+    /// signal, in its order): two at once can leave the plugin and the gate
+    /// with different modes until the next call.
     pub fn set_offline(&self, offline: bool) {
+        // Offline a block waits for a state call instead of passing dry.
+        self.gate.set_offline(offline);
         self.offline
             .store(if offline { 2 } else { 1 }, Ordering::Release);
     }
@@ -899,7 +933,7 @@ impl HostSession {
             return false;
         }
         let frames = left.len();
-        let Some(_gate) = self.enter_audio() else {
+        let Some(_gate) = self.enter_block() else {
             return true;
         };
         let audio = unsafe { &mut *self.audio.get() };
@@ -938,7 +972,7 @@ impl HostSession {
         }
         let frames = channels[0].len();
         let count = channels.len();
-        let Some(_gate) = self.enter_audio() else {
+        let Some(_gate) = self.enter_block() else {
             return true;
         };
         let audio = unsafe { &mut *self.audio.get() };
@@ -969,7 +1003,7 @@ impl HostSession {
             return false;
         }
         let frames = samples.len() / channels;
-        let Some(_gate) = self.enter_audio() else {
+        let Some(_gate) = self.enter_block() else {
             return true;
         };
         let audio = unsafe { &mut *self.audio.get() };
@@ -1010,7 +1044,7 @@ impl HostSession {
         }
         let frames = main[0].len();
         let count = main.len();
-        let Some(_gate) = self.enter_audio() else {
+        let Some(_gate) = self.enter_block() else {
             return true;
         };
         let audio = unsafe { &mut *self.audio.get() };

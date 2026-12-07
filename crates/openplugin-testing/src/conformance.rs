@@ -1320,6 +1320,7 @@ impl<'a, P: Plugin, F: Fn() -> P> Suite<'a, P, F> {
 
         // State.
         self.state_scenarios(main_rate);
+        self.state_beside_render(main_rate);
 
         // Latency by impulse.
         if self.opts.verify_latency_by_impulse {
@@ -1394,6 +1395,80 @@ impl<'a, P: Plugin, F: Fn() -> P> Suite<'a, P, F> {
                 cfg.fuzz = true;
                 self.stim_session("layout-fuzz", rate, 1024, Some(layout), false, cfg);
             }
+        }
+    }
+
+    /// The plugin through the SDK's host path in an offline render: blocks back to back on one
+    /// thread while another gives track info, saves and loads, as a host's main thread does while it
+    /// renders. Offline not one block may be passed through unprocessed (`HostSession::dry_blocks`):
+    /// a render that skips blocks for a state call leaves holes in the file. The audio thread gets
+    /// a head start and the calls go on until `STATE_BESIDE_BLOCKS` blocks have started beside
+    /// them (at most 10 s; a run with fewer proves nothing and fails).
+    fn state_beside_render(&mut self, rate: f32) {
+        const STATE_BESIDE_BLOCKS: u64 = 200;
+        let label = format!("state beside an offline render rate={rate}");
+        if !self.opts.wants(&label) {
+            return;
+        }
+        let make = self.make;
+        let Ok(plugin) = catch_unwind(AssertUnwindSafe(make)) else { return };
+        let Ok(engine) = openplugin_host::HostSession::new(Box::new(plugin), f64::from(rate), 256, 2) else { return };
+        self.sessions += 1;
+        engine.set_offline(true);
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        let stop = AtomicBool::new(false);
+        let started = AtomicU64::new(0);
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let (blocks, rounds) = std::thread::scope(|scope| {
+            let audio = scope.spawn(|| {
+                let (mut left, mut right) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+                let mut n = 0u64;
+                while !stop.load(Ordering::Acquire) {
+                    started.fetch_add(1, Ordering::AcqRel);
+                    for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+                        let v = ((n as usize * 256 + i) as f32 * 0.013).sin() * 0.25;
+                        (*l, *r) = (v, v);
+                    }
+                    engine.process_stereo(&mut left, &mut right);
+                    n += 1;
+                }
+            });
+            while started.load(Ordering::Acquire) < 4 && Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            let first = started.load(Ordering::Acquire);
+            let mut round = 0u32;
+            while round < 50 || (started.load(Ordering::Acquire) - first < STATE_BESIDE_BLOCKS && Instant::now() < deadline) {
+                let mut info = openplugin_core::TrackInfo::default();
+                info.name = Some(format!("Track {round}"));
+                info.colour = Some(round);
+                engine.set_track_info(&info);
+                if let Some(saved) = engine.save_bytes() {
+                    engine.load_bytes(&saved);
+                }
+                round += 1;
+            }
+            let blocks = started.load(Ordering::Acquire) - first;
+            stop.store(true, Ordering::Release);
+            let _ = audio.join();
+            (blocks, round)
+        });
+        match engine.dry_blocks() {
+            0 if blocks >= STATE_BESIDE_BLOCKS => self.rec.pass(Check::State),
+            0 => self.rec.fail(
+                Check::State,
+                &label,
+                self.opts.seed,
+                0,
+                format!("only {blocks} blocks ran beside {rounds} rounds of track info, saves and loads in 10 s: the check proved nothing"),
+            ),
+            dry => self.rec.fail(
+                Check::State,
+                &label,
+                self.opts.seed,
+                0,
+                format!("{dry} of {blocks} blocks passed through unprocessed while track info, saves and loads ran beside an offline render"),
+            ),
         }
     }
 

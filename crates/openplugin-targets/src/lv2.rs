@@ -983,17 +983,20 @@ fn read_controls(instance: &mut Instance) {
     }
 }
 
-/// `freeWheeling` above one half means the host is rendering offline.
+/// `freeWheeling` above one half means the host is rendering offline; a port that is not
+/// connected (it is optional) means real time.
 fn read_freewheel(instance: &mut Instance) {
-    if instance.freewheel.is_null() {
-        return;
-    }
-    let value = unsafe { *instance.freewheel };
-    let offline = value.is_finite() && value > 0.5;
+    let offline = free_wheeling(instance.freewheel);
     if offline != instance.offline {
         instance.offline = offline;
         instance.inner.set_offline(offline);
     }
+}
+
+/// The host's `freeWheeling` port: on above one half; not connected, off.
+fn free_wheeling(port: *const f32) -> bool {
+    // SAFETY: a connected port is the host's, valid while `run` may be called.
+    !port.is_null() && unsafe { *port }.is_finite() && unsafe { *port } > 0.5
 }
 
 /// Render `frames` frames starting `offset` frames into the host's buffers.
@@ -1221,7 +1224,11 @@ extern "C" fn lv2_run(instance: *mut c_void, sample_count: u32) {
     // Only the gate is touched before the block owns the instance: `state:interface`
     // `save` may be inside the plugin object, and then this block passes the input through.
     let gate = unsafe { &*std::ptr::addr_of!((*(instance as *const Instance)).gate) };
-    let Some(_held) = gate.enter_audio() else {
+    // Offline (the host's freeWheeling) a block waits for a state call instead of passing dry.
+    // The port is the host's, connected before run; a state call never touches it.
+    let freewheel = unsafe { *std::ptr::addr_of!((*(instance as *const Instance)).freewheel) };
+    gate.set_offline(free_wheeling(freewheel));
+    let Some(_held) = gate.enter_block() else {
         dry_block(instance as *const Instance, sample_count as usize);
         return;
     };

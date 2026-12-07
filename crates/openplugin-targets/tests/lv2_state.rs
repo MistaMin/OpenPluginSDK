@@ -64,6 +64,9 @@ impl Plugin for Loaded {
     fn state_is_parameters_only(&self) -> bool {
         self.params_only
     }
+    fn set_offline(&mut self, offline: bool) {
+        PLUGIN_OFFLINE.store(offline, Ordering::SeqCst);
+    }
     fn save_state(&mut self) -> Option<Vec<u8>> {
         if HOLD_SAVE.load(Ordering::SeqCst) {
             IN_SAVE.store(true, Ordering::SeqCst);
@@ -177,6 +180,29 @@ impl Rig {
     }
 }
 
+/// A save (or its releaser) running on another thread. Released and joined when dropped: make it
+/// before the flag goes up and after the rig, so a failing assertion reports itself instead of
+/// freeing the instance under the save or leaving the thread running into the next test.
+struct Saver<T>(Option<std::thread::JoinHandle<T>>);
+
+impl<T> Saver<T> {
+    fn join(mut self) -> T {
+        self.0.take().unwrap().join().unwrap()
+    }
+}
+
+impl<T> Drop for Saver<T> {
+    fn drop(&mut self) {
+        HOLD_SAVE.store(false, Ordering::SeqCst);
+        if let Some(handle) = self.0.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// The mode the plugin was last told (`Plugin::set_offline`).
+static PLUGIN_OFFLINE: AtomicBool = AtomicBool::new(false);
+
 impl Drop for Rig {
     fn drop(&mut self) {
         (self.desc.deactivate)(self.instance);
@@ -253,16 +279,17 @@ fn a_block_during_a_save_passes_the_input_through() {
     assert_eq!(rig.restore(&seed), 0);
     assert_eq!(rig.run(), 3.0);
 
+    let mut saver = Saver(None);
     HOLD_SAVE.store(true, Ordering::SeqCst);
     IN_SAVE.store(false, Ordering::SeqCst);
     let (save, instance) = (rig.state().save as usize, rig.instance as usize);
-    let saver = std::thread::spawn(move || {
+    saver.0 = Some(std::thread::spawn(move || {
         let save: unsafe extern "C" fn(*mut c_void, Option<StoreFn>, *mut c_void, u32, *const *const Lv2Feature) -> u32 =
             unsafe { std::mem::transmute(save) };
         let mut saved = Store::new();
         let status = unsafe { save(instance as *mut c_void, Some(store), (&mut saved as *mut Store).cast(), 0, std::ptr::null()) };
         (status, saved)
-    });
+    }));
     let start = Instant::now();
     while !IN_SAVE.load(Ordering::SeqCst) {
         assert!(start.elapsed() < Duration::from_secs(30), "the save never reached the plugin");
@@ -270,13 +297,107 @@ fn a_block_during_a_save_passes_the_input_through() {
     }
     assert_eq!(rig.run(), 1.0, "the block skipped the plugin: dry");
     HOLD_SAVE.store(false, Ordering::SeqCst);
-    let (status, saved) = saver.join().unwrap();
+    let (status, saved) = saver.join();
     assert_eq!(status, 0);
     assert_eq!(saved[0].1, b"ir!");
     assert_eq!(rig.run(), 3.0, "the plugin runs again after the save");
 }
 
 const CHUNK: &str = "http://lv2plug.in/ns/ext/atom#Chunk";
+
+#[test]
+fn with_free_wheeling_a_block_waits_for_a_save() {
+    let _g = serial();
+    let mut host = Host::new();
+    let rig = Rig::new(with_chunk, host.features());
+    // The host renders offline: lv2:freeWheeling is on.
+    let mut freewheel = Box::new(1.0f32);
+    (rig.desc.connect_port)(rig.instance, lv2::PortMap::of(&Loaded::default()).freewheel(), (&mut *freewheel as *mut f32).cast());
+    let seed = vec![(host.urid("urn:openplugin:state#chunk"), b"ir!".to_vec(), host.urid(CHUNK), 3)];
+    assert_eq!(rig.restore(&seed), 0);
+    assert_eq!(rig.run(), 3.0);
+
+    let mut saver = Saver(None);
+    HOLD_SAVE.store(true, Ordering::SeqCst);
+    IN_SAVE.store(false, Ordering::SeqCst);
+    let (save, instance) = (rig.state().save as usize, rig.instance as usize);
+    saver.0 = Some(std::thread::spawn(move || {
+        let save: unsafe extern "C" fn(*mut c_void, Option<StoreFn>, *mut c_void, u32, *const *const Lv2Feature) -> u32 =
+            unsafe { std::mem::transmute(save) };
+        let mut saved = Store::new();
+        let status = unsafe { save(instance as *mut c_void, Some(store), (&mut saved as *mut Store).cast(), 0, std::ptr::null()) };
+        (status, saved)
+    }));
+    let start = Instant::now();
+    while !IN_SAVE.load(Ordering::SeqCst) {
+        assert!(start.elapsed() < Duration::from_secs(30), "the save never reached the plugin");
+        std::thread::yield_now();
+    }
+    // Release the save 20 ms after the block's clock started, from another thread: the block
+    // either waited for it or ran the plugin while the save held it (a fault), whenever it ran.
+    let running = std::sync::Arc::new(AtomicBool::new(false));
+    let releaser = Saver(Some(std::thread::spawn({
+        let running = running.clone();
+        move || {
+            while !running.load(Ordering::Acquire) && HOLD_SAVE.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            HOLD_SAVE.store(false, Ordering::SeqCst);
+        }
+    })));
+    let waited = Instant::now();
+    running.store(true, Ordering::Release);
+    assert_eq!(rig.run(), 3.0, "the block waited for the save and ran the plugin");
+    assert!(waited.elapsed() >= Duration::from_millis(10), "it waited: {:?}", waited.elapsed());
+    releaser.join();
+    let (status, saved) = saver.join();
+    assert_eq!(status, 0);
+    assert_eq!(saved[0].1, b"ir!");
+}
+
+#[test]
+fn a_disconnected_free_wheeling_port_means_real_time() {
+    let _g = serial();
+    let mut host = Host::new();
+    let rig = Rig::new(with_chunk, host.features());
+    let port = lv2::PortMap::of(&Loaded::default()).freewheel();
+    let mut freewheel = Box::new(1.0f32);
+    (rig.desc.connect_port)(rig.instance, port, (&mut *freewheel as *mut f32).cast());
+    let seed = vec![(host.urid("urn:openplugin:state#chunk"), b"ir!".to_vec(), host.urid(CHUNK), 3)];
+    assert_eq!(rig.restore(&seed), 0);
+    assert_eq!(rig.run(), 3.0, "a block offline");
+    assert!(PLUGIN_OFFLINE.load(Ordering::SeqCst), "the plugin was told offline");
+    // The host disconnects the optional port: it renders in real time again.
+    (rig.desc.connect_port)(rig.instance, port, std::ptr::null_mut());
+    assert_eq!(rig.run(), 3.0);
+    assert!(!PLUGIN_OFFLINE.load(Ordering::SeqCst), "and real time again");
+
+    let mut saver = Saver(None);
+    HOLD_SAVE.store(true, Ordering::SeqCst);
+    IN_SAVE.store(false, Ordering::SeqCst);
+    let (save, instance) = (rig.state().save as usize, rig.instance as usize);
+    saver.0 = Some(std::thread::spawn(move || {
+        let save: unsafe extern "C" fn(*mut c_void, Option<StoreFn>, *mut c_void, u32, *const *const Lv2Feature) -> u32 =
+            unsafe { std::mem::transmute(save) };
+        let mut saved = Store::new();
+        unsafe { save(instance as *mut c_void, Some(store), (&mut saved as *mut Store).cast(), 0, std::ptr::null()) }
+    }));
+    let start = Instant::now();
+    while !IN_SAVE.load(Ordering::SeqCst) {
+        assert!(start.elapsed() < Duration::from_secs(30), "the save never reached the plugin");
+        std::thread::yield_now();
+    }
+    // In real time the block spins for microseconds and passes the input through; still offline,
+    // it waited for the save (2 s at most, the save is held up to 5 s).
+    let ran = Instant::now();
+    assert_eq!(rig.run(), 1.0, "the block skipped the plugin: dry");
+    let took = ran.elapsed();
+    HOLD_SAVE.store(false, Ordering::SeqCst);
+    assert_eq!(saver.join(), 0);
+    // Still offline, the gate would have waited for the save the whole offline wait.
+    assert!(took < openplugin_core::gate::OFFLINE_WAIT, "the block did not wait for the save: {took:?}");
+}
 
 #[test]
 fn ttl_lists_the_state_interface() {
