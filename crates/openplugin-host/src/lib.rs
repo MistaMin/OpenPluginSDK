@@ -155,6 +155,10 @@ struct Audio {
     inner: Box<dyn Plugin>,
     buffers: Vec<Vec<f32>>,
     sidechain: Vec<Vec<f32>>,
+    /// f64 scratch for the 64-bit calls, allocated in `new`/`prepare` so the
+    /// f64 path never allocates on the audio thread.
+    buffers64: Vec<Vec<f64>>,
+    sidechain64: Vec<Vec<f64>>,
     cursor: ParamCursor,
     applied_offline: Option<bool>,
     channels: usize,
@@ -343,6 +347,8 @@ impl HostSession {
                 inner: plugin,
                 buffers: (0..channels).map(|_| vec![0.0; max_block]).collect(),
                 sidechain: (0..side_channels).map(|_| vec![0.0; max_block]).collect(),
+                buffers64: (0..channels).map(|_| vec![0.0; max_block]).collect(),
+                sidechain64: (0..side_channels).map(|_| vec![0.0; max_block]).collect(),
                 cursor,
                 applied_offline: None,
                 channels,
@@ -404,6 +410,12 @@ impl HostSession {
             let audio = unsafe { &mut *self.audio.get() };
             audio.inner.reset();
             for buffer in &mut audio.buffers {
+                buffer.fill(0.0);
+            }
+            for buffer in &mut audio.buffers64 {
+                buffer.fill(0.0);
+            }
+            for buffer in &mut audio.sidechain64 {
                 buffer.fill(0.0);
             }
         }
@@ -780,6 +792,8 @@ impl HostSession {
         audio.inner.prepare(rate, max_block, channels);
         audio.buffers = (0..channels).map(|_| vec![0.0; max_block]).collect();
         audio.sidechain = (0..side_channels).map(|_| vec![0.0; max_block]).collect();
+        audio.buffers64 = (0..channels).map(|_| vec![0.0; max_block]).collect();
+        audio.sidechain64 = (0..side_channels).map(|_| vec![0.0; max_block]).collect();
         audio.channels = channels;
         audio.side_channels = side_channels;
         audio.max_block = max_block;
@@ -807,6 +821,12 @@ impl HostSession {
                 audio.cursor.pull(&self.plane, audio.inner.as_mut());
                 audio.inner.reset();
                 for buffer in &mut audio.buffers {
+                    buffer.fill(0.0);
+                }
+                for buffer in &mut audio.buffers64 {
+                    buffer.fill(0.0);
+                }
+                for buffer in &mut audio.sidechain64 {
                     buffer.fill(0.0);
                 }
                 self.note_latency(audio.inner.latency());
@@ -955,6 +975,158 @@ impl HostSession {
         left.copy_from_slice(&audio.buffers[0][..frames]);
         let right_index = if audio.channels > 1 { 1 } else { 0 };
         right.copy_from_slice(&audio.buffers[right_index][..frames]);
+        true
+    }
+
+    /// In-place 64-bit stereo: [`HostSession::process_stereo`] on f64
+    /// samples. A native 64-bit plug-in receives the f64 samples directly;
+    /// every other plug-in is converted through the scratch prepared in
+    /// [`HostSession::new`] or [`HostSession::prepare`].
+    ///
+    /// The block rules are those of [`HostSession::process_stereo`]. Audio
+    /// thread; never blocks, never allocates. Non-finite input samples are
+    /// read as zero.
+    pub fn process_stereo_f64(&self, left: &mut [f64], right: &mut [f64]) -> bool {
+        if left.len() != right.len() {
+            return false;
+        }
+        let frames = left.len();
+        let Some(_gate) = self.enter_block() else {
+            return true;
+        };
+        let audio = unsafe { &mut *self.audio.get() };
+        if frames > audio.max_block || audio.channels == 0 {
+            return false;
+        }
+        if frames == 0 {
+            return true;
+        }
+        copy_in_f64(left, &mut audio.buffers64[0][..frames]);
+        if audio.channels > 1 {
+            copy_in_f64(right, &mut audio.buffers64[1][..frames]);
+        }
+        let width = audio.channels.min(2);
+        self.render_f64(audio, width, frames, false);
+        left.copy_from_slice(&audio.buffers64[0][..frames]);
+        let right_index = if audio.channels > 1 { 1 } else { 0 };
+        right.copy_from_slice(&audio.buffers64[right_index][..frames]);
+        true
+    }
+
+    /// In-place planar 64-bit audio, the main form. Each channel slice is
+    /// the same length. The rules are those of
+    /// [`HostSession::process_planar`].
+    ///
+    /// Audio thread; never blocks, never allocates. Non-finite input samples
+    /// are read as zero.
+    pub fn process_planar_f64(&self, channels: &mut [&mut [f64]]) -> bool {
+        if channels.is_empty()
+            || channels
+                .iter()
+                .any(|channel| channel.len() != channels[0].len())
+        {
+            return false;
+        }
+        let frames = channels[0].len();
+        let count = channels.len();
+        let Some(_gate) = self.enter_block() else {
+            return true;
+        };
+        let audio = unsafe { &mut *self.audio.get() };
+        if count > audio.channels || frames > audio.max_block {
+            return false;
+        }
+        if frames == 0 {
+            return true;
+        }
+        for (index, channel) in channels.iter().enumerate() {
+            copy_in_f64(channel, &mut audio.buffers64[index][..frames]);
+        }
+        self.render_f64(audio, count, frames, false);
+        for (index, channel) in channels.iter_mut().enumerate() {
+            channel.copy_from_slice(&audio.buffers64[index][..frames]);
+        }
+        true
+    }
+
+    /// [`HostSession::process_interleaved`] for f64 samples.
+    ///
+    /// Audio thread; never blocks, never allocates. Non-finite input samples
+    /// are read as zero.
+    pub fn process_interleaved_f64(&self, samples: &mut [f64], channels: usize) -> bool {
+        if channels == 0 || samples.len() % channels != 0 {
+            return false;
+        }
+        let frames = samples.len() / channels;
+        let Some(_gate) = self.enter_block() else {
+            return true;
+        };
+        let audio = unsafe { &mut *self.audio.get() };
+        if channels > audio.channels || frames > audio.max_block {
+            return false;
+        }
+        if frames == 0 {
+            return true;
+        }
+        for frame in 0..frames {
+            for channel in 0..channels {
+                let sample = samples[frame * channels + channel];
+                audio.buffers64[channel][frame] = if sample.is_finite() { sample } else { 0.0 };
+            }
+        }
+        self.render_f64(audio, channels, frames, false);
+        for frame in 0..frames {
+            for channel in 0..channels {
+                samples[frame * channels + channel] = audio.buffers64[channel][frame];
+            }
+        }
+        true
+    }
+
+    /// 64-bit main bus plus a sidechain. The sidechain is copied into
+    /// scratch and is not written back; channels the caller does not pass
+    /// are silent. The rules are those of
+    /// [`HostSession::process_with_sidechain`].
+    ///
+    /// Audio thread; never blocks, never allocates. Non-finite input samples
+    /// are read as zero.
+    pub fn process_with_sidechain_f64(
+        &self,
+        main: &mut [&mut [f64]],
+        sidechain: &[&[f64]],
+    ) -> bool {
+        if main.is_empty() || main.iter().any(|channel| channel.len() != main[0].len()) {
+            return false;
+        }
+        if sidechain.iter().any(|channel| channel.len() != main[0].len()) {
+            return false;
+        }
+        let frames = main[0].len();
+        let count = main.len();
+        let Some(_gate) = self.enter_block() else {
+            return true;
+        };
+        let audio = unsafe { &mut *self.audio.get() };
+        if count > audio.channels || sidechain.len() > audio.side_channels || frames > audio.max_block {
+            return false;
+        }
+        if frames == 0 {
+            return true;
+        }
+        for (index, channel) in main.iter().enumerate() {
+            copy_in_f64(channel, &mut audio.buffers64[index][..frames]);
+        }
+        for (index, channel) in audio.sidechain64.iter_mut().enumerate() {
+            if let Some(source) = sidechain.get(index) {
+                copy_in_f64(source, &mut channel[..frames]);
+            } else {
+                channel[..frames].fill(0.0);
+            }
+        }
+        self.render_f64(audio, count, frames, true);
+        for (index, channel) in main.iter_mut().enumerate() {
+            channel.copy_from_slice(&audio.buffers64[index][..frames]);
+        }
         true
     }
 
@@ -1128,11 +1300,88 @@ impl HostSession {
         }
         self.publish(audio);
     }
+
+    /// The 64-bit render. A native plug-in gets the f64 scratch directly.
+    /// Any other plug-in is converted into the existing f32 scratch, run
+    /// through its normal `process_buses` (sidechain included), and converted
+    /// back; the parameter pull, offline flag, gate and publish are the same
+    /// as [`HostSession::render`].
+    fn render_f64(&self, audio: &mut Audio, channels: usize, frames: usize, with_sidechain: bool) {
+        self.apply_offline(audio);
+        audio.cursor.pull(&self.plane, audio.inner.as_mut());
+        if audio.inner.supports_f64() {
+            let Audio {
+                inner,
+                buffers64,
+                sidechain64,
+                ..
+            } = audio;
+            let mut main: [&mut [f64]; MAX_AUDIO_CHANNELS] =
+                std::array::from_fn(|_| Default::default());
+            for (slot, buffer) in main.iter_mut().zip(buffers64.iter_mut()).take(channels) {
+                *slot = &mut buffer[..frames];
+            }
+            let mut side: [&[f64]; MAX_AUDIO_CHANNELS] = [&[]; MAX_AUDIO_CHANNELS];
+            let side_len = if with_sidechain {
+                sidechain64.len().min(MAX_AUDIO_CHANNELS)
+            } else {
+                0
+            };
+            for (slot, buffer) in side.iter_mut().zip(sidechain64.iter()).take(side_len) {
+                *slot = &buffer[..frames];
+            }
+            let side = (side_len > 0).then_some(&side[..side_len]);
+            inner.process_buses_f64(&mut main[..channels], side, frames);
+        } else {
+            let Audio {
+                inner,
+                buffers,
+                sidechain,
+                buffers64,
+                sidechain64,
+                ..
+            } = audio;
+            for (dst, src) in buffers.iter_mut().zip(buffers64.iter()).take(channels) {
+                f64_to_f32(&src[..frames], &mut dst[..frames]);
+            }
+            if with_sidechain {
+                for (dst, src) in sidechain.iter_mut().zip(sidechain64.iter()) {
+                    f64_to_f32(&src[..frames], &mut dst[..frames]);
+                }
+            }
+            let side = Channels::new(sidechain);
+            let side = (with_sidechain && !side.is_empty()).then_some(&*side);
+            inner.process_buses(&mut ChannelsMut::new(&mut buffers[..channels]), side, frames);
+            for (dst, src) in buffers64.iter_mut().zip(buffers.iter()).take(channels) {
+                f32_to_f64(&src[..frames], &mut dst[..frames]);
+            }
+        }
+        self.publish(audio);
+    }
 }
 
 fn copy_in(src: &[f32], dst: &mut [f32]) {
     for (out, sample) in dst.iter_mut().zip(src) {
         *out = if sample.is_finite() { *sample } else { 0.0 };
+    }
+}
+
+
+fn copy_in_f64(src: &[f64], dst: &mut [f64]) {
+    for (out, sample) in dst.iter_mut().zip(src) {
+        *out = if sample.is_finite() { *sample } else { 0.0 };
+    }
+}
+
+fn f64_to_f32(src: &[f64], dst: &mut [f32]) {
+    for (out, sample) in dst.iter_mut().zip(src) {
+        *out = if sample.is_finite() { *sample as f32 } else { 0.0 };
+    }
+}
+
+fn f32_to_f64(src: &[f32], dst: &mut [f64]) {
+    for (out, sample) in dst.iter_mut().zip(src) {
+        *out = f64::from(*sample);
     }
 }
 
