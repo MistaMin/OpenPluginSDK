@@ -3,9 +3,10 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Instant;
 
+use openplugin_core::session_data::{decode_record, encode_record, MAX_SESSION_DATA};
 use openplugin_core::{
-    decode_params, encode_params, restore_params, Channels, ChannelsMut, IoConfig, ParamFlags, ParamInfo, Plugin, PluginInfo, Tail,
-    Transport, STEREO_LAYOUTS,
+    decode_params, encode_params, restore_params, Channels, ChannelsMut, IoConfig, ParamFlags, ParamInfo, Plugin, PluginInfo,
+    SessionData, Tail, Transport, STEREO_LAYOUTS,
 };
 
 use crate::alloc;
@@ -391,6 +392,8 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 
 struct Session<'s, P: Plugin> {
     plugin: P,
+    /// The instance's session data, handed to the plugin before its first block, as every format does.
+    session_data: SessionData,
     info: &'static PluginInfo,
     rec: &'s mut Recorder,
     opts: &'s Options,
@@ -455,6 +458,7 @@ impl<'s, P: Plugin> Session<'s, P> {
         let mut s = Session {
             info: plugin.info(),
             plugin,
+            session_data: SessionData::new(),
             rec,
             opts,
             alloc,
@@ -511,6 +515,8 @@ impl<'s, P: Plugin> Session<'s, P> {
         s.catching("set_offline", |p| p.set_offline(offline))?;
         s.catching("prepare_layout", |p| p.prepare_layout(rate, max_block, layout))?;
         s.catching("reset", |p| p.reset())?;
+        let data = s.session_data.clone();
+        s.catching("set_session_data", move |p| p.set_session_data(data))?;
         s.latency = s.catching("latency", |p| p.latency())?;
         s.prepared_latency = s.latency;
         if s.latency as f64 > f64::from(rate) * 10.0 {
@@ -1459,6 +1465,11 @@ impl<'a, P: Plugin, F: Fn() -> P> Suite<'a, P, F> {
         } else if chunk1.is_none() {
             a.rec.note(Check::State, "the plugin saves no chunk: only parameters are round-tripped".to_string());
         }
+        // Session data: the plugin's own, or, when it set none, the kit's, as its editor would set it.
+        if a.session_data.get().is_empty() {
+            a.session_data.set(format!("conformance session data {}", a.label).as_bytes());
+        }
+        let record = encode_record(&a.session_data.get());
         // Drop `a`'s borrow of the recorder before opening the second instance by finishing with it.
         let a_label = a.label.clone();
         drop(a);
@@ -1509,6 +1520,31 @@ impl<'a, P: Plugin, F: Fn() -> P> Suite<'a, P, F> {
                 }
                 b.run(Cfg::new(Stimulus::Noise, 2048, Plan::Fixed(256)));
             }
+        }
+        // Session data as a format loads it: the saved record, then data the plugin never wrote (a
+        // session from another build, damaged text, the most there may be), then none (a session from
+        // before). Every listener returns, and the plugin keeps working.
+        let own = decode_record(&record).unwrap_or(&[]).to_vec();
+        let loads: [(&str, Vec<u8>); 5] = [
+            ("its own session data", own.clone()),
+            ("random bytes", (0..64).map(|_| b.rng.below(256) as u8).collect()),
+            ("bytes that are not UTF-8", vec![0xFF; 4096]),
+            ("the largest session data", vec![0u8; MAX_SESSION_DATA]),
+            ("a session without session data", Vec::new()),
+        ];
+        for (what, bytes) in loads {
+            if b.dead {
+                break;
+            }
+            if b.session_data.load(&bytes) {
+                b.rec.pass(Check::State);
+            } else {
+                b.fail(Check::State, format!("a listener of its session data (SessionData::on_load) panicked on {what}"));
+            }
+            if what == "its own session data" && *b.session_data.get() != *own {
+                b.rec.note(Check::State, "the plugin set new session data while its saved data loaded: a host sees a session it just opened as changed".to_string());
+            }
+            b.run(Cfg::new(Stimulus::Noise, 1024, Plan::Fixed(256)));
         }
         // Hostile blobs: no panic, and the plugin still works afterwards.
         let half = chunk1.as_ref().map(|c| c[..c.len() / 2].to_vec()).unwrap_or_default();

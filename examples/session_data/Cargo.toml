@@ -1,0 +1,16 @@
+[package]
+name = "example-session-data"
+description = "Test plugin for the session data proofs: a parameters-only level that keeps the SDK's session data and reports what each engine had at its first block"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# staticlib: the VST3, Audio Unit and AAX session data proofs in native/ link it in place of the
+# example (native/CMakeLists.txt finds libexample_session_data.a next to OP_RUST_LIB, or takes
+# -DOP_SESSION_LIB).
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+openplugin = { workspace = true }

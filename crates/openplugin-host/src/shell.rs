@@ -10,13 +10,13 @@ use std::sync::{Mutex, OnceLock};
 use openplugin_core::identity::{param_aax_ids, state_is_keyed};
 use openplugin_core::{
     sample_rate_supported, AaxIds, AuIds, Category, EditorState, Expression, HostSpace, IoConfig, NotePorts, ParamFlags,
-    ParamIdMap, ParamInfo, PinFormat, PluginInfo, PortKind, SpeakerLayout, Taper, Unit, Vst3Ids,
+    ParamIdMap, ParamInfo, PinFormat, PluginInfo, PortKind, SessionData, SpeakerLayout, Taper, Unit, Vst3Ids,
 };
 
 use crate::{HostSession, Plugin};
 
 /// Version of the whole `op_shell_*` ABI. Additions raise it; see docs/SHELL.md.
-pub const ABI: u32 = 11;
+pub const ABI: u32 = 12;
 pub use crate::block::{
     OpEvent, OpMidiEvent, OpProcess, OpTransport, EVENT_MIDI, EVENT_NOTE_OFF, EVENT_NOTE_ON,
     EVENT_NOTE_EXPRESSION, EVENT_NOTE_OFF_ID, EVENT_NOTE_ON_ID, NOTE_ANY,
@@ -522,6 +522,99 @@ pub unsafe fn set_ara_link(ptr: *mut ShellInstance, link: u64) -> u32 {
     }
     let Some(link) = openplugin_core::ara::entry::link(link) else { return 0 };
     u32::from(unsafe { (*ptr).ffi.set_ara(link) })
+}
+
+/// Make the SDK's copy of one plugin instance's session data (ABI 12,
+/// [`openplugin_core::session_data`]). A shell makes one per instance, hands it to every engine
+/// it makes for that instance ([`session_data_attach`]) and frees it with [`session_data_free`].
+/// Main thread.
+pub fn session_data_new() -> *mut std::ffi::c_void {
+    Box::into_raw(Box::new(SessionData::new())) as *mut std::ffi::c_void
+}
+
+/// Free what [`session_data_new`] made. Engines that hold the data keep their own share.
+///
+/// # Safety
+/// `data` is null or came from [`session_data_new`] and is not used after this.
+pub unsafe fn session_data_free(data: *mut std::ffi::c_void) {
+    if !data.is_null() {
+        drop(unsafe { Box::from_raw(data as *mut SessionData) });
+    }
+}
+
+/// Hand an engine its instance's session data: the plugin gets it ([`Plugin::set_session_data`])
+/// and the engine saves and loads it with its state from then on. Main thread, before the
+/// engine's first block. Returns 1 when the plugin was given it; 0 for a null argument, or when
+/// the plugin panicked (the engine saves and loads the data either way).
+///
+/// # Safety
+/// `ptr` is null or a live [`ShellInstance`]; `data` is null or live from [`session_data_new`].
+pub unsafe fn session_data_attach(ptr: *mut ShellInstance, data: *const std::ffi::c_void) -> u32 {
+    if ptr.is_null() || data.is_null() {
+        return 0;
+    }
+    let data = unsafe { &*(data as *const SessionData) }.clone();
+    u32::from(unsafe { (*ptr).ffi.set_session_data(data) })
+}
+
+/// A saved state (as [`save_state`] writes it) carrying the session data held now: for the save
+/// of an instance that has no engine, from the state kept from its last one. Only a
+/// parameters-only plugin's state carries the data (as the engines the data was attached to
+/// found); for any other plugin, or bytes that are not such a state, the bytes are copied
+/// unchanged. Returns like [`save_state`]: [`STATE_OK`] with the length in `*needed`,
+/// [`STATE_TOO_SMALL`] with the length needed and nothing written, 0 for a null argument or a
+/// result above 4 GiB. Main thread; allocates.
+///
+/// # Safety
+/// `data` is null or live from [`session_data_new`]; `blob` is readable for `length` bytes;
+/// `out` is null or writable for `capacity` bytes; `needed` is null or writable.
+pub unsafe fn session_data_compose(
+    data: *const std::ffi::c_void,
+    blob: *const u8,
+    length: u32,
+    out: *mut u8,
+    capacity: u32,
+    needed: *mut u32,
+) -> u32 {
+    if data.is_null() || blob.is_null() || (out.is_null() && capacity > 0) {
+        return 0;
+    }
+    let data = unsafe { &*(data as *const SessionData) };
+    let blob = unsafe { std::slice::from_raw_parts(blob, length as usize) };
+    let bytes = compose(data, blob);
+    if bytes.len() > STATE_MAX {
+        return 0;
+    }
+    if !needed.is_null() {
+        unsafe { *needed = bytes.len() as u32 };
+    }
+    if bytes.len() > capacity as usize {
+        return STATE_TOO_SMALL;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+    STATE_OK
+}
+
+/// [`session_data_compose`] without the C: the state's chunk field replaced by the record of the
+/// data held now, for a parameters-only plugin; anything else unchanged.
+pub fn compose(data: &SessionData, blob: &[u8]) -> Vec<u8> {
+    if data.parameters_only() != Some(true) {
+        return blob.to_vec();
+    }
+    let Some((plane, _)) = openplugin_core::split_session(blob) else { return blob.to_vec() };
+    openplugin_core::join_session(plane, &data.record())
+}
+
+/// 1 when the plugin set new session data since the last call ([`SessionData::set`]): the shell
+/// then tells the host the instance's state changed, from its main-thread timer.
+///
+/// # Safety
+/// `data` is null or live from [`session_data_new`].
+pub unsafe fn session_data_take_changed(data: *const std::ffi::c_void) -> u32 {
+    if data.is_null() {
+        return 0;
+    }
+    u32::from(unsafe { &*(data as *const SessionData) }.take_changed())
 }
 
 /// Offline (bounce) flag; applied at the start of the next block.

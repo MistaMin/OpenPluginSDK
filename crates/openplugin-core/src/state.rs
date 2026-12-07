@@ -179,15 +179,39 @@ pub struct Session {
 
 /// OPCH envelope: magic, version, the OPST plane, then the opaque chunk.
 pub fn encode_session(info: &PluginInfo, values: &[f32], chunk: &[u8]) -> Vec<u8> {
-    let plane = encode_params(info, values);
+    join_session(&encode_params(info, values), chunk)
+}
+
+/// An OPCH envelope around an already encoded OPST `plane` and a `chunk`. Main thread; allocates.
+pub fn join_session(plane: &[u8], chunk: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(10 + plane.len() + 4 + chunk.len());
     bytes.extend_from_slice(SESSION_MAGIC);
     bytes.extend_from_slice(&SESSION_VERSION.to_le_bytes());
     bytes.extend_from_slice(&(plane.len() as u32).to_le_bytes());
-    bytes.extend_from_slice(&plane);
+    bytes.extend_from_slice(plane);
     bytes.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
     bytes.extend_from_slice(chunk);
     bytes
+}
+
+/// The plane and the chunk of an OPCH envelope, by its layout alone (the plane is not decoded):
+/// `None` for anything [`decode_session`] would refuse by layout. A bare OPST plane is its own
+/// plane with an empty chunk. Never allocates.
+pub fn split_session(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    if bytes.len() >= 4 && &bytes[0..4] == SNAPSHOT_MAGIC {
+        return Some((bytes, &[]));
+    }
+    if bytes.len() < 10 || &bytes[0..4] != SESSION_MAGIC || u16::from_le_bytes([bytes[4], bytes[5]]) != SESSION_VERSION {
+        return None;
+    }
+    let plane_len = u32::from_le_bytes(bytes[6..10].try_into().ok()?) as usize;
+    let plane_end = 10usize.checked_add(plane_len)?;
+    if bytes.len() < plane_end.checked_add(4)? {
+        return None;
+    }
+    let rest = &bytes[plane_end..];
+    let chunk_len = u32::from_le_bytes(rest[0..4].try_into().ok()?) as usize;
+    (rest.len() == 4 + chunk_len).then(|| (&bytes[10..plane_end], &rest[4..]))
 }
 
 /// Accepts an OPCH session or a bare OPST plane. A bad length returns `None`.

@@ -222,6 +222,18 @@ if(NOT OP_EDITOR)
     add_dependencies(VST3RolesProof OpenPluginVST3Roles)
     add_test(NAME vst3_roles_proof COMMAND VST3RolesProof "${OP_VST3_DIR_OpenPluginVST3Roles}")
   endif()
+
+  # Session data (ABI 12): the shell over examples/session_data; the module exports its op_stub_*.
+  if(OP_SESSION_PROOFS)
+    op_vst3_module(OpenPluginVST3Session "Session Data")
+    op_link_rust(OpenPluginVST3Session "${OP_SESSION_LIB}")
+    op_vst3_proof(VST3SessionProof session_host.cpp
+      "${OP_SDK_SOURCE}/common/memorystream.cpp"
+      "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"
+      "${OP_SDK_SOURCE}/vst/hosting/pluginterfacesupport.cpp")
+    add_dependencies(VST3SessionProof OpenPluginVST3Session)
+    add_test(NAME vst3_session_data_proof COMMAND VST3SessionProof "${OP_VST3_DIR_OpenPluginVST3Session}")
+  endif()
 endif()
 
 if(OP_EDITOR)

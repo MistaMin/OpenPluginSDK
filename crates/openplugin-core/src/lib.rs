@@ -57,6 +57,7 @@ pub mod plane;
 pub mod preset;
 pub mod ramp;
 pub mod seqlock;
+pub mod session_data;
 pub mod smooth;
 pub mod spsc;
 pub mod state;
@@ -85,11 +86,12 @@ pub use plane::{ParamCursor, ParamPlane};
 pub use preset::{Preset, PresetBank, PresetError};
 pub use ramp::SampleRamp;
 pub use seqlock::Seqlock;
+pub use session_data::{OnLoad, SessionData};
 pub use smooth::OnePole;
 pub use state::{
-    decode_params, decode_session, encode_params, encode_session, restore_params, AbCompare,
-    Session, SESSION_MAGIC, SESSION_VERSION, SNAPSHOT_MAGIC, SNAPSHOT_VERSION,
-    SNAPSHOT_VERSION_KEYED,
+    decode_params, decode_session, encode_params, encode_session, join_session, restore_params,
+    split_session, AbCompare, Session, SESSION_MAGIC, SESSION_VERSION, SNAPSHOT_MAGIC,
+    SNAPSHOT_VERSION, SNAPSHOT_VERSION_KEYED,
 };
 
 /// Levels the audio thread publishes for an editor. Decibels, not linear gain.
@@ -1371,6 +1373,17 @@ pub trait Plugin: Send + 'static {
     /// hands a clone of the same link. A plugin built without ARA, or used by a
     /// host without it, never gets one. The default drops it.
     fn set_ara(&mut self, _link: ara::Link) {}
+
+    /// The SDK's copy of this instance's session data ([`session_data`]): a few bytes the plugin
+    /// keeps with the host's session beside its parameters, set and read from the main thread or
+    /// a worker, saved and loaded without calling the plugin and without skipping a block. Called
+    /// on the message thread for every plugin object a format entry builds for the instance (the
+    /// VST3 and Audio Unit shells build one at each activation), before its first block: after
+    /// `prepare` in the VST3, Audio Unit and AAX shells (they build and prepare an engine first), before
+    /// it in CLAP and LV2. Every call hands a clone of the same handle, already holding the data. Keep the [`session_data::OnLoad`]
+    /// of a listener registered here in the object, so the listener goes with it. This first
+    /// version saves the data for parameters-only plugins only. The default drops it.
+    fn set_session_data(&mut self, _data: SessionData) {}
 
     /// What this engine shares with its editor ([`editor`]). Called once on
     /// the message thread right after the plugin is made, before any audio.

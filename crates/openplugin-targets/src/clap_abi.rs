@@ -121,6 +121,12 @@ pub struct clap_host_params {
     pub request_flush: Option<unsafe extern "C" fn(host: *const clap_host)>,
 }
 
+/// The host's `clap.state` extension (the same id as the plugin's): the plugin's state changed.
+#[repr(C)]
+pub struct clap_host_state {
+    pub mark_dirty: Option<unsafe extern "C" fn(host: *const clap_host)>,
+}
+
 pub const CLAP_PARAM_RESCAN_VALUES: u32 = 1 << 0;
 pub const CLAP_PARAM_RESCAN_TEXT: u32 = 1 << 1;
 pub const CLAP_PARAM_RESCAN_INFO: u32 = 1 << 2;

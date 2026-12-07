@@ -111,6 +111,25 @@ else()
   message(STATUS "Role proofs not built: no libexample_role_tags.a (cargo build --release --lib -p example-role-tags)")
 endif()
 
+# The session data proofs (ABI 12) link examples/session_data: build it with `cargo build --release
+# --lib -p example-session-data`. As for the role proofs, libexample_session_data.a next to
+# OP_RUST_LIB is used when OP_SESSION_LIB is not given; without it the proofs are not built (and
+# say so).
+set(OP_SESSION_LIB "" CACHE FILEPATH "Rust static library of examples/session_data, for the session data proofs")
+if(NOT OP_SESSION_LIB)
+  get_filename_component(OP_RUST_LIB_DIR "${OP_RUST_LIB}" DIRECTORY)
+  if(EXISTS "${OP_RUST_LIB_DIR}/libexample_session_data.a")
+    set(OP_SESSION_LIB "${OP_RUST_LIB_DIR}/libexample_session_data.a")
+  endif()
+endif()
+if(OP_SESSION_LIB AND EXISTS "${OP_SESSION_LIB}")
+  set(OP_SESSION_PROOFS ON)
+  message(STATUS "Session data proofs over ${OP_SESSION_LIB}")
+else()
+  set(OP_SESSION_PROOFS OFF)
+  message(STATUS "Session data proofs not built: no libexample_session_data.a (cargo build --release --lib -p example-session-data)")
+endif()
+
 # The per-note expression proof (0.7 task 4) links Expression Synth
 # (examples/expression_synth): build it with `cargo build --release --lib -p
 # example-expression-synth`. As for the role proofs, libexample_expression_synth.a
@@ -486,6 +505,34 @@ if(OP_BUILD_VST3)
       target_link_libraries(VST3RolesProof PRIVATE sdk "-framework CoreFoundation")
       add_dependencies(VST3RolesProof OpenPluginVST3Roles)
       add_test(NAME vst3_roles_proof COMMAND VST3RolesProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Roles>")
+    endif()
+    # Session data (ABI 12): the shell over examples/session_data. Every engine has the data before
+    # its first block, setDirty on the main thread, no block lost to a save or load.
+    if(OP_SESSION_PROOFS)
+      set(OP_PRODUCT_SAVED "${OP_PRODUCT}")
+      set(OP_PRODUCT "Session Data")
+      configure_file(vst3/Info.plist.in "${CMAKE_BINARY_DIR}/vst3-session-Info.plist" @ONLY)
+      set(OP_PRODUCT "${OP_PRODUCT_SAVED}")
+      add_library(OpenPluginVST3Session MODULE
+        vst3/OpenPluginVST3.cpp
+        "${OP_VST3_SDK}/public.sdk/source/main/macmain.cpp")
+      target_include_directories(OpenPluginVST3Session PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+      set_target_properties(OpenPluginVST3Session PROPERTIES
+        OUTPUT_NAME "Session Data"
+        BUNDLE TRUE
+        BUNDLE_EXTENSION vst3
+        PREFIX ""
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/vst3-session-Info.plist")
+      target_link_libraries(OpenPluginVST3Session PRIVATE sdk)
+      op_link_rust(OpenPluginVST3Session "${OP_SESSION_LIB}")
+      add_executable(VST3SessionProof vst3/session_host.cpp
+        "${OP_VST3_SDK}/public.sdk/source/common/memorystream.cpp"
+        "${OP_VST3_SDK}/public.sdk/source/vst/hosting/hostclasses.cpp"
+        "${OP_VST3_SDK}/public.sdk/source/vst/hosting/pluginterfacesupport.cpp")
+      target_include_directories(VST3SessionProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+      target_link_libraries(VST3SessionProof PRIVATE sdk "-framework CoreFoundation")
+      add_dependencies(VST3SessionProof OpenPluginVST3Session)
+      add_test(NAME vst3_session_data_proof COMMAND VST3SessionProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Session>")
     endif()
     # Identity pinning proof (ABI 8): the shell over the four builds of Pinned. A project
     # saved with one pinned build reopens in the reordered one; the builds without pins
@@ -985,6 +1032,39 @@ if(OP_BUILD_AU)
       add_dependencies(AURolesProof OpenPluginAURoles)
       add_test(NAME au_roles_proof COMMAND AURolesProof "$<TARGET_BUNDLE_DIR:OpenPluginAURoles>")
     endif()
+    # Session data (ABI 12): the shell over examples/session_data. Every engine has the data before
+    # its first render, the ClassInfo notice, no render lost to a save or restore, refusals.
+    if(OP_SESSION_PROOFS)
+      function(op_au_session_plist)
+        set(OP_PRODUCT "SessionData")
+        set(OP_BUNDLE_ID "com.opengrid.test.sessiondata")
+        set(OP_VERSION "1")
+        set(OP_MANUFACTURER "OpenPlugin")
+        set(OP_AU_SUBTYPE "SsDt")
+        set(OP_AU_MANUFACTURER "OpTs")
+        set(OP_AU_TYPE "aufx")
+        configure_file(au/Info.plist.in "${CMAKE_BINARY_DIR}/au-session-Info.plist" @ONLY)
+      endfunction()
+      op_au_session_plist()
+      add_library(OpenPluginAUSession MODULE au/OpenPluginAU.cpp)
+      op_au_set_type(OpenPluginAUSession aufx)
+      target_compile_features(OpenPluginAUSession PRIVATE cxx_std_23)
+      target_include_directories(OpenPluginAUSession PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${OP_AU_SDK}/include")
+      set_target_properties(OpenPluginAUSession PROPERTIES
+        OUTPUT_NAME "SessionData"
+        BUNDLE TRUE
+        BUNDLE_EXTENSION component
+        PREFIX ""
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/au-session-Info.plist")
+      target_link_libraries(OpenPluginAUSession PRIVATE openplugin_au_sdk)
+      op_link_rust(OpenPluginAUSession "${OP_SESSION_LIB}")
+      add_executable(AUSessionProof au/session_host.cpp)
+      target_compile_features(AUSessionProof PRIVATE cxx_std_23)
+      target_include_directories(AUSessionProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/au")
+      target_link_libraries(AUSessionProof PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
+      add_dependencies(AUSessionProof OpenPluginAUSession)
+      add_test(NAME au_session_data_proof COMMAND AUSessionProof "$<TARGET_BUNDLE_DIR:OpenPluginAUSession>")
+    endif()
     # kAudioUnitProperty_SupportsMPE (0.7 task 4): 1 from the shell over Expression Synth,
     # which asks for MPE; 0 from the shell over the example, which does not.
     add_executable(AUMpeProof au/mpe_host.cpp)
@@ -1305,6 +1385,14 @@ if(OP_BUILD_AAX)
     target_link_libraries(AAXRolesProof PRIVATE openplugin_aax_sdk)
     op_link_rust(AAXRolesProof "${OP_ROLE_LIB}")
     add_test(NAME aax_roles_proof COMMAND AAXRolesProof)
+  endif()
+  # Session data (ABI 12): the data model and the process callback over examples/session_data.
+  if(OP_SESSION_PROOFS)
+    add_executable(AAXSessionProof aax/host_session.cpp aax/OpenPluginAAXParameters.cpp aax/OpenPluginAAXState.cpp aax/OpenPluginAAXProcess.cpp)
+    target_include_directories(AAXSessionProof PRIVATE ${OP_AAX_PROOF_INCLUDES})
+    target_link_libraries(AAXSessionProof PRIVATE openplugin_aax_sdk)
+    op_link_rust(AAXSessionProof "${OP_SESSION_LIB}")
+    add_test(NAME aax_session_data_proof COMMAND AAXSessionProof)
   endif()
   # AAXChangesProof: telling the host about changes (shell ABI 6) through the real data model's
   # TimerWakeup, with a fake AAX_IController recording SetSignalLatency and ParameterNameChanged.

@@ -395,9 +395,9 @@ jobs:
           command -v xvfb-run
       # The proofs load the example ("Example Gain"); the role proof loads Role Tags and
       # the per-note expression proof Expression Synth, found next to it.
-      - name: Build the example, Role Tags and Expression Synth as static libraries
+      - name: Build the example, Role Tags, Expression Synth and Session Data as static libraries
         working-directory: OpenPluginSDK
-        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth
+        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-session-data
       - name: Configure the VST3 shell
         working-directory: OpenPluginSDK
         run: |
@@ -633,9 +633,9 @@ jobs:
       # (vst3_expression_proof) Expression Synth (examples/expression_synth), found next to it.
       # The identity pinning proof (vst3_identity_proof) loads the four builds of Pinned
       # (examples/pinned/builds).
-      - name: Build the example, Role Tags, Expression Synth and Pinned as static libraries
+      - name: Build the example, Role Tags, Expression Synth, Pinned and Session Data as static libraries
         working-directory: OpenPluginSDK
-        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-pinned-a -p example-pinned-b -p example-pinned-plain-a -p example-pinned-plain-b
+        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-pinned-a -p example-pinned-b -p example-pinned-plain-a -p example-pinned-plain-b -p example-session-data
       # Only the VST3 shell: no Audio Unit or AAX SDK, no editor.
       - name: Configure the VST3 shell
         working-directory: OpenPluginSDK
@@ -679,9 +679,9 @@ jobs:
       # au_roles_proof links Role Tags (examples/role_tags) and au_mpe_proof Expression
       # Synth (examples/expression_synth), found next to the example; au_identity_proof
       # links the four builds of Pinned (examples/pinned/builds).
-      - name: Build the example plugin, Role Tags, Expression Synth and Pinned as static libraries
+      - name: Build the example plugin, Role Tags, Expression Synth, Pinned and Session Data as static libraries
         working-directory: OpenPluginSDK
-        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-pinned-a -p example-pinned-b -p example-pinned-plain-a -p example-pinned-plain-b
+        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-pinned-a -p example-pinned-b -p example-pinned-plain-a -p example-pinned-plain-b -p example-session-data
       - name: Configure the Audio Unit shell only
         working-directory: OpenPluginSDK
         run: >

@@ -15,6 +15,7 @@
 // Notes are echoed to the MIDI output an octave up, and raw MIDI as it came, at their offsets.
 // Everything the plugin saw is in the ProbeReport (probe.h).
 #include "op_shell.h"
+#include "../vst3/stub_session.h"
 #include "probe.h"
 #include "stub_identity.h"
 #include <algorithm>
