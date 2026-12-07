@@ -275,6 +275,7 @@ bool readTransport(AAX_IMIDINode* node, double rate, OpTransport* out) {
 }
 ProcessState::~ProcessState() {
     if (engine) op_shell_destroy(engine);
+    op_shell_session_data_free(sessionData);
 }
 bool ProcessState::prepare(double rate, uint32_t channelCount) {
     if (channelCount != 1 && channelCount != 2) return false;
@@ -330,6 +331,7 @@ bool ProcessState::prepareStems(double rate, AAX_EStemFormat inputStem, AAX_ESte
         op_shell_destroy(next);
         return false;
     }
+    op_shell_session_data_attach(next, sessionData);
     if (engine) op_shell_destroy(engine);
     engine = next;
     in = nextIn;

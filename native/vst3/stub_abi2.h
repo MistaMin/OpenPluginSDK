@@ -7,6 +7,7 @@
 #pragma once
 #include "op_shell.h"
 #include "stub_text.h"
+#include "stub_session.h"
 #include <cstring>
 #include <initializer_list>
 

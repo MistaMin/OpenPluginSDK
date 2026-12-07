@@ -95,8 +95,9 @@ use std::time::Duration;
 use openplugin_core::{
     decode_session, encode_session, has_state_chunk, release_momentary, sample_rate_supported, AudioHold, BusMeters, Channels,
     ChannelsMut, DenormalGuard, EditorState, HostNotifier, HostSpace, MeterFrame, ParamCursor, ParamFlags, ParamInfo, ParamPlane,
-    PluginGate, PluginInfo, Seqlock, Tail, MAX_AUDIO_CHANNELS,
+    PluginGate, PluginInfo, Seqlock, SessionData, Tail, MAX_AUDIO_CHANNELS,
 };
+use openplugin_core::session_data::decode_record;
 
 pub use openplugin_core::Plugin;
 
@@ -269,6 +270,9 @@ pub struct HostSession {
     /// The plugin has no chunk (`!has_state_chunk`, asked once): save and load
     /// then use the parameter plane alone and never take the gate.
     state_in_params: bool,
+    /// The instance's session data ([`Self::set_session_data`]), saved and loaded in the chunk
+    /// field of a parameters-only plugin's state. Message thread only.
+    session_data: Mutex<Option<SessionData>>,
     /// Seconds of tail as `f64` bits, refreshed after every block.
     tail: AtomicU64,
     /// Who is inside the plugin object: a block, or a state call.
@@ -368,6 +372,7 @@ impl HostSession {
             presets,
             editor_state,
             state_in_params,
+            session_data: Mutex::new(None),
             tail: AtomicU64::new(tail.to_bits()),
             gate: PluginGate::new(),
             carry: UnsafeCell::new(Vec::with_capacity(block::MAX_EVENTS)),
@@ -704,6 +709,22 @@ impl HostSession {
         .unwrap_or(false)
     }
 
+    /// Give the plugin its instance's session data ([`Plugin::set_session_data`]), and save and
+    /// load that data with this engine's state from then on. Message thread, before the engine's
+    /// first block: the plugin object is taken as for [`Self::set_ara`], and before the first block
+    /// nothing waits. The data is attached even when the plugin could not be given it (false: it
+    /// panicked, or a block did not end in time).
+    pub fn set_session_data(&self, data: SessionData) -> bool {
+        data.set_parameters_only(self.state_in_params);
+        *self.session_data.lock().unwrap_or_else(|e| e.into_inner()) = Some(data.clone());
+        catch_unwind(AssertUnwindSafe(|| self.with_exclusive(move |audio| audio.inner.set_session_data(data)).is_some())).unwrap_or(false)
+    }
+
+    /// The session data attached to this engine, if any.
+    pub fn session_data(&self) -> Option<SessionData> {
+        self.session_data.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// Offline rendering on or off ([`Plugin::set_offline`]); the audio
     /// thread applies it at the start of the next block.
     pub fn set_offline(&self, offline: bool) {
@@ -791,10 +812,12 @@ impl HostSession {
     /// with a chunk, blocks that start meanwhile are skipped (dry).
     pub fn save_bytes(&self) -> Option<Vec<u8>> {
         if self.state_in_params {
-            // The whole state is the plane, which the audio thread only reads:
-            // no gate, so no block is skipped.
+            // The whole state is the plane, which the audio thread only reads, and the session
+            // data the SDK holds: no gate, so no block is skipped. The data rides in the chunk
+            // field, which every build of a parameters-only plugin skips on load.
             let values: Vec<f32> = (0..self.plane.len()).map(|index| self.load_param(index)).collect();
-            return Some(encode_session(self.info, &values, &[]));
+            let record = self.session_data().map(|data| data.record()).unwrap_or_default();
+            return Some(encode_session(self.info, &values, &record));
         }
         self.with_exclusive(|audio| {
             catch_unwind(AssertUnwindSafe(|| {
@@ -825,17 +848,24 @@ impl HostSession {
         };
         if self.state_in_params {
             // Validated whole above; the engine pulls the new values on its
-            // next block. A chunk in the session is ignored: the plugin
-            // declared it has none.
+            // next block. The chunk field holds the session data, or nothing the
+            // plugin uses (it declared it has no chunk): a session without a
+            // record, or with one that is damaged, leaves the data empty.
             for (index, value) in session.values.iter().enumerate() {
                 self.plane.store(index, *value);
             }
+            if let Some(data) = self.session_data() {
+                data.load(decode_record(&session.chunk).unwrap_or(&[]));
+            }
             return true;
         }
-        self.with_exclusive(|audio| {
-            let applied = catch_unwind(AssertUnwindSafe(|| {
-                session.chunk.is_empty() || audio.inner.load_state(&session.chunk)
-            }));
+        // A chunk field that holds a session data record was written by an earlier build of this
+        // plugin that had no chunk: its parameters load, and the record goes to the SDK's copy, not
+        // to `load_state`, which would refuse it and the whole session with it.
+        let record = decode_record(&session.chunk);
+        let chunk: &[u8] = if record.is_some() { &[] } else { &session.chunk };
+        let loaded = self.with_exclusive(|audio| {
+            let applied = catch_unwind(AssertUnwindSafe(|| chunk.is_empty() || audio.inner.load_state(chunk)));
             if !matches!(applied, Ok(true)) {
                 return false;
             }
@@ -848,7 +878,11 @@ impl HostSession {
             self.note_info(audio.inner.info());
             true
         })
-        .unwrap_or(false)
+        .unwrap_or(false);
+        if let (true, Some(record), Some(data)) = (loaded, record, self.session_data()) {
+            data.load(record);
+        }
+        loaded
     }
 
     /// Restore a state the plugin this one replaces saved ([`Plugin::load_foreign_state`]).

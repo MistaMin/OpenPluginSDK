@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 enum {
-    OP_SHELL_ABI = 11,
+    OP_SHELL_ABI = 12,
     OP_PARAM_LOG = 1,
     OP_PARAM_DISCRETE = 2,
     OP_PARAM_AUTOMATABLE = 4,
@@ -553,6 +553,29 @@ typedef uint64_t (*OpAraMap)(void* context, const char* archived_persistent_id);
 uint32_t op_ara_archive_store(uint64_t document, uint32_t flags, const uint64_t* sources, size_t count, OpAraWrite write, void* context);
 uint32_t op_ara_archive_restore(uint64_t document, uint32_t flags, const uint8_t* data, size_t size, OpAraMap map, void* context);
 // ---- end of ABI 11 ----------------------------------------------------------
+
+// ---- ABI 12: session data -----------------------------------------------------
+// A few bytes a plugin keeps with the host's session beside its parameters (Plugin::
+// set_session_data; docs/SHELL.md, "Session data"). The library holds them; a shell makes one
+// holder per plugin instance, attaches it to every engine it makes for that instance before the
+// engine's first block, and frees it with the instance. A parameters-only plugin's saved state
+// (op_shell_save_state) then carries the data, and op_shell_load_state loads it, without taking
+// the plugin. Message thread, all of them.
+void* op_shell_session_data_new(void);
+// NULL is ignored. Engines the data was attached to keep their own share.
+void op_shell_session_data_free(void* data);
+// The engine's plugin gets the data, and the engine saves and loads it with its state. 1 when the
+// plugin was given it; 0 for a NULL argument or a plugin that panicked.
+uint32_t op_shell_session_data_attach(void* instance, const void* data);
+// A saved state carrying the data held now, for the save of an instance without an engine: `blob`
+// is a state op_shell_save_state wrote (kept from the last engine, or loaded). A plugin with a
+// chunk, or bytes that are not such a state, are copied unchanged. Returns like
+// op_shell_save_state (OP_STATE_OK with the length in *needed, OP_STATE_TOO_SMALL with the length
+// needed, 0 for a NULL argument); a NULL `out` with capacity 0 is the size query.
+uint32_t op_shell_session_data_compose(const void* data, const uint8_t* blob, uint32_t length, uint8_t* out, uint32_t capacity, uint32_t* needed);
+// 1 when the plugin set new data since the last call: tell the host its state changed.
+uint32_t op_shell_session_data_take_changed(const void* data);
+// ---- end of ABI 12 ----------------------------------------------------------
 
 #if OP_HAS_TAIL
 // Optional, with -DOP_TAIL=ON: how long the output rings after the input

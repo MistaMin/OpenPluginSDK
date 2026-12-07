@@ -34,6 +34,8 @@ pub use openplugin_host::shell::{
     foreign_kinds, load_foreign_state,
     // ABI 11: the instance's ARA link.
     set_ara_link,
+    // ABI 12: the instance's session data.
+    session_data_attach, session_data_compose, session_data_free, session_data_new, session_data_take_changed,
 };
 /// ABI 11: the ARA calls `export_shell!` exports as `op_ara_*`.
 pub use openplugin_host::ara;
@@ -940,6 +942,41 @@ macro_rules! export_shell {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn op_shell_set_ara_link(instance: *mut ::std::ffi::c_void, link: u64) -> u32 {
             unsafe { $crate::shell::set_ara_link(instance as *mut $crate::shell::ShellInstance, link) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn op_shell_session_data_new() -> *mut ::std::ffi::c_void {
+            $crate::shell::session_data_new()
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_session_data_free(data: *mut ::std::ffi::c_void) {
+            unsafe { $crate::shell::session_data_free(data) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_session_data_attach(
+            instance: *mut ::std::ffi::c_void,
+            data: *const ::std::ffi::c_void,
+        ) -> u32 {
+            unsafe { $crate::shell::session_data_attach(instance as *mut $crate::shell::ShellInstance, data) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_session_data_compose(
+            data: *const ::std::ffi::c_void,
+            blob: *const u8,
+            length: u32,
+            out: *mut u8,
+            capacity: u32,
+            needed: *mut u32,
+        ) -> u32 {
+            unsafe { $crate::shell::session_data_compose(data, blob, length, out, capacity, needed) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_session_data_take_changed(data: *const ::std::ffi::c_void) -> u32 {
+            unsafe { $crate::shell::session_data_take_changed(data) }
         }
 
         #[unsafe(no_mangle)]
