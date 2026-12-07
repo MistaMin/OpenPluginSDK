@@ -1384,6 +1384,21 @@ static PARAMS: clap_plugin_params = clap_plugin_params {
 /// State calls reach the instance through field pointers and never form a
 /// `&mut Instance`, which would alias the audio thread's. `gate` decides who may use
 /// `inner` and `cursor`.
+/// The instance's state lock, waited for at most [`STATE_WAIT`] like the gate: a state call that
+/// comes while another of the same instance runs on this thread (a plugin's `set_offline` that
+/// makes the host save) gives up instead of waiting for itself.
+fn serial_state(lock: &Mutex<()>) -> Option<std::sync::MutexGuard<'_, ()>> {
+    let start = std::time::Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(serial) => return Some(serial),
+            Err(std::sync::TryLockError::Poisoned(serial)) => return Some(serial.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) if start.elapsed() >= STATE_WAIT => return None,
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_micros(100)),
+        }
+    }
+}
+
 unsafe fn state_target(plugin: *const clap_plugin) -> Option<*mut Instance> {
     if plugin.is_null() {
         return None;
@@ -1401,7 +1416,7 @@ unsafe extern "C" fn state_save(plugin: *const clap_plugin, stream: *const clap_
         let stream = unsafe { &*stream };
         let Some(write) = stream.write else { return false };
         let (plane, info, has_chunk) = unsafe { (&*std::ptr::addr_of!((*raw).plane), (*raw).info, (*raw).has_chunk) };
-        let _serial = unsafe { &*std::ptr::addr_of!((*raw).state_lock) }.lock();
+        let Some(_serial) = serial_state(unsafe { &*std::ptr::addr_of!((*raw).state_lock) }) else { return false };
         let chunk = if has_chunk {
             // The plugin owns state beyond its parameters: take it between blocks.
             let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
@@ -1461,7 +1476,7 @@ unsafe extern "C" fn state_load(plugin: *const clap_plugin, stream: *const clap_
                 (*raw).host,
             )
         };
-        let _serial = unsafe { &*std::ptr::addr_of!((*raw).state_lock) }.lock();
+        let Some(_serial) = serial_state(unsafe { &*std::ptr::addr_of!((*raw).state_lock) }) else { return false };
         let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
         // Everything is checked before the plugin or the first slot is touched.
         if let Some(session) = decode_session(info, &bytes) {
@@ -2231,7 +2246,7 @@ fn track_info_changed(plugin: *const clap_plugin) {
     }
     inst.track_info = Some(info.clone());
     {
-        let _serial = inst.state_lock.lock();
+        let Some(_serial) = serial_state(&inst.state_lock) else { return };
         let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
         if let Some(_held) = gate.enter_state(STATE_WAIT) {
             unsafe { &mut *std::ptr::addr_of_mut!((*raw).inner) }.track_info_changed(&info);
@@ -2498,35 +2513,42 @@ impl<P: Plugin + 'static> ClapAdapter<P> {
         self.raw
     }
 
+    /// One field of the instance by its address, never a reference to the whole instance:
+    /// `process` may hold that on the audio thread meanwhile.
+    fn field<T>(&self, at: impl FnOnce(*mut Instance) -> *const T) -> Option<&T> {
+        unsafe { state_target(self.raw) }.map(|raw| unsafe { &*at(raw) })
+    }
+
     /// Last meter frame published by `process`.
     pub fn meters(&self) -> MeterFrame {
-        instance(self.raw).map(|inst| inst.meters.read()).unwrap_or(MeterFrame::SILENT)
+        self.field(|raw| unsafe { std::ptr::addr_of!((*raw).meters) }).map(|meters| meters.read()).unwrap_or(MeterFrame::SILENT)
     }
 
     pub fn bus_meters(&self) -> BusMeters {
-        instance(self.raw).map(|inst| inst.bus_meters.read()).unwrap_or(BusMeters::SILENT)
+        self.field(|raw| unsafe { std::ptr::addr_of!((*raw).bus_meters) }).map(|meters| meters.read()).unwrap_or(BusMeters::SILENT)
     }
 
     /// What the engine shares with its editor ([`Plugin::editor_state`]).
     pub fn editor_state(&self) -> Option<EditorState> {
-        instance(self.raw).and_then(|inst| inst.editor_state.clone())
+        self.field(|raw| unsafe { std::ptr::addr_of!((*raw).editor_state) }).and_then(Clone::clone)
     }
 
     /// Blocks passed through dry because a state call held the plugin
     /// (`openplugin_core::gate`). For tests.
     pub fn dry_blocks(&self) -> u64 {
-        instance(self.raw).map_or(0, |inst| inst.gate.dry_blocks())
+        // The gate by its address: `process` may hold the instance meanwhile.
+        self.field(|raw| unsafe { std::ptr::addr_of!((*raw).gate) }).map_or(0, PluginGate::dry_blocks)
     }
 
     /// Blocks that met a state call at the gate and had to wait (`PluginGate::waited_blocks`).
     /// For tests.
     pub fn waited_blocks(&self) -> u64 {
-        instance(self.raw).map_or(0, |inst| inst.gate.waited_blocks())
+        self.field(|raw| unsafe { std::ptr::addr_of!((*raw).gate) }).map_or(0, PluginGate::waited_blocks)
     }
 
     /// The plugin's parameter plane, as the host and the editor see it.
     pub fn plane(&self) -> Option<Arc<ParamPlane>> {
-        instance(self.raw).map(|inst| inst.plane.clone())
+        self.field(|raw| unsafe { std::ptr::addr_of!((*raw).plane) }).cloned()
     }
 
     /// The host side of an editor: gestures go where `clap.gui` would send
@@ -2814,7 +2836,7 @@ unsafe extern "C" fn ara_plugin_bind(plugin: *const clap_plugin, document: *mut 
 fn ara_give_link(plugin: *const clap_plugin, link: openplugin_core::ara::Link) {
     let Some(raw) = (unsafe { state_target(plugin) }) else { return };
     let inst = unsafe { &mut *raw };
-    let _serial = inst.state_lock.lock();
+    let Some(_serial) = serial_state(&inst.state_lock) else { return };
     let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
     if let Some(_held) = gate.enter_state(STATE_WAIT) {
         unsafe { &mut *std::ptr::addr_of_mut!((*raw).inner) }.set_ara(link);

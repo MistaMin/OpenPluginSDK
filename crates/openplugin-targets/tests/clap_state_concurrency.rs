@@ -602,6 +602,67 @@ fn a_render_setter_inside_a_state_call_is_refused() {
     assert!(unsafe { (*render).set.unwrap()(plugin, RENDER_REALTIME) });
 }
 
+/// The plugin, for a plugin whose `set_offline` makes the host save it.
+static SAVE_IN_MODE: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
+/// What that save answered: 1 saved, 2 refused.
+static SAVE_IN_MODE_ANSWER: AtomicU32 = AtomicU32::new(0);
+
+/// A plugin with a chunk that causes a state call of its own instance from inside `set_offline`.
+struct SavesInSetOffline;
+
+impl Plugin for SavesInSetOffline {
+    fn info(&self) -> &'static PluginInfo {
+        &STATEFUL_INFO
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {}
+    fn set_param(&mut self, id: &str, _: f32) -> bool {
+        id == "level"
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        (id == "level").then_some(0.0)
+    }
+    fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
+    fn set_offline(&mut self, _: bool) {
+        let plugin = *SAVE_IN_MODE.lock().unwrap();
+        if let Some(plugin) = plugin {
+            let answer = save(plugin as *const clap_plugin).is_some();
+            SAVE_IN_MODE_ANSWER.store(if answer { 1 } else { 2 }, Ordering::SeqCst);
+        }
+    }
+    fn save_state(&mut self) -> Option<Vec<u8>> {
+        Some(vec![1; 12])
+    }
+    fn load_state(&mut self, _: &[u8]) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_state_call_from_inside_set_offline_is_refused_not_hung() {
+    let adapter = activated(SavesInSetOffline);
+    let plugin = adapter.as_plugin();
+    let render = unsafe { (*plugin).get_extension.unwrap()(plugin, EXT_RENDER.as_ptr() as *const std::ffi::c_char) } as *const clap_plugin_render;
+    assert!(!render.is_null());
+    *SAVE_IN_MODE.lock().unwrap() = Some(plugin as usize);
+    // On its own thread, so a save that waits for itself fails this test instead of hanging it.
+    let (done, answer) = std::sync::mpsc::channel();
+    let (plugin_at, render_at) = (plugin as usize, render as usize);
+    std::thread::spawn(move || {
+        let (plugin, render) = (plugin_at as *const clap_plugin, render_at as *const clap_plugin_render);
+        let _ = done.send(unsafe { (*render).set.unwrap()(plugin, RENDER_OFFLINE) });
+    });
+    let set = answer.recv_timeout(std::time::Duration::from_secs(10)).expect("the setter returned (the save inside it did not wait for itself)");
+    *SAVE_IN_MODE.lock().unwrap() = None;
+    assert!(set, "the setter itself goes through");
+    assert_eq!(SAVE_IN_MODE_ANSWER.load(Ordering::SeqCst), 2, "the save inside set_offline was refused");
+    // Everything is free again: a block runs and a save outside goes through.
+    let mut out = [vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]];
+    let mut input = [vec![DRY; FRAMES], vec![DRY; FRAMES]];
+    assert_eq!(run_block(plugin, &mut out, &mut input), 1);
+    assert!(save(plugin).is_some());
+}
+
 #[test]
 fn the_render_mode_reaches_the_plugin_between_blocks() {
     let overlaps = Arc::new(AtomicU32::new(0));

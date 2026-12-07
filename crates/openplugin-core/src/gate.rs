@@ -13,9 +13,12 @@
 //!   a call holding the plugin (or announced), a block in real time spins at most [`AUDIO_SPIN`]
 //!   from that sight and is then skipped (passed dry, counted in [`PluginGate::dry_blocks`]);
 //!   offline ([`PluginGate::set_offline`]) it waits for the call instead, at most
-//!   [`OFFLINE_WAIT`] from that sight. The budget starts once per block (at the first holder
-//!   seen, or the first compare-exchange lost to a call): a later holder does not start it again.
-//!   At the end of it the block makes one last attempt at a free plugin and is then skipped.
+//!   [`OFFLINE_WAIT`] from that sight. The budget starts once per block, at the first holder seen:
+//!   a later holder does not start it again. The whole wait also has a cap from the block's entry,
+//!   the soft bit's turn and the budget, which ends a wait that keeps losing its compare-exchange
+//!   to calls without seeing a holder. At either end the block makes one last attempt at a free
+//!   plugin and is then skipped. A holder first seen within the soft bit's turn gets its whole
+//!   budget; one first seen later can be cut short by the cap.
 //!
 //! So a call that holds the plugin for less than [`AUDIO_SPIN`] (track info, an ARA link: a few
 //! microseconds) costs no block, even one it took late in the soft bit's spin, as long as its
@@ -146,10 +149,9 @@ impl PluginGate {
         }
         self.waited.fetch_add(1, Ordering::Relaxed);
         let start = Instant::now();
-        // When this block first saw a holder or lost its compare-exchange to a call: the budget
-        // for the hold runs from there, once, so a call let in late in the soft bit's spin still
-        // gets the whole budget, and a later holder does not start it again. Every pass after the
-        // soft bit's spin has it set, so the whole wait is bounded: AUDIO_SPIN and then the budget.
+        // When this block first saw a holder (in the word it read, or in the word that beat its
+        // compare-exchange): the hold's budget runs from there, once, so a call let in late in the
+        // soft bit's turn still gets its whole budget, and a later holder does not start it again.
         let mut held_since: Option<Instant> = None;
         let mut spins = 0u32;
         loop {
@@ -157,6 +159,9 @@ impl PluginGate {
             let now = Instant::now();
             // The mode where it is used: a switch during the wait counts from the next look.
             let offline = self.offline.load(Ordering::Acquire);
+            let budget = if offline { OFFLINE_WAIT } else { AUDIO_SPIN };
+            #[cfg(test)]
+            tests::at_look(&self.word, start);
             let mut word = self.word.load(Ordering::Acquire);
             // Free, or only a call looking for a gap whose turn is over: take the plugin.
             if word & (AUDIO | STATE) == 0 && (word & WANT == 0 || now - start >= AUDIO_SPIN) {
@@ -164,16 +169,21 @@ impl PluginGate {
                 tests::before_exchange(&self.word);
                 match self.word.compare_exchange(word, word | AUDIO, Ordering::Acquire, Ordering::Acquire) {
                     Ok(_) => return Some(AudioHold(&self.word)),
-                    // Lost to a call (it raised its bit or took the plugin): a sight of it.
-                    Err(actual) => word = actual | STATE,
+                    // Lost to a call: a sight of a holder only if the word that beat it shows one.
+                    Err(actual) => word = actual,
                 }
             }
             if word & (AUDIO | STATE) != 0 && held_since.is_none() {
                 // The clock after the look, so the holder gets the whole budget from its sight.
                 held_since = Some(Instant::now());
             }
-            if held_since.is_some_and(|since| now.saturating_duration_since(since) >= if offline { OFFLINE_WAIT } else { AUDIO_SPIN }) {
-                // The deadline: one last attempt at a free plugin, then the block is skipped.
+            // Two deadlines, checked on every pass whatever branch it took: the hold's budget from the
+            // first sight of a holder, and the whole wait's cap from the block's entry (the soft
+            // turn and the budget), which also ends a wait that keeps losing its exchange to calls
+            // without seeing a holder. A holder first seen within the soft turn gets its whole budget.
+            let held_too_long = held_since.is_some_and(|since| now.saturating_duration_since(since) >= budget);
+            if held_too_long || now - start >= AUDIO_SPIN + budget {
+                // One last attempt at a free plugin, then the block is skipped.
                 let word = self.word.load(Ordering::Acquire);
                 if word & (AUDIO | STATE) == 0
                     && self.word.compare_exchange(word, word | AUDIO, Ordering::Acquire, Ordering::Relaxed).is_ok()
@@ -254,9 +264,85 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    type Hook = Cell<Option<fn(&AtomicU32)>>;
+    type LookHook = Cell<Option<fn(&AtomicU32, Instant)>>;
+
     thread_local! {
         /// Runs on the block's thread between its look at a free word and its compare-exchange.
-        static BEFORE_EXCHANGE: Cell<Option<fn(&AtomicU32)>> = const { Cell::new(None) };
+        static BEFORE_EXCHANGE: Hook = const { Cell::new(None) };
+        /// Runs on the block's thread before each look, with the block's start.
+        static AT_LOOK: LookHook = const { Cell::new(None) };
+    }
+
+    pub(super) fn at_look(word: &AtomicU32, start: Instant) {
+        if let Some(hook) = AT_LOOK.with(Cell::get) {
+            hook(word, start);
+        }
+    }
+
+    #[test]
+    fn a_lost_exchange_does_not_cut_a_later_holder_short() {
+        // The reader's trace, played on the word by hooks on the block's thread: the holder that
+        // made the block miss its entry is gone at its first look; its compare-exchange loses to a
+        // call raising its soft bit; that call takes the plugin late in the soft bit's turn (at half
+        // of AUDIO_SPIN) and gives it back at 1.25 AUDIO_SPIN, a hold of under AUDIO_SPIN. The
+        // hold's budget runs from its sight, so the block is processed. Counting the budget from
+        // the lost exchange, it was passed dry. The hooks act on the block's own clock and never
+        // in the same pass as each other, so no scheduling makes a counted round dry: whenever a
+        // deadline is reached, the release has run in that pass. A round in which the block came
+        // back too late for the call to take the plugin in the turn counts for nothing.
+        static PHASE: AtomicU32 = AtomicU32::new(0);
+        let (mut counted, mut rounds) = (0u32, 0u32);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while counted < 50 && Instant::now() < deadline {
+            rounds += 1;
+            PHASE.store(0, Ordering::Relaxed);
+            let gate = PluginGate::new();
+            gate.word.store(STATE, Ordering::Release);
+            let entered = std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        AT_LOOK.with(|hook| hook.set(Some(|word: &AtomicU32, start: Instant| {
+                            let late = start.elapsed();
+                            match PHASE.load(Ordering::Relaxed) {
+                                0 => {
+                                    word.store(0, Ordering::Release);
+                                    PHASE.store(1, Ordering::Relaxed);
+                                }
+                                2 if late >= AUDIO_SPIN / 2 => {
+                                    // Too late for a take in the soft bit's turn: not this round.
+                                    let take = if late < AUDIO_SPIN { STATE } else { 0 };
+                                    word.store(take, Ordering::Release);
+                                    PHASE.store(if take == STATE { 3 } else { 5 }, Ordering::Relaxed);
+                                }
+                                3 if late >= AUDIO_SPIN * 5 / 4 => {
+                                    word.store(0, Ordering::Release);
+                                    PHASE.store(4, Ordering::Relaxed);
+                                }
+                                _ => {}
+                            }
+                        })));
+                        BEFORE_EXCHANGE.with(|hook| hook.set(Some(|word: &AtomicU32| {
+                            if PHASE.load(Ordering::Relaxed) == 1 {
+                                word.fetch_or(WANT, Ordering::AcqRel);
+                                PHASE.store(2, Ordering::Relaxed);
+                            }
+                        })));
+                        let entered = gate.enter_block().map(|_hold| ());
+                        AT_LOOK.with(|hook| hook.set(None));
+                        BEFORE_EXCHANGE.with(|hook| hook.set(None));
+                        entered
+                    })
+                    .join()
+                    .unwrap()
+            });
+            // Counted once the call took the plugin in the turn, whether the block then ran or not.
+            if matches!(PHASE.load(Ordering::Relaxed), 3 | 4) {
+                counted += 1;
+                assert!(entered.is_some(), "round {rounds}: a short hold after a lost exchange cost the block");
+            }
+        }
+        assert!(counted > 0, "no round played the trace ({rounds} rounds)");
     }
 
     pub(super) fn before_exchange(word: &AtomicU32) {
@@ -269,9 +355,10 @@ mod tests {
     fn a_block_that_loses_every_compare_exchange_still_meets_its_deadline() {
         // Between every look and its compare-exchange a call raises its soft bit, or takes the
         // plugin and gives it back (the bit goes again): the block never sees a holder and never
-        // wins. Its wait still ends, by the deadline: one last attempt takes the free plugin.
+        // wins. Its wait still ends, by its cap from entry (the soft bit's turn and the budget):
+        // one last attempt takes the free plugin.
         static FLIPS: AtomicU32 = AtomicU32::new(0);
-        // Without a deadline the block would lose forever: the hook stops after CAP flips, so such a
+        // Without the cap the block would lose forever: the hook stops after CAP flips, so such a
         // block ends late instead of hanging the test, and the count tells (no clock).
         const CAP: u32 = 1_000_000;
         let gate = PluginGate::new();
@@ -293,7 +380,7 @@ mod tests {
                 .join()
                 .unwrap()
         });
-        assert!(FLIPS.load(Ordering::Relaxed) < CAP, "the block ended by its deadline, not when the calls stopped");
+        assert!(FLIPS.load(Ordering::Relaxed) < CAP, "the block ended by its cap, not when the calls stopped");
         assert!(entered.is_some(), "the last attempt found the plugin free");
         assert!(waited >= AUDIO_SPIN, "after the deadline: {waited:?}");
         assert_eq!(gate.dry_blocks(), 0);
