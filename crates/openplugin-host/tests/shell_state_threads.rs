@@ -66,16 +66,19 @@ fn a_block_that_starts_during_a_save_is_dry_and_does_not_wait() {
     let saver = thread::spawn(move || save(a.ptr()));
     wait_for(&IN_SAVE);
 
-    let started = Instant::now();
-    let (ran, out) = block(a);
-    assert_eq!(ran, 1, "a skipped block still reports success");
-    assert!(out.iter().all(|sample| *sample == 1.0), "a skipped block is the input, not the plugin");
-    for _ in 0..50 {
-        assert_eq!(block(a).0, 1);
+    let (dry, met) = (shell::dry_blocks(a.ptr()), shell::waited_blocks(a.ptr()));
+    for n in 0..51 {
+        let (ran, out) = block(a);
+        assert_eq!(ran, 1, "a skipped block still reports success");
+        assert!(out.iter().all(|sample| *sample == 1.0), "block {n}: a skipped block is the input, not the plugin");
     }
     // A reset during the save is deferred, not performed under the saver.
     unsafe { shell::reset(a.ptr()) };
-    assert!(started.elapsed() < Duration::from_millis(500), "the audio side waited");
+    // The gate's own counts, not a clock: every block met the call and was passed dry, and the
+    // save still holds the plugin, so no block waited for its hold to end.
+    assert_eq!(shell::waited_blocks(a.ptr()) - met, 51, "every block met the save at the gate");
+    assert_eq!(shell::dry_blocks(a.ptr()) - dry, 51, "every block was passed dry");
+    assert!(IN_SAVE.load(Ordering::SeqCst), "the save's hold ended while the blocks ran");
 
     HOLD_SAVE.store(false, Ordering::SeqCst);
     let saved = saver.join().unwrap();

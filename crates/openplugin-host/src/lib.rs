@@ -21,8 +21,9 @@
 //! most [`openplugin_core::gate::OFFLINE_WAIT`]:
 //!
 //! - `process_*` take the gate per block ([`openplugin_core::PluginGate::enter_block`]).
-//!   A block that meets a state call holding the plugin longer than that is
-//!   **skipped**: the input is copied to the output (dry), the plugin is not
+//!   A block that meets a state call holding the plugin longer than that (or,
+//!   at the gate's cap, loses its final attempt to a call's soft bit with the
+//!   plugin free) is **skipped**: the input is copied to the output (dry), the plugin is not
 //!   entered, the call still returns success, and [`HostSession::dry_blocks`]
 //!   counts it. The skipped block's parameter events go to the plane and its
 //!   notes and MIDI are delivered at the start of the next block. `reset`
@@ -411,14 +412,16 @@ impl HostSession {
 
     /// Blocks passed through dry since the engine was made, because a state call held the plugin
     /// ([`openplugin_core::gate`]: in real time a call that held it longer than the spin, offline
-    /// calls that held it for the offline wait; the gate's documentation has the cases). Any thread.
+    /// calls that held it for the offline wait, and a wait that reached its cap from the block's
+    /// entry; the gate's documentation has the cases). Any thread.
     pub fn dry_blocks(&self) -> u64 {
         self.gate.dry_blocks()
     }
 
-    /// Blocks that met a state call at the gate and had to wait, whether they then ran or were
-    /// passed dry ([`openplugin_core::PluginGate::waited_blocks`]): a test reads here that its
-    /// blocks met its calls. Any thread.
+    /// Blocks whose first compare-exchange at the gate failed, whether they then ran or were
+    /// passed dry ([`openplugin_core::PluginGate::waited_blocks`]): a call held the plugin, had
+    /// announced itself or only raised its soft bit (which a request that clears at once also
+    /// does). A test reads here that its blocks met its calls. Any thread.
     pub fn waited_blocks(&self) -> u64 {
         self.gate.waited_blocks()
     }

@@ -263,7 +263,8 @@ impl Plugin for Split {
     fn save_state(&mut self) -> Option<Vec<u8>> {
         self.probe.in_save.store(true, Ordering::SeqCst);
         let start = std::time::Instant::now();
-        while self.probe.hold_save.load(Ordering::SeqCst) && start.elapsed().as_secs() < 5 {
+        // A hang guard for a test that fails before it releases; the test releases far earlier.
+        while self.probe.hold_save.load(Ordering::SeqCst) && start.elapsed().as_secs() < 60 {
             std::hint::spin_loop();
         }
         self.probe.in_save.store(false, Ordering::SeqCst);
@@ -909,17 +910,48 @@ fn a_chunk_that_leaves_out_the_parameters_gets_them_back() {
     assert!(out.iter().all(|c| c.iter().all(|s| *s == 5.75)), "the engine has the chunk and the knob value: {}", out[0][0]);
 }
 
+/// A save held inside the plugin on another thread. Dropped on any way out of a test (a failed
+/// assert included), it releases the hold and joins the thread before the adapter goes: no thread
+/// is left inside a plugin that is being destroyed.
+struct HeldSave {
+    hold: Arc<AtomicBool>,
+    saver: Option<std::thread::JoinHandle<Option<Vec<u8>>>>,
+}
+
+impl HeldSave {
+    fn start(plugin: PluginPtr, hold: &Arc<AtomicBool>) -> Self {
+        hold.store(true, Ordering::SeqCst);
+        let saver = std::thread::spawn(move || {
+            let plugin = plugin;
+            save(plugin.0)
+        });
+        Self { hold: Arc::clone(hold), saver: Some(saver) }
+    }
+
+    /// Releases the hold and returns what the save returned.
+    fn finish(mut self) -> Option<Vec<u8>> {
+        self.hold.store(false, Ordering::SeqCst);
+        self.saver.take().and_then(|saver| saver.join().ok()).flatten()
+    }
+}
+
+impl Drop for HeldSave {
+    fn drop(&mut self) {
+        self.hold.store(false, Ordering::SeqCst);
+        if let Some(saver) = self.saver.take() {
+            let _ = saver.join();
+        }
+    }
+}
+
 #[test]
 fn the_notes_of_a_block_skipped_by_a_save_reach_the_next_block() {
     let probe = SplitProbe::default();
     let adapter = activated(Split { level: 0.0, program: 1, probe: probe.clone() });
     let plugin = PluginPtr(adapter.as_plugin());
-    probe.hold_save.store(true, Ordering::SeqCst);
-    let saver = std::thread::spawn(move || {
-        let plugin = plugin;
-        save(plugin.0)
-    });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    // Declared after the adapter, so dropped before it.
+    let held = HeldSave::start(plugin, &probe.hold_save);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !probe.in_save.load(Ordering::SeqCst) {
         assert!(std::time::Instant::now() < deadline, "the save never started");
         std::thread::yield_now();
@@ -935,8 +967,7 @@ fn the_notes_of_a_block_skipped_by_a_save_reach_the_next_block() {
     assert!(out.iter().all(|c| c.iter().all(|s| *s == DRY)), "the block during the save is dry");
     assert_eq!(probe.notes.load(Ordering::SeqCst), 0, "a skipped block does not enter the plugin");
 
-    probe.hold_save.store(false, Ordering::SeqCst);
-    assert!(saver.join().unwrap().is_some());
+    assert!(held.finish().is_some());
     assert_eq!(run_block(plugin.0, &mut out, &mut input), 1);
     assert_eq!(out[0][0], 1.0, "the plugin runs again");
     assert_eq!(probe.notes.load(Ordering::SeqCst), 0b01_10, "the note-on, then the note-off");

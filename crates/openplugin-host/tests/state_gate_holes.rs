@@ -122,10 +122,11 @@ fn track(round: u32) -> TrackInfo {
     info
 }
 
-/// Waits until `done`, at most 4 s (the test plugin ends a held save itself after 5 s).
+/// Waits until `done`, at most 50 s: a hang guard, not a measure (the test plugin ends a held save
+/// itself after 60 s). A loaded runner that starves the audio thread for seconds only makes it longer.
 fn wait_for(mut done: impl FnMut() -> bool) {
     let start = Instant::now();
-    while !done() && start.elapsed() < Duration::from_secs(4) {
+    while !done() && start.elapsed() < Duration::from_secs(50) {
         std::thread::yield_now();
     }
 }

@@ -7,8 +7,10 @@
 //! - A state call ([`PluginGate::enter_state`]) first looks for a gap between blocks: it raises
 //!   a soft bit (`WANT`) and takes the plugin as soon as no block is in flight. A block that starts
 //!   while the bit is up spins at most [`AUDIO_SPIN`] for the call to take the plugin and give it
-//!   back, then goes ahead either way: the soft bit never costs a block. Only a call that finds
-//!   no gap for [`GAP_WAIT`] announces itself as before (`STATE`).
+//!   back, then goes ahead. The soft bit alone costs a block only in one case: a block that keeps
+//!   losing its compare-exchange to the bit going up and down (a caller retrying in a tight loop)
+//!   until the cap below, and loses its final attempt too, is skipped with the plugin free. Only a
+//!   call that finds no gap for [`GAP_WAIT`] announces itself as before (`STATE`).
 //! - The audio thread takes the gate per block with [`PluginGate::enter_block`]. When it first sees
 //!   a call holding the plugin (or announced), a block in real time spins at most [`AUDIO_SPIN`]
 //!   from that sight and is then skipped (passed dry, counted in [`PluginGate::dry_blocks`]);
@@ -17,12 +19,15 @@
 //!   a later holder does not start it again. The whole wait also has a cap from the block's entry,
 //!   the soft bit's turn and the budget, which ends a wait that keeps losing its compare-exchange
 //!   to calls without seeing a holder. At either end the block makes one last attempt at a free
-//!   plugin and is then skipped. A holder first seen within the soft bit's turn gets its whole
-//!   budget; one first seen later can be cut short by the cap.
+//!   plugin and is then skipped: when the plugin is still held, or when that attempt's
+//!   compare-exchange loses (to a soft bit going up or down) with the plugin free. A holder first
+//!   seen within the soft bit's turn gets its whole budget; one first seen later can be cut short
+//!   by the cap.
 //!
 //! So a call that holds the plugin for less than [`AUDIO_SPIN`] (track info, an ARA link: a few
 //! microseconds) costs no block, even one it took late in the soft bit's spin, as long as its
-//! thread keeps the processor and no other call follows it at once; offline a block waits for
+//! thread keeps the processor, no other call follows it at once, and the block did not first see
+//! it after the soft bit's turn (the cap; the limits below have every case); offline a block waits for
 //! calls up to [`OFFLINE_WAIT`]. A long call (a chunk saved or loaded) still costs the blocks of
 //! its own length in real time. A block's wait is bounded by the soft bit's spin and then the
 //! budget: about twice [`AUDIO_SPIN`] in real time (more by the clock's polling and the thread's
@@ -36,8 +41,16 @@
 //!   the plugin. A call whose thread misses every gap (it does not get the processor at a block
 //!   boundary, on a loaded machine) announces itself after [`GAP_WAIT`]; from then on it costs
 //!   the blocks that start before its method has run and returned, as before the gap.
-//! - Offline, a block is skipped only [`OFFLINE_WAIT`] after its first sight of a holder: one call
-//!   that hangs or is that slow, or two long calls in a row that together hold the plugin past it.
+//! - A block that first sees a holder after the soft bit's turn (it lost its compare-exchange to
+//!   calls that only raised the soft bit until then) has less than the whole budget for that hold:
+//!   the cap from its entry ends the wait, and the block is skipped if the plugin is not free then.
+//! - Offline, a block is skipped only [`OFFLINE_WAIT`] after its first sight of a holder, or at the
+//!   cap ([`AUDIO_SPIN`] and [`OFFLINE_WAIT`] from its entry): one call that hangs or is that slow,
+//!   several calls in a row that together hold the plugin that long, an announced call, or a
+//!   holder whose thread loses the processor that long.
+//! - At either end the final attempt can lose its compare-exchange to a call's soft bit while the
+//!   plugin is free: the block is skipped all the same. So "a holder" is not the only cause of a
+//!   skip, in real time or offline.
 //! - The mode ([`PluginGate::set_offline`]) comes from the host's signal; a host that never says
 //!   "offline" renders as real time here. The entries that do not wait ([`PluginGate::enter_audio`])
 //!   count as holders for a block that meets them.
@@ -127,16 +140,20 @@ impl PluginGate {
         self.offline.store(offline, Ordering::Release);
     }
 
-    /// Blocks skipped since the gate was made: in real time, the blocks that still saw a state call
-    /// holding the plugin [`AUDIO_SPIN`] after they first saw one; offline, only those that waited
-    /// [`OFFLINE_WAIT`] in vain. Any thread.
+    /// Blocks skipped since the gate was made: those whose final attempt failed when their budget
+    /// ran out ([`AUDIO_SPIN`] in real time, [`OFFLINE_WAIT`] offline, from their first sight of a
+    /// holder) or when their wait reached its cap from their entry (the soft bit's turn and the
+    /// budget), because the plugin was still held or because the attempt's compare-exchange lost
+    /// to a call's soft bit with the plugin free. Any thread.
     pub fn dry_blocks(&self) -> u64 {
         self.dry.load(Ordering::Relaxed)
     }
 
-    /// Blocks since the gate was made that met a state call (or another holder) at their entry
-    /// and had to wait, whether they then ran or were skipped: a test that runs blocks beside
-    /// calls reads here that they met. Any thread.
+    /// Blocks since the gate was made whose first compare-exchange at entry failed, whether they
+    /// then ran or were skipped: the word was not free, because a state call held the plugin, had
+    /// announced itself, or only raised its soft bit (a request that may be gone again at the
+    /// block's next look), or another holder held it. A test that runs blocks beside calls reads
+    /// here that they met; a count above zero does not say a block waited for a holder. Any thread.
     pub fn waited_blocks(&self) -> u64 {
         self.waited.load(Ordering::Relaxed)
     }

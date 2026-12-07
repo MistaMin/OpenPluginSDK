@@ -55,7 +55,8 @@ impl Default for Chunky {
 
 fn spin_while(flag: &AtomicBool) {
     let start = std::time::Instant::now();
-    while flag.load(Ordering::SeqCst) && start.elapsed().as_secs() < 5 {
+    // A hang guard for a test that fails before it releases; every test releases far earlier.
+    while flag.load(Ordering::SeqCst) && start.elapsed().as_secs() < 60 {
         std::hint::spin_loop();
     }
 }
