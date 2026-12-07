@@ -13,14 +13,17 @@
 //!   a call holding the plugin (or announced), a block in real time spins at most [`AUDIO_SPIN`]
 //!   from that sight and is then skipped (passed dry, counted in [`PluginGate::dry_blocks`]);
 //!   offline ([`PluginGate::set_offline`]) it waits for the call instead, at most
-//!   [`OFFLINE_WAIT`] from that sight. The budget starts once per block: a later holder in the
-//!   same block does not start it again.
+//!   [`OFFLINE_WAIT`] from that sight. The budget starts once per block (at the first holder
+//!   seen, or the first compare-exchange lost to a call): a later holder does not start it again.
+//!   At the end of it the block makes one last attempt at a free plugin and is then skipped.
 //!
 //! So a call that holds the plugin for less than [`AUDIO_SPIN`] (track info, an ARA link: a few
-//! microseconds) never costs a block, even one it took late in the soft bit's spin, and offline
-//! no call does. A long call (a chunk saved or loaded) still costs the blocks of its own length
-//! in real time. In real time a block waits at most about twice [`AUDIO_SPIN`]: the soft bit's
-//! spin, then a call that took the plugin at its end and the spin for its hold.
+//! microseconds) costs no block, even one it took late in the soft bit's spin, as long as its
+//! thread keeps the processor and no other call follows it at once; offline a block waits for
+//! calls up to [`OFFLINE_WAIT`]. A long call (a chunk saved or loaded) still costs the blocks of
+//! its own length in real time. A block's wait is bounded by the soft bit's spin and then the
+//! budget: about twice [`AUDIO_SPIN`] in real time (more by the clock's polling and the thread's
+//! own preemption), [`AUDIO_SPIN`] and [`OFFLINE_WAIT`] offline.
 //!
 //! Limits, by design (`docs/SHELL.md`, "Threading", has the whole list):
 //! - A caller that retries in a tight loop keeps the soft bit up, so every block spins up to
@@ -71,9 +74,11 @@ pub const AUDIO_SPIN: Duration = Duration::from_micros(20);
 /// processor at a boundary, on a loaded machine) still announces itself and gets in.
 pub const GAP_WAIT: Duration = Duration::from_millis(50);
 
-/// How long a block waits offline for a state call before it is skipped after all, from the block's
+/// How long a block waits offline for state calls before it is skipped after all, from the block's
 /// first sight of a holder. As long as a call may wait for a block (the format entries give up
-/// after 2 s), so only a call that hangs costs a block.
+/// after 2 s). A block reaches it for a call that hangs or is that slow, for several calls in a
+/// row that together hold the plugin that long, for an announced call, or for a holder whose
+/// thread loses the processor that long.
 pub const OFFLINE_WAIT: Duration = Duration::from_secs(2);
 
 /// The gate of one plugin instance. See the module documentation.
@@ -82,6 +87,7 @@ pub struct PluginGate {
     word: AtomicU32,
     offline: AtomicBool,
     dry: AtomicU64,
+    waited: AtomicU64,
 }
 
 /// The audio thread's hold, for the length of one block.
@@ -106,13 +112,14 @@ impl Drop for StateHold<'_> {
 
 impl PluginGate {
     pub const fn new() -> Self {
-        Self { word: AtomicU32::new(0), offline: AtomicBool::new(false), dry: AtomicU64::new(0) }
+        Self { word: AtomicU32::new(0), offline: AtomicBool::new(false), dry: AtomicU64::new(0), waited: AtomicU64::new(0) }
     }
 
     /// Whether the host renders offline (not in real time): then a block waits for a state call
     /// instead of being skipped. The format entries set it from the host's signal, from one thread
     /// at a time (the host's own order of its signals); a block in its wait sees a change at its
-    /// next look. A host that never signals offline renders as real time here. Any thread.
+    /// next look (a decision it took on the mode it read before stands). A host that never signals
+    /// offline renders as real time here. Any thread, one setter at a time.
     pub fn set_offline(&self, offline: bool) {
         self.offline.store(offline, Ordering::Release);
     }
@@ -124,16 +131,25 @@ impl PluginGate {
         self.dry.load(Ordering::Relaxed)
     }
 
+    /// Blocks since the gate was made that met a state call (or another holder) at their entry
+    /// and had to wait, whether they then ran or were skipped: a test that runs blocks beside
+    /// calls reads here that they met. Any thread.
+    pub fn waited_blocks(&self) -> u64 {
+        self.waited.load(Ordering::Relaxed)
+    }
+
     /// Audio side, for one block. `None` when the block must be skipped (passed dry, and counted):
     /// see the module documentation. Never allocates.
     pub fn enter_block(&self) -> Option<AudioHold<'_>> {
         if self.word.compare_exchange(0, AUDIO, Ordering::Acquire, Ordering::Relaxed).is_ok() {
             return Some(AudioHold(&self.word));
         }
+        self.waited.fetch_add(1, Ordering::Relaxed);
         let start = Instant::now();
-        // When this block first saw a holder: the hold's budget runs from there, once, so a
-        // call let in late in the soft bit's spin still gets the whole budget, and a later
-        // holder does not start it again (the block's whole wait stays bounded).
+        // When this block first saw a holder or lost its compare-exchange to a call: the budget
+        // for the hold runs from there, once, so a call let in late in the soft bit's spin still
+        // gets the whole budget, and a later holder does not start it again. Every pass after the
+        // soft bit's spin has it set, so the whole wait is bounded: AUDIO_SPIN and then the budget.
         let mut held_since: Option<Instant> = None;
         let mut spins = 0u32;
         loop {
@@ -142,25 +158,30 @@ impl PluginGate {
             // The mode where it is used: a switch during the wait counts from the next look.
             let offline = self.offline.load(Ordering::Acquire);
             let mut word = self.word.load(Ordering::Acquire);
-            // Free, or only a call looking for a gap whose turn is over: take the plugin. A lost
-            // compare-exchange is a look too (at the word that beat it), so a block that keeps
-            // losing to calls still meets its deadline below.
+            // Free, or only a call looking for a gap whose turn is over: take the plugin.
             if word & (AUDIO | STATE) == 0 && (word & WANT == 0 || now - start >= AUDIO_SPIN) {
+                #[cfg(test)]
+                tests::before_exchange(&self.word);
                 match self.word.compare_exchange(word, word | AUDIO, Ordering::Acquire, Ordering::Acquire) {
                     Ok(_) => return Some(AudioHold(&self.word)),
-                    Err(actual) => word = actual,
+                    // Lost to a call (it raised its bit or took the plugin): a sight of it.
+                    Err(actual) => word = actual | STATE,
                 }
             }
-            if word & (AUDIO | STATE) != 0 {
-                match held_since {
-                    Some(since) if now.saturating_duration_since(since) >= if offline { OFFLINE_WAIT } else { AUDIO_SPIN } => {
-                        self.dry.fetch_add(1, Ordering::Relaxed);
-                        return None;
-                    }
-                    Some(_) => {}
-                    // The clock after the look, so the holder gets the whole budget from its sight.
-                    None => held_since = Some(Instant::now()),
+            if word & (AUDIO | STATE) != 0 && held_since.is_none() {
+                // The clock after the look, so the holder gets the whole budget from its sight.
+                held_since = Some(Instant::now());
+            }
+            if held_since.is_some_and(|since| now.saturating_duration_since(since) >= if offline { OFFLINE_WAIT } else { AUDIO_SPIN }) {
+                // The deadline: one last attempt at a free plugin, then the block is skipped.
+                let word = self.word.load(Ordering::Acquire);
+                if word & (AUDIO | STATE) == 0
+                    && self.word.compare_exchange(word, word | AUDIO, Ordering::Acquire, Ordering::Relaxed).is_ok()
+                {
+                    return Some(AudioHold(&self.word));
                 }
+                self.dry.fetch_add(1, Ordering::Relaxed);
+                return None;
             }
             spins += 1;
             if offline && spins > 64 {
@@ -231,6 +252,53 @@ pub fn has_state_chunk(plugin: &mut dyn Plugin) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Runs on the block's thread between its look at a free word and its compare-exchange.
+        static BEFORE_EXCHANGE: Cell<Option<fn(&AtomicU32)>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn before_exchange(word: &AtomicU32) {
+        if let Some(hook) = BEFORE_EXCHANGE.with(Cell::get) {
+            hook(word);
+        }
+    }
+
+    #[test]
+    fn a_block_that_loses_every_compare_exchange_still_meets_its_deadline() {
+        // Between every look and its compare-exchange a call raises its soft bit, or takes the
+        // plugin and gives it back (the bit goes again): the block never sees a holder and never
+        // wins. Its wait still ends, by the deadline: one last attempt takes the free plugin.
+        static FLIPS: AtomicU32 = AtomicU32::new(0);
+        // Without a deadline the block would lose forever: the hook stops after CAP flips, so such a
+        // block ends late instead of hanging the test, and the count tells (no clock).
+        const CAP: u32 = 1_000_000;
+        let gate = PluginGate::new();
+        // A call looking for a gap: the block misses its first entry and spins the soft bit's turn.
+        gate.word.store(WANT, Ordering::Release);
+        let (entered, waited) = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    BEFORE_EXCHANGE.with(|hook| hook.set(Some(|word: &AtomicU32| {
+                        if FLIPS.fetch_add(1, Ordering::Relaxed) < CAP {
+                            word.fetch_xor(WANT, Ordering::AcqRel);
+                        }
+                    })));
+                    let start = Instant::now();
+                    let entered = gate.enter_block().map(|_hold| ());
+                    BEFORE_EXCHANGE.with(|hook| hook.set(None));
+                    (entered, start.elapsed())
+                })
+                .join()
+                .unwrap()
+        });
+        assert!(FLIPS.load(Ordering::Relaxed) < CAP, "the block ended by its deadline, not when the calls stopped");
+        assert!(entered.is_some(), "the last attempt found the plugin free");
+        assert!(waited >= AUDIO_SPIN, "after the deadline: {waited:?}");
+        assert_eq!(gate.dry_blocks(), 0);
+        assert_eq!(gate.waited_blocks(), 1, "a block that met a call is counted once");
+    }
 
     #[test]
     fn a_block_skips_while_a_state_call_holds_and_a_state_call_gives_up_on_a_block() {
@@ -343,7 +411,7 @@ mod tests {
         assert!(gate.enter_block().is_none(), "a call holds the plugin for longer than the spin");
         let waited = start.elapsed();
         // At least the spin, and far less than a wait (a loaded machine may add a time slice).
-        assert!(waited >= AUDIO_SPIN && waited < Duration::from_secs(1), "{waited:?}");
+        assert!(waited >= AUDIO_SPIN && waited < OFFLINE_WAIT, "{waited:?}");
         assert_eq!(gate.dry_blocks(), 1, "the skipped block is counted");
         assert!(gate.enter_audio().is_none(), "the non-waiting entry does not skip a block: not counted");
         assert_eq!(gate.dry_blocks(), 1);
@@ -395,7 +463,7 @@ mod tests {
         drop(held);
         // Read once, the mode kept the block waiting for OFFLINE_WAIT (2 s).
         assert!(entered.is_none(), "the call still holds the plugin: in real time the block is skipped");
-        assert!(waited < Duration::from_secs(1), "it saw the switch: {waited:?}");
+        assert!(waited < OFFLINE_WAIT, "it saw the switch: {waited:?}");
         assert_eq!(gate.dry_blocks(), 1);
     }
 
@@ -420,7 +488,7 @@ mod tests {
             block.join().unwrap()
         });
         assert!(entered.is_none());
-        assert!(waited >= AUDIO_SPIN && waited < Duration::from_secs(1), "{waited:?}");
+        assert!(waited >= AUDIO_SPIN && waited < OFFLINE_WAIT, "{waited:?}");
         assert_eq!(gate.dry_blocks(), 1);
         gate.word.store(0, Ordering::Release);
     }

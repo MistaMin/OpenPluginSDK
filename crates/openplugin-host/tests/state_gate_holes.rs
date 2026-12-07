@@ -99,7 +99,9 @@ fn beside(e: &HostSession, frames: usize, period: Option<Duration>, min_rounds: 
         }
         let first = STARTED.load(Ordering::Acquire);
         let mut rounds = 0;
-        while rounds < min_rounds || (STARTED.load(Ordering::Acquire) - first < min_blocks && Instant::now() < deadline) {
+        while rounds < min_rounds
+            || ((STARTED.load(Ordering::Acquire) - first < min_blocks || e.waited_blocks() == 0) && Instant::now() < deadline)
+        {
             round(rounds);
             rounds += 1;
         }
@@ -108,6 +110,7 @@ fn beside(e: &HostSession, frames: usize, period: Option<Duration>, min_rounds: 
         Run { beside, rounds, unprocessed: audio.join().unwrap() }
     });
     assert!(run.beside >= min_blocks, "only {} blocks ran beside {} rounds of calls", run.beside, run.rounds);
+    assert!(e.waited_blocks() > 0, "no block met a call at the gate in {} blocks", run.beside);
     run
 }
 

@@ -410,10 +410,17 @@ impl HostSession {
     }
 
     /// Blocks passed through dry since the engine was made, because a state call held the plugin
-    /// ([`openplugin_core::gate`]: in real time only a call longer than its spin, offline only one
-    /// that hangs). Any thread.
+    /// ([`openplugin_core::gate`]: in real time a call that held it longer than the spin, offline
+    /// calls that held it for the offline wait; the gate's documentation has the cases). Any thread.
     pub fn dry_blocks(&self) -> u64 {
         self.gate.dry_blocks()
+    }
+
+    /// Blocks that met a state call at the gate and had to wait, whether they then ran or were
+    /// passed dry ([`openplugin_core::PluginGate::waited_blocks`]): a test reads here that its
+    /// blocks met its calls. Any thread.
+    pub fn waited_blocks(&self) -> u64 {
+        self.gate.waited_blocks()
     }
 
     /// Run `f` with exclusive access to the audio state. Message thread.
@@ -726,7 +733,10 @@ impl HostSession {
     }
 
     /// Offline rendering on or off ([`Plugin::set_offline`]); the audio
-    /// thread applies it at the start of the next block.
+    /// thread applies it to the plugin at the start of the next block, and the
+    /// gate at a waiting block's next look. One setter at a time (the host's
+    /// signal, in its order): two at once can leave the plugin and the gate
+    /// with different modes until the next call.
     pub fn set_offline(&self, offline: bool) {
         // Offline a block waits for a state call instead of passing dry.
         self.gate.set_offline(offline);

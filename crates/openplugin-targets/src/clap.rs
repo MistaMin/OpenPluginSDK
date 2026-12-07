@@ -1827,17 +1827,17 @@ fn drain_note_ends(instance: &mut Instance, out: *const clap_output_events, time
     }
 }
 
-fn release_offline_momentary(instance: &mut Instance, offline: bool) {
+fn release_offline_momentary(plane: &ParamPlane, inner: &mut dyn Plugin, offline: bool) {
     if !offline {
         return;
     }
-    let params = instance.inner.info().params;
+    let params = inner.info().params;
     for (index, param) in params.iter().enumerate() {
         if param.flags.contains(ParamFlags::MOMENTARY) {
-            instance.plane.store(index, param.default);
+            plane.store(index, param.default);
         }
     }
-    release_momentary(instance.inner.as_mut());
+    release_momentary(inner);
 }
 
 unsafe extern "C" fn tail_get(plugin: *const clap_plugin) -> u32 {
@@ -2075,14 +2075,24 @@ unsafe extern "C" fn render_set(plugin: *const clap_plugin, mode: u32) -> bool {
     guarded(std::ptr::null(), false, || {
         let Some(raw) = (unsafe { state_target(plugin) }) else { return false };
         let offline = mode == RENDER_OFFLINE;
+        // Serialised with the instance's state calls. One that comes while a state call of this
+        // instance is in progress (a host calling it from inside a state callback) is refused: it
+        // would take a second hold, whose end would release the first.
+        let _serial = match unsafe { &*std::ptr::addr_of!((*raw).state_lock) }.try_lock() {
+            Ok(serial) => serial,
+            Err(std::sync::TryLockError::Poisoned(serial)) => serial.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
         // The plugin object is changed between blocks, as for a state call (`process` may run).
         let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
         let Some(_held) = gate.enter_state(STATE_WAIT) else { return false };
         // Offline a block waits for a state call instead of passing dry.
         gate.set_offline(offline);
-        let instance = unsafe { &mut *raw };
-        instance.inner.set_offline(offline);
-        release_offline_momentary(instance, offline);
+        // Only the plugin object and the atomic parameter plane: a refused block may meanwhile
+        // use the rest of the instance (its event queue).
+        let (plane, inner) = unsafe { (&*std::ptr::addr_of!((*raw).plane), &mut *std::ptr::addr_of_mut!((*raw).inner)) };
+        inner.set_offline(offline);
+        release_offline_momentary(plane, inner.as_mut(), offline);
         true
     })
 }
@@ -2506,6 +2516,12 @@ impl<P: Plugin + 'static> ClapAdapter<P> {
     /// (`openplugin_core::gate`). For tests.
     pub fn dry_blocks(&self) -> u64 {
         instance(self.raw).map_or(0, |inst| inst.gate.dry_blocks())
+    }
+
+    /// Blocks that met a state call at the gate and had to wait (`PluginGate::waited_blocks`).
+    /// For tests.
+    pub fn waited_blocks(&self) -> u64 {
+        instance(self.raw).map_or(0, |inst| inst.gate.waited_blocks())
     }
 
     /// The plugin's parameter plane, as the host and the editor see it.
