@@ -627,6 +627,32 @@ impl<P: Plugin, F: Fn() -> P + Send + 'static> Plugin for SurroundAdapter<P, F> 
         }
     }
 
+    fn supports_f64(&self) -> bool {
+        self.engines[0].plugin.supports_f64()
+    }
+
+    fn process_f64(&mut self, io: &mut [&mut [f64]], frames: usize) {
+        match self.mode {
+            Mode::Native => self.engines[0].plugin.process_f64(io, frames),
+            _ => openplugin_core::f64_path::process_via_f32(self, io, frames),
+        }
+    }
+
+    fn process_buses_f64(
+        &mut self,
+        io: &mut [&mut [f64]],
+        sidechain: Option<&[&[f64]]>,
+        frames: usize,
+    ) {
+        match self.mode {
+            Mode::Native => self.engines[0].plugin.process_buses_f64(io, sidechain, frames),
+            _ => {
+                let _ = sidechain;
+                openplugin_core::f64_path::process_via_f32(self, io, frames);
+            }
+        }
+    }
+
     fn note_ports(&self) -> NotePorts {
         self.engines[0].plugin.note_ports()
     }
