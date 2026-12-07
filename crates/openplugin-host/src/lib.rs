@@ -411,7 +411,8 @@ impl HostSession {
 
     /// Blocks passed through dry since the engine was made, because a state call held the plugin
     /// ([`openplugin_core::gate`]: in real time a call that held it longer than the spin, offline
-    /// calls that held it for the offline wait; the gate's documentation has the cases). Any thread.
+    /// calls that held it for the offline wait, and a wait that reached its cap from the block's
+    /// entry; the gate's documentation has the cases). Any thread.
     pub fn dry_blocks(&self) -> u64 {
         self.gate.dry_blocks()
     }

@@ -22,7 +22,8 @@
 //!
 //! So a call that holds the plugin for less than [`AUDIO_SPIN`] (track info, an ARA link: a few
 //! microseconds) costs no block, even one it took late in the soft bit's spin, as long as its
-//! thread keeps the processor and no other call follows it at once; offline a block waits for
+//! thread keeps the processor, no other call follows it at once, and the block did not first see
+//! it after the soft bit's turn (the cap; the limits below have every case); offline a block waits for
 //! calls up to [`OFFLINE_WAIT`]. A long call (a chunk saved or loaded) still costs the blocks of
 //! its own length in real time. A block's wait is bounded by the soft bit's spin and then the
 //! budget: about twice [`AUDIO_SPIN`] in real time (more by the clock's polling and the thread's
@@ -36,8 +37,12 @@
 //!   the plugin. A call whose thread misses every gap (it does not get the processor at a block
 //!   boundary, on a loaded machine) announces itself after [`GAP_WAIT`]; from then on it costs
 //!   the blocks that start before its method has run and returned, as before the gap.
-//! - Offline, a block is skipped only [`OFFLINE_WAIT`] after its first sight of a holder: one call
-//!   that hangs or is that slow, or two long calls in a row that together hold the plugin past it.
+//! - A block that first sees a holder after the soft bit's turn (it lost its compare-exchange to
+//!   calls that only raised the soft bit until then) has less than the whole budget for that hold:
+//!   the cap from its entry ends the wait, and the block is skipped if the plugin is not free then.
+//! - Offline, a block is skipped only [`OFFLINE_WAIT`] after its first sight of a holder, or at the
+//!   cap: one call that hangs or is that slow, several calls in a row that together hold the plugin
+//!   that long, an announced call, or a holder whose thread loses the processor that long.
 //! - The mode ([`PluginGate::set_offline`]) comes from the host's signal; a host that never says
 //!   "offline" renders as real time here. The entries that do not wait ([`PluginGate::enter_audio`])
 //!   count as holders for a block that meets them.
@@ -127,9 +132,10 @@ impl PluginGate {
         self.offline.store(offline, Ordering::Release);
     }
 
-    /// Blocks skipped since the gate was made: in real time, the blocks that still saw a state call
-    /// holding the plugin [`AUDIO_SPIN`] after they first saw one; offline, only those that waited
-    /// [`OFFLINE_WAIT`] in vain. Any thread.
+    /// Blocks skipped since the gate was made: those that still found the plugin held when their
+    /// budget ran out ([`AUDIO_SPIN`] in real time, [`OFFLINE_WAIT`] offline, from their first
+    /// sight of a holder) or when their wait reached its cap from their entry (the soft bit's turn
+    /// and the budget). Any thread.
     pub fn dry_blocks(&self) -> u64 {
         self.dry.load(Ordering::Relaxed)
     }

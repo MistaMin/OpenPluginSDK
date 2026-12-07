@@ -263,7 +263,8 @@ impl Plugin for Split {
     fn save_state(&mut self) -> Option<Vec<u8>> {
         self.probe.in_save.store(true, Ordering::SeqCst);
         let start = std::time::Instant::now();
-        while self.probe.hold_save.load(Ordering::SeqCst) && start.elapsed().as_secs() < 5 {
+        // A hang guard for a test that fails before it releases; the test releases far earlier.
+        while self.probe.hold_save.load(Ordering::SeqCst) && start.elapsed().as_secs() < 60 {
             std::hint::spin_loop();
         }
         self.probe.in_save.store(false, Ordering::SeqCst);
@@ -919,7 +920,7 @@ fn the_notes_of_a_block_skipped_by_a_save_reach_the_next_block() {
         let plugin = plugin;
         save(plugin.0)
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !probe.in_save.load(Ordering::SeqCst) {
         assert!(std::time::Instant::now() < deadline, "the save never started");
         std::thread::yield_now();

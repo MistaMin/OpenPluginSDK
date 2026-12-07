@@ -2240,20 +2240,22 @@ fn read_track_info(host: *const clap_host) -> Option<TrackInfo> {
 fn track_info_changed(plugin: *const clap_plugin) {
     let Some(raw) = (unsafe { state_target(plugin) }) else { return };
     let Some(info) = read_track_info(unsafe { (*raw).host }) else { return };
-    let inst = unsafe { &mut *raw };
-    if inst.track_info.as_ref() == Some(&info) {
+    // Each field by its address, never the whole instance: `process` may hold that on the audio
+    // thread meanwhile. `track_info` and `gui` are the main thread's alone.
+    let known = unsafe { &mut *std::ptr::addr_of_mut!((*raw).track_info) };
+    if known.as_ref() == Some(&info) {
         return;
     }
-    inst.track_info = Some(info.clone());
+    *known = Some(info.clone());
     {
-        let Some(_serial) = serial_state(&inst.state_lock) else { return };
+        let Some(_serial) = serial_state(unsafe { &*std::ptr::addr_of!((*raw).state_lock) }) else { return };
         let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
         if let Some(_held) = gate.enter_state(STATE_WAIT) {
             unsafe { &mut *std::ptr::addr_of_mut!((*raw).inner) }.track_info_changed(&info);
         }
     }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    if let Some(editor) = inst.gui.as_mut().and_then(|gui| gui.view.editor()) {
+    if let Some(editor) = unsafe { &mut *std::ptr::addr_of_mut!((*raw).gui) }.as_mut().and_then(|gui| gui.view.editor()) {
         editor.track_info(&info);
     }
     unsafe { main_thread_changes(raw) };
@@ -2835,8 +2837,8 @@ unsafe extern "C" fn ara_plugin_bind(plugin: *const clap_plugin, document: *mut 
 #[cfg(target_os = "macos")]
 fn ara_give_link(plugin: *const clap_plugin, link: openplugin_core::ara::Link) {
     let Some(raw) = (unsafe { state_target(plugin) }) else { return };
-    let inst = unsafe { &mut *raw };
-    let Some(_serial) = serial_state(&inst.state_lock) else { return };
+    // The fields by their addresses, never the whole instance (as in `track_info_changed`).
+    let Some(_serial) = serial_state(unsafe { &*std::ptr::addr_of!((*raw).state_lock) }) else { return };
     let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
     if let Some(_held) = gate.enter_state(STATE_WAIT) {
         unsafe { &mut *std::ptr::addr_of_mut!((*raw).inner) }.set_ara(link);

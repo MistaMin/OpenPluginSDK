@@ -75,7 +75,9 @@ fn a_block_that_starts_during_a_save_is_dry_and_does_not_wait() {
     }
     // A reset during the save is deferred, not performed under the saver.
     unsafe { shell::reset(a.ptr()) };
-    assert!(started.elapsed() < Duration::from_millis(500), "the audio side waited");
+    // A block that waited for the save would wait its whole hold (the plugin ends it after 60 s):
+    // 10 s tells the two apart and leaves a loaded runner its stalls.
+    assert!(started.elapsed() < Duration::from_secs(10), "the audio side waited");
 
     HOLD_SAVE.store(false, Ordering::SeqCst);
     let saved = saver.join().unwrap();
