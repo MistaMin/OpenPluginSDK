@@ -26,6 +26,18 @@
 //!   `g = (sqrt(pi) / 2) (sqrt(v) / gamma) exp(-v/2) [(1+v) I0(v/2) + v I1(v/2)]`.
 //!   The exponential is folded into exponentially scaled Bessel functions
 //!   (Abramowitz and Stegun 9.8.1 to 9.8.4) so large `v` does not overflow.
+//! * **Log-spectral amplitude** ([`GainRule::LogSpectralAmplitude`]): Y.
+//!   Ephraim and D. Malah, "Speech enhancement using a minimum mean-square
+//!   error log-spectral amplitude estimator", IEEE Trans. ASSP 33(2), 1985,
+//!   eq. 11: with `v = xi / (1 + xi) * gamma`,
+//!   `g = xi / (1 + xi) * exp(E1(v) / 2)`, where `E1` is the exponential
+//!   integral. The exponential is computed in f64 from its series below one
+//!   and a continued fraction above it.
+//! * **OM-LSA** ([`GainRule::OmLsa`]): I. Cohen and B. Berdugo, "Speech
+//!   enhancement for non-stationary noise environments", Signal Processing
+//!   81(11), 2001, eq. 18: the same LSA gain weighted by the speech presence
+//!   probability `p`, `g = g_lsa^p * G_min^(1 - p)`, with `G_min` the gain
+//!   floor. `p` is the presence probability of the tracker section below.
 //!
 //! The a-priori SNR is either the maximum-likelihood `xi = max(gamma - 1, 0)`
 //! or the decision-directed estimate of Ephraim and Malah (1984, eq. 51):
@@ -41,6 +53,39 @@
 //! opening) and release (gain falling) times. The result is clamped to
 //! `[floor, 1]` where `floor = 10^(-amount_db / 20)`: the reduction never
 //! exceeds `amount_db`, so noise is lowered rather than muted.
+//!
+//! # Noise source
+//!
+//! [`NoiseSource::Learned`] (the default) uses the profile from a learn
+//! period as `N`. [`NoiseSource::Tracked`] has no profile: every frame it
+//! follows `N` per bin with the speech-presence-probability (SPP) MMSE
+//! estimator of T. Gerkmann and R. C. Hendriks, "Unbiased MMSE-based noise
+//! power estimation with low complexity and low tracking delay", IEEE Trans.
+//! ASLP 20(4), 2012. With `gamma = P / N`, the decision-directed a-priori SNR
+//! `xi`, and the presence probability
+//! `p = 1 / (1 + (1 + xi) exp(-gamma xi / (1 + xi)))`, the update is
+//! `N = p N + (1 - p) P`: it follows the observed power where speech is absent
+//! and holds where it is present, and needs no bias correction.
+//!
+//! A music signal holds notes and pads, which a plain tracker would learn as
+//! noise. Two guards bound that:
+//!
+//! * `track_window_ms`: the gain uses the minimum of the tracked `N` over the
+//!   last window. `N` is first smoothed (200 ms), then averaged over
+//!   `TRACK_SLOTS` sub-blocks; the minimum of those sub-block means is
+//!   multiplied by the bias of that minimum (1.8 at the default 3 s window),
+//!   so stationary noise is not under-estimated. A held note is not taken for
+//!   noise until it has lasted the whole window; a rising noise floor is
+//!   followed when the window has passed it. A falling floor is followed at
+//!   once. The default window is long (3 s).
+//! * `track_limit_db`: the tracked mode reduces by at most this much, whatever
+//!   `amount_db` says (`floor = max(10^(-amount_db/20), 10^(-track_limit_db/20))`).
+//!
+//! The tracker state is not part of the saved profile: it is adaptive, starts
+//! from the profile when one is loaded (otherwise from the first frame), and
+//! restarts when the source changes, after a reset or a new learn period.
+//! Learn periods still work in tracked mode; a new profile becomes the
+//! tracker's starting point.
 //!
 //! # Profile
 //!
@@ -59,8 +104,9 @@
 //!
 //! # Identity
 //!
-//! When disabled, when `amount_db` is zero, while learning, or with no profile,
-//! the spectra are not touched at all, so the output equals the plain [`Stft`]
+//! When disabled, when `amount_db` is zero, while learning, or in
+//! [`NoiseSource::Learned`] mode with no profile, the spectra are not touched
+//! at all, so the output equals the plain [`Stft`]
 //! identity path (the input delayed by [`SpectralRepair::latency`]) bit for
 //! bit. "Listen to removed" has no effect then.
 //!
@@ -78,11 +124,25 @@ const MAGIC: [u8; 4] = *b"OPNP";
 const VERSION: u32 = 1;
 /// A-priori SNR floor, -25 dB (Ephraim and Malah 1984).
 const XI_MIN: f32 = 0.003_162_277_7;
+/// Cap on the a-priori SNR: above this the gain is one for every rule, and it
+/// keeps `xi / (1 + xi)` finite for extreme inputs.
+const XI_MAX: f32 = 1.0e9;
 const TINY: f32 = 1e-30;
 /// Largest reduction depth in dB.
 pub const MAX_AMOUNT_DB: f32 = 96.0;
 /// Largest frequency-smoothing radius in bins.
 pub const MAX_SMOOTH_BINS: usize = 32;
+/// Sub-blocks in the tracked noise estimate's long minimum window.
+const TRACK_SLOTS: usize = 16;
+/// Time constant of the smoothing that precedes the minimum window, ms.
+const TRACK_SMOOTH_MS: f32 = 200.0;
+/// Bias of the minimum of 16 sub-block means of the smoothed tracker, measured
+/// on white noise at the default 3 s window: the minimum sits about this far
+/// below the mean, so the gain's estimate stays unbiased on stationary noise.
+const TRACK_BIAS: f32 = 1.8;
+/// Shortest and longest tracked minimum window, ms.
+const TRACK_WINDOW_MIN_MS: f32 = 100.0;
+const TRACK_WINDOW_MAX_MS: f32 = 10_000.0;
 
 /// What the module does with the learned profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +164,21 @@ pub enum GainRule {
     Wiener,
     /// Ephraim and Malah 1984 MMSE short-time spectral amplitude.
     MmseStsa,
+    /// Ephraim and Malah 1985 log-spectral amplitude.
+    LogSpectralAmplitude,
+    /// Cohen and Berdugo 2001 OM-LSA, the LSA gain weighted by the speech
+    /// presence probability.
+    OmLsa,
+}
+
+/// Where the noise power `N` comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NoiseSource {
+    /// The profile learned from a noise-only passage (the default).
+    Learned,
+    /// Follow the noise per bin with the SPP-MMSE tracker.
+    Tracked,
 }
 
 /// Parameters. Out-of-range values are clamped and non-finite ones ignored by
@@ -149,6 +224,14 @@ pub struct RepairParams {
     pub release_ms: f32,
     /// Frequency smoothing radius in bins (`0..=32`).
     pub freq_smooth_bins: usize,
+    /// Noise source: a learned profile (the default) or the tracker.
+    pub noise_source: NoiseSource,
+    /// Tracked: length of the minimum window over the tracked noise estimate,
+    /// ms (`100..=10000`).
+    pub track_window_ms: f32,
+    /// Tracked: greatest reduction the tracker may apply, dB (`0..=96`);
+    /// independent of `amount_db`, the tighter of the two wins.
+    pub track_limit_db: f32,
 }
 
 impl Default for RepairParams {
@@ -167,6 +250,9 @@ impl Default for RepairParams {
             attack_ms: 5.0,
             release_ms: 60.0,
             freq_smooth_bins: 1,
+            noise_source: NoiseSource::Learned,
+            track_window_ms: 3_000.0,
+            track_limit_db: 12.0,
         }
     }
 }
@@ -197,6 +283,21 @@ struct ChannelState {
     gain: Vec<f32>,
     prev_clean: Vec<f32>,
     warm: u32,
+    /// Tracked noise power per bin (the SPP-MMSE estimate).
+    track: Vec<f32>,
+    /// The SPP estimate after a one-pole smoother, what the window averages.
+    track_smooth: Vec<f32>,
+    /// `TRACK_SLOTS` completed sub-block means per bin, a ring; `INFINITY`
+    /// until a slot is filled.
+    min_hist: Vec<f32>,
+    /// Sum of `track_smooth` over the current sub-block, per bin.
+    sub_sum: Vec<f32>,
+    sub_count: u32,
+    /// Filled slots of `min_hist`, 0..=TRACK_SLOTS.
+    finalized: u8,
+    track_ready: bool,
+    min_phase: u32,
+    min_slot: usize,
 }
 
 struct Core {
@@ -209,6 +310,8 @@ struct Core {
     att: f32,
     rel: f32,
     g_min: f32,
+    g_floor: f32,
+    track_smoothing: f32,
     thr: f32,
     learning: bool,
     sample_rate: f32,
@@ -233,6 +336,14 @@ impl Core {
             attack_ms: f(p.attack_ms, 0.0, 2000.0, d.attack_ms),
             release_ms: f(p.release_ms, 0.0, 2000.0, d.release_ms),
             freq_smooth_bins: p.freq_smooth_bins.min(MAX_SMOOTH_BINS),
+            noise_source: p.noise_source,
+            track_window_ms: f(
+                p.track_window_ms,
+                TRACK_WINDOW_MIN_MS,
+                TRACK_WINDOW_MAX_MS,
+                d.track_window_ms,
+            ),
+            track_limit_db: f(p.track_limit_db, 0.0, MAX_AMOUNT_DB, d.track_limit_db),
         };
         let coef = |ms: f32| {
             if ms <= 0.0 {
@@ -244,7 +355,25 @@ impl Core {
         self.att = coef(q.attack_ms);
         self.rel = coef(q.release_ms);
         self.g_min = 10f32.powf(-q.amount_db / 20.0);
+        self.g_floor = if q.noise_source == NoiseSource::Tracked {
+            self.g_min.max(10f32.powf(-q.track_limit_db / 20.0))
+        } else {
+            self.g_min
+        };
         self.thr = 10f32.powf(q.threshold_db / 10.0);
+        if q.noise_source != d.noise_source || q.track_window_ms != d.track_window_ms {
+            for c in &mut self.ch {
+                c.track.fill(0.0);
+                c.track_smooth.fill(0.0);
+                c.min_hist.fill(f32::INFINITY);
+                c.sub_sum.fill(0.0);
+                c.sub_count = 0;
+                c.finalized = 0;
+                c.track_ready = false;
+                c.min_phase = 0;
+                c.min_slot = 0;
+            }
+        }
         self.params = q;
     }
 
@@ -283,56 +412,134 @@ impl SpectralProcessor for Core {
             self.bypass_frame(channel, bins);
             return;
         }
-        if !self.active() || self.ch[channel].profile_frames == 0 {
+        let tracked = self.params.noise_source == NoiseSource::Tracked;
+        if !self.active() || (!tracked && self.ch[channel].profile_frames == 0) {
             self.bypass_frame(channel, bins);
             return;
         }
 
         let p = self.params;
-        let g_min = self.g_min;
+        let g_floor = self.g_floor;
         let thr = self.thr;
         let alpha = p.over_subtraction;
         let beta = p.spectral_floor;
         let s = &mut self.ch[channel];
+        let fresh = tracked && !s.track_ready;
+        let smooth_coef = self.track_smoothing;
+
+        // One ring of completed sub-block means over the long minimum window.
+        let sub_len = ((p.track_window_ms * 1e-3 * self.sample_rate / self.hop as f32).round()
+            as usize
+            / TRACK_SLOTS)
+            .max(1);
+        if tracked {
+            if fresh {
+                s.min_hist.fill(f32::INFINITY);
+                s.sub_sum.fill(0.0);
+                s.sub_count = 0;
+                s.finalized = 0;
+                s.min_phase = 0;
+                s.min_slot = 0;
+            }
+            if s.min_phase == 0 {
+                if s.sub_count > 0 {
+                    let inv = 1.0 / s.sub_count as f32;
+                    for k in 0..nb {
+                        s.min_hist[k * TRACK_SLOTS + s.min_slot] = s.sub_sum[k] * inv;
+                        s.sub_sum[k] = 0.0;
+                    }
+                    s.finalized = (s.finalized + 1).min(TRACK_SLOTS as u8);
+                }
+                s.sub_count = 0;
+                s.min_slot = (s.min_slot + 1) % TRACK_SLOTS;
+            }
+        }
         for k in 0..nb {
             let x = bins[k];
             let pw = x.re * x.re + x.im * x.im;
-            let n = s.profile[k].max(1e-20);
+            let n = if tracked {
+                if fresh {
+                    // Start from the profile if there is one, else from this frame.
+                    let init = if s.profile_frames > 0 {
+                        s.profile[k]
+                    } else {
+                        pw
+                    }
+                    .max(TINY);
+                    s.track[k] = init;
+                    s.track_smooth[k] = init;
+                    init
+                } else {
+                    let n_prev = s.track[k].max(TINY);
+                    let gamma = pw / n_prev;
+                    let ml = (gamma - 1.0).max(0.0);
+                    let xi = if p.decision_directed {
+                        p.dd_alpha * s.prev_clean[k] / n_prev + (1.0 - p.dd_alpha) * ml
+                    } else {
+                        ml
+                    }
+                    .max(XI_MIN)
+                    .min(XI_MAX);
+                    let presence = speech_presence(xi, gamma);
+                    let n_new = (presence * n_prev + (1.0 - presence) * pw).max(TINY);
+                    s.track[k] = if n_new.is_finite() { n_new } else { n_prev };
+                    let smooth = s.track_smooth[k];
+                    s.track_smooth[k] = smooth_coef * smooth + (1.0 - smooth_coef) * s.track[k];
+                    if s.finalized as usize == TRACK_SLOTS {
+                        let hist = &s.min_hist[k * TRACK_SLOTS..(k + 1) * TRACK_SLOTS];
+                        hist.iter().copied().fold(f32::INFINITY, f32::min) * TRACK_BIAS
+                    } else {
+                        s.track_smooth[k]
+                    }
+                }
+            } else {
+                s.profile[k].max(1e-20)
+            };
+            if tracked {
+                s.sub_sum[k] += s.track_smooth[k];
+            }
             let g = if p.mode == RepairMode::Gate {
                 if pw >= n * thr {
                     1.0
                 } else {
-                    g_min
+                    g_floor
                 }
             } else if pw <= TINY {
                 1.0
             } else {
                 let an = alpha * n;
+                let gamma = pw / an;
+                let ml = (gamma - 1.0).max(0.0);
+                let xi = if p.decision_directed {
+                    p.dd_alpha * s.prev_clean[k] / an + (1.0 - p.dd_alpha) * ml
+                } else {
+                    ml
+                }
+                .max(XI_MIN)
+                .min(XI_MAX);
                 let g = match p.rule {
                     GainRule::SpectralSubtraction => ((pw - an) / pw).max(0.0).sqrt(),
-                    GainRule::Wiener | GainRule::MmseStsa => {
-                        let gamma = pw / an;
-                        let ml = (gamma - 1.0).max(0.0);
-                        let xi = if p.decision_directed {
-                            p.dd_alpha * s.prev_clean[k] / an + (1.0 - p.dd_alpha) * ml
-                        } else {
-                            ml
-                        }
-                        .max(XI_MIN);
-                        if p.rule == GainRule::Wiener {
-                            xi / (1.0 + xi)
-                        } else {
-                            let v = xi / (1.0 + xi) * gamma;
-                            let h = 0.5 * v;
-                            0.886_226_9 * v.sqrt() / gamma * ((1.0 + v) * i0e(h) + v * i1e(h))
-                        }
+                    GainRule::Wiener => xi / (1.0 + xi),
+                    GainRule::MmseStsa => {
+                        let v = xi / (1.0 + xi) * gamma;
+                        let h = 0.5 * v;
+                        0.886_226_9 * v.sqrt() / gamma * ((1.0 + v) * i0e(h) + v * i1e(h))
+                    }
+                    GainRule::LogSpectralAmplitude => lsa_gain(xi, gamma),
+                    GainRule::OmLsa => {
+                        let presence = speech_presence(xi, gamma);
+                        om_lsa_gain(xi, gamma, presence, g_floor)
                     }
                 };
-                let g = g.max((beta * n / pw).sqrt()).min(1.0);
-                s.prev_clean[k] = g * g * pw;
-                g
+                g.max((beta * n / pw).sqrt()).min(1.0)
             };
-            self.raw[k] = if g.is_finite() { g.clamp(g_min, 1.0) } else { 1.0 };
+            s.prev_clean[k] = g * g * pw;
+            self.raw[k] = if g.is_finite() { g.clamp(g_floor, 1.0) } else { 1.0 };
+        }
+        if tracked {
+            s.sub_count += 1;
+            s.track_ready = true;
+            s.min_phase = (s.min_phase + 1) % sub_len as u32;
         }
         // Frequency smoothing.
         let r = p.freq_smooth_bins;
@@ -354,7 +561,7 @@ impl SpectralProcessor for Core {
             let target = self.sm[k];
             let cur = s.gain[k];
             let c = if target > cur { self.att } else { self.rel };
-            let g = (c * cur + (1.0 - c) * target).clamp(g_min, 1.0);
+            let g = (c * cur + (1.0 - c) * target).clamp(g_floor, 1.0);
             s.gain[k] = g;
             let m = if p.listen_removed { 1.0 - g } else { g };
             bins[k] = Complex::new(bins[k].re * m, bins[k].im * m);
@@ -406,6 +613,59 @@ fn i1e(x: f32) -> f32 {
                                 + t * (-0.028_953_12 + t * (0.017_876_54 + t * -0.004_200_59)))))));
         p / x.sqrt()
     }
+}
+
+/// Speech presence probability with a prior of one half, from the a-priori
+/// SNR `xi` and the a-posteriori SNR `gamma`: Gerkmann and Hendriks 2012;
+/// the likelihood-ratio form of Cohen and Berdugo 2001.
+fn speech_presence(xi: f32, gamma: f32) -> f32 {
+    let denom = 1.0 + (1.0 + xi) * (-gamma * xi / (1.0 + xi)).exp();
+    if denom.is_finite() && denom > 0.0 {
+        1.0 / denom
+    } else {
+        1.0
+    }
+}
+
+/// Exponential integral `E1(v) = ∫_v^∞ e^(-t)/t dt`, `v > 0`
+/// (Abramowitz and Stegun 5.1.1): its power series below one and the continued
+/// fraction of A&S 5.1.22 above, in f64.
+fn e1(v: f64) -> f64 {
+    if v < 1.0 {
+        let mut sum = 0.0;
+        let mut term = 1.0;
+        for k in 1..=80 {
+            term *= -v / k as f64;
+            sum += term / k as f64;
+            if term.abs() < 1e-18 {
+                break;
+            }
+        }
+        return -0.577_215_664_901_532_9 - v.ln() - sum;
+    }
+    let mut f = 0.0;
+    for k in (1..=128).rev() {
+        let num = ((k + 1) / 2) as f64;
+        let den = if k % 2 == 0 { v } else { 1.0 };
+        f = num / (den + f);
+    }
+    (-v).exp() / (v + f)
+}
+
+/// Ephraim and Malah 1985 log-spectral amplitude gain:
+/// `xi / (1 + xi) * exp(E1(v) / 2)`, `v = xi / (1 + xi) * gamma`.
+fn lsa_gain(xi: f32, gamma: f32) -> f32 {
+    let ratio = xi / (1.0 + xi);
+    let v = (ratio as f64 * gamma as f64).max(1e-300);
+    (ratio as f64 * (0.5 * e1(v)).exp()) as f32
+}
+
+/// Cohen and Berdugo 2001 OM-LSA gain: `g_lsa^p * G_min^(1 - p)`.
+fn om_lsa_gain(xi: f32, gamma: f32, presence: f32, floor: f32) -> f32 {
+    let lsa = lsa_gain(xi, gamma).max(1e-12) as f64;
+    let floor = (floor as f64).clamp(1e-12, 1.0);
+    let presence = (presence as f64).clamp(0.0, 1.0);
+    (presence * lsa.ln() + (1.0 - presence) * floor.ln()).exp() as f32
 }
 
 /// Settings for [`SpectralRepair::new`].
@@ -492,6 +752,15 @@ impl SpectralRepair {
                     gain: vec![1.0; bins],
                     prev_clean: vec![0.0; bins],
                     warm: 0,
+                    track: vec![0.0; bins],
+                    track_smooth: vec![0.0; bins],
+                    min_hist: vec![f32::INFINITY; bins * TRACK_SLOTS],
+                    sub_sum: vec![0.0; bins],
+                    sub_count: 0,
+                    finalized: 0,
+                    track_ready: false,
+                    min_phase: 0,
+                    min_slot: 0,
                 })
                 .collect(),
             raw: vec![1.0; bins],
@@ -500,6 +769,8 @@ impl SpectralRepair {
             att: 0.0,
             rel: 0.0,
             g_min: 1.0,
+            g_floor: 1.0,
+            track_smoothing: (-(config.hop as f32) / (sr * TRACK_SMOOTH_MS * 1e-3)).exp(),
             thr: 1.0,
             learning: false,
             sample_rate: sr,
@@ -563,6 +834,15 @@ impl SpectralRepair {
             c.gain.fill(1.0);
             c.prev_clean.fill(0.0);
             c.warm = 0;
+            c.track.fill(0.0);
+            c.track_smooth.fill(0.0);
+            c.min_hist.fill(f32::INFINITY);
+            c.sub_sum.fill(0.0);
+            c.sub_count = 0;
+            c.finalized = 0;
+            c.track_ready = false;
+            c.min_phase = 0;
+            c.min_slot = 0;
         }
     }
 
@@ -588,6 +868,7 @@ impl SpectralRepair {
                     *p = if v.is_finite() { v } else { 0.0 };
                 }
                 c.profile_frames = c.sum_frames;
+                c.track_ready = false;
             }
         }
         self.core.ch[0].sum_frames > 0
@@ -617,6 +898,7 @@ impl SpectralRepair {
         for c in &mut self.core.ch {
             c.profile.fill(0.0);
             c.profile_frames = 0;
+            c.track_ready = false;
         }
     }
 
@@ -630,6 +912,7 @@ impl SpectralRepair {
         }
         c.profile.copy_from_slice(power);
         c.profile_frames = 1;
+        c.track_ready = false;
         true
     }
 
@@ -703,6 +986,7 @@ impl SpectralRepair {
                 *p = f32::from_bits(u32_at(at));
                 at += 4;
             }
+            c.track_ready = false;
         }
         Ok(())
     }
@@ -776,6 +1060,32 @@ mod tests {
             * (-v / 2.0).exp()
             * ((1.0 + v) * series(0, v / 2.0) + v * series(1, v / 2.0));
         assert!((g as f64 - want).abs() < 1e-5, "{g} vs {want}");
+    }
+
+    #[test]
+    fn exponential_integral_and_lsa_limits() {
+        // Known values of E1: the series below one, the continued fraction above.
+        for (x, want) in [
+            (0.5f64, 0.559_773_594_776_065_8),
+            (1.0, 0.219_383_934_395_520_3),
+            (2.0, 0.048_900_510_708_061_12),
+            (5.0, 0.001_148_295_591_275_115_8),
+            (10.0, 4.156_968_929_684_525e-6),
+        ] {
+            let got = e1(x);
+            assert!((got - want).abs() < 1e-6 * want.max(1e-12), "E1({x}): {got} vs {want}");
+        }
+        // High SNR: the LSA gain tends to the Wiener gain, which tends to 1.
+        assert!((lsa_gain(1000.0, 1001.0) - 1.0).abs() < 0.01);
+        assert!(lsa_gain(0.003, 1.0) < 0.25);
+        // OM-LSA is the LSA gain at presence 1 and the floor at presence 0.
+        let lsa = lsa_gain(1.0, 2.0);
+        assert!((om_lsa_gain(1.0, 2.0, 1.0, 0.1) - lsa).abs() < 1e-5);
+        assert!((om_lsa_gain(1.0, 2.0, 0.0, 0.1) - 0.1).abs() < 1e-5);
+        // Presence probability: 1 at high SNR, about 1/2 at the noise-only
+        // a-posteriori SNR of 0 dB with a tiny a-priori SNR.
+        assert!((speech_presence(1000.0, 1000.0) - 1.0).abs() < 1e-4);
+        assert!(speech_presence(0.003, 0.0) < 0.5);
     }
 
     #[test]

@@ -233,8 +233,8 @@ pub use spectrum::{
     SpectrumReader, SpectrumWriter,
 };
 pub use spectral_repair::{
-    GainRule, ProfileError, RepairConfig, RepairMode, RepairParams, SpectralRepair, MAX_AMOUNT_DB,
-    MAX_SMOOTH_BINS,
+    GainRule, NoiseSource, ProfileError, RepairConfig, RepairMode, RepairParams, SpectralRepair,
+    MAX_AMOUNT_DB, MAX_SMOOTH_BINS,
 };
 pub use stft::{
     check_ola, check_ola_windows, Complex, Identity, OlaReport, SpectralProcessor, Stft,
