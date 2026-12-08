@@ -19,6 +19,7 @@
 //! - [`Dither`]: RPDF/TPDF dither to 8..=24 bits with noise shaping and auto-blank.
 //! - [`neural::Model`]: small Dense/GRU/LSTM/Conv1d inference for amp and pedal models, loaded from JSON.
 //! - [`SpectralRepair`]: spectral gate and noise reduction from a learned noise profile (spectral subtraction, Wiener, MMSE-STSA).
+//! - [`Depop`]: removal of disc thumps and vocal plosives, with 50 ms of look-ahead.
 //! - [`Stft`], [`SpectrumAnalyzer`], [`WindowKind`]: STFT frames with overlap-add, windows with ENBW, and a lock-free spectrum feed to editors.
 //! - [`ModDelay`], [`Interpolation`]: fractional, per-sample modulated delay (Hermite, Lagrange, Thiran allpass).
 //! - [`Lfo`]: sine, triangle, saw, square, sample-and-hold and smoothed random, free-running or locked to the host [`openplugin_core::Transport`].
@@ -54,6 +55,7 @@ pub mod convolve;
 pub mod clipper;
 pub mod crossover;
 pub mod deesser;
+pub mod depop;
 pub mod dynamic_eq;
 pub mod multiband;
 pub mod transient;
@@ -133,6 +135,7 @@ pub use chorus::{Chorus, MAX_CHORUS_MS, MAX_CHORUS_VOICES};
 pub use convolve::BlockConvolver;
 pub use clipper::TruePeakClipper;
 pub use deesser::{DeEssDetect, DeEssMode, DeEsser};
+pub use depop::{Depop, DepopMode, DepopParams, MAX_DEPOP_HIGHPASS_HZ, MIN_DEPOP_HIGHPASS_HZ};
 pub use dynamic_eq::{DynEqKind, DynEqMode, DynamicEqBand, DynamicEqParams};
 pub use multiband::MultibandCompressor;
 pub use transient::TransientShaper;

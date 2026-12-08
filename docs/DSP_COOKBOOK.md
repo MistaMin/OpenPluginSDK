@@ -1894,3 +1894,58 @@ Disabled, `amount_db = 0`, while learning, and with no profile, the spectra are 
 Nothing allocates in `process`, `process_in_place`, `tick`, `start_learning`, `stop_learning`, `set_params`, `load_profile` or `reset` (`tests/spectral_repair_no_alloc.rs`, with NaN and infinity in the input, host blocks of 37 and every mode and rule); `save_profile` allocates. NaN and infinity in the input are zeroed by the STFT, non-finite parameters are ignored, and every gain is checked finite. The conformance kit passes on a tiny denoiser plugin (`tests/spectral_repair_conformance.rs`: all sample rates 22.05 to 384 kHz, block sizes, hostile input, parameter fuzz including the learn toggle, a state round trip that carries the profile, layouts, allocation and latency by impulse).
 
 Limits: the profile is stationary, so it cannot follow changing noise (relearn, or load another profile); there is no per-band reduction control and no noise tracking; the box frequency smoothing blurs gains across narrow tonal peaks, which costs a little of the signal; the transform is a complex FFT of the real frame, twice the work of a real transform.
+
+## Pop removal
+
+`Depop` removes two kinds of low pop: the thump a scratch or a big click leaves on a disc, and the burst of a "p" or "b" on a voice. It works with a fixed look-ahead of **50 ms**, which is its latency (2400 samples at 48 kHz, `latency()`). It is meant for a voice, a stem or a marked stretch of a disc transfer: on a full mix a kick drum looks like a pop.
+
+### Method
+
+The work is done on a copy of the signal decimated to about 2 kHz (three box filters, so little aliases into the low band). One detector serves both modes. It opens an event when the level below 150 Hz jumps over its running level and holds much of the signal's whole level, and closes it when that level has been 6 dB under the opening threshold for 20 ms (at the latest after 600 ms for a thump, 300 ms for a plosive). All channels share the decision. The output is the delayed input less a gated estimate of the pop: outside events it is the input, bit for bit.
+
+- **Thump.** The onset is the first large step near the detection. The pulse is then estimated by two-pass split-window filtering and polynomial fitting (P. A. A. Esquef, L. W. P. Biscainho, V. Välimäki, "An efficient algorithm for the restoration of audio signals corrupted with low-frequency pulses", J. Audio Eng. Soc. 51(6), 2003). First pass: each sample against the mean of a ±3 ms window without its middle ±1 ms; one that lies three times further from it than usual is replaced by it. Second pass: a cubic fitted by least squares around each point, over a window that grows from ±2.5 ms at the onset to ±12 ms after 150 ms as the pulse slows, and that never reaches across the onset.
+- **Plosive.** A linear-phase low-pass at the high-pass frequency is the estimate: taking it away is a high-pass without phase shift, faded in over the 10 ms before the burst and out over 30 ms.
+
+```rust
+use openplugin_dsp::{Depop, DepopMode, DepopParams};
+
+let mut depop = Depop::new(48_000.0, 2);
+depop.set_params(DepopParams {
+    mode: DepopMode::Plosive, // or Thump
+    sensitivity: 0.5,         // 0..1: the jump asked for falls from 21 to 3 dB
+    highpass_hz: 120.0,       // plosive mode, 40..300 Hz (-6 dB)
+    monitor: false,           // true: only what is removed
+});
+// In the audio callback, planar channels:
+let mut left = vec![0.0_f32; 512];
+let mut right = vec![0.0_f32; 512];
+depop.process(&mut [&mut left, &mut right]);
+assert_eq!(depop.latency(), 2400);
+```
+
+### Measured
+
+48 kHz, default settings (`tests/depop_proof.rs`, `-- --nocapture`).
+
+| Test | Result |
+| --- | --- |
+| Thumps (a pulse slowing from 120 to 25 Hz, 80 ms decay) 7.8 dB over a music-like signal | 5 to 300 ms after the onset **17.1 dB** of the pulse is gone; error against the clean signal 9.4 dB under it |
+| The same thumps 1.7 dB over it | 11.9 dB gone; error 10.2 dB under the signal |
+| A thump alone, 44.1 to 192 kHz | 23.7 to 23.8 dB gone at every rate |
+| Bursts of 38 to 87 Hz on a voice at 130 Hz | energy below 150 Hz **22.0 dB down** (99.4 %); 23.9 dB for the bursts alone; change above 300 Hz 62 dB under the voice |
+| Music and voices at 100, 130 and 220 Hz without pops, both modes | no event; output equal to the input, delayed |
+| Kick drum, alone and in music | every hit is taken: what is removed carries 69 to 74 % of the kick's energy in thump mode, 79 to 81 % in plosive mode |
+| High-pass frequency switched every 64 samples through a burst | largest sample step no larger than the input's |
+
+On excerpts of a loud finished mix with thumps added (three 20 s stretches, 11 thumps each, thump mode): thumps 8 to 9 dB over the music are all found and 13 to 18 dB of them removed; 3 to 5 dB over it, 10 or 11 are found and 7 to 15 dB removed; level with the music only 5 to 10 are found. On the untouched mix both modes open about 20 events a minute, on kicks and bass.
+
+The test plug-in passes the conformance kit (`tests/depop_conformance.rs`), allocation, latency and tail included. About 0.1 % of one core, stereo at 48 kHz.
+
+### Limits
+
+- The estimate takes the signal's own low content along with the pop: bass under a thump, the fundamental of a voice below the high-pass frequency under a plosive (on a 100 Hz voice a 100 Hz corner left less error than 120 Hz).
+- The click at the start of a thump (the first milliseconds) is not repaired; that is a declicker's work.
+- A thump must stand clear of what is around it, by some 3 dB, to be found. Raising the sensitivity on a full mix does not help: kicks then open events that swallow thumps.
+- A low note or drum that starts out of quiet looks like a pop.
+- A second pop inside an open event is treated as part of the first.
+- The first 100 ms after a reset only set the running level: a pop there is missed.
