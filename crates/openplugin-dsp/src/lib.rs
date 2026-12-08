@@ -18,6 +18,7 @@
 //! - [`SurroundAdapter`], [`LinkedDetector`], [`LfeMode`]: a stereo plugin on surround buses, one engine per channel pair, every parameter linked, an optional shared detector, and a fold to stereo.
 //! - [`Dither`]: RPDF/TPDF dither to 8..=24 bits with noise shaping and auto-blank.
 //! - [`neural::Model`]: small Dense/GRU/LSTM/Conv1d inference for amp and pedal models, loaded from JSON.
+//! - [`Declick`]: click and crackle removal by autoregressive detection and least-squares interpolation, on linked channels.
 //! - [`SpectralRepair`]: spectral gate and noise reduction from a learned noise profile (spectral subtraction, Wiener, MMSE-STSA).
 //! - [`Dehum`]: zero-latency mains hum and buzz removal with a tracked 50/60 Hz fundamental and harmonic notches.
 //! - [`Depop`]: removal of disc thumps and vocal plosives, with 50 ms of look-ahead.
@@ -55,6 +56,7 @@ pub mod chorus;
 pub mod convolve;
 pub mod clipper;
 pub mod crossover;
+pub mod declick;
 pub mod deesser;
 pub mod dehum;
 pub mod depop;
@@ -135,6 +137,7 @@ pub use blosc::{blamp_residual, blep_residual, BandlimitedOsc, BlWave, BlepOrder
 pub use bypass::SoftBypass;
 pub use chorus::{Chorus, MAX_CHORUS_MS, MAX_CHORUS_VOICES};
 pub use convolve::BlockConvolver;
+pub use declick::{Declick, DeclickConfig, DeclickMode, DeclickParams};
 pub use clipper::TruePeakClipper;
 pub use deesser::{DeEssDetect, DeEssMode, DeEsser};
 pub use dehum::{
