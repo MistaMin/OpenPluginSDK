@@ -1894,3 +1894,57 @@ Disabled, `amount_db = 0`, while learning, and with no profile, the spectra are 
 Nothing allocates in `process`, `process_in_place`, `tick`, `start_learning`, `stop_learning`, `set_params`, `load_profile` or `reset` (`tests/spectral_repair_no_alloc.rs`, with NaN and infinity in the input, host blocks of 37 and every mode and rule); `save_profile` allocates. NaN and infinity in the input are zeroed by the STFT, non-finite parameters are ignored, and every gain is checked finite. The conformance kit passes on a tiny denoiser plugin (`tests/spectral_repair_conformance.rs`: all sample rates 22.05 to 384 kHz, block sizes, hostile input, parameter fuzz including the learn toggle, a state round trip that carries the profile, layouts, allocation and latency by impulse).
 
 Limits: the profile is stationary, so it cannot follow changing noise (relearn, or load another profile); there is no per-band reduction control and no noise tracking; the box frequency smoothing blurs gains across narrow tonal peaks, which costs a little of the signal; the transform is a complex FFT of the real frame, twice the work of a real transform.
+
+## Click and crackle removal
+
+`Declick` removes clicks (vinyl ticks, digital errors) and dense crackle. It looks at all channels of a block together, replaces what it finds with what the surrounding music predicts, and leaves every other sample as it was. Latency is 53 ms (2560 samples at 48 kHz), from `latency()`.
+
+```rust
+use openplugin_dsp::{Declick, DeclickConfig, DeclickMode, DeclickParams};
+
+let mut declick = Declick::new(DeclickConfig::new(48_000.0, 2));   // prepare
+declick.set_params(DeclickParams {
+    sensitivity: 0.5,
+    mode: DeclickMode::Clicks,       // or Crackle
+    monitor_removed: false,          // true: hear only what is taken out
+});
+declick.process(io, frames);         // audio path: all channels, no allocation
+let latency = declick.latency();     // report from Plugin::latency
+```
+
+### Method
+
+Over a few tens of milliseconds music is close to an autoregressive (AR) process, and a click is not. Every 1024 samples an AR model of order 100 at 48 kHz (scaled proportionally below 48 kHz down to a minimum of 16, raised to 192 at 64–110 kHz, and capped at 128 from 110 kHz; sample rates clamp to `8–768 kHz`) is fitted to a 2048-sample block (autocorrelation with a Hann window, Levinson-Durbin; up to 96 kHz Round 0 bridges sharp second-difference bursts in the windowed fit buffer) and the block is filtered by it forwards and backwards. A sample is a click when both prediction errors exceed the threshold times their scale (1.4826 times the median error, taken a few milliseconds to either side, the larger side counting), or when a short (<= 0.5 ms) alternating burst hits >= 26 sigma causal entry and anti-causal exit errors (`min / 4 > threshold`) while pointwise `min` stays moderate. Accepted events grow over neighbours exceeding half the threshold after core merging and length checks, and in Clicks mode (`max_gap > 0.5 ms`) subsequent rounds extend unflagged boundary samples just outside repaired runs using the clean side's prediction error so incomplete click edges do not cause AR overshoot. A matched filter (the forward error correlated with the model's coefficients) catches weaker impulses. Samples muted to exact zero (three or more at 48 kHz) or 16-bit dither levels (`<= 3.5e-5`, around `-89 dBFS`, across four or more samples with `> 2e-3` `-54 dBFS` shoulders) inside audible sound (`> -46 dBFS` on both sides) count as dropouts up to `2 ms` in both modes, since prediction error sees only one edge of a flat stretch. Flagged samples are replaced by least-squares AR interpolation; at `>= 110 kHz`, blocks containing a flagged run longer than `order / 2` decimate a linearly bridged scratch copy by power-of-2 factors (`2 / 4 / 8 / 16` via a zero-phase Kaiser-windowed FIR) down to `44.1–67.5 kHz`, interpolate at the lower order (`92–128`, spanning `~2 ms`), and upsample strictly into the flagged indices without modifying any sample outside them. When Round 0 finds clicks, the model fits again on the repaired block and repeats (two rounds for Clicks, three for Crackle), skipping extra rounds immediately on clean blocks or when no new flags appear. Crackle mode uses a lower threshold and `0.5 ms` AR clicks (while still repairing `2 ms` dropouts). Sensitivity sets the threshold: 9.5 to 4.5 for Clicks, 5.7 to 3.7 for Crackle. Subnormals (`< 1e-30`) and non-finite samples flush to zero on entry and exit, and monitor mixing uses `f64` intermediates to keep `±f32::MAX` finite.
+
+Work per block is spread into `26` lightweight sub-stages per channel (chunked lag batches, split FIR passes, and chunked Cholesky rows or decimated low-rate solve) spread across the calls collecting the next 1024 samples; keeping `53 ms` latency (`2560` samples) keeps worst `64`-sample callbacks below `70%` of real-time budget at `48 kHz` (`<= 15%`) and `192 kHz` (`<= 54%`, even while repairing `2 ms` clicks), whereas a `32 ms` minimum look-ahead concentrates a full block into one callback (`1.9x–14.8x` real-time). At `384 kHz`, `64`-sample worst calls can exceed `70%`, so `>= 128`-sample host buffers are recommended at `384 kHz`. Long gaps are capped at `2 ms` (`0.5 ms` for AR clicks in Crackle mode), and low-rate interpolation at `>= 110 kHz` holds `2 ms` click completion across `22.05–384 kHz` within `5` percentage points and `1.6 dB` error-under-clicks of `48 kHz` (`88–94%` repaired vs `92%` at `48 kHz`).
+
+Drum hits and plucked attacks are the usual false positives. What protects them: the scale taken on both sides (a noisy hit keeps the error up after it); the demand that forward and backward errors stand out together (a note that begins is badly predicted forwards from its start on, backwards only up to it); a veto on runs followed within 5 ms by audio 12 dB louder or brighter (medians) than before (unless a `>= 0.5 ms` quiet gap below `10%` of the approaching level and brightness separates a pre-hit click from a loud onset); and the largest gap.
+
+Sources: S. V. Vaseghi and P. J. W. Rayner, "Detection and suppression of impulsive noise in speech communication systems" (IEE Proceedings I 137(1), 1990); S. J. Godsill and P. J. W. Rayner, "Digital Audio Restoration: A Statistical Model Based Approach" (Springer, 1998); A. J. E. M. Janssen, R. N. J. Veldhuis and L. B. Vries, "Adaptive interpolation of discrete-time signals that can be modeled as autoregressive processes" (IEEE Trans. ASSP 34(2), 1986). Written from the papers.
+
+The order and block length were chosen by measuring interpolation error on a chord over a bass note: order 100 filled gaps of 10 to 30 samples 4 to 7 dB better than order 64, and a 1024-sample block was clearly worse than 2048.
+
+### Results
+
+Measured by `tests/declick_proof.rs` at 48 kHz and default sensitivity. The music is chords of decaying partials over a bass line with a noise floor near -60 dBFS; the attack signal is kicks with a noise beater, snares and plucks that start with no ramp. A click is *found* when at least half its samples are replaced and *repaired* when the error left over it is at least 10 dB under it.
+
+| Damage | found | repaired | error left, median per click, under the music |
+| --- | --- | --- | --- |
+| 150 clicks of 1 to 50 samples added, peaks 0.1 to 0.5 | 100 % | 99 % | 18 dB |
+| 150 digital errors (samples overwritten) | 100 % | 97 % | 18 dB |
+| 150 dropouts (muted to zero) of 1 to 50 samples | 99 % | 86 % | 20 dB |
+| 150 faint clicks, peaks 0.01 to 0.05 | 80 % | 31 % | 17 dB |
+| the first set among drum hits and plucks | 79 % | 77 % | 20 dB |
+| crackle: 187 ticks a second of 1 to 4 samples | 99.9 % | 99.5 % | 34 dB |
+
+A faint, long click is found but the interpolation's own error can be larger than it was: the error follows the music's spectrum, where the click stood out. Among hits, the clicks missed sit under a snare as loud as themselves or on an attack.
+
+With no clicks present, Clicks mode changed nothing in the music or in the attack signal (`0.00/s` even on dense `8.67 hits/s` percussion); Crackle mode changed 0.1 places a second (-81 and -48 dB under the signal). On a loud stereo mix with much percussion, Clicks mode changed about 1.9 places a second per channel (-38 dB under the programme) and Crackle mode about 11.7 (-34 dB): some percussive ticks are indistinguishable from clicks. Listen to the monitor to check what goes, and lower the sensitivity.
+
+| Sensitivity | faint clicks found | false changes, attack signal: Clicks | Crackle |
+| --- | --- | --- | --- |
+| 0 | 57 % | none | none |
+| 0.5 | 80 % | none | 0.25/s |
+| 1 | 96 % | 0.25/s | 6/s |
+
+Cost at 48 kHz stereo on an Apple M1 Max: 1.5 to 4 % of one core on average (`<= 15 %` worst `64`-sample call), 7 to 14 % on average at 192 kHz (`<= 54 %` worst `64`-sample call). Nothing allocates after `new` and no denormals leave `process` under `strict_denormals` across `22.05–384 kHz` (`tests/declick_conformance.rs`). With nothing found the output is the input delayed by `latency()`, bit for bit, and the monitor output is the delayed input minus the repaired signal (finite for all finite inputs up to `±f32::MAX`).
