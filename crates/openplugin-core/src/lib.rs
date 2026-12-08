@@ -46,6 +46,11 @@ pub mod denormal;
 pub mod editor;
 pub mod expression;
 pub mod foreign_state;
+/// Allocation-free f64 conversion helpers used by the [`Plugin`] defaults
+/// and by wrapper implementations. Hidden: the `process_f64` and
+/// `process_buses_f64` methods are the public contract.
+#[doc(hidden)]
+pub mod f64_path;
 #[doc(hidden)]
 pub mod gate;
 pub mod identity;
@@ -1116,6 +1121,49 @@ pub trait Plugin: Send + 'static {
     /// In-place planar audio processing: one slice per channel, each at
     /// least `frames` long.
     fn process(&mut self, io: &mut [&mut [f32]], frames: usize);
+
+    /// Whether this plug-in implements [`Self::process_f64`] itself.
+    ///
+    /// The default is false: the SDK converts the host's f64 block to f32,
+    /// calls [`Self::process`] or [`Self::process_buses`], and converts the
+    /// result back, so an existing plug-in works unchanged. A plug-in that
+    /// overrides [`Self::process_f64`] returns true so a caller knows the
+    /// f64 block reaches it without conversion.
+    fn supports_f64(&self) -> bool {
+        false
+    }
+
+    /// In-place planar 64-bit audio processing: one slice per channel, each
+    /// at least `frames` long.
+    ///
+    /// The default converts the f64 input to f32 in the same allocation,
+    /// calls [`Self::process`], and expands the f32 result back to f64. It
+    /// does not allocate and is bit-exact for input that is exact in f32.
+    /// A plug-in that returns true from [`Self::supports_f64`] overrides
+    /// this method and receives the host's f64 samples directly.
+    fn process_f64(&mut self, io: &mut [&mut [f64]], frames: usize) {
+        crate::f64_path::process_via_f32(self, io, frames);
+    }
+
+    /// Main bus plus an optional sidechain at 64 bits, the counterpart of
+    /// [`Self::process_buses`].
+    ///
+    /// The default drops the sidechain and calls [`Self::process_f64`], just
+    /// as [`Self::process_buses`] drops it and calls [`Self::process`].
+    /// `openplugin_host::HostSession` converts a non-native plug-in through
+    /// its prepared scratch and calls [`Self::process_buses`] directly, so an
+    /// existing sidechain plug-in keeps its sidechain through the f64 call.
+    /// A native 64-bit plug-in that needs the sidechain overrides this
+    /// method.
+    fn process_buses_f64(
+        &mut self,
+        io: &mut [&mut [f64]],
+        sidechain: Option<&[&[f64]]>,
+        frames: usize,
+    ) {
+        let _ = sidechain;
+        self.process_f64(io, frames);
+    }
 
     /// Latency in samples introduced by DSP buffers (for Delay Compensation).
     fn latency(&self) -> usize {
