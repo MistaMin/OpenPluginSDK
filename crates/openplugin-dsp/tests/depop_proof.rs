@@ -277,6 +277,8 @@ fn a_kick_drum_is_taken_for_a_pop() {
             let mut p = params(mode);
             p.monitor = true;
             let (d, removed) = run(p, &input);
+            // An event that has ended must not hide the next hit.
+            assert_eq!(d.events(), 7, "kick {name}, {mode:?}");
             println!(
                 "kick {name}, {mode:?}: {} of 7 hits taken, removed {:.1} dB against the kick",
                 d.events(),
