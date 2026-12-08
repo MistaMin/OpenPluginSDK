@@ -5,7 +5,7 @@
 //! audio path, and the latency check by impulse against `Plugin::latency`.
 
 use openplugin_core::{Category, NotePorts, ParamInfo, Plugin, PluginInfo, Tail, Unit, MAX_AUDIO_CHANNELS};
-use openplugin_dsp::{GainRule, RepairConfig, RepairParams, SpectralRepair};
+use openplugin_dsp::{GainRule, NoiseSource, RepairConfig, RepairParams, SpectralRepair};
 use openplugin_testing::{conformance, Check, Options, Status};
 
 openplugin_testing::install_allocator!();
@@ -32,27 +32,36 @@ struct Denoiser {
     repair: SpectralRepair,
     values: [f32; 4],
     channels: usize,
+    source: NoiseSource,
+    rule: GainRule,
 }
 
 impl Default for Denoiser {
     fn default() -> Self {
-        let mut p = Self {
-            repair: SpectralRepair::new(RepairConfig::new(48_000.0, 2, FRAME)).unwrap(),
-            values: [12.0, 2.0, 0.0, 0.0],
-            channels: 2,
-        };
-        p.apply();
-        p
+        Self::with(NoiseSource::Learned, GainRule::MmseStsa)
     }
 }
 
 impl Denoiser {
+    fn with(source: NoiseSource, rule: GainRule) -> Self {
+        let mut p = Self {
+            repair: SpectralRepair::new(RepairConfig::new(48_000.0, 2, FRAME)).unwrap(),
+            values: [12.0, 2.0, 0.0, 0.0],
+            channels: 2,
+            source,
+            rule,
+        };
+        p.apply();
+        p
+    }
+
     fn apply(&mut self) {
         let v = self.values;
         self.repair.set_params(RepairParams {
             amount_db: v[0],
             over_subtraction: v[1],
-            rule: GainRule::MmseStsa,
+            rule: self.rule,
+            noise_source: self.source,
             decision_directed: true,
             listen_removed: v[3] >= 0.5,
             ..RepairParams::default()
@@ -119,9 +128,20 @@ fn options() -> Options {
 
 #[test]
 fn denoiser_plugin_passes_the_conformance_kit() {
-    let report = conformance(Denoiser::default, options());
-    println!("{report}");
-    report.assert_pass();
-    assert_eq!(report.status(Check::NoAlloc), Status::Pass);
-    assert_eq!(report.status(Check::Latency), Status::Pass);
+    let modes = [
+        ("learned LSA", NoiseSource::Learned, GainRule::LogSpectralAmplitude),
+        ("learned OM-LSA", NoiseSource::Learned, GainRule::OmLsa),
+        ("tracked spectral subtraction", NoiseSource::Tracked, GainRule::SpectralSubtraction),
+        ("tracked Wiener", NoiseSource::Tracked, GainRule::Wiener),
+        ("tracked MMSE-STSA", NoiseSource::Tracked, GainRule::MmseStsa),
+        ("tracked LSA", NoiseSource::Tracked, GainRule::LogSpectralAmplitude),
+        ("tracked OM-LSA", NoiseSource::Tracked, GainRule::OmLsa),
+    ];
+    for (name, source, rule) in modes {
+        let report = conformance(|| Denoiser::with(source, rule), options());
+        println!("{name}:\n{report}");
+        report.assert_pass();
+        assert_eq!(report.status(Check::NoAlloc), Status::Pass, "{name}");
+        assert_eq!(report.status(Check::Latency), Status::Pass, "{name}");
+    }
 }
