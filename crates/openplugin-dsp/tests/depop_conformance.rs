@@ -127,10 +127,11 @@ impl Plugin for DepopPlugin {
 }
 
 fn options() -> Options {
-    if cfg!(debug_assertions) {
-        Options::quick()
-    } else {
-        Options::default()
+    // Strict denormals and every rate: the task-30c requirement. The full kit
+    // runs in both profiles; the release run is the check.
+    Options {
+        strict_denormals: true,
+        ..Options::default()
     }
 }
 
