@@ -516,6 +516,7 @@ fn two_ms_clicks_match_across_rates_and_crackle_catches_dropouts() {
     let mut results = Vec::with_capacity(rates.len());
     let mut ref_found = 0.0_f64;
     let mut ref_rep = 0.0_f64;
+    let mut ref_err = 0.0_f64;
     for &sr in &rates {
         let dur_s = if sr >= 192_000.0 && cfg!(debug_assertions) { 1.5 } else { dur_base };
         let clean = music_at((dur_s * sr) as usize, sr, 21);
@@ -538,15 +539,15 @@ fn two_ms_clicks_match_across_rates_and_crackle_catches_dropouts() {
         if (sr - 48_000.0).abs() < 1.0 {
             ref_found = f.found;
             ref_rep = f.repaired;
+            ref_err = -f.error_db;
         }
-        results.push((sr, f.found, f.repaired));
+        results.push((sr, f.found, f.repaired, -f.error_db));
     }
-    for (sr, found, repaired) in results {
+    for (sr, found, repaired, err_db) in results {
         assert!(found >= ref_found - 0.05, "sr={sr} found {found:.3} vs 48k {ref_found:.3}");
         if !cfg!(debug_assertions) {
-            // Above 176.4 kHz, order caps at 128 (0.67/0.33 ms) for <70% RT CPU.
-            let tol = if sr <= 176_400.0 { 0.05 } else { 0.11 };
-            assert!(repaired >= ref_rep - tol, "sr={sr} repaired {repaired:.3} vs 48k {ref_rep:.3}");
+            assert!(repaired >= ref_rep - 0.05, "sr={sr} repaired {repaired:.3} vs 48k {ref_rep:.3}");
+            assert!((err_db - ref_err).abs() <= 3.0, "sr={sr} err {err_db:.1} dB vs 48k {ref_err:.1} dB");
         }
     }
 
@@ -592,7 +593,7 @@ fn clicks_before_loud_hits_and_double_clicks_are_repaired() {
     }
     let f_pre = figures(&base, &dirty, &run(&dirty, DeclickParams::default(), 512), &pre);
     println!("clicks 1.5ms before hit: {f_pre}");
-    assert!(f_pre.found >= 0.75, "{f_pre}");
+    assert!(f_pre.found >= 0.875 && f_pre.repaired >= 0.875, "{f_pre}");
 
     // Step boundaries, double click (45+4+45), and >2 ms exclusion (140)
     let clean = music(2 * SR as usize, 11);
@@ -665,16 +666,18 @@ fn rapid_param_changes_reset_and_dense_percussion_stay_clean() {
 #[test]
 fn sixty_four_sample_calls_stay_within_budget() {
     let secs: f32 = if cfg!(debug_assertions) { 0.5 } else { 3.0 };
+    let mut over = Vec::new();
     for (sr, label) in [(48_000.0_f32, "48k"), (192_000.0, "192k"), (384_000.0, "384k")] {
         let frames_total = (sr * secs) as usize;
         let base = music_at(frames_total, sr, 91);
-        for (case_name, mode, dense) in [
-            ("clean_clicks", DeclickMode::Clicks, false),
-            ("clean_crackle", DeclickMode::Crackle, false),
-            ("crackle_heavy", DeclickMode::Crackle, true),
+        for (case_name, mode, damage) in [
+            ("clean_clicks", DeclickMode::Clicks, 0),
+            ("clicks_2ms", DeclickMode::Clicks, 2),
+            ("clean_crackle", DeclickMode::Crackle, 0),
+            ("crackle_heavy", DeclickMode::Crackle, 1),
         ] {
             let mut l = base.clone();
-            if dense {
+            if damage == 1 {
                 let mut rng = Rng(92);
                 let step = (sr / 180.0).round() as usize;
                 for i in (1000..l.len()).step_by(step.max(10)) {
@@ -684,6 +687,15 @@ fn sixty_four_sample_calls_stay_within_budget() {
                         }
                     }
                 }
+            } else if damage == 2 {
+                let mut rng = Rng(93);
+                let gap = (96.0 * sr / 48_000.0).round() as usize;
+                let step = (0.10 * sr) as usize;
+                for i in (1000..l.len().saturating_sub(gap)).step_by(step.max(gap + 10)) {
+                    for k in 0..gap {
+                        l[i + k] = rng.between(-0.4, 0.4);
+                    }
+                }
             }
             let call_frames = 64usize;
             let budget_us = 1e6 * call_frames as f64 / f64::from(sr);
@@ -691,7 +703,8 @@ fn sixty_four_sample_calls_stay_within_budget() {
             // Elementwise min over identical deterministic runs removes OS preemptions while keeping every true DSP peak.
             let mut best_us = vec![f64::INFINITY; n_calls];
             let (mut avg, mut p999, mut max_pct) = (0.0, 0.0, f64::INFINITY);
-            for attempt in 0..8 {
+            let attempts = if cfg!(debug_assertions) { 1 } else { 8 };
+            for attempt in 0..attempts {
                 if attempt > 0 {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
@@ -719,9 +732,10 @@ fn sixty_four_sample_calls_stay_within_budget() {
                 100.0 * avg / budget_us,
                 100.0 * p999 / budget_us,
             );
-            if !cfg!(debug_assertions) && sr <= 192_000.0 {
-                assert!(max_pct < 70.0, "rate {label} {case_name} worst 64-smp call {max_pct:.1}% >= 70%");
+            if !cfg!(debug_assertions) && sr <= 192_000.0 && max_pct >= 70.0 {
+                over.push(format!("rate {label} {case_name} worst 64-smp call {max_pct:.1}% >= 70%"));
             }
         }
     }
+    assert!(over.is_empty(), "{}", over.join("; "));
 }

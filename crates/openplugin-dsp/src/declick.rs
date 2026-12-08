@@ -56,7 +56,7 @@
 //!
 //! | | samples | why |
 //! | --- | --- | --- |
-//! | AR order | 100 | scales below 48 kHz (min 16), 192 at 64–110 kHz, 128 from 110 kHz |
+//! | AR order | 100 | scales below 48 kHz (min 16), 192 at 64–110 kHz, 128 from 110 kHz (long gaps repaired at 44.1–67.5 kHz) |
 //! | block the model is fitted on | 2048 (43 ms) | music holds still that long; 1024 filled gaps worse |
 //! | step between blocks | 1024 | |
 //! | context on each side of a step | 512 | holds the largest gap and the model's memory |
@@ -103,6 +103,8 @@ const SCORE_CHUNKS: usize = 10;
 const INTERP_CHOL_CHUNKS: usize = 6;
 const INTERP_CHUNKS: usize = INTERP_CHOL_CHUNKS + 2;
 const CHANNEL_STAGES: usize = FIT_CHUNKS + SCORE_CHUNKS + INTERP_CHUNKS;
+/// Half-width in low-rate samples of the high-rate anti-aliasing/upsampling sinc filter.
+const LOW_KH: usize = 8;
 
 /// What the processor looks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +214,14 @@ struct Scratch {
     taps_norm: f32,
     interp_m: usize,
     interp_first: usize,
+    use_low: bool,
+    low_kernel: Vec<f64>,
+    low_window: Vec<f64>,
+    low_buf: Vec<f64>,
+    low_sig: Vec<f64>,
+    low_win: Vec<f64>,
+    low_ar: Vec<f64>,
+    low_flag: Vec<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -222,6 +232,9 @@ struct Sizes {
     context: usize,
     block: usize,
     order: usize,
+    decim: usize,
+    low_block: usize,
+    low_order: usize,
     segment: usize,
     watch: usize,
     max_flags: usize,
@@ -246,13 +259,36 @@ impl Sizes {
             192
         } else {
             128
+        }
+        .min(context / 2);
+        // Decimate long-gap repairs at >= 110 kHz down to 44.1-67.5 kHz so AR order spans >= 2 ms.
+        let decim = if rate < 110_000.0 {
+            1
+        } else if rate < 135_000.0 {
+            2
+        } else if rate < 250_000.0 {
+            4
+        } else if rate < 500_000.0 {
+            8
+        } else {
+            16
+        };
+        let low_block = block / decim;
+        let low_order = if decim == 1 {
+            0
+        } else {
+            let low_rate = rate / decim as f32;
+            ((100.0 * low_rate / 48_000.0).round() as usize).clamp(16, order)
         };
         Self {
             ratio,
             hop,
             context,
             block,
-            order: order.min(context / 2),
+            order,
+            decim,
+            low_block,
+            low_order,
             segment: at(64.0).max(16),
             watch: at(256.0).max(32),
             max_flags: block / 4,
@@ -321,7 +357,7 @@ impl Declick {
     /// Prepare: allocates everything.
     pub fn new(config: DeclickConfig) -> Self {
         let sizes = Sizes::new(config.sample_rate);
-        let Sizes { hop, block, order, max_flags, ratio, segment, .. } = sizes;
+        let Sizes { hop, block, order, decim, low_block, low_order, max_flags, ratio, segment, .. } = sizes;
         let channels = (0..config.channels.max(1))
             .map(|_| Channel {
                 staged: prefault_f32(hop),
@@ -335,9 +371,20 @@ impl Declick {
                 bright: prefault_f32(block.div_ceil(segment)),
             })
             .collect();
-        let window = (0..block)
-            .map(|n| 0.5 - 0.5 * (std::f64::consts::TAU * (n as f64 + 0.5) / block as f64).cos())
-            .collect();
+        let window = hann_window(block);
+        let (low_kernel, low_window, low_buf, low_sig, low_win, low_ar, low_flag) = if decim > 1 {
+            (
+                make_low_kernel(decim),
+                hann_window(low_block),
+                prefault_f64(block),
+                prefault_f64(low_block),
+                prefault_f64(low_block),
+                prefault_f64(low_order + 1),
+                vec![false; low_block],
+            )
+        } else {
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        };
         let scratch = Scratch {
             window,
             windowed: prefault_f64(block),
@@ -360,6 +407,14 @@ impl Declick {
             taps_norm: 1.0,
             interp_m: 0,
             interp_first: 0,
+            use_low: false,
+            low_kernel,
+            low_window,
+            low_buf,
+            low_sig,
+            low_win,
+            low_ar,
+            low_flag,
         };
         Self {
             sizes,
@@ -413,6 +468,7 @@ impl Declick {
             c.dry.fill(0.0);
         }
         self.scratch.flag.fill(false);
+        self.scratch.use_low = false;
         self.position = 0;
         self.done = 0;
         self.stages = 0;
@@ -500,6 +556,7 @@ impl Declick {
             c.work.copy_from_slice(&c.fixed);
         }
         self.scratch.flag.fill(false);
+        self.scratch.use_low = false;
         self.tuning = self.sizes.tuning(self.params);
         self.done = 0;
         self.early_stop = false;
@@ -532,7 +589,12 @@ impl Declick {
                 }
                 fit_chunk(&c.work, &mut c.ar, sub, round, self.sizes, s);
             } else {
-                score_chunk(c, &self.kernels, self.sizes, sub - FIT_CHUNKS, s);
+                let edge_thr = if round > 0 && self.tuning.max_gap > self.sizes.at(24.0) {
+                    self.tuning.threshold
+                } else {
+                    0.0
+                };
+                score_chunk(c, &self.kernels, self.sizes, sub - FIT_CHUNKS, edge_thr, s);
             }
         } else {
             let rem = k - prep_stages - 1;
@@ -542,7 +604,11 @@ impl Declick {
             if sub == 0 {
                 c.work.copy_from_slice(&c.fixed);
             }
-            interpolate_chunk(&mut c.work, &c.ar, sub, s);
+            if s.use_low {
+                interpolate_low_chunk(&mut c.work, self.sizes, sub, s);
+            } else {
+                interpolate_chunk(&mut c.work, &c.ar, sub, s);
+            }
             if k == per_round - 1 && self.early_stop {
                 self.done = self.stages.saturating_sub(1);
             }
@@ -574,6 +640,7 @@ impl Declick {
             }
             threshold *= 1.25;
         }
+        s.use_low = should_use_low(&s.flag, self.sizes);
         (s.flag.iter().any(|&f| f), !added)
     }
 
@@ -594,6 +661,91 @@ impl Declick {
                 }
             }
         }
+    }
+}
+
+fn hann_window(n: usize) -> Vec<f64> {
+    (0..n).map(|i| 0.5 - 0.5 * (std::f64::consts::TAU * (i as f64 + 0.5) / n as f64).cos()).collect()
+}
+
+/// Zero-phase Kaiser-windowed low-pass FIR kernel for `decim`-factor downsampling and upsampling.
+fn make_low_kernel(decim: usize) -> Vec<f64> {
+    let taps = LOW_KH * decim;
+    let beta = 7.5_f64;
+    let fc = 0.42 / decim as f64;
+    let bessel0 = |x: f64| -> f64 {
+        let (mut sum, mut term, y) = (1.0, 1.0, 0.25 * x * x);
+        for k in 1..25 {
+            term *= y / (k * k) as f64;
+            sum += term;
+        }
+        sum
+    };
+    let denom = bessel0(beta);
+    let mut h: Vec<f64> = (0..2 * taps + 1)
+        .map(|idx| {
+            let d = idx as f64 - taps as f64;
+            let sinc = if d == 0.0 {
+                2.0 * fc
+            } else {
+                (2.0 * std::f64::consts::PI * fc * d).sin() / (std::f64::consts::PI * d)
+            };
+            let u = d / taps as f64;
+            sinc * bessel0(beta * (1.0 - u * u).max(0.0).sqrt()) / denom
+        })
+        .collect();
+    let sum: f64 = h.iter().sum();
+    for v in &mut h {
+        *v /= sum;
+    }
+    h
+}
+
+/// Decimates long-gap repairs down to <= 67.5 kHz only when a flagged run exceeds `order / 2`.
+fn should_use_low(flag: &[bool], sizes: Sizes) -> bool {
+    if sizes.decim <= 1 {
+        return false;
+    }
+    let mut max_run = 0usize;
+    let mut run = 0usize;
+    for &on in flag {
+        if on {
+            run += 1;
+            if run > max_run {
+                max_run = run;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    max_run > sizes.order / 2
+}
+
+/// Solves Levinson-Durbin AR coefficients into `ar[..lags]` from `autocorr[..lags]`.
+fn levinson_durbin(autocorr: &[f64], ar: &mut [f64], previous: &mut [f64]) {
+    let lags = ar.len();
+    ar.fill(0.0);
+    ar[0] = 1.0;
+    // a little white noise keeps pure tones solvable
+    let mut error = autocorr[0] * (1.0 + 1e-9);
+    for m in 1..lags {
+        if !(error.is_finite() && error > 1e-20) {
+            return;
+        }
+        let mut acc = autocorr[m];
+        for j in 1..m {
+            acc += ar[j] * autocorr[m - j];
+        }
+        let k = -acc / error;
+        if k.is_nan() || k.abs() >= 1.0 {
+            return;
+        }
+        previous[..m].copy_from_slice(&ar[..m]);
+        for j in 1..m {
+            ar[j] = previous[j] + k * previous[m - j];
+        }
+        ar[m] = k;
+        error *= 1.0 - k * k;
     }
 }
 
@@ -704,29 +856,7 @@ fn fit_chunk(x: &[f32], ar: &mut [f64], chunk: usize, round: usize, sizes: Sizes
     if chunk + 1 < FIT_CHUNKS {
         return;
     }
-    ar.fill(0.0);
-    ar[0] = 1.0;
-    // a little white noise keeps pure tones solvable
-    let mut error = s.autocorr[0] * (1.0 + 1e-9);
-    for m in 1..lags {
-        if !(error.is_finite() && error > 1e-20) {
-            return;
-        }
-        let mut acc = s.autocorr[m];
-        for j in 1..m {
-            acc += ar[j] * s.autocorr[m - j];
-        }
-        let k = -acc / error;
-        if k.is_nan() || k.abs() >= 1.0 {
-            return;
-        }
-        s.previous[..m].copy_from_slice(&ar[..m]);
-        for j in 1..m {
-            ar[j] = s.previous[j] + k * s.previous[m - j];
-        }
-        ar[m] = k;
-        error *= 1.0 - k * k;
-    }
+    levinson_durbin(&s.autocorr[..lags], ar, &mut s.previous[..lags]);
 }
 
 /// Dot product in four lanes, which the compiler turns into vector code.
@@ -743,7 +873,7 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 }
 
 /// Sub-stage `0..10` of scoring channel `c` into `s.score` and updating segment stats.
-fn score_chunk(c: &mut Channel, kernels: &Kernels, sizes: Sizes, sub: usize, s: &mut Scratch) {
+fn score_chunk(c: &mut Channel, kernels: &Kernels, sizes: Sizes, sub: usize, edge_thr: f32, s: &mut Scratch) {
     let Sizes { block, order, segment, .. } = sizes;
     let x = &c.work[..];
     let n_fir = block - order;
@@ -800,31 +930,46 @@ fn score_chunk(c: &mut Channel, kernels: &Kernels, sizes: Sizes, sub: usize, s: 
             }
             score_range(&c.level, sizes, order..order + mid_match, s);
         }
-        _ => score_range(&c.level, sizes, order + mid_match..block - order, s),
+        _ => {
+            score_range(&c.level, sizes, order + mid_match..block - order, s);
+            if edge_thr > 0.0 {
+                score_edges(&c.level, sizes, edge_thr, s);
+            }
+        }
     }
 }
 
-fn score_range(level: &[f32], sizes: Sizes, span: std::ops::Range<usize>, s: &mut Scratch) {
+fn sigma_at(level: &[f32], sizes: Sizes, n: usize, s: &Scratch) -> f32 {
     let Sizes { block, order, segment, .. } = sizes;
     let segments = (block - order).div_ceil(segment);
+    let j = (n - order) / segment;
+    let js = n / segment;
+    let at = |i: usize| s.medians[i.min(segments - 1)];
+    let lev = |i: usize| level[i.min(level.len() - 1)];
+    let before = median3(at(j.saturating_sub(3)), at(j.saturating_sub(2)), at(j.saturating_sub(1)));
+    let after = median3(at(j + 2), at(j + 3), at(j + 4));
+    let lb = median3(lev(js.saturating_sub(2)), lev(js.saturating_sub(1)), lev(js));
+    let la = lev(js + 2).max(lev(js + 3));
+    let side_after = if after > 1.5 * before && la > 8.0 * lb + SIGMA_MIN && lev(js + 1) < 0.38 * la {
+        before
+    } else {
+        after
+    };
+    (MAD_TO_SIGMA * before.max(side_after)).max(SIGMA_MIN)
+}
+
+fn score_range(level: &[f32], sizes: Sizes, span: std::ops::Range<usize>, s: &mut Scratch) {
+    let Sizes { block, order, .. } = sizes;
     let reach = order / 2;
     let norm = s.taps_norm;
-    let lev = |i: usize| level[i.min(level.len() - 1)];
+    let bracket_max = sizes.at(24.0);
+    let mut best_a = 0usize;
+    let mut best_fwd_z = 0.0_f32;
     for n in span {
-        let j = (n - order) / segment;
-        let js = n / segment;
-        let at = |i: usize| s.medians[i.min(segments - 1)];
-        let before = median3(at(j.saturating_sub(3)), at(j.saturating_sub(2)), at(j.saturating_sub(1)));
-        let after = median3(at(j + 2), at(j + 3), at(j + 4));
-        let lb = median3(lev(js.saturating_sub(2)), lev(js.saturating_sub(1)), lev(js));
-        let la = lev(js + 2).max(lev(js + 3));
-        let side_after = if after > 1.5 * before && la > 8.0 * lb + SIGMA_MIN && lev(js + 1) < 0.38 * la {
-            before
-        } else {
-            after
-        };
-        let sigma = (MAD_TO_SIGMA * before.max(side_after)).max(SIGMA_MIN);
-        let both = s.forward[n].abs().min(s.backward[n].abs()) / sigma;
+        let sigma = sigma_at(level, sizes, n, s);
+        let fwd_z = s.forward[n].abs() / sigma;
+        let bwd_z = s.backward[n].abs() / sigma;
+        let both = fwd_z.min(bwd_z);
         let mut value = both;
         let peak = (s.matched[n].abs() / (sigma * norm)).min(2.0 * both);
         if peak > value && peak > PEAK_MIN {
@@ -835,6 +980,79 @@ fn score_range(level: &[f32], sizes: Sizes, span: std::ops::Range<usize>, s: &mu
         }
         if value > s.score[n] {
             s.score[n] = value;
+        }
+        // Short alternating bursts can hide from pointwise min(|fwd|, |bwd|) while
+        // hitting high causal entry and anti-causal exit errors within 0.5 ms.
+        if both > 14.0 {
+            best_fwd_z = 0.0;
+        } else {
+            if n > best_a && n - best_a <= bracket_max && best_fwd_z > 14.0 && bwd_z > 14.0 {
+                let bscore = best_fwd_z.min(bwd_z) / 4.0;
+                if bscore > 6.5 && !s.score[best_a..=n].iter().any(|&v| v > 14.0) {
+                    for slot in &mut s.score[best_a..=n] {
+                        if bscore > *slot {
+                            *slot = bscore;
+                        }
+                    }
+                }
+            }
+            if fwd_z > 14.0 && (n.saturating_sub(best_a) > bracket_max || fwd_z > best_fwd_z) {
+                best_a = n;
+                best_fwd_z = fwd_z;
+            }
+        }
+    }
+}
+
+/// On Round >= 1, extends `s.score` across unflagged boundary samples just outside
+/// already-repaired runs in `s.flag`, where the other filter direction reads the Round-0 patch.
+fn score_edges(level: &[f32], sizes: Sizes, threshold: f32, s: &mut Scratch) {
+    let Sizes { block, order, .. } = sizes;
+    let reach = sizes.at(6.0).max(4);
+    let max_miss = sizes.at(1.0);
+    let end_lim = block - order;
+    let mut n = order;
+    while n < end_lim {
+        if !s.flag[n] {
+            n += 1;
+            continue;
+        }
+        let a = n;
+        while n < end_lim && s.flag[n] {
+            n += 1;
+        }
+        let b = n;
+        let left_lo = a.saturating_sub(reach).max(order);
+        let mut miss = 0usize;
+        for u in (left_lo..a).rev() {
+            let z = s.forward[u].abs() / sigma_at(level, sizes, u, s);
+            if z > threshold {
+                if z > s.score[u] {
+                    s.score[u] = z;
+                }
+                miss = 0;
+            } else {
+                miss += 1;
+                if miss > max_miss {
+                    break;
+                }
+            }
+        }
+        let right_hi = (b + reach).min(end_lim);
+        miss = 0;
+        for u in b..right_hi {
+            let z = s.backward[u].abs() / sigma_at(level, sizes, u, s);
+            if z > threshold {
+                if z > s.score[u] {
+                    s.score[u] = z;
+                }
+                miss = 0;
+            } else {
+                miss += 1;
+                if miss > max_miss {
+                    break;
+                }
+            }
         }
     }
 }
@@ -1000,10 +1218,62 @@ fn onset(channels: &[Channel], start: usize, end: usize, sizes: Sizes, select: &
     true
 }
 
+fn chol_factor_chunk(m: usize, order: usize, chunk: usize, chunks: usize, s: &mut Scratch) {
+    let width = order + 1;
+    let index = &s.index[..m];
+    let lo = chunk * m / chunks;
+    let hi = (chunk + 1) * m / chunks;
+    let ridge = 1e-9 * s.coupling[0];
+    let mut first = s.interp_first;
+    for r in lo..hi {
+        while index[r] - index[first] > order {
+            first += 1;
+        }
+        for q in first..=r {
+            let lag = index[r] - index[q];
+            let mut sum = s.coupling[lag] + if q == r { ridge } else { 0.0 };
+            for k in first..q {
+                sum -= s.band[r * width + (r - k)] * s.band[q * width + (q - k)];
+            }
+            if q < r {
+                s.band[r * width + (r - q)] = sum / s.band[q * width];
+            } else if sum > 0.0 {
+                s.band[r * width] = sum.sqrt();
+            } else {
+                s.interp_m = 0;
+                return;
+            }
+        }
+    }
+    s.interp_first = first;
+}
+
+fn chol_back_solve(m: usize, order: usize, s: &mut Scratch) {
+    let width = order + 1;
+    let index = &s.index[..m];
+    for r in 0..m {
+        let mut sum = s.solve[r];
+        let mut k = r;
+        while k > 0 && index[r] - index[k - 1] <= order {
+            k -= 1;
+            sum -= s.band[r * width + (r - k)] * s.solve[k];
+        }
+        s.solve[r] = sum / s.band[r * width];
+    }
+    for r in (0..m).rev() {
+        let mut sum = s.solve[r];
+        let mut k = r + 1;
+        while k < m && index[k] - index[r] <= order {
+            sum -= s.band[k * width + (k - r)] * s.solve[k];
+            k += 1;
+        }
+        s.solve[r] = sum / s.band[r * width];
+    }
+}
+
 /// Chunked least-squares AR interpolation of flagged samples of `x`.
 fn interpolate_chunk(x: &mut [f32], ar: &[f64], sub: usize, s: &mut Scratch) {
     let order = ar.len() - 1;
-    let width = order + 1;
     if sub == 0 {
         let mut m = 0;
         for n in order..x.len() - order {
@@ -1037,58 +1307,166 @@ fn interpolate_chunk(x: &mut [f32], ar: &[f64], sub: usize, s: &mut Scratch) {
     if m == 0 {
         return;
     }
-    let index = &s.index[..m];
     if sub <= INTERP_CHOL_CHUNKS {
-        let chunk = sub - 1;
-        let lo = chunk * m / INTERP_CHOL_CHUNKS;
-        let hi = (chunk + 1) * m / INTERP_CHOL_CHUNKS;
-        let ridge = 1e-9 * s.coupling[0];
-        let mut first = s.interp_first;
-        for r in lo..hi {
-            while index[r] - index[first] > order {
-                first += 1;
-            }
-            for q in first..=r {
-                let lag = index[r] - index[q];
-                let mut sum = s.coupling[lag] + if q == r { ridge } else { 0.0 };
-                for k in first..q {
-                    sum -= s.band[r * width + (r - k)] * s.band[q * width + (q - k)];
-                }
-                if q < r {
-                    s.band[r * width + (r - q)] = sum / s.band[q * width];
-                } else if sum > 0.0 {
-                    s.band[r * width] = sum.sqrt();
-                } else {
-                    s.interp_m = 0;
-                    return;
-                }
-            }
-        }
-        s.interp_first = first;
+        chol_factor_chunk(m, order, sub - 1, INTERP_CHOL_CHUNKS, s);
         return;
     }
-    for r in 0..m {
-        let mut sum = s.solve[r];
-        let mut k = r;
-        while k > 0 && index[r] - index[k - 1] <= order {
-            k -= 1;
-            sum -= s.band[r * width + (r - k)] * s.solve[k];
-        }
-        s.solve[r] = sum / s.band[r * width];
-    }
-    for r in (0..m).rev() {
-        let mut sum = s.solve[r];
-        let mut k = r + 1;
-        while k < m && index[k] - index[r] <= order {
-            sum -= s.band[k * width + (k - r)] * s.solve[k];
-            k += 1;
-        }
-        s.solve[r] = sum / s.band[r * width];
-    }
-    for (&i, v) in index.iter().zip(&s.solve) {
+    chol_back_solve(m, order, s);
+    for (&i, v) in s.index[..m].iter().zip(&s.solve) {
         let v = *v as f32;
         if v.is_finite() {
             x[i] = flush_f32(v);
         }
     }
 }
+
+/// Decimates `s.low_buf` into `s.low_sig[lo..hi]` and windows it into `s.low_win`.
+fn decimate_range(block: usize, decim: usize, lo: usize, hi: usize, s: &mut Scratch) {
+    let taps = LOW_KH * decim;
+    let klen = s.low_kernel.len();
+    for m in lo..hi {
+        let center = m * decim;
+        let acc = if center >= taps && center - taps + klen <= block {
+            dot(&s.low_buf[center - taps..center - taps + klen], &s.low_kernel)
+        } else {
+            let mut sum = 0.0_f64;
+            for (j, &hk) in s.low_kernel.iter().enumerate() {
+                let idx = (center as isize - taps as isize + j as isize).clamp(0, block as isize - 1) as usize;
+                sum += s.low_buf[idx] * hk;
+            }
+            sum
+        };
+        s.low_sig[m] = acc;
+        s.low_win[m] = acc * s.low_window[m];
+    }
+}
+
+/// Chunked low-rate AR interpolation for long gaps at >= 110 kHz, changing only `s.flag` samples.
+fn interpolate_low_chunk(x: &mut [f32], sizes: Sizes, sub: usize, s: &mut Scratch) {
+    let Sizes { block, decim, low_block, low_order, .. } = sizes;
+    let lags = low_order + 1;
+    let half_low = low_block / 2;
+    match sub {
+        0 => {
+            s.low_flag.fill(false);
+            for (i, &on) in s.flag.iter().enumerate() {
+                if on && i / decim < low_block {
+                    s.low_flag[i / decim] = true;
+                }
+            }
+            let mut m = 0;
+            for (idx, &on) in s.low_flag.iter().enumerate() {
+                if on && m < s.index.len() {
+                    s.index[m] = idx;
+                    m += 1;
+                }
+            }
+            s.interp_m = m;
+            s.interp_first = 0;
+            if m == 0 {
+                return;
+            }
+            for (out, &v) in s.low_buf[..block].iter_mut().zip(x.iter()) {
+                *out = f64::from(v);
+            }
+            let mut i = 0;
+            while i < block {
+                if !s.flag[i] {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < block && s.flag[i] {
+                    i += 1;
+                }
+                if start > 0 && i < block {
+                    let lv = f64::from(x[start - 1]);
+                    let rv = f64::from(x[i]);
+                    let span = (i - start + 1) as f64;
+                    for (k, slot) in s.low_buf[start..i].iter_mut().enumerate() {
+                        let t = (k + 1) as f64 / span;
+                        *slot = lv * (1.0 - t) + rv * t;
+                    }
+                }
+            }
+            decimate_range(block, decim, 0, half_low, s);
+        }
+        1..=3 => {
+            let m = s.interp_m;
+            if m == 0 {
+                return;
+            }
+            if sub == 1 {
+                decimate_range(block, decim, half_low, low_block, s);
+            }
+            let lo = (sub - 1) * lags / 3;
+            let hi = sub * lags / 3;
+            for (i, r) in s.autocorr[lo..hi].iter_mut().enumerate() {
+                let lag = lo + i;
+                *r = dot(&s.low_win[..low_block - lag], &s.low_win[lag..low_block]);
+            }
+            if sub < 3 {
+                return;
+            }
+            levinson_durbin(&s.autocorr[..lags], &mut s.low_ar[..lags], &mut s.previous[..lags]);
+            for (lag, b) in s.coupling[..lags].iter_mut().enumerate() {
+                *b = dot(&s.low_ar[..=low_order - lag], &s.low_ar[lag..lags]);
+            }
+            let index = &s.index[..m];
+            for (r, &i) in index.iter().enumerate() {
+                let mut sum = 0.0;
+                let lo_j = i.saturating_sub(low_order);
+                let hi_j = (i + low_order).min(low_block - 1);
+                for (j, &val) in s.low_sig[lo_j..=hi_j].iter().enumerate() {
+                    let idx = lo_j + j;
+                    if !s.low_flag[idx] {
+                        sum -= s.coupling[i.abs_diff(idx)] * val;
+                    }
+                }
+                s.solve[r] = sum;
+            }
+        }
+        4..=6 => {
+            let m = s.interp_m;
+            if m == 0 {
+                return;
+            }
+            chol_factor_chunk(m, low_order, sub - 4, 3, s);
+        }
+        _ => {
+            let m = s.interp_m;
+            if m == 0 {
+                return;
+            }
+            chol_back_solve(m, low_order, s);
+            for (&i, &v) in s.index[..m].iter().zip(&s.solve) {
+                if v.is_finite() {
+                    s.low_sig[i] = v;
+                }
+            }
+            let kh = LOW_KH as isize;
+            let taps = kh * decim as isize;
+            let klen = s.low_kernel.len();
+            let dec_f = decim as f64;
+            for (n, &on) in s.flag.iter().enumerate() {
+                if !on {
+                    continue;
+                }
+                let m0 = (n / decim) as isize;
+                let mut acc = 0.0_f64;
+                for dm in -kh..=kh {
+                    let mj = m0 + dm;
+                    let kidx = taps + (n as isize - mj * decim as isize);
+                    if mj >= 0 && (mj as usize) < low_block && kidx >= 0 && (kidx as usize) < klen {
+                        acc += s.low_sig[mj as usize] * s.low_kernel[kidx as usize] * dec_f;
+                    }
+                }
+                let v = acc as f32;
+                if v.is_finite() {
+                    x[n] = flush_f32(v);
+                }
+            }
+        }
+    }
+}
+
