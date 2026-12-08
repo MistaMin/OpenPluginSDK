@@ -18,6 +18,7 @@
 //! - [`SurroundAdapter`], [`LinkedDetector`], [`LfeMode`]: a stereo plugin on surround buses, one engine per channel pair, every parameter linked, an optional shared detector, and a fold to stereo.
 //! - [`Dither`]: RPDF/TPDF dither to 8..=24 bits with noise shaping and auto-blank.
 //! - [`neural::Model`]: small Dense/GRU/LSTM/Conv1d inference for amp and pedal models, loaded from JSON.
+//! - [`Dereverb`]: late-reverberation suppression for a given reverb time.
 //! - [`SpectralRepair`]: spectral gate and noise reduction from a learned noise profile (spectral subtraction, Wiener, MMSE-STSA).
 //! - [`Stft`], [`SpectrumAnalyzer`], [`WindowKind`]: STFT frames with overlap-add, windows with ENBW, and a lock-free spectrum feed to editors.
 //! - [`ModDelay`], [`Interpolation`]: fractional, per-sample modulated delay (Hermite, Lagrange, Thiran allpass).
@@ -54,6 +55,7 @@ pub mod convolve;
 pub mod clipper;
 pub mod crossover;
 pub mod deesser;
+pub mod dereverb;
 pub mod dynamic_eq;
 pub mod multiband;
 pub mod transient;
@@ -133,6 +135,9 @@ pub use chorus::{Chorus, MAX_CHORUS_MS, MAX_CHORUS_VOICES};
 pub use convolve::BlockConvolver;
 pub use clipper::TruePeakClipper;
 pub use deesser::{DeEssDetect, DeEssMode, DeEsser};
+pub use dereverb::{
+    Dereverb, DereverbParams, MAX_DEREVERB_AMOUNT, MAX_T60_S, MIN_FLOOR_DB, MIN_T60_S,
+};
 pub use dynamic_eq::{DynEqKind, DynEqMode, DynamicEqBand, DynamicEqParams};
 pub use multiband::MultibandCompressor;
 pub use transient::TransientShaper;

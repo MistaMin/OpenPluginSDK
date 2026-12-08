@@ -1894,3 +1894,61 @@ Disabled, `amount_db = 0`, while learning, and with no profile, the spectra are 
 Nothing allocates in `process`, `process_in_place`, `tick`, `start_learning`, `stop_learning`, `set_params`, `load_profile` or `reset` (`tests/spectral_repair_no_alloc.rs`, with NaN and infinity in the input, host blocks of 37 and every mode and rule); `save_profile` allocates. NaN and infinity in the input are zeroed by the STFT, non-finite parameters are ignored, and every gain is checked finite. The conformance kit passes on a tiny denoiser plugin (`tests/spectral_repair_conformance.rs`: all sample rates 22.05 to 384 kHz, block sizes, hostile input, parameter fuzz including the learn toggle, a state round trip that carries the profile, layouts, allocation and latency by impulse).
 
 Limits: the profile is stationary, so it cannot follow changing noise (relearn, or load another profile); there is no per-band reduction control and no noise tracking; the box frequency smoothing blurs gains across narrow tonal peaks, which costs a little of the signal; the transform is a complex FFT of the real frame, twice the work of a real transform.
+
+## Dereverb
+
+`Dereverb` shortens reverb tails by late-reverberation suppression on the `Stft`. It does not remove early reflections (about the first 50 ms). The reverb time is set by hand; it is not estimated from the signal.
+
+```rust
+use openplugin_dsp::{Dereverb, DereverbParams};
+
+let mut d = Dereverb::new(48_000.0, 2)?;   // prepare
+d.set_params(DereverbParams {
+    t60_s: 1.2,       // 60 dB decay of the room, 0.2 to 5 s
+    amount: 1.0,      // 0 to 2, share of the estimated late power; 0 is identity
+    floor_db: -18.0,  // no bin is lowered by more than this
+});
+
+// process: per channel, any block size; report d.latency() to the host
+d.process_in_place(0, left);
+d.process_in_place(1, right);
+```
+
+### Method
+
+The room is J.-D. Polack's statistical model, noise under an exponential decay, so the late reverberant power of a bin is the power of an earlier frame, decayed (K. Lebart, J.-M. Boucher, P. N. Denbigh, "A new method based on spectral subtraction for speech dereverberation", Acta Acustica 87(3):359-366, 2001), in the recursive form that does not count the direct sound as reverberating in full (E. A. P. Habets, S. Gannot, I. Cohen, "Late reverberant spectral variance estimation based on a statistical model", IEEE Signal Process. Lett. 16(9):770-773, 2009):
+
+- `P(t)`: frame power smoothed over 20 ms
+- `Q(t) = 10^(-6 R / T60) [(1 - kappa) Q(t-1) + kappa P(t-1)]`, `R` the hop, `kappa = 0.25`
+- `L(t) = 10^(-6 (T - R) / T60) Q(t - T/R + 1)`, `T` the 50 ms where reverberation counts as late, in whole hops
+
+`amount * L` takes the place of the noise power in `SpectralRepair`'s spectral subtraction (S. F. Boll, IEEE Trans. ASSP 27(2), 1979), with a maximum-likelihood SNR, the gains averaged over 9 bins, a 20 ms release and the floor. The frame is the power of two nearest 43 ms (2048 samples at 44.1 and 48 kHz, 4096 at 88.2 and 96, 8192 at 176.4 and 192), hop a quarter, sqrt-Hann; latency is one frame.
+
+Three choices made by measurement, all against the textbook setting: `kappa = 0.25` instead of 1 changes dry material 2 to 3 dB less (at 1 s) for about 0.3 dB less reduction; the decision-directed SNR estimate (and with it the MMSE amplitude rule at its best) warbles less but feeds its own attenuation back on held notes; the wider gain average and the release take about half of the added warble away, for about 0.1 dB of DRR.
+
+### Figures
+
+Music-like notes with rests, convolved with decaying Gaussian noise as strong as the direct sound (`tests/dereverb_proof.rs`, `amount` 1, floor -18 dB). DRR: the output split into a gain on the direct signal and one on the tail in 3 by 3 patches. "Dry / rest": the dry signal against everything else in the output, which also counts damage to the direct sound. "Tail drop": level in the rests, 50 ms after each note.
+
+| room T60 | set T60 | DRR dB, before to after | dry / rest dB | tail drop dB |
+| --- | --- | --- | --- | --- |
+| 0.5 s | 0.5 s | -0.4 to 0.6 | -0.4 to 1.4 | 4.4 |
+| 0.5 s | 1 s | -0.4 to 1.4 | -0.4 to 2.0 | 8.1 |
+| 1 s | 1 s | -0.5 to 1.8 | -0.5 to 2.5 | 7.2 |
+| 1 s | 2 s | -0.5 to 2.7 | -0.5 to 2.9 | 10.4 |
+| 2 s | 2 s | -0.4 to 2.6 | -0.4 to 3.2 | 8.5 |
+| 2 s | 4 s | -0.4 to 3.3 | -0.4 to 3.5 | 10.2 |
+
+A reverb time set too long takes more away and scores higher on reverberant material; on dry material it only costs more. What it does to material with no reverberation (signal to change, level):
+
+| set T60 | notes with their own decay | held chords |
+| --- | --- | --- |
+| 0.5 s | 10.0 dB, -1.8 dB | 20.4 dB, -0.8 dB |
+| 1 s | 6.4 dB, -2.8 dB | 13.2 dB, -2.0 dB |
+| 2 s | 5.8 dB, -3.1 dB | 8.7 dB, -3.8 dB |
+
+That cost is the method's: a held or slowly decaying note is indistinguishable from its own reverberation. A steady tone is lowered by 0.6, 1.8 and 3.7 dB at 0.5, 1 and 2 s, the figures of the formulas above (checked to 0.05 dB). Use it on material that has the reverberation, with the shortest `t60_s` that helps.
+
+CPU: 20 s of stereo at 48 kHz in 0.10 s on one core of the development machine (release build), 0.5 % of real time.
+
+Limits: the channels are processed on their own (gains not linked); one reverb time for all frequencies; some warble remains on long tails; `kappa`, the 50 ms and the gain rule are fixed. `process`, `process_in_place`, `set_params` and `reset` do not allocate (`tests/dereverb_conformance.rs`); NaN and infinity in the input are zeroed and nothing of them stays.
