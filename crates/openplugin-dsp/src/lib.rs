@@ -18,6 +18,7 @@
 //! - [`SurroundAdapter`], [`LinkedDetector`], [`LfeMode`]: a stereo plugin on surround buses, one engine per channel pair, every parameter linked, an optional shared detector, and a fold to stereo.
 //! - [`Dither`]: RPDF/TPDF dither to 8..=24 bits with noise shaping and auto-blank.
 //! - [`neural::Model`]: small Dense/GRU/LSTM/Conv1d inference for amp and pedal models, loaded from JSON.
+//! - [`Dereverb`]: late-reverberation suppression for a given reverb time.
 //! - [`SpectralRepair`]: spectral gate and noise reduction from a learned noise profile (spectral subtraction, Wiener, MMSE-STSA).
 //! - [`Stft`], [`SpectrumAnalyzer`], [`WindowKind`]: STFT frames with overlap-add, windows with ENBW, and a lock-free spectrum feed to editors.
 //! - [`ModDelay`], [`Interpolation`]: fractional, per-sample modulated delay (Hermite, Lagrange, Thiran allpass).
@@ -54,6 +55,7 @@ pub mod convolve;
 pub mod clipper;
 pub mod crossover;
 pub mod deesser;
+pub mod dereverb;
 pub mod dynamic_eq;
 pub mod multiband;
 pub mod transient;
@@ -106,6 +108,7 @@ pub mod scope;
 pub mod plate;
 mod reverb_common;
 pub mod resample;
+pub mod reverb_time;
 pub mod saturation;
 pub mod surround_adapter;
 pub mod simd;
@@ -121,6 +124,7 @@ pub mod vocoder;
 pub mod voice_alloc;
 pub mod wavetable;
 pub mod wdf;
+pub mod wpe;
 pub mod window;
 pub mod windows;
 
@@ -133,6 +137,10 @@ pub use chorus::{Chorus, MAX_CHORUS_MS, MAX_CHORUS_VOICES};
 pub use convolve::BlockConvolver;
 pub use clipper::TruePeakClipper;
 pub use deesser::{DeEssDetect, DeEssMode, DeEsser};
+pub use dereverb::{
+    dereverb_strong, suggest_t60, Dereverb, DereverbParams, MAX_DEREVERB_AMOUNT, MAX_T60_S,
+    MIN_FLOOR_DB, MIN_T60_S, STRONG_AMOUNT,
+};
 pub use dynamic_eq::{DynEqKind, DynEqMode, DynamicEqBand, DynamicEqParams};
 pub use multiband::MultibandCompressor;
 pub use transient::TransientShaper;
@@ -241,3 +249,5 @@ pub use stft::{
     StftConfig, StftError,
 };
 pub use windows::{bessel_i0, coherent_gain, enbw_bins, WindowKind};
+pub use wpe::{wpe, WpeConfig, WpeError};
+pub use reverb_time::{estimate_reverb_time, BandReverbTime, ReverbTimeConfig};
