@@ -42,7 +42,10 @@
 //! * A held note looks like its own reverberation. A steady tone is lowered by
 //!   0.6, 1.8 and 3.7 dB at `T60` of 0.5, 1 and 2 s (`amount` 1, 48 kHz).
 //! * Each channel is processed on its own; the gains are not linked.
-//! * One reverb time for all frequencies, set by hand.
+//! * One reverb time for all frequencies, set by hand or from [`suggest_t60`].
+//!
+//! Offline, for a render, there are also [`wpe`] (a better dereverb where it
+//! can be used) and [`dereverb_strong`] (that, then this suppressor).
 //!
 //! Nothing allocates after `new`. Non-finite input is zeroed by the STFT;
 //! non-finite parameters are ignored.
@@ -50,8 +53,10 @@
 // Per-bin loops index several parallel arrays.
 #![allow(clippy::needless_range_loop)]
 
+use crate::reverb_time::{estimate_reverb_time, ReverbTimeConfig};
 use crate::spectral_repair::{Core, GainRule, RepairConfig, RepairMode, RepairParams, SpectralRepair};
 use crate::stft::{Complex, SpectralProcessor, StftError};
+use crate::wpe::{wpe, WpeConfig, WpeError};
 
 /// Shortest reverb time accepted, seconds.
 pub const MIN_T60_S: f32 = 0.2;
@@ -62,6 +67,11 @@ pub const MAX_DEREVERB_AMOUNT: f32 = 2.0;
 /// Lowest gain floor, dB.
 pub const MIN_FLOOR_DB: f32 = -60.0;
 
+/// The suppressor's `amount` after WPE in [`dereverb_strong`].
+pub const STRONG_AMOUNT: f32 = 0.5;
+
+/// The band the suggested reverb time listens to, Hz.
+const T60_BAND_HZ: [f32; 2] = [88.0, 11_314.0];
 /// Where reverberation starts to count as late, seconds.
 const LATE_DELAY_S: f32 = 0.05;
 /// STFT frame length aimed at, seconds (2048 samples at 48 kHz).
@@ -294,4 +304,60 @@ impl Dereverb {
         let mut frame = Frame { late: &mut self.late, core: &mut self.repair.core };
         self.repair.stft.process_in_place(channel, buffer, &mut frame);
     }
+}
+
+/// A starting value for [`DereverbParams::t60_s`], read from the free decays in
+/// a stretch of the material: [`estimate_reverb_time`] over one broad band,
+/// its 10th percentile, kept within the suppressor's range. `None` when the
+/// stretch holds no free decay, or the rate is not within 8 to 768 kHz.
+///
+/// Offline: it allocates. A host runs it like learning a noise profile: take
+/// 10 to 30 s in which notes stop now and then (read them from the timeline, or
+/// copy them in `process` into a buffer made in `prepare`), call this on a
+/// worker thread, show the value and set the parameter from it. Do not keep
+/// re-estimating during playback.
+///
+/// It is a starting value, not a measurement, and the user must be able to
+/// change it. Where notes never stop it reads the instruments' own decays and
+/// comes out long; on a finished mix it reads the reverb the mix already has;
+/// a long room with short pauses reads low.
+pub fn suggest_t60(channels: &[&[f32]], sample_rate: f32) -> Option<f32> {
+    if !(8_000.0..=768_000.0).contains(&sample_rate) {
+        return None;
+    }
+    estimate_reverb_time(channels, sample_rate, &T60_BAND_HZ, &ReverbTimeConfig::default())
+        .first()?
+        .t60
+        .map(|t| t.clamp(MIN_T60_S, MAX_T60_S))
+}
+
+/// The strong mode, offline: [`wpe`] with [`WpeConfig::music`] at `floor`, then
+/// [`Dereverb`] with `t60_s` at [`STRONG_AMOUNT`]. Same length as the input and
+/// aligned with it. For when the reverb must go: it removes more than WPE alone
+/// and keeps much less of the quiet detail under it. For a render or a worker
+/// thread, never `process`.
+///
+/// ```
+/// use openplugin_dsp::{dereverb_strong, suggest_t60};
+///
+/// let (left, right) = (vec![0.0f32; 48_000], vec![0.0f32; 48_000]);
+/// let t60 = suggest_t60(&[&left, &right], 48_000.0).unwrap_or(1.0);
+/// let out = dereverb_strong(&[&left, &right], 48_000.0, 0.5, t60).unwrap();
+/// assert_eq!(out[0].len(), left.len());
+/// ```
+pub fn dereverb_strong(
+    channels: &[&[f32]],
+    sample_rate: f32,
+    floor: f32,
+    t60_s: f32,
+) -> Result<Vec<Vec<f32>>, WpeError> {
+    let mut out = wpe(channels, &WpeConfig::music(sample_rate, floor))?;
+    let mut tail = Dereverb::new(sample_rate, out.len()).map_err(|_| WpeError::Config)?;
+    tail.set_params(DereverbParams { t60_s, amount: STRONG_AMOUNT, ..DereverbParams::default() });
+    for (ch, x) in out.iter_mut().enumerate() {
+        x.resize(x.len() + tail.latency(), 0.0);
+        tail.process_in_place(ch, x);
+        x.drain(..tail.latency());
+    }
+    Ok(out)
 }

@@ -150,7 +150,8 @@ pub use dehum::{
 };
 pub use depop::{Depop, DepopMode, DepopParams, MAX_DEPOP_HIGHPASS_HZ, MIN_DEPOP_HIGHPASS_HZ};
 pub use dereverb::{
-    Dereverb, DereverbParams, MAX_DEREVERB_AMOUNT, MAX_T60_S, MIN_FLOOR_DB, MIN_T60_S,
+    dereverb_strong, suggest_t60, Dereverb, DereverbParams, MAX_DEREVERB_AMOUNT, MAX_T60_S,
+    MIN_FLOOR_DB, MIN_T60_S, STRONG_AMOUNT,
 };
 pub use dynamic_eq::{DynEqKind, DynEqMode, DynamicEqBand, DynamicEqParams};
 pub use multiband::MultibandCompressor;

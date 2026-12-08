@@ -1,13 +1,19 @@
 //! Proof for `Dereverb`: the estimate on a steady tone against its closed form,
 //! the direct-to-reverberant ratio on a music-like signal convolved with
 //! decaying noise of known reverb time, what it does to dry material, identity,
-//! rates and block sizes, and hostile input.
+//! rates and block sizes, and hostile input. Then the offline dereverb, the
+//! suggested reverb time and the strong mode.
 //!
 //! `cargo test --release -p openplugin-dsp --test dereverb_proof -- --nocapture`
-//! prints the figures.
+//! prints the figures. The last test is ignored: it reads the restoration bench
+//! files (`clean.wav`, `reverb_*.wav`, `reverb_*.tail.wav`, 32-bit float) from
+//! the folder in `RESTORATION_BENCH`:
+//!
+//! `RESTORATION_BENCH=<folder> cargo test --release -p openplugin-dsp --test dereverb_proof -- --ignored --nocapture`
 
 use openplugin_dsp::{
-    Complex, Dereverb, DereverbParams, Identity, SpectralRepair, Stft, WhiteNoise,
+    dereverb_strong, suggest_t60, wpe, Complex, Dereverb, DereverbParams, Identity, SpectralRepair,
+    Stft, WhiteNoise, WpeConfig,
 };
 use rustfft::FftPlanner;
 
@@ -64,7 +70,11 @@ fn chords() -> Vec<f32> {
 /// A direct sound of 1, then Gaussian noise decaying 60 dB in `t60`, with as
 /// much energy in the tail as in the direct sound (0 dB).
 fn response(t60: f32) -> Vec<f32> {
-    let mut g = WhiteNoise::new(17);
+    response_from(t60, 17)
+}
+
+fn response_from(t60: f32, seed: u64) -> Vec<f32> {
+    let mut g = WhiteNoise::new(seed);
     let mut h: Vec<f32> = (0..(1.2 * t60 * SR) as usize)
         .map(|n| {
             // Box-Muller.
@@ -320,4 +330,153 @@ fn hostile_input_does_not_stay_and_reset_clears_everything() {
     let mut again = x.clone();
     d.process_in_place(0, &mut again);
     assert!(again == fresh, "reset");
+}
+
+/// Two channels of `dry`, each through its own response of `t60`.
+fn stereo(dry: &[f32], t60: f32) -> [Vec<f32>; 2] {
+    [17, 18].map(|seed| convolve(dry, &response_from(t60, seed)))
+}
+
+fn offline(floor: f32, wet: &[Vec<f32>; 2]) -> Vec<Vec<f32>> {
+    wpe(&[&wet[0], &wet[1]], &WpeConfig::music(SR, floor)).unwrap()
+}
+
+#[test]
+fn offline_wpe_raises_the_drr_and_its_floor_sets_how_much() {
+    let dry = notes()[..4 * 48_000].to_vec();
+    let wet = stereo(&dry, 1.0);
+    let tail = minus(&wet[0], &dry);
+    let before = drr(&dry, &tail, &wet[0]);
+    let after = [0.7f32, 0.5, 0.3].map(|floor| {
+        let y = offline(floor, &wet);
+        let after = drr(&dry, &tail, &y[0]);
+        println!(
+            "WPE floor {floor}: DRR {before:+.1} -> {after:+.1} dB, tail drop {:.1} dB",
+            db(rests(&wet[0]), rests(&y[0]))
+        );
+        after
+    });
+    assert!(after[0] < after[1] && after[1] < after[2], "{after:?}");
+    assert!(after[1] > before + 1.0, "{before} -> {}", after[1]);
+
+    // A held note is predictable from its own past, so WPE takes from it: the
+    // floor is the bound on how much.
+    let dry = chords()[..4 * 48_000].to_vec();
+    let held = 48_000..96_000;
+    for (name, x) in [("reverberant", stereo(&dry, 1.0)), ("dry", [dry.clone(), dry.clone()])] {
+        for floor in [0.7f32, 0.5] {
+            let y = offline(floor, &x);
+            let change = db(energy(&y[0][held.clone()]), energy(&x[0][held.clone()]));
+            println!("held chord, {name}, floor {floor}: {change:+.1} dB");
+            assert!(change > 20.0 * (floor as f64).log10() - 0.5, "{name} {floor}: {change}");
+        }
+    }
+}
+
+/// The suggestion comes from the reverberant signal alone. Up to 1 s it is close
+/// and the suppressor loses at most 0.5 dB against the true value. At 2 s it
+/// reads low on these notes, whose rests are only 0.15 s long, and the
+/// suppressor then does less than it could.
+#[test]
+fn the_suggested_reverb_time_is_close_up_to_a_second() {
+    let dry = notes();
+    println!("room | suggested | DRR true, suggested | dry/rest true, suggested");
+    for t60 in [0.5f32, 1.0, 2.0] {
+        let wet = stereo(&dry, t60);
+        let tail = minus(&wet[0], &dry);
+        let suggested = suggest_t60(&[&wet[0], &wet[1]], SR).expect("notes stop, so there are decays");
+        let before = drr(&dry, &tail, &wet[0]);
+        let [known, auto] = [t60, suggested].map(|t| {
+            let y = run(params(t), &wet[0]);
+            (drr(&dry, &tail, &y), ratio(&dry, &y))
+        });
+        println!(
+            "{t60:>4} | {suggested:9.2} | {:+8.1} {:+8.1} | {:+9.1} {:+9.1}",
+            known.0, auto.0, known.1, auto.1
+        );
+        if t60 <= 1.0 {
+            assert!((suggested / t60 - 1.0).abs() < 0.2, "room {t60}: suggested {suggested}");
+            assert!(auto.0 > known.0 - 0.5, "room {t60}: DRR {} against {}", auto.0, known.0);
+            assert!(auto.1 > known.1 - 0.5, "room {t60}: dry/rest {} against {}", auto.1, known.1);
+        } else {
+            assert!(suggested > 0.9 && suggested < t60, "reads low: {suggested}");
+            assert!(auto.0 > before + 1.0, "still helps: {before} -> {}", auto.0);
+        }
+    }
+    let silence = vec![0.0f32; 48_000];
+    assert_eq!(suggest_t60(&[&silence], SR), None);
+    assert_eq!(suggest_t60(&[], SR), None);
+    assert_eq!(suggest_t60(&[&dry], f32::NAN), None);
+    assert_eq!(suggest_t60(&[&dry], 1e12), None);
+}
+
+#[test]
+fn the_strong_mode_cuts_more_than_wpe_alone() {
+    let dry = notes()[..4 * 48_000].to_vec();
+    let wet = stereo(&dry, 1.0);
+    let tail = minus(&wet[0], &dry);
+    let alone = offline(0.5, &wet);
+    let strong = dereverb_strong(&[&wet[0], &wet[1]], SR, 0.5, 1.0).unwrap();
+    assert_eq!((strong.len(), strong[0].len()), (2, dry.len()));
+    let [a, b] = [&alone[0], &strong[0]].map(|y| (drr(&dry, &tail, y), db(rests(&wet[0]), rests(y))));
+    println!("DRR / tail drop: WPE {:+.1} / {:.1} dB, strong {:+.1} / {:.1} dB", a.0, a.1, b.0, b.1);
+    assert!(b.0 > a.0 + 0.3, "DRR {} against {}", b.0, a.0);
+    assert!(b.1 > a.1 + 1.0, "tail drop {} against {}", b.1, a.1);
+}
+
+/// 32-bit float stereo.
+fn read_wav(path: &std::path::Path) -> [Vec<f32>; 2] {
+    let b = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut i = 12;
+    while &b[i..i + 4] != b"data" {
+        let n = u32::from_le_bytes(b[i + 4..i + 8].try_into().unwrap()) as usize;
+        i += 8 + n + (n & 1);
+    }
+    let mut out = [Vec::new(), Vec::new()];
+    for frame in b[i + 8..].chunks_exact(8) {
+        out[0].push(f32::from_le_bytes(frame[..4].try_into().unwrap()));
+        out[1].push(f32::from_le_bytes(frame[4..].try_into().unwrap()));
+    }
+    out
+}
+
+#[test]
+#[ignore = "needs the restoration bench files: set RESTORATION_BENCH"]
+fn on_the_bench_files() {
+    let folder = std::path::PathBuf::from(std::env::var("RESTORATION_BENCH").expect("RESTORATION_BENCH"));
+    let clean = read_wav(&folder.join("clean.wav"));
+    let names = ["500ms", "500ms_early", "1000ms", "1000ms_early", "2000ms", "2000ms_early"];
+    let modes = ["damaged", "wpe 0.7", "wpe 0.5", "wpe 0.3", "rt true", "rt suggested", "strong"];
+    // Mean of DRR and SNR (against clean) over the files, per mode.
+    let mut sum = [[0.0f64; 2]; 7];
+    for name in names {
+        let wet = read_wav(&folder.join(format!("reverb_{name}.wav")));
+        let tail = read_wav(&folder.join(format!("reverb_{name}.tail.wav")));
+        let t60: f32 = name.split("ms").next().unwrap().parse::<f32>().unwrap() / 1000.0;
+        let suggested = suggest_t60(&[&wet[0], &wet[1]], SR).unwrap_or(params(1.0).t60_s);
+        println!("reverb_{name}: suggested {suggested:.2} s");
+        let outputs: [Vec<Vec<f32>>; 7] = [
+            wet.to_vec(),
+            offline(0.7, &wet),
+            offline(0.5, &wet),
+            offline(0.3, &wet),
+            wet.iter().map(|c| run(params(t60), c)).collect(),
+            wet.iter().map(|c| run(params(suggested), c)).collect(),
+            dereverb_strong(&[&wet[0], &wet[1]], SR, 0.5, suggested).unwrap(),
+        ];
+        for (sum, y) in sum.iter_mut().zip(&outputs) {
+            for ch in 0..2 {
+                sum[0] += drr(&clean[ch], &tail[ch], &y[ch]) / 12.0;
+                sum[1] += ratio(&clean[ch], &y[ch]) / 12.0;
+            }
+        }
+    }
+    for (mode, s) in modes.iter().zip(sum) {
+        println!("{mode:<13} DRR {:+.2} dB, SNR {:+.2} dB", s[0], s[1]);
+    }
+    let [damaged, light, middle, deep, known, auto, strong] = sum.map(|s| (s[0], s[1]));
+    assert!(damaged.0 < light.0 && light.0 < middle.0 && middle.0 < deep.0, "the floor sets the amount");
+    assert!(middle.0 > damaged.0 + 1.0 && middle.1 > damaged.1 + 1.0, "WPE");
+    assert!(auto.0 > known.0 - 0.05 && auto.1 > known.1 - 0.05, "suggested against true");
+    assert!(strong.0 > middle.0 + 0.3, "strong against WPE");
 }
