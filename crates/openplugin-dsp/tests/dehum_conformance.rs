@@ -128,11 +128,15 @@ impl Plugin for DehumPlugin {
 }
 
 fn options() -> Options {
-    if cfg!(debug_assertions) {
+    let mut o = if cfg!(debug_assertions) {
         Options::quick()
     } else {
         Options::default()
-    }
+    };
+    o.strict_denormals = true;
+    o.strict_hostile_output = true;
+    o.verify_latency_by_impulse = true;
+    o
 }
 
 #[test]

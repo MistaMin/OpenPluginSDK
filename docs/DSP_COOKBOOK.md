@@ -1901,13 +1901,13 @@ Limits: the profile is stationary, so it cannot follow changing noise (relearn, 
 
 ### Method
 
-A bank of up to 48 narrow notches in series, one at each multiple of the fundamental (M. Brandt, J. Bitzer, "Hum removal filters: overview and analysis", AES 132nd Convention, paper 8638, 2012). Each notch has its zeros on the unit circle and its poles just inside at nearly the same angle, the constrained form of A. Nehorai, "A minimal parameter adaptive notch filter with constrained poles and zeros", Proc. IEEE ICASSP, 1985, with the coefficients of the RBJ audio EQ cookbook.
+A bank of up to 48 narrow notches in series, one at each multiple of the fundamental (M. Brandt, J. Bitzer, "Hum removal filters: overview and analysis", AES 132nd Convention, paper 8638, 2012). Each notch has its zeros on the unit circle and its poles just inside at the same angle, the constrained form of A. Nehorai, "A minimal parameter adaptive notch filter with constrained poles and zeros", Proc. IEEE ICASSP, 1985, with `alpha = tan(pi * width / sample_rate)` so the `-3 dB` width stays exact up near Nyquist.
 
-- **Width.** Every notch is `width_hz` wide (-3 dB), whatever its harmonic number. A width that grows with the harmonic number takes much of the music higher up: at 48 harmonics the notches become wider than their spacing.
+- **Width.** Every notch is `width_hz` wide (-3 dB at full depth), whatever its harmonic number or sample rate up to `0.45 * sample_rate`. A width that grows with the harmonic number takes much of the music higher up: at 48 harmonics the notches become wider than their spacing.
 - **Depth.** A section puts out `x + m (notch(x) - x)` with `m = 1 - 10^(-depth/20)`: a cut of `depth` dB at its centre. At `m = 0` the section is the identity, so a notch fades in and out without a step.
-- **Retuning.** Notch targets follow the tracker every 32 samples and the coefficients glide to them with a 30 ms one-pole. A change between 50 and 60 Hz fades the notches out and in again instead of sweeping them.
+- **Retuning.** Notch targets follow the tracker every 32 samples and coefficients glide to them with a 30 ms one-pole; once settled, smoothing is skipped and only active harmonics run. A change between 50 and 60 Hz fades the notches out (`~345 ms` at 48 dB depth to reach the `1e-5` snap) and in again instead of sweeping them.
 
-The tracker multiplies the input by a quadrature oscillator at 50 or 60 Hz and takes it through two 2 Hz one-pole low-passes, which leaves a slowly turning complex amplitude. Every 20 ms its phase joins a fit of phase, frequency and drift with a 1 s fading memory (N. Morrison, "Introduction to Sequential Smoothing and Prediction", McGraw-Hill, 1969). Hum has a steady amplitude and a played note seldom does, so the fit takes only readings whose amplitude holds to 3 %, and a fit moves the notches only after half a second of them; otherwise the last frequency holds. The range is 1.2 Hz either side of nominal. Automatic mode runs a fit at 50 and one at 60 Hz and waits until one sees, for half a second without a break, a steady tone within 0.5 Hz of nominal that is 1.5 times the other. Until then it changes nothing.
+The tracker demodulates harmonics 1 to 4 of 50 Hz and 60 Hz (`2-pole 4.5 Hz` low-pass) plus a fast fundamental (`4-pole 9.0 Hz` low-pass) using a block-resynced quadrature oscillator, sampling every 20 ms into a `0.30 s` two-pole coherent spectral bank (`±0.72 Hz` fine bins, `±0.96..±1.25 Hz` out-of-band guards, `±1.5..±3.0 Hz` sideband background so `2 Hz` kick harmonics raise the floor). When the fundamental is clean (`< 2%` amplitude ripple and `> 3.5x` sideband floor), Fixed tracking uses a `22 ms`-smoothed fast FLL with step-gated ramp lead compensation so frequency steps settle without overshoot and `1 Hz/s` drift stays within `0.1 Hz`; under music interference it follows the multi-harmonic bank peak within `±0.75 Hz` of nominal (excluding out-of-range bass notes such as `G1 = 49.00 Hz`). All channels share one tracker decision so stereo imaging cannot skew. Automatic mode watches `±0.54 Hz`, locks without requiring an exposed hum lead-in (`0.90 s` hold on `>= 2` harmonics above `SNR 9.5` and `1.3x` the rival mains, or clean single-harmonic hum above `SNR 8` with `< 12%` ripple), and releases back to bypass after `1.80 s` if the tone stops. Non-finite inputs are zeroed and output subnormals are flushed below `1e-30`.
 
 ```rust
 use openplugin_dsp::{Dehum, DehumParams, Mains};
@@ -1934,27 +1934,31 @@ let _hz = dehum.tracked_hz(0);
 
 | Test | Result |
 | --- | --- |
-| 60 Hz hum with 16 harmonics on a music-like signal | **48.0 dB less** |
-| That signal without hum, partials half way between the notches | level **-0.002 dB**, worst partial -0.003 dB |
-| Fundamental sliding from 59.5 to 60.5 Hz in 10 s, 8 harmonics | tracking error after the first second at most **0.012 Hz**, under 0.002 Hz from 3 s on; hum **45.0 dB less** over the last 2 s |
-| Fundamental at 49 or 61 Hz, fixed mode | found to 0.001 Hz, 46.6 and 46.9 dB less |
-| Automatic mode, 50 and 60 Hz hum under the signal | found after **1.55 s**; 46.3 and 48.0 dB less |
-| Automatic mode, no hum: the signal, held notes at 49, 51.9, 58.3 and 61.7 Hz, a drum at 50 Hz | **bit-identical** |
+| 60 Hz hum with 16 harmonics on a music-like signal | **46.5 dB less** |
+| That signal without hum, partials half way between the notches | level **-0.0024 dB**, worst partial -0.0030 dB |
+| Fundamental sliding from 59.5 to 60.5 Hz in 10 s, 8 harmonics | tracking error after the first second at most **0.0030 Hz**; hum **47.4 dB less** over the last 2 s |
+| `0.6 Hz` step and `1.0 Hz/s` drift, 8 harmonics | step settles within 0.05 Hz in **0.16 s** (`+0.026 Hz` max overshoot); drift max error **0.079 Hz** |
+| Fundamental at 49.5 or 60.5 Hz, fixed mode | found to **0.002 Hz**, **47.8** and **48.0 dB less** |
+| Held `G1` (`49.00 Hz`) bass note vs `49.5..50.5 Hz` hum, fixed `Hz50` | `G1` kept within **-0.78 dB** (`50.000 Hz` tracked); `49.5` and `50.5 Hz` hum **47.8 dB less** |
+| `-14 dB` / `-20 dB` `60.3 Hz` hum and `59.5->60.5 Hz` drift under realistic music | settles within 0.05 Hz in **0.42 s** / **0.88 s** (**31.3** / **25.4 dB** hum drop); drift max error **0.086 Hz** |
+| Automatic mode, 50 and 60 Hz hum under the signal | found after **1.27 s** / **1.23 s**; **48.0** and **46.6 dB less** (`-20 dB` `60.3 Hz` under music locks in **2.52 s**, releases after tone ends) |
+| Automatic mode, no hum: signal, held 49.00..61.74 Hz notes, 50 Hz drum | **bit-identical** |
 | Fixed mode, no hum | level -0.008 dB at most; difference -28 dB (50 Hz) and -38 dB (60 Hz) |
-| Harmonics, depth, width and mains changed while running | peak 0.510 for 0.500 in, largest sample step 1.02 times the input's |
-| 44.1 to 192 kHz, automatic mode, hum at 50.1 Hz | 47.6 dB less at every rate |
+| Harmonics, depth, width and mains changed while running | peak 0.5096 for 0.500 in, largest sample step 1.02 times the input's |
+| 22.05 to 384 kHz, automatic mode, hum at 50.1 Hz | **47.9 dB less** at every rate; `-3 dB` width at 2640 Hz / 6 kHz measures `-3.08 dB` (`-3.01 dB` ideal) |
 
-On a finished stereo mix and on a synthetic piece with 50 or 60 Hz hum 20 dB down, fixed mode, 16 harmonics, the hum left in the output after 3 s (told apart from the music by running the clean signal through the same coefficients) is **39 to 48 dB** under the hum put in. At 0.5 Hz width it is 35 to 47 dB.
+On the finished stereo mix and synthetic test bench (`-20 dB` hum, 10 harmonics, fixed mode), log-spectral distance falls from `1.39` to `0.72 dB` (`1 Hz` 50 Hz mix) and `1.38` to `0.70 dB` (`1 Hz` 60 Hz mix), while `segSNR` rises from `16.6` to `18.8–22.5 dB` on the mix; at 0.5 Hz width waveform SNR stays ~`3 dB` higher because narrower notches remove less music lying on harmonics. Use the narrowest width and the fewest harmonics that remove the hum.
 
-What the notches cost: they also take the music that lies on the harmonics. In those four cases the change to the clean music is 14 to 19 dB under the music at 1 Hz width and 17 to 20 dB under it at 0.5 Hz. So against hum that is already 20 dB down, the waveform SNR of the output can be lower than that of the input, while the log-spectral distance falls (1.39 to 0.78 dB on the mix, 50 Hz). Use the narrowest width and the fewest harmonics that remove the hum.
+Measured release CPU on stereo 48 kHz 512-sample blocks: `0.17%` of one core in idle `Auto`, `0.12%` in 1-harmonic Fixed, `0.81%` in 16-harmonic Fixed, and `3.18%` in 48-harmonic Fixed.
 
-The test plug-in passes the conformance kit (`tests/dehum_conformance.rs`), allocation and latency included.
+The plug-in passes the strict conformance kit (`tests/dehum_conformance.rs` in `--release` across `22.05`–`384 kHz`), including strict output denormal, allocation, hostile-input, and latency checks.
 
 ### Limits
 
-- Automatic mode needs about 1.5 s in which the hum is clear of the music near 50 and 60 Hz, as in a lead-in. Where music covers it from the start, nothing happens; set the mains by hand. It keeps its first answer until `reset` or a change of mode.
-- The fundamental must be there: a buzz of harmonics alone is not found, and in a fixed mode its notches stay at the nominal frequency.
-- A bass note that is held steady within 1.2 Hz of the mains and is louder than the hum can draw the notches to itself.
+- Automatic mode searches within `±0.54 Hz` of 50 and 60 Hz for `0.90 s` before locking, and releases after `1.80 s` if the tone ends (requiring `reset` or mode change only if you want an immediate manual override). Equal-amplitude 50 and 60 Hz tones keep it bypassed.
+- Fixed-mode tracking covers `±0.75 Hz` around nominal (`49.25..50.75 Hz` and `59.25..60.75 Hz`) so equal-temperament bass notes like `G1 = 49.00 Hz` are not captured. Hum drifting beyond `±0.75 Hz` clamps there, and a held note right inside `±0.5 Hz` is treated as hum while it plays.
+- Sample rates below `1000 Hz` passed to `Dehum::new` fall back to `48_000 Hz`.
+- The fundamental must be present (except in multi-harmonic music cases where Fixed mode still follows harmonics `2..4` within `±0.75 Hz`, though `Auto` favors fundamental + harmonics): a buzz of very weak fundamental alone may take longer to engage.
 - A 1 Hz notch takes about 1.5 s to reach 40 dB; narrower notches take longer and forgive less frequency error.
-- Each channel tracks on its own.
+- All channels share one tracker decision while keeping independent filter state.
 - A note that sustains on a mains harmonic is reduced with the hum; there is no source separation.

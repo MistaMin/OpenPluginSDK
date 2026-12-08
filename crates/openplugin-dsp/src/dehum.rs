@@ -4,24 +4,27 @@
 //! The notch bank is one of the structures compared by M. Brandt and J. Bitzer,
 //! "Hum removal filters: overview and analysis", AES 132nd Convention, paper
 //! 8638, 2012. Each notch has its zeros on the unit circle and its poles just
-//! inside at nearly the same angle, the constrained form of A. Nehorai, "A
-//! minimal parameter adaptive notch filter with constrained poles and zeros",
-//! Proc. IEEE ICASSP, 1985, with the coefficients of the RBJ audio EQ cookbook.
-//! Every notch has the same width in hertz, and its depth is the share of the
-//! notch in the section's output, so away from the notches the signal is left
-//! as it was. Notches move, appear and go with a 30 ms glide.
+//! inside at the same angle, the constrained form of A. Nehorai, "A minimal
+//! parameter adaptive notch filter with constrained poles and zeros", Proc.
+//! IEEE ICASSP, 1985, with `alpha = tan(pi * width / sample_rate)` so the
+//! `-3 dB` width stays exact up near Nyquist. Every notch has the same width in
+//! hertz, and its depth is the share of the notch in the section's output, so
+//! away from the notches the signal is left as it was. Notches move, appear
+//! and go with a 30 ms glide; settled sections skip coefficient smoothing and
+//! only active harmonics run.
 //!
-//! The tracker shifts the signal down by 50 or 60 Hz and low-passes it, which
-//! leaves a slowly turning complex amplitude. Every 20 ms its phase joins a
-//! fading-memory fit of phase, frequency and drift (N. Morrison, "Introduction
-//! to Sequential Smoothing and Prediction", McGraw-Hill, 1969). The fit takes
-//! only a steady amplitude, as hum has and a played note seldom does, and holds
-//! the frequency otherwise. Automatic mode waits for a steady tone within
-//! 0.5 Hz of 50 or 60 Hz and changes nothing until then.
+//! The tracker shifts harmonics 1 to 4 of 50 or 60 Hz down to baseband, applies
+//! a multi-harmonic coherent spectral bank to separate mains hum from bass and
+//! kick-drum modulation, and switches to a fast 1-harmonic FLL when the
+//! fundamental is clean so steps settle without overshoot and 1 Hz/s drift stays
+//! tight. All channels share one tracker decision so the stereo image cannot
+//! skew. Automatic mode locks without requiring an exposed hum lead-in and
+//! releases when a steady tone stops.
 //!
 //! Processing is f32 at the interface and f64 inside. There is no look-ahead,
 //! so latency is zero. Construction allocates; processing, parameter changes
-//! and reset do not. Non-finite input is treated as silence.
+//! and reset do not. Non-finite input is treated as silence and output
+//! subnormals are flushed to zero.
 
 use std::f64::consts::TAU;
 
@@ -43,41 +46,68 @@ const CONTROL_INTERVAL: usize = 32;
 const GLIDE_SECONDS: f64 = 0.03;
 /// Frequency measurement period of the tracker.
 const BLOCK_SECONDS: f64 = 0.02;
-/// Corner of the two one-pole low-passes behind the demodulator.
-const LOW_PASS_HZ: f64 = 2.0;
-/// Window over which the amplitude of a tone is judged steady.
-const STEADY_SECONDS: f64 = 0.25;
-/// Largest mean deviation of a tone's amplitude, as a part of its mean, for the
-/// fit to take it.
-const TRACK_RIPPLE: f64 = 0.03;
-/// The same for automatic mode to consider it; wider, so that it answers soon.
-const DETECT_RIPPLE: f64 = 0.1;
-/// Quietest tone taken for hum (-80 dB).
+/// Corner of the two-pole bank demodulator low-passes.
+const BANK_LP_HZ: f64 = 4.5;
+/// Corner of the four-pole fast fundamental demodulator low-pass.
+const FAST_LP_HZ: f64 = 9.0;
+/// Time constant of the coherent bank filters.
+const BANK_TAU_SECONDS: f64 = 0.30;
+/// Time constant of the fast FLL amplitude ripple monitor.
+const RIPPLE_TAU_SECONDS: f64 = 0.10;
+/// Time constant of the fast FLL frequency smoother.
+const FAST_EMA_SECONDS: f64 = 0.022;
+/// Time constant of the drift-rate estimator for ramp lag compensation.
+const VEL_TAU_SECONDS: f64 = 0.30;
+/// Quietest fundamental taken for clean 1-harmonic hum (-80 dB).
 const FLOOR: f64 = 1e-4;
-/// The tracker follows a fundamental this far from nominal.
-const TRACK_RANGE_HZ: f64 = 1.2;
-/// Automatic mode accepts a tone this far from nominal; the nearest bass notes
-/// of equal temperament are 1 Hz away.
-const DETECT_RANGE_HZ: f64 = 0.5;
-/// A tone must pass for this long, without a break, before automatic mode takes it.
-const DETECT_HOLD_SECONDS: f64 = 0.5;
-/// Memory of the frequency fit.
-const FIT_SECONDS: f64 = 1.0;
-/// Readings a fit needs before it is believed: a short steady moment in music
-/// must not move the notches.
-const SETTLE_BLOCKS: u32 = 25;
-/// Fastest drift the fit will believe.
-const MAX_DRIFT_HZ_PER_S: f64 = 2.0;
+/// Floor on background sideband level in the multi-harmonic bank (-86 dB).
+const BG_FLOOR: f64 = 5e-5;
+/// Fundamental-leakage floor ratio for harmonics 2..4 so strong out-of-band
+/// notes (e.g. 49 Hz) do not trigger false aliases at 100..200 Hz.
+const HARMONIC_LEAK_FLOOR: f64 = 0.015;
+/// Fixed-mode tracking range around nominal (excludes G1 = 49.00 Hz while
+/// keeping 49.5..50.5 Hz and 0.6 Hz steps inside).
+const TRACK_RANGE_HZ: f64 = 0.75;
+/// Auto-mode detection range around 50 or 60 Hz.
+const DETECT_RANGE_HZ: f64 = 0.54;
+/// Consecutive blocks required for automatic mode to engage (0.90 s).
+const DETECT_ON_BLOCKS: usize = 45;
+/// Consecutive blocks without hum before automatic mode releases (1.80 s).
+const DETECT_OFF_BLOCKS: usize = 90;
+/// Period over which `bank_time` wraps with exact integer cycles at 0.01 Hz.
+const BANK_WRAP_SECONDS: f64 = 100.0;
+
+/// Tracked frequency offsets (all exact multiples of 0.01 Hz):
+/// indices 0..2 are low out-of-band guards (-1.25, -0.96),
+/// indices 2..27 are the 25 fine tracking bins (-0.72..+0.72 step 0.06 Hz),
+/// indices 27..29 are high out-of-band guards (+0.96, +1.25).
+const FINE_START: usize = 2;
+const FINE_LEN: usize = 25;
+const FINE_END: usize = FINE_START + FINE_LEN;
+/// Interior Auto bins: indices 5..22 cover -0.54..+0.54 Hz.
+const AUTO_START: usize = 5;
+const AUTO_END: usize = 22;
+const FINE_STEP_HZ: f64 = 0.06;
+
+const DFS_ALL: [f64; 29] = [
+    -1.25, -0.96, -0.72, -0.66, -0.60, -0.54, -0.48, -0.42, -0.36, -0.30, -0.24, -0.18, -0.12,
+    -0.06, 0.00, 0.06, 0.12, 0.18, 0.24, 0.30, 0.36, 0.42, 0.48, 0.54, 0.60, 0.66, 0.72, 0.96,
+    1.25,
+];
+
+/// Sideband offsets around each harmonic so 2 Hz periodic kick/beat lines
+/// raise the background floor instead of triggering false detections.
+const BG_DFS: [f64; 8] = [-3.0, -2.5, -2.0, -1.5, 1.5, 2.0, 2.5, 3.0];
 
 /// Mains fundamental setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Mains {
-    /// Wait for a steady tone at 50 or 60 Hz, then follow it.
+    /// Wait for a hum at 50 or 60 Hz, follow it, and release if a tone stops.
     Auto,
-    /// 50 Hz nominal, tracking 48.8 to 51.2 Hz.
+    /// 50 Hz nominal, tracking 49.25 to 50.75 Hz.
     Hz50,
-    /// 60 Hz nominal, tracking 58.8 to 61.2 Hz.
+    /// 60 Hz nominal, tracking 59.25 to 60.75 Hz.
     Hz60,
 }
 
@@ -107,7 +137,7 @@ impl Default for DehumParams {
 
 /// A notch with zeros on the unit circle: `b0 (1 + z^-2) + c z^-1` over
 /// `1 + c z^-1 + r z^-2`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Coeff {
     b0: f64,
     c: f64,
@@ -117,7 +147,7 @@ struct Coeff {
 impl Coeff {
     fn notch(freq: f64, width: f64, sample_rate: f64) -> Self {
         let w = TAU * freq / sample_rate;
-        let alpha = w.sin() * width / (2.0 * freq);
+        let alpha = (0.5 * TAU * width / sample_rate).tan();
         let inv = 1.0 / (1.0 + alpha);
         Self {
             b0: inv,
@@ -137,6 +167,7 @@ struct Section {
     mix_target: f64,
     /// Fundamental the notch is placed for.
     fundamental: f64,
+    ramping: bool,
     x1: f64,
     x2: f64,
     y1: f64,
@@ -156,6 +187,7 @@ impl Section {
             mix: 0.0,
             mix_target: 0.0,
             fundamental: 0.0,
+            ramping: false,
             x1: 0.0,
             x2: 0.0,
             y1: 0.0,
@@ -169,37 +201,59 @@ impl Section {
     fn aim(&mut self, fundamental: f64, notch: Option<Coeff>, mix: f64) -> bool {
         let Some(target) = notch else {
             self.mix_target = 0.0;
+            self.ramping = self.mix != 0.0;
             return true;
         };
         if self.mix == 0.0 {
             *self = Self {
                 coeff: target,
+                target,
+                mix: 0.0,
+                mix_target: mix,
                 fundamental,
+                ramping: mix != 0.0,
                 ..Self::IDLE
             };
-        } else if (fundamental - self.fundamental).abs() > MAX_GLIDE_HZ {
+            return true;
+        }
+        if (fundamental - self.fundamental).abs() > MAX_GLIDE_HZ {
             self.mix_target = 0.0;
+            self.ramping = true;
             return false;
         }
         self.fundamental = fundamental;
-        self.target = target;
-        self.mix_target = mix;
+        if self.target != target || self.mix_target != mix {
+            self.target = target;
+            self.mix_target = mix;
+            self.ramping = true;
+        }
         true
     }
 
     #[inline]
     fn tick(&mut self, x: f64, glide: f64) -> f64 {
-        if self.mix == 0.0 && self.mix_target == 0.0 {
+        if self.mix == 0.0 && !self.ramping {
             return x;
         }
-        let c = &mut self.coeff;
-        c.b0 += glide * (self.target.b0 - c.b0);
-        c.c += glide * (self.target.c - c.c);
-        c.r += glide * (self.target.r - c.r);
-        self.mix += glide * (self.mix_target - self.mix);
-        if (self.mix - self.mix_target).abs() < 1e-5 {
-            self.mix = self.mix_target;
+        if self.ramping {
+            let c = &mut self.coeff;
+            c.b0 += glide * (self.target.b0 - c.b0);
+            c.c += glide * (self.target.c - c.c);
+            c.r += glide * (self.target.r - c.r);
+            self.mix += glide * (self.mix_target - self.mix);
+            if (self.mix - self.mix_target).abs() < 1e-5 {
+                self.mix = self.mix_target;
+            }
+            if self.mix == self.mix_target
+                && (c.b0 - self.target.b0).abs() < 1e-11
+                && (c.c - self.target.c).abs() < 1e-11
+                && (c.r - self.target.r).abs() < 1e-11
+            {
+                *c = self.target;
+                self.ramping = false;
+            }
         }
+        let c = self.coeff;
         let y = c.b0 * (x + self.x2) + c.c * (self.x1 - self.y1) - c.r * self.y2;
         if !y.is_finite() {
             *self = Self::IDLE;
@@ -218,198 +272,400 @@ fn flush(x: f64) -> f64 {
     if x.abs() < 1e-30 { 0.0 } else { x }
 }
 
-/// What a [`Tone`] learnt from its last block.
 #[derive(Clone, Copy)]
-struct Reading {
-    /// Phase of the demodulated tone, radians.
-    angle: f64,
-    /// Frequency of the tone against nominal, from this block alone.
-    offset_hz: f64,
-    /// Mean deviation of the amplitude as a part of its mean; infinite for
-    /// anything below the floor. A steady tone reads near zero.
-    ripple: f64,
+struct Cpx {
+    re: f64,
+    im: f64,
 }
 
-/// A quadrature demodulator at a nominal frequency, and a fading-memory fit of
-/// phase, frequency and drift to the phase of what comes out (N. Morrison,
-/// "Introduction to Sequential Smoothing and Prediction", 1969). Two are used
-/// while automatic mode searches; then only the selected one.
+impl Cpx {
+    const ZERO: Self = Self { re: 0.0, im: 0.0 };
+}
+
+#[derive(Clone, Copy)]
+struct ToneReading {
+    freq_hz: f64,
+    notch_hz: f64,
+    snr: f64,
+    auto_on: bool,
+    auto_keep: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Harm {
+    p1: Cpx,
+    p2: Cpx,
+    c1: [Cpx; 29],
+    c2: [Cpx; 29],
+    bg1: [Cpx; 8],
+    bg2: [Cpx; 8],
+}
+
+impl Harm {
+    const ZERO: Self = Self {
+        p1: Cpx::ZERO,
+        p2: Cpx::ZERO,
+        c1: [Cpx::ZERO; 29],
+        c2: [Cpx::ZERO; 29],
+        bg1: [Cpx::ZERO; 8],
+        bg2: [Cpx::ZERO; 8],
+    };
+}
+
+/// Quadrature demodulator for harmonics 1..=4 of a nominal mains frequency (50 or
+/// 60 Hz), combining a multi-harmonic coherent bank and a fast 1-harmonic FLL.
 struct Tone {
     nominal_hz: f64,
-    sample_rate: f64,
-    low_pass: f64,
-    smooth: f64,
+    lp_bank: f64,
+    lp_fast: f64,
+    g_bank: f64,
+    g_ripple: f64,
+    g_ema: f64,
+    g_vel: f64,
+    lead_out: f64,
+    lead_notch: f64,
     block_len: usize,
     block_left: usize,
+    dt: f64,
+    bank_time: f64,
     phase: f64,
-    i1: f64,
-    q1: f64,
-    i2: f64,
-    q2: f64,
-    previous_i: f64,
-    previous_q: f64,
-    mean: f64,
-    deviation: f64,
-    /// Fitted phase (radians), offset from nominal (rad/s) and drift (rad/s²).
-    angle: f64,
-    speed: f64,
-    accel: f64,
-    /// Readings in the current fit.
-    fitted: u32,
-    /// Offset and drift of the last fit that was old enough to believe.
-    held_speed: f64,
-    held_accel: f64,
+    osc_cos: f64,
+    osc_sin: f64,
+    step_cos: f64,
+    step_sin: f64,
+    // 4-pole fast LPF states for k=1
+    fast: [Cpx; 4],
+    prev_fast: Cpx,
+    mean1: f64,
+    dev1: f64,
+    df_fast: f64,
+    vel_hz_s: f64,
+    held_df: f64,
+    held_vel: f64,
+    harm: [Harm; 4],
 }
 
 impl Tone {
     fn new(nominal_hz: f64, sample_rate: f64) -> Self {
-        let block_len = (BLOCK_SECONDS * sample_rate).round() as usize;
+        let block_len = (BLOCK_SECONDS * sample_rate).round().max(1.0) as usize;
+        let dt = block_len as f64 / sample_rate;
+        let (step_sin, step_cos) = (TAU * nominal_hz / sample_rate).sin_cos();
+        let lead_out = 4.0 / (TAU * FAST_LP_HZ) + FAST_EMA_SECONDS + 0.5 * dt;
         Self {
             nominal_hz,
-            sample_rate,
-            low_pass: 1.0 - (-TAU * LOW_PASS_HZ / sample_rate).exp(),
-            smooth: 1.0 - (-BLOCK_SECONDS / STEADY_SECONDS).exp(),
+            lp_bank: 1.0 - (-TAU * BANK_LP_HZ / sample_rate).exp(),
+            lp_fast: 1.0 - (-TAU * FAST_LP_HZ / sample_rate).exp(),
+            g_bank: 1.0 - (-dt / BANK_TAU_SECONDS).exp(),
+            g_ripple: 1.0 - (-dt / RIPPLE_TAU_SECONDS).exp(),
+            g_ema: 1.0 - (-dt / FAST_EMA_SECONDS).exp(),
+            g_vel: 1.0 - (-dt / VEL_TAU_SECONDS).exp(),
+            lead_out,
+            lead_notch: lead_out + GLIDE_SECONDS,
             block_len,
             block_left: block_len,
+            dt,
+            bank_time: 0.0,
             phase: 0.0,
-            i1: 0.0,
-            q1: 0.0,
-            i2: 0.0,
-            q2: 0.0,
-            previous_i: 0.0,
-            previous_q: 0.0,
-            mean: 0.0,
-            deviation: 0.0,
-            angle: 0.0,
-            speed: 0.0,
-            accel: 0.0,
-            fitted: 0,
-            held_speed: 0.0,
-            held_accel: 0.0,
+            osc_cos: 1.0,
+            osc_sin: 0.0,
+            step_cos,
+            step_sin,
+            fast: [Cpx::ZERO; 4],
+            prev_fast: Cpx::ZERO,
+            mean1: 0.0,
+            dev1: 0.0,
+            df_fast: 0.0,
+            vel_hz_s: 0.0,
+            held_df: 0.0,
+            held_vel: 0.0,
+            harm: [Harm::ZERO; 4],
         }
     }
 
-    /// Takes one sample; returns a reading at the end of each block.
     #[inline]
-    fn tick(&mut self, x: f64) -> Option<Reading> {
-        let (sin, cos) = self.phase.sin_cos();
-        self.i1 += self.low_pass * (x * cos - self.i1);
-        self.q1 += self.low_pass * (-x * sin - self.q1);
-        self.i2 += self.low_pass * (self.i1 - self.i2);
-        self.q2 += self.low_pass * (self.q1 - self.q2);
-        self.phase += TAU * self.nominal_hz / self.sample_rate;
-        if self.phase >= TAU {
-            self.phase -= TAU;
+    fn tick(&mut self, x: f64) -> Option<ToneReading> {
+        let c1 = self.osc_cos;
+        let s1 = self.osc_sin;
+
+        // 4-pole fast demodulator on fundamental k=1
+        let mut in_re = x * c1;
+        let mut in_im = -x * s1;
+        for stage in &mut self.fast {
+            stage.re += self.lp_fast * (in_re - stage.re);
+            stage.im += self.lp_fast * (in_im - stage.im);
+            in_re = stage.re;
+            in_im = stage.im;
         }
+
+        // 2-pole bank demodulators on harmonics k=1..=4 via angle recurrence
+        let mut ck = c1;
+        let mut sk = s1;
+        for h in &mut self.harm {
+            h.p1.re += self.lp_bank * (x * ck - h.p1.re);
+            h.p1.im += self.lp_bank * (-x * sk - h.p1.im);
+            h.p2.re += self.lp_bank * (h.p1.re - h.p2.re);
+            h.p2.im += self.lp_bank * (h.p1.im - h.p2.im);
+            let next_c = ck * c1 - sk * s1;
+            let next_s = sk * c1 + ck * s1;
+            ck = next_c;
+            sk = next_s;
+        }
+
+        // Advance oscillator by recurrence; resync from phase once per block
+        let next_cos = c1 * self.step_cos - s1 * self.step_sin;
+        let next_sin = s1 * self.step_cos + c1 * self.step_sin;
+        self.osc_cos = next_cos;
+        self.osc_sin = next_sin;
+
         self.block_left -= 1;
         if self.block_left > 0 {
             return None;
         }
         self.block_left = self.block_len;
-        // Silence must not leave the filters in denormals.
-        self.i1 = flush(self.i1);
-        self.q1 = flush(self.q1);
-        self.i2 = flush(self.i2);
-        self.q2 = flush(self.q2);
-        let amplitude = self.amplitude();
-        self.mean = flush(self.mean + self.smooth * (amplitude - self.mean));
-        let spread = (amplitude - self.mean).abs();
-        self.deviation = flush(self.deviation + self.smooth * (spread - self.deviation));
-        let dot = self.previous_i * self.i2 + self.previous_q * self.q2;
-        let cross = self.previous_i * self.q2 - self.previous_q * self.i2;
-        self.previous_i = self.i2;
-        self.previous_q = self.q2;
-        let seconds = self.block_len as f64 / self.sample_rate;
-        Some(Reading {
-            angle: self.q2.atan2(self.i2),
-            offset_hz: cross.atan2(dot) / (TAU * seconds),
-            ripple: if amplitude > FLOOR {
-                self.deviation / self.mean
-            } else {
-                f64::INFINITY
-            },
-        })
-    }
+        self.phase = (self.phase + TAU * self.nominal_hz * self.dt).rem_euclid(TAU);
+        (self.osc_sin, self.osc_cos) = self.phase.sin_cos();
 
-    /// Adds a reading to the fit. Anything but a steady tone in range ends the
-    /// fit and holds the frequency where it is.
-    fn follow(&mut self, reading: Reading) {
-        if !(reading.ripple < TRACK_RIPPLE && reading.offset_hz.abs() <= TRACK_RANGE_HZ) {
-            self.fitted = 0;
-            self.held_accel = 0.0;
-            return;
+        self.bank_time += self.dt;
+        if self.bank_time >= BANK_WRAP_SECONDS {
+            self.bank_time -= BANK_WRAP_SECONDS;
         }
-        if self.fitted == 0 {
-            self.angle = reading.angle;
-            self.speed = self.held_speed;
-            self.accel = 0.0;
-            self.fitted = 1;
-            return;
+        Some(self.finish_block())
+    }
+
+    fn finish_block(&mut self) -> ToneReading {
+        for stage in &mut self.fast {
+            stage.re = flush(stage.re);
+            stage.im = flush(stage.im);
         }
-        let seconds = self.block_len as f64 / self.sample_rate;
-        let keep = (-seconds / FIT_SECONDS).exp();
-        let drop = 1.0 - keep;
-        // Least squares over all readings so far while the fit is young, then
-        // the fading memory.
-        let n = f64::from(self.fitted);
-        let d = (n + 1.0) * (n + 2.0) * (n + 3.0);
-        let gain_angle = (3.0 * (3.0 * n * n + 3.0 * n + 2.0) / d).max(1.0 - keep * keep * keep);
-        let gain_speed = (18.0 * (2.0 * n + 1.0) / d).max(1.5 * drop * drop * (1.0 + keep));
-        let gain_accel = (60.0 / d).max(drop * drop * drop);
-        self.fitted = self.fitted.saturating_add(1);
-        let predicted = self.angle + seconds * (self.speed + 0.5 * seconds * self.accel);
-        let error = (reading.angle - predicted + std::f64::consts::PI).rem_euclid(TAU)
-            - std::f64::consts::PI;
-        let range = TAU * TRACK_RANGE_HZ;
-        let drift = TAU * MAX_DRIFT_HZ_PER_S;
-        self.angle = predicted + gain_angle * error;
-        self.speed =
-            (self.speed + seconds * self.accel + gain_speed * error / seconds).clamp(-range, range);
-        self.accel = (self.accel + gain_accel * error / (seconds * seconds)).clamp(-drift, drift);
-        if self.fitted >= SETTLE_BLOCKS {
-            self.held_speed = self.speed;
-            self.held_accel = self.accel;
-        }
-    }
 
-    /// The fitted fundamental, `lead` seconds past the demodulator's delay.
-    fn frequency_hz(&self, lead: f64) -> f64 {
-        self.nominal_hz + (self.held_speed + lead * self.held_accel) / TAU
-    }
-
-    fn amplitude(&self) -> f64 {
-        2.0 * self.i2.hypot(self.q2)
-    }
-}
-
-struct Tracker {
-    mode: Mains,
-    tones: [Tone; 2],
-    selected: Option<usize>,
-    /// Blocks in a row that each tone has passed for, while searching.
-    held: [usize; 2],
-    hold_blocks: usize,
-}
-
-impl Tracker {
-    fn new(sample_rate: f64, mode: Mains) -> Self {
-        let mut tracker = Self {
-            mode,
-            tones: [Tone::new(50.0, sample_rate), Tone::new(60.0, sample_rate)],
-            selected: None,
-            held: [0; 2],
-            hold_blocks: (DETECT_HOLD_SECONDS / BLOCK_SECONDS).round() as usize,
+        let fi = 2.0 * self.fast[3].re;
+        let fq = 2.0 * self.fast[3].im;
+        let amp1 = fi.hypot(fq);
+        self.mean1 = flush(self.mean1 + self.g_ripple * (amp1 - self.mean1));
+        self.dev1 = flush(self.dev1 + self.g_ripple * ((amp1 - self.mean1).abs() - self.dev1));
+        let rip1 = if amp1 > FLOOR && self.mean1 > 0.0 {
+            self.dev1 / self.mean1
+        } else {
+            f64::INFINITY
         };
-        tracker.configure(mode);
-        tracker
+
+        let dot = self.prev_fast.re * fi + self.prev_fast.im * fq;
+        let cross = self.prev_fast.re * fq - self.prev_fast.im * fi;
+        self.prev_fast = Cpx { re: fi, im: fq };
+        let inst1 = if dot * dot + cross * cross > 1e-20 {
+            cross.atan2(dot) / (TAU * self.dt)
+        } else {
+            99.0
+        };
+
+        let mut raw_scores = [0.0_f64; 29];
+        let mut cap_scores = [0.0_f64; 29];
+        let mut h_snrs = [[0.0_f64; 29]; 4];
+        let mut bg1 = BG_FLOOR;
+
+        for (idx, (harm, row)) in self.harm.iter_mut().zip(&mut h_snrs).enumerate() {
+            harm.p1.re = flush(harm.p1.re);
+            harm.p1.im = flush(harm.p1.im);
+            harm.p2.re = flush(harm.p2.re);
+            harm.p2.im = flush(harm.p2.im);
+
+            let k = (idx + 1) as f64;
+            let zr = 2.0 * harm.p2.re;
+            let zi = 2.0 * harm.p2.im;
+
+            for ((&df, e1), e2) in DFS_ALL.iter().zip(&mut harm.c1).zip(&mut harm.c2) {
+                let (sa, ca) = (TAU * k * df * self.bank_time).sin_cos();
+                let r = zr * ca + zi * sa;
+                let im = zi * ca - zr * sa;
+                e1.re = flush(e1.re + self.g_bank * (r - e1.re));
+                e1.im = flush(e1.im + self.g_bank * (im - e1.im));
+                e2.re = flush(e2.re + self.g_bank * (e1.re - e2.re));
+                e2.im = flush(e2.im + self.g_bank * (e1.im - e2.im));
+            }
+
+            let mut bg_sq = 0.0_f64;
+            for ((&df, e1), e2) in BG_DFS.iter().zip(&mut harm.bg1).zip(&mut harm.bg2) {
+                let (sa, ca) = (TAU * k * df * self.bank_time).sin_cos();
+                let r = zr * ca + zi * sa;
+                let im = zi * ca - zr * sa;
+                e1.re = flush(e1.re + self.g_bank * (r - e1.re));
+                e1.im = flush(e1.im + self.g_bank * (im - e1.im));
+                e2.re = flush(e2.re + self.g_bank * (e1.re - e2.re));
+                e2.im = flush(e2.im + self.g_bank * (e1.im - e2.im));
+                bg_sq += e2.re * e2.re + e2.im * e2.im;
+            }
+            let base_bg = (bg_sq / BG_DFS.len() as f64).sqrt().max(BG_FLOOR);
+            let bg = if idx > 0 {
+                base_bg.max(HARMONIC_LEAK_FLOOR * amp1)
+            } else {
+                bg1 = base_bg;
+                base_bg
+            };
+
+            for ((c, sv_slot), (raw, cap)) in harm
+                .c2
+                .iter()
+                .zip(row.iter_mut())
+                .zip(raw_scores.iter_mut().zip(&mut cap_scores))
+            {
+                let sv = c.re.hypot(c.im) / bg;
+                *sv_slot = sv;
+                *raw += sv * sv;
+                let capped = sv.min(25.0);
+                *cap += capped * capped;
+            }
+        }
+
+        // Locate spectral peaks from uncapped SNR^2 so strong tones never flatten.
+        let best_all = argmax(&raw_scores);
+        let best_fine = FINE_START + argmax(&raw_scores[FINE_START..FINE_END]);
+        let best_auto = AUTO_START + argmax(&raw_scores[AUTO_START..AUTO_END]);
+
+        // Only consider fine tracking if peak across the wider band stays in range.
+        let out_of_range = !(FINE_START..FINE_END).contains(&best_all);
+        let m1_best = self.harm[0].c2[best_fine]
+            .re
+            .hypot(self.harm[0].c2[best_fine].im);
+        let fast_clean = !out_of_range
+            && rip1 < 0.02
+            && inst1.abs() <= TRACK_RANGE_HZ + 0.03
+            && amp1 > FLOOR
+            && m1_best > 3.5 * bg1;
+
+        if inst1.abs() <= TRACK_RANGE_HZ + 0.05 && rip1 < 0.15 && amp1 > FLOOR {
+            let prev_df = self.df_fast;
+            self.df_fast += self.g_ema * (inst1 - self.df_fast);
+            let diff = (inst1 - self.df_fast).abs();
+            if diff > 0.12 {
+                self.vel_hz_s = 0.0;
+            } else if diff < 0.035 {
+                let iv = ((self.df_fast - prev_df) / self.dt).clamp(-1.5, 1.5);
+                self.vel_hz_s += self.g_vel * (iv - self.vel_hz_s);
+            }
+        }
+
+        let mut f_bank = DFS_ALL[best_fine];
+        if best_fine > FINE_START && best_fine + 1 < FINE_END {
+            let ym = raw_scores[best_fine - 1].sqrt();
+            let y0 = raw_scores[best_fine].sqrt();
+            let yp = raw_scores[best_fine + 1].sqrt();
+            let den = ym - 2.0 * y0 + yp;
+            if den.abs() > 1e-12 {
+                f_bank += 0.5 * (ym - yp) / den * FINE_STEP_HZ;
+            }
+        }
+        f_bank = f_bank.clamp(-TRACK_RANGE_HZ, TRACK_RANGE_HZ);
+
+        if fast_clean {
+            self.held_df = self.df_fast.clamp(-TRACK_RANGE_HZ, TRACK_RANGE_HZ);
+            self.held_vel = self.vel_hz_s;
+        } else if !out_of_range && cap_scores[best_fine].sqrt() >= 10.0 {
+            self.held_df = f_bank;
+            self.held_vel = 0.0;
+        }
+
+        let auto_in_band = (AUTO_START..AUTO_END).contains(&best_all)
+            && f_bank.abs() <= DETECT_RANGE_HZ + 0.02;
+        let mut comb_cnt = 0_usize;
+        for row in &h_snrs {
+            if row[best_auto] >= 2.2 {
+                comb_cnt += 1;
+            }
+        }
+        let tot_snr = cap_scores[best_auto].sqrt();
+        let snr1 = h_snrs[0][best_auto];
+        let pure_1h = snr1 >= 8.0 && rip1 < 0.12 && amp1 > FLOOR;
+        let auto_on = auto_in_band && ((comb_cnt >= 2 && tot_snr >= 9.5) || pure_1h);
+        let auto_keep =
+            auto_in_band && (tot_snr >= 7.0 || (snr1 >= 5.0 && rip1 < 0.15 && amp1 > FLOOR));
+
+        let out_df = (self.held_df + self.lead_out * self.held_vel).clamp(-TRACK_RANGE_HZ, TRACK_RANGE_HZ);
+        let notch_df = (self.held_df + self.lead_notch * self.held_vel).clamp(-TRACK_RANGE_HZ, TRACK_RANGE_HZ);
+
+        ToneReading {
+            freq_hz: self.nominal_hz + out_df,
+            notch_hz: self.nominal_hz + notch_df,
+            snr: tot_snr,
+            auto_on,
+            auto_keep,
+        }
+    }
+}
+
+fn argmax(xs: &[f64]) -> usize {
+    let mut best_i = 0;
+    let mut best_v = f64::NEG_INFINITY;
+    for (i, &v) in xs.iter().enumerate() {
+        if v > best_v {
+            best_v = v;
+            best_i = i;
+        }
+    }
+    best_i
+}
+
+#[derive(Clone, Copy)]
+struct ChannelVote {
+    seen: bool,
+    r50: ToneReading,
+    r60: ToneReading,
+}
+
+impl Default for ChannelVote {
+    fn default() -> Self {
+        Self {
+            seen: false,
+            r50: ToneReading {
+                freq_hz: 50.0,
+                notch_hz: 50.0,
+                snr: 0.0,
+                auto_on: false,
+                auto_keep: false,
+            },
+            r60: ToneReading {
+                freq_hz: 60.0,
+                notch_hz: 60.0,
+                snr: 0.0,
+                auto_on: false,
+                auto_keep: false,
+            },
+        }
+    }
+}
+
+/// Shared mains selection across all channels so stereo images stay locked together.
+struct SharedTracker {
+    mode: Mains,
+    selected: Option<usize>,
+    on_cnt: [usize; 2],
+    off_cnt: usize,
+    block_idx: u64,
+    freq_hz: [f64; 2],
+    notch_hz: [f64; 2],
+}
+
+impl SharedTracker {
+    fn new(mode: Mains) -> Self {
+        let mut s = Self {
+            mode,
+            selected: None,
+            on_cnt: [0; 2],
+            off_cnt: 0,
+            block_idx: 0,
+            freq_hz: [50.0, 60.0],
+            notch_hz: [50.0, 60.0],
+        };
+        s.configure(mode);
+        s
     }
 
     fn configure(&mut self, mode: Mains) {
         self.mode = mode;
-        for tone in &mut self.tones {
-            *tone = Tone::new(tone.nominal_hz, tone.sample_rate);
-        }
-        self.held = [0; 2];
+        self.on_cnt = [0; 2];
+        self.off_cnt = 0;
+        self.block_idx = 0;
+        self.freq_hz = [50.0, 60.0];
+        self.notch_hz = [50.0, 60.0];
         self.selected = match mode {
             Mains::Hz50 => Some(0),
             Mains::Hz60 => Some(1),
@@ -417,46 +673,69 @@ impl Tracker {
         };
     }
 
-    #[inline]
-    fn tick(&mut self, x: f64) {
+    fn update(&mut self, votes: &[ChannelVote], ch_block_idx: u64) {
+        // Combine per-channel tracker evidence across all active channels
+        let mut snr = [0.0_f64; 2];
+        let mut on = [false; 2];
+        let mut keep = [false; 2];
+        let mut best_snr = [-1.0_f64; 2];
+
+        for v in votes.iter().filter(|v| v.seen) {
+            for (m, r) in [v.r50, v.r60].into_iter().enumerate() {
+                if r.snr > snr[m] {
+                    snr[m] = r.snr;
+                }
+                if r.auto_on {
+                    on[m] = true;
+                }
+                if r.auto_keep {
+                    keep[m] = true;
+                }
+                if r.snr > best_snr[m] {
+                    best_snr[m] = r.snr;
+                    self.freq_hz[m] = r.freq_hz;
+                    self.notch_hz[m] = r.notch_hz;
+                }
+            }
+        }
+
+        if self.mode != Mains::Auto || ch_block_idx <= self.block_idx {
+            return;
+        }
+        self.block_idx = ch_block_idx;
+
         if let Some(i) = self.selected {
-            let tone = &mut self.tones[i];
-            if let Some(reading) = tone.tick(x) {
-                tone.follow(reading);
+            if keep[i] {
+                self.off_cnt = 0;
+            } else {
+                self.off_cnt += 1;
+                if self.off_cnt >= DETECT_OFF_BLOCKS {
+                    self.selected = None;
+                    self.on_cnt = [0; 2];
+                    self.off_cnt = 0;
+                }
             }
-            return;
-        }
-        let [a, b] = &mut self.tones;
-        let (Some(r50), Some(r60)) = (a.tick(x), b.tick(x)) else {
-            return;
-        };
-        a.follow(r50);
-        b.follow(r60);
-        let amplitudes = [a.amplitude(), b.amplitude()];
-        for (i, reading) in [r50, r60].into_iter().enumerate() {
-            let passes = reading.ripple < DETECT_RIPPLE
-                && reading.offset_hz.abs() <= DETECT_RANGE_HZ
-                && amplitudes[i] > 1.5 * amplitudes[1 - i];
-            self.held[i] = if passes { self.held[i] + 1 } else { 0 };
-            if self.held[i] >= self.hold_blocks {
-                // shortcut: automatic mode keeps its first answer; reset or
-                // change mode to search again.
-                self.selected = Some(i);
+        } else {
+            let p0 = on[0] && snr[0] > 1.3 * snr[1];
+            let p1 = on[1] && snr[1] > 1.3 * snr[0];
+            self.on_cnt[0] = if p0 { self.on_cnt[0] + 1 } else { 0 };
+            self.on_cnt[1] = if p1 { self.on_cnt[1] + 1 } else { 0 };
+            if self.on_cnt[0] >= DETECT_ON_BLOCKS {
+                self.selected = Some(0);
+                self.off_cnt = 0;
+            } else if self.on_cnt[1] >= DETECT_ON_BLOCKS {
+                self.selected = Some(1);
+                self.off_cnt = 0;
             }
         }
     }
 
-    /// The fundamental now.
     fn output_hz(&self) -> Option<f64> {
-        let delay = 2.0 / (TAU * LOW_PASS_HZ);
-        self.selected.map(|i| self.tones[i].frequency_hz(delay))
+        self.selected.map(|i| self.freq_hz[i])
     }
 
-    /// Where the notches should head: ahead by what their glide will lag.
     fn notch_hz(&self) -> f64 {
-        let lead = 2.0 / (TAU * LOW_PASS_HZ) + GLIDE_SECONDS;
-        self.selected
-            .map_or(0.0, |i| self.tones[i].frequency_hz(lead))
+        self.selected.map_or(0.0, |i| self.notch_hz[i])
     }
 
     fn detected(&self) -> Option<Mains> {
@@ -466,25 +745,40 @@ impl Tracker {
 }
 
 struct Channel {
-    tracker: Tracker,
+    tones: [Tone; 2],
+    vote: ChannelVote,
+    block_idx: u64,
     sections: Vec<Section>,
     sample_rate: f64,
     glide: f64,
     control_left: usize,
+    active_until: usize,
     /// Fundamental the notch targets were computed for; NaN forces them anew.
     aimed_hz: f64,
 }
 
 impl Channel {
-    fn new(sample_rate: f64, mode: Mains) -> Self {
+    fn new(sample_rate: f64) -> Self {
         Self {
-            tracker: Tracker::new(sample_rate, mode),
+            tones: [Tone::new(50.0, sample_rate), Tone::new(60.0, sample_rate)],
+            vote: ChannelVote::default(),
+            block_idx: 0,
             sections: vec![Section::IDLE; MAX_HUM_HARMONICS],
             sample_rate,
             glide: 1.0 - (-1.0 / (GLIDE_SECONDS * sample_rate)).exp(),
             control_left: 0,
+            active_until: 0,
             aimed_hz: f64::NAN,
         }
+    }
+
+    fn reset_tones(&mut self) {
+        self.tones = [
+            Tone::new(50.0, self.sample_rate),
+            Tone::new(60.0, self.sample_rate),
+        ];
+        self.vote = ChannelVote::default();
+        self.block_idx = 0;
     }
 
     fn retune(&mut self) {
@@ -492,60 +786,47 @@ impl Channel {
         self.aimed_hz = f64::NAN;
     }
 
-    fn aim(&mut self, params: DehumParams) {
-        // Zero while automatic mode is searching: every notch goes off.
-        let fundamental = self.tracker.notch_hz();
-        if fundamental == self.aimed_hz {
-            return;
-        }
-        self.aimed_hz = fundamental;
-        let mix = 1.0 - 10.0_f64.powf(-f64::from(params.depth_db) / 20.0);
-        let width = f64::from(params.width_hz);
-        for (k, section) in self.sections.iter_mut().enumerate() {
-            let freq = fundamental * (k + 1) as f64;
-            let on = k < params.harmonics && freq > 0.0 && freq < 0.45 * self.sample_rate;
-            let notch = on.then(|| Coeff::notch(freq, width, self.sample_rate));
-            if !section.aim(fundamental, notch, mix) {
+    fn aim(&mut self, fundamental: f64, params: DehumParams) {
+        let mut any_fading = false;
+        let mut active_end = 0_usize;
+        if fundamental != self.aimed_hz {
+            self.aimed_hz = fundamental;
+            let mix = 1.0 - 10.0_f64.powf(-f64::from(params.depth_db) / 20.0);
+            let width = f64::from(params.width_hz);
+            for (k, section) in self.sections.iter_mut().enumerate() {
+                let freq = fundamental * (k + 1) as f64;
+                let on = k < params.harmonics && freq > 0.0 && freq < 0.45 * self.sample_rate;
+                let notch = on.then(|| Coeff::notch(freq, width, self.sample_rate));
+                if !section.aim(fundamental, notch, mix) {
+                    self.aimed_hz = f64::NAN;
+                }
+                if section.mix != 0.0 || section.ramping {
+                    active_end = k + 1;
+                    if section.mix_target == 0.0 && section.ramping {
+                        any_fading = true;
+                    }
+                }
+            }
+            if any_fading {
                 self.aimed_hz = f64::NAN;
             }
+            self.active_until = active_end;
         }
     }
 
     fn reset(&mut self) {
-        self.tracker.configure(self.tracker.mode);
+        self.reset_tones();
         self.sections.fill(Section::IDLE);
+        self.active_until = 0;
         self.retune();
-    }
-
-    #[inline]
-    fn tick(&mut self, x: f32, params: DehumParams) -> f32 {
-        if self.control_left == 0 {
-            self.aim(params);
-            self.control_left = CONTROL_INTERVAL;
-        }
-        self.control_left -= 1;
-        let dry = if x.is_finite() { f64::from(x) } else { 0.0 };
-        self.tracker.tick(dry);
-        let mut y = dry;
-        for section in &mut self.sections {
-            y = section.tick(y, self.glide);
-        }
-        let out = y as f32;
-        if out.is_finite() {
-            out
-        } else {
-            self.sections.fill(Section::IDLE);
-            self.aimed_hz = f64::NAN;
-            0.0
-        }
     }
 }
 
 /// A zero-latency mains hum and buzz remover.
 ///
-/// One instance handles any number of channels, with independent filter state
-/// and fundamental tracking per channel. Use [`Dehum::process_all`] for a
-/// multi-channel block, [`Dehum::process_in_place`] for one channel, or
+/// One instance handles any number of channels, with per-channel notch state
+/// and a shared 50/60 Hz fundamental tracker decision. Use [`Dehum::process_all`]
+/// for a multi-channel block, [`Dehum::process_in_place`] for one channel, or
 /// [`Dehum::tick`] sample by sample.
 ///
 /// # Example
@@ -566,7 +847,9 @@ impl Channel {
 /// ```
 pub struct Dehum {
     params: DehumParams,
+    tracker: SharedTracker,
     channels: Vec<Channel>,
+    votes: Vec<ChannelVote>,
 }
 
 impl Dehum {
@@ -577,12 +860,13 @@ impl Dehum {
         } else {
             48_000.0
         };
+        let n_ch = channels.max(1);
         let params = DehumParams::default();
         Self {
             params,
-            channels: (0..channels.max(1))
-                .map(|_| Channel::new(sample_rate, params.mains))
-                .collect(),
+            tracker: SharedTracker::new(params.mains),
+            channels: (0..n_ch).map(|_| Channel::new(sample_rate)).collect(),
+            votes: vec![ChannelVote::default(); n_ch],
         }
     }
 
@@ -608,19 +892,25 @@ impl Dehum {
             return;
         }
         self.params = params;
-        for channel in &mut self.channels {
-            if params.mains != old.mains {
-                channel.tracker.configure(params.mains);
+        if params.mains != old.mains {
+            self.tracker.configure(params.mains);
+            for ch in &mut self.channels {
+                ch.reset_tones();
             }
+            self.votes.fill(ChannelVote::default());
+        }
+        for channel in &mut self.channels {
             channel.retune();
         }
     }
 
     /// Clears filter and tracker state, keeps the settings. Realtime-safe.
     pub fn reset(&mut self) {
+        self.tracker.configure(self.params.mains);
         for channel in &mut self.channels {
             channel.reset();
         }
+        self.votes.fill(ChannelVote::default());
     }
 
     /// Latency in samples: zero, because there is no look-ahead.
@@ -636,54 +926,115 @@ impl Dehum {
     /// The tracked fundamental in hertz, or zero while automatic mode is still
     /// searching. Returns zero for a channel that does not exist.
     pub fn tracked_hz(&self, channel: usize) -> f32 {
-        self.channels
-            .get(channel)
-            .and_then(|c| c.tracker.output_hz())
-            .unwrap_or(0.0) as f32
+        if channel < self.channels.len() {
+            self.tracker.output_hz().unwrap_or(0.0) as f32
+        } else {
+            0.0
+        }
     }
 
     /// The mains setting in force on `channel`: `Some(Hz50)` or `Some(Hz60)`.
     /// In fixed mode this is the setting; in automatic mode it is `None` until
     /// a hum is found.
     pub fn detected_mains(&self, channel: usize) -> Option<Mains> {
-        self.channels
-            .get(channel)
-            .and_then(|c| c.tracker.detected())
+        if channel < self.channels.len() {
+            self.tracker.detected()
+        } else {
+            None
+        }
     }
 
-    /// Processes one channel block in place. No allocation.
-    pub fn process_in_place(&mut self, channel: usize, buffer: &mut [f32]) {
+    #[inline]
+    fn tick_channel(&mut self, channel: usize, x: f32) -> f32 {
         let Some(c) = self.channels.get_mut(channel) else {
-            return;
+            return x;
         };
-        let params = self.params;
+        if c.control_left == 0 {
+            let fund = self.tracker.notch_hz();
+            c.aim(fund, self.params);
+            c.control_left = CONTROL_INTERVAL;
+        }
+        c.control_left -= 1;
+
+        let dry = if x.is_finite() { f64::from(x) } else { 0.0 };
+        let (r50, r60) = match self.tracker.mode {
+            Mains::Hz50 => (c.tones[0].tick(dry), None),
+            Mains::Hz60 => (None, c.tones[1].tick(dry)),
+            Mains::Auto => (c.tones[0].tick(dry), c.tones[1].tick(dry)),
+        };
+        let mut block_done = false;
+        let mut ch_block_idx = 0_u64;
+        if r50.is_some() || r60.is_some() {
+            c.vote.seen = true;
+            c.block_idx += 1;
+            if let Some(v50) = r50 {
+                c.vote.r50 = v50;
+            }
+            if let Some(v60) = r60 {
+                c.vote.r60 = v60;
+            }
+            ch_block_idx = c.block_idx;
+            if let Some(slot) = self.votes.get_mut(channel) {
+                *slot = c.vote;
+            }
+            block_done = true;
+        }
+
+        let mut y = dry;
+        let active = c.active_until.min(c.sections.len());
+        let glide = c.glide;
+        for section in &mut c.sections[..active] {
+            y = section.tick(y, glide);
+        }
+
+        if block_done {
+            self.tracker.update(&self.votes, ch_block_idx);
+        }
+
+        let out = flush(y) as f32;
+        if out.is_finite() {
+            out
+        } else {
+            if let Some(ch) = self.channels.get_mut(channel) {
+                ch.sections.fill(Section::IDLE);
+                ch.active_until = 0;
+                ch.aimed_hz = f64::NAN;
+            }
+            0.0
+        }
+    }
+
+    /// Processes one channel block in place. Out-of-range channels pass through
+    /// untouched. No allocation.
+    pub fn process_in_place(&mut self, channel: usize, buffer: &mut [f32]) {
+        if channel >= self.channels.len() {
+            return;
+        }
         for sample in buffer {
-            *sample = c.tick(*sample, params);
+            *sample = self.tick_channel(channel, *sample);
         }
     }
 
     /// Copies `input` to `output` and processes it in place. The shorter length
-    /// is used. No allocation.
+    /// is used; out-of-range channels copy input unchanged. No allocation.
     pub fn process(&mut self, channel: usize, input: &[f32], output: &mut [f32]) {
         let n = input.len().min(output.len());
         output[..n].copy_from_slice(&input[..n]);
         self.process_in_place(channel, &mut output[..n]);
     }
 
-    /// Processes every channel of a planar block in place. Each channel keeps
-    /// its own tracker and filter state. No allocation.
+    /// Processes every channel of a planar block in place. All channels share one
+    /// tracker decision while keeping independent notch state. No allocation.
     pub fn process_all(&mut self, io: &mut [&mut [f32]]) {
         for (channel, buffer) in io.iter_mut().enumerate().take(self.channels.len()) {
             self.process_in_place(channel, buffer);
         }
     }
 
-    /// One sample in, one sample out. No allocation.
+    /// One sample in, one sample out. Out-of-range channels pass `x` through
+    /// untouched. No allocation.
     pub fn tick(&mut self, channel: usize, x: f32) -> f32 {
-        let params = self.params;
-        self.channels
-            .get_mut(channel)
-            .map_or(0.0, |c| c.tick(x, params))
+        self.tick_channel(channel, x)
     }
 }
 
