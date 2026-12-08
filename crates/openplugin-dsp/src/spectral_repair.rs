@@ -478,8 +478,7 @@ impl SpectralProcessor for Core {
                     } else {
                         ml
                     }
-                    .max(XI_MIN)
-                    .min(XI_MAX);
+                    .clamp(XI_MIN, XI_MAX);
                     let presence = speech_presence(xi, gamma);
                     let n_new = (presence * n_prev + (1.0 - presence) * pw).max(TINY);
                     s.track[k] = if n_new.is_finite() { n_new } else { n_prev };
@@ -515,8 +514,7 @@ impl SpectralProcessor for Core {
                 } else {
                     ml
                 }
-                .max(XI_MIN)
-                .min(XI_MAX);
+                .clamp(XI_MIN, XI_MAX);
                 let g = match p.rule {
                     GainRule::SpectralSubtraction => ((pw - an) / pw).max(0.0).sqrt(),
                     GainRule::Wiener => xi / (1.0 + xi),
