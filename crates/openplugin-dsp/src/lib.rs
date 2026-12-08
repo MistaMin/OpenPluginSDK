@@ -123,6 +123,7 @@ pub mod vocoder;
 pub mod voice_alloc;
 pub mod wavetable;
 pub mod wdf;
+pub mod wpe;
 pub mod window;
 pub mod windows;
 
@@ -246,3 +247,4 @@ pub use stft::{
     StftConfig, StftError,
 };
 pub use windows::{bessel_i0, coherent_gain, enbw_bins, WindowKind};
+pub use wpe::{wpe, WpeConfig, WpeError};

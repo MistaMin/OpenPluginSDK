@@ -1952,3 +1952,25 @@ That cost is the method's: a held or slowly decaying note is indistinguishable f
 CPU: 20 s of stereo at 48 kHz in 0.10 s on one core of the development machine (release build), 0.5 % of real time.
 
 Limits: the channels are processed on their own (gains not linked); one reverb time for all frequencies; some warble remains on long tails; `kappa`, the 50 ms and the gain rule are fixed. `process`, `process_in_place`, `set_params` and `reset` do not allocate (`tests/dereverb_conformance.rs`); NaN and infinity in the input are zeroed and nothing of them stays.
+
+## Dereverberation by weighted prediction error (offline)
+
+`wpe(&[&left, &right], &WpeConfig::default())` removes late reverberation from a whole recording by multichannel linear prediction in the STFT domain, and returns the channels time-aligned with the input. It is an offline function: it allocates and holds the whole signal, so call it from a render or an analysis thread, never from `process`.
+
+Method: T. Nakatani, T. Yoshioka, K. Kinoshita, M. Miyoshi and B.-H. Juang, "Speech dereverberation based on variance-normalized delayed linear prediction", IEEE Trans. Audio, Speech, Lang. Process. 18(7):1717-1731, 2010; T. Yoshioka and T. Nakatani, "Generalization of multi-channel linear prediction methods for blind MIMO impulse response shortening", IEEE Trans. Audio, Speech, Lang. Process. 20(10):2707-2720, 2012. In each bin, frame `t` is predicted from frames `t - delay - j` (`j < taps`) of every channel; the prediction is subtracted. The filter minimises the prediction error weighted by the inverse of the desired signal's power, which is re-estimated over `iterations` rounds. The prediction delay keeps the direct sound and early reflections. The `shape` option is the sparse prior of A. Jukic, T. van Waterschoot, T. Gerkmann and S. Doclo, "Multi-channel linear prediction-based speech dereverberation with sparse priors", IEEE/ACM Trans. Audio, Speech, Lang. Process. 23(9):1509-1520, 2015. The filter of each bin is solved by a complex Cholesky factorisation in `f64`.
+
+```rust
+use openplugin_dsp::{wpe, WpeConfig};
+
+fn render(left: &[f32], right: &[f32]) -> Vec<Vec<f32>> {
+    wpe(&[left, right], &WpeConfig::default()).expect("equal lengths")
+}
+```
+
+Choices, measured on a 20 s synthetic stereo piece (plucked and held notes, a pad, drums) through a 1 s exponential noise tail at 0 dB direct-to-reverberant ratio, 48 kHz (`examples/dereverb_study.rs`, command `wpe`). SRR is the spectral signal-to-reverberation ratio against the direct sound; the reverberant input reads 3.0 dB.
+
+- **Music needs the output floor.** A sustained note is predictable from its own past, so WPE cancels it: with the papers' setting (2048-sample frames, delay 3, 10 taps, 3 rounds) a chord held 4.5 s came out 64 dB below its direct sound, and the direct sound as a whole lost 5.8 dB. Longer delays, fewer rounds, diagonal loading, a variance floor or a context average reduce that but never below 25 dB of loss. `min_gain` bounds the loss in each time-frequency point: at 0.5 (6 dB) the chord sits 1 dB under its direct level and the SRR rises to 5.9 to 6.7 dB. It is on by default.
+- **The default** (frame 4096, hop 1024, delay 2, taps 10, 3 rounds, `min_gain` 0.5) gave the best SRR, 6.7 dB, with 4.9 dB less energy in the reverb-dominated cells and a dry input left at 48 dB SI-SDR (practically untouched). It costs 0.14 s of one core per second of stereo at 48 kHz.
+- **Taps and channels.** Two channels predict a tail only as long as about `taps` frames; a longer tail is shortened, not removed (20 taps: 3.9 dB; 40 taps: 4.5 dB, at 0.32 and 1.1 s per second). Each channel alone did worse than the pair. The cost grows with `(channels * taps)^2`.
+- **`shape` above 0 and `context`** cancelled even a dry chord (24 to 67 dB) and are not for music.
+- **Padding.** The filter is fitted on frames inside the signal only: the zero padding after the end, with its tiny variance, would otherwise take over the fit and pull the filter to zero.
