@@ -1918,13 +1918,16 @@ The same file measures each gain rule on a music-like signal (a four-chord progr
 
 | Rule | SNR gain | noise reduction | clean SDR | musical noise off | time 20/120 ms |
 | --- | --- | --- | --- | --- | --- |
-| Spectral subtraction | +6.05 dB | 6.3 dB | 16.9 dB | 2.51, 1.52 | 1.88, 1.24 |
-| Wiener, decision-directed | +13.33 | 27.3 | 14.0 | 137.19, 4.64 | 79.10, 2.78 |
-| MMSE-STSA, decision-directed | +9.67 | 10.7 | 16.6 | 6.92, 1.39 | 1.77, 1.12 |
-| LSA, decision-directed | +12.03 | 15.1 | 15.4 | 14.85, 1.55 | 2.43, 1.18 |
-| OM-LSA, decision-directed | +12.31 | 24.5 | 13.2 | 422.27, 1.81 | 24.97, 1.16 |
+| Spectral subtraction | +6.03 dB | 6.3 dB | 16.9 dB | 2.51, 1.52 | 1.89, 1.24 |
+| Wiener, decision-directed | +13.38 | 27.2 | 14.1 | 209.37, 4.91 | 434.85, 3.34 |
+| MMSE-STSA, decision-directed | +9.63 | 10.6 | 16.6 | 12.08, 1.44 | 1.85, 1.13 |
+| LSA, decision-directed | +12.02 | 15.0 | 15.5 | 28.23, 1.62 | 3.16, 1.19 |
+| OM-LSA, decision-directed | +12.42 | 24.5 | 13.3 | 746.85, 1.95 | 54.65, 1.20 |
 
-Time smoothing lowers both musical-noise measures for every rule; OM-LSA's raw gain is the most peaky without it, and the presence weighting plus smoothing brings it in line with the MMSE rule.
+Time smoothing lowers the coefficient of variation for every rule and the kurtosis for every
+rule except the decision-directed Wiener on this take, whose on/off events get longer (209 to
+435) while its CV falls (4.91 to 3.34). OM-LSA's raw gain is the most peaky without smoothing
+(747) and comes down to 55, still above the MMSE rule.
 
 ### The profile
 
