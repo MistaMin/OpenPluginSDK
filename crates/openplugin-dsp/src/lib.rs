@@ -19,6 +19,7 @@
 //! - [`Dither`]: RPDF/TPDF dither to 8..=24 bits with noise shaping and auto-blank.
 //! - [`neural::Model`]: small Dense/GRU/LSTM/Conv1d inference for amp and pedal models, loaded from JSON.
 //! - [`Declick`]: click and crackle removal by autoregressive detection and least-squares interpolation, on linked channels.
+//! - [`Dereverb`]: late-reverberation suppression for a given reverb time.
 //! - [`SpectralRepair`]: spectral gate and noise reduction from a learned noise profile (spectral subtraction, Wiener, MMSE-STSA).
 //! - [`Dehum`]: zero-latency mains hum and buzz removal with a tracked 50/60 Hz fundamental and harmonic notches.
 //! - [`Depop`]: removal of disc thumps and vocal plosives, with 50 ms of look-ahead.
@@ -60,6 +61,7 @@ pub mod declick;
 pub mod deesser;
 pub mod dehum;
 pub mod depop;
+pub mod dereverb;
 pub mod dynamic_eq;
 pub mod multiband;
 pub mod transient;
@@ -145,6 +147,9 @@ pub use dehum::{
     MIN_HUM_WIDTH_HZ,
 };
 pub use depop::{Depop, DepopMode, DepopParams, MAX_DEPOP_HIGHPASS_HZ, MIN_DEPOP_HIGHPASS_HZ};
+pub use dereverb::{
+    Dereverb, DereverbParams, MAX_DEREVERB_AMOUNT, MAX_T60_S, MIN_FLOOR_DB, MIN_T60_S,
+};
 pub use dynamic_eq::{DynEqKind, DynEqMode, DynamicEqBand, DynamicEqParams};
 pub use multiband::MultibandCompressor;
 pub use transient::TransientShaper;

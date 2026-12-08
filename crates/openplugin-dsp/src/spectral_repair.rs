@@ -275,8 +275,8 @@ pub enum ProfileError {
     BadValue,
 }
 
-struct ChannelState {
-    profile: Vec<f32>,
+pub(crate) struct ChannelState {
+    pub(crate) profile: Vec<f32>,
     profile_frames: u32,
     sum: Vec<f64>,
     sum_frames: u32,
@@ -300,10 +300,10 @@ struct ChannelState {
     min_slot: usize,
 }
 
-struct Core {
+pub(crate) struct Core {
     bins: usize,
     warm_frames: u32,
-    ch: Vec<ChannelState>,
+    pub(crate) ch: Vec<ChannelState>,
     raw: Vec<f32>,
     sm: Vec<f32>,
     params: RepairParams,
@@ -721,8 +721,8 @@ impl RepairConfig {
 /// assert_eq!(repair.latency(), 1024);
 /// ```
 pub struct SpectralRepair {
-    stft: Stft,
-    core: Core,
+    pub(crate) stft: Stft,
+    pub(crate) core: Core,
     frame: usize,
     hop: usize,
 }
