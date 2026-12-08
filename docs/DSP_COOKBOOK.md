@@ -1901,7 +1901,7 @@ Limits: the profile is stationary, so it cannot follow changing noise (relearn, 
 
 ### Method
 
-The work is done on a copy of the signal decimated to about 2 kHz (three box filters, so little aliases into the low band). One detector serves both modes. It opens an event when the level below 150 Hz jumps over its running level and holds much of the signal's whole level, and closes it when that level has been 6 dB under the opening threshold for 20 ms (at the latest after 600 ms for a thump, 300 ms for a plosive). All channels share the decision. The output is the delayed input less a gated estimate of the pop: outside events it is the input, bit for bit.
+The work is done on a copy of the signal decimated to about 2 kHz (three box filters, so little aliases into the low band). Each channel has its own detector, the same for both modes, so a pop in one channel leaves the other alone. It opens an event when the level below 150 Hz jumps over its running level and holds much of the signal's whole level. Its threshold follows the material, so a quiet recording's pops are found. The event ends when that level has been 6 dB under the opening threshold for 20 ms, or at the latest after 600 ms for a thump and 300 ms for a plosive, and the removal then fades out over 40 or 30 ms. A pop only dies away: a level that rises again inside an event, 6 dB over what it was 15 to 40 ms before, is a second pop and starts an event with its own onset. The output is the delayed input less a gated estimate of the pop: outside events it is the input, bit for bit, except that values under 1e-30 become zero, so no subnormal sample comes out.
 
 - **Thump.** The onset is the first large step near the detection. The pulse is then estimated by two-pass split-window filtering and polynomial fitting (P. A. A. Esquef, L. W. P. Biscainho, V. Välimäki, "An efficient algorithm for the restoration of audio signals corrupted with low-frequency pulses", J. Audio Eng. Soc. 51(6), 2003). First pass: each sample against the mean of a ±3 ms window without its middle ±1 ms; one that lies three times further from it than usual is replaced by it. Second pass: a cubic fitted by least squares around each point, over a window that grows from ±2.5 ms at the onset to ±12 ms after 150 ms as the pulse slows, and that never reaches across the onset.
 - **Plosive.** A linear-phase low-pass at the high-pass frequency is the estimate: taking it away is a high-pass without phase shift, faded in over the 10 ms before the burst and out over 30 ms.
@@ -1925,21 +1925,25 @@ assert_eq!(depop.latency(), 2400);
 
 ### Measured
 
-48 kHz, default settings (`tests/depop_proof.rs`, `-- --nocapture`).
+48 kHz, default settings (`tests/depop_proof.rs` and `tests/depop_review.rs`, `-- --nocapture`).
 
 | Test | Result |
 | --- | --- |
 | Thumps (a pulse slowing from 120 to 25 Hz, 80 ms decay) 7.8 dB over a music-like signal | 5 to 300 ms after the onset **17.1 dB** of the pulse is gone; error against the clean signal 9.4 dB under it |
 | The same thumps 1.7 dB over it | 11.9 dB gone; error 10.2 dB under the signal |
-| A thump alone, 44.1 to 192 kHz | 23.7 to 23.8 dB gone at every rate |
+| A thump alone, 44.1 to 192 kHz, 5 to 300 ms after the onset | 23.7 to 23.8 dB gone at every rate |
+| A thump with its click alone, whole file, 22.05, 48 and 384 kHz | 15.3, 17.6 and 17.5 dB down |
+| The same thump at -46 dBFS | found; 17.6 dB down |
+| A thump in one channel, a loud 2 kHz tone in the other | 17.6 dB down; the other channel is untouched |
+| Two pops 100 to 350 ms apart | two events; the second 18 dB (thump) and 22 dB (plosive) down, no less than the first |
 | Bursts of 38 to 87 Hz on a voice at 130 Hz | energy below 150 Hz **22.0 dB down** (99.4 %); 23.9 dB for the bursts alone; change above 300 Hz 62 dB under the voice |
 | Music and voices at 100, 130 and 220 Hz without pops, both modes | no event; output equal to the input, delayed |
 | Kick drum, alone and in music | every hit is taken: what is removed carries 69 to 74 % of the kick's energy in thump mode, 79 to 81 % in plosive mode |
 | High-pass frequency switched every 64 samples through a burst | largest sample step no larger than the input's |
 
-On excerpts of a loud finished mix with thumps added (three 20 s stretches, 11 thumps each, thump mode): thumps 8 to 9 dB over the music are all found and 13 to 18 dB of them removed; 3 to 5 dB over it, 10 or 11 are found and 7 to 15 dB removed; level with the music only 5 to 10 are found. On the untouched mix both modes open about 20 events a minute, on kicks and bass.
+On excerpts of a loud finished mix with thumps added (three 20 s stretches, 11 thumps each, thump mode): of thumps 3 to 5 dB over the music, 10 or 11 are found and 7 to 15 dB removed; of thumps level with it, 5 to 9 are found and 1 to 4 dB removed; 5 dB or more under it, from none to 6 are found and little is removed. On the untouched mix both modes open about 20 events a minute in each channel, on kicks and bass.
 
-The test plug-in passes the conformance kit (`tests/depop_conformance.rs`), allocation, latency and tail included. About 0.1 % of one core, stereo at 48 kHz.
+The test plug-in passes the conformance kit with strict denormals, in a release build at 22.05 to 384 kHz, allocation, latency and tail included (`tests/depop_conformance.rs`). About 0.15 % of one core, stereo at 48 kHz.
 
 ### Limits
 
@@ -1947,5 +1951,6 @@ The test plug-in passes the conformance kit (`tests/depop_conformance.rs`), allo
 - The click at the start of a thump (the first milliseconds) is not repaired; that is a declicker's work.
 - A thump must stand clear of what is around it, by some 3 dB, to be found. Raising the sensitivity on a full mix does not help: kicks then open events that swallow thumps.
 - A low note or drum that starts out of quiet looks like a pop.
-- A second pop inside an open event is treated as part of the first.
-- The first 100 ms after a reset only set the running level: a pop there is missed.
+- A second thump less than about 0.1 s after the first is not told apart: at 80 ms only about 3 dB of it goes.
+- Each channel is judged by itself: near the threshold a pop can be taken in one channel of a pair and not in the other.
+- The first 50 ms after a reset (one look-ahead) only set the running level: a pop there is missed.

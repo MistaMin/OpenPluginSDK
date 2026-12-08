@@ -4,7 +4,9 @@
 //! One detector per channel. It watches the level below 150 Hz and opens an event
 //! when that level jumps against its running level and carries much of the
 //! signal's whole level. Inside an event the output is the input less an estimate
-//! of the pop; everywhere else it is the input, delayed.
+//! of the pop; everywhere else it is the input, delayed. A pop only dies away, so
+//! a level that rises again inside an event is a second pop: it starts an event of
+//! its own, with its own onset.
 //!
 //! - **Thump.** The pulse is estimated by two-pass split-window filtering and
 //!   polynomial fitting, after P. A. A. Esquef, L. W. P. Biscainho and V.
@@ -55,14 +57,19 @@ const ESTIMATE_LAG: i64 = LOOK_AHEAD - 4;
 const PLOSIVE_HALF: i64 = 80;
 /// The detector's band.
 const DETECT_HZ: f64 = 150.0;
-/// A level below this fraction of the whole level is never a pop. Relative to
-/// the material, so a quiet recording's pops are found; the tiny absolute part
-/// only keeps arithmetic noise in digital silence from opening events.
+/// A low level under this fraction of the loudest whole level the detector's
+/// filter reaches is its ringing, not a pop. Relative to the material, so a quiet
+/// recording's pops are found.
 const FLOOR_FRACTION: f64 = 1e-3;
-const FLOOR_EPSILON: f64 = FLUSH;
 /// A second event inside an open one is only looked for this long after the
 /// first onset; before that it is the first event's own rise.
-const REJUMP_HOLD: i64 = 40;
+const REJUMP_HOLD: i64 = 100;
+/// A second pop rises this far (6 dB, less at a high sensitivity) over the
+/// loudest low level between `REJUMP_FAR` and `REJUMP_NEAR` samples before it.
+/// That span holds half a period of 25 Hz, so a tail's own ripple is no rise.
+const REJUMP: f64 = 4.0;
+const REJUMP_NEAR: i64 = 30;
+const REJUMP_FAR: i64 = 80;
 /// Time constant of the running level.
 const RUNNING: f64 = 1000.0;
 /// The detector listens for one look-ahead after a reset: a pop in the first
@@ -90,8 +97,6 @@ const CORNER_GLIDE: f64 = 0.05;
 const MONITOR_SECONDS: f64 = 0.02;
 /// A value smaller than this is flushed to zero.
 const FLUSH: f64 = 1e-30;
-/// Follow rate of the open event's own level, per low-rate sample.
-const EVENT_LEVEL: f64 = 0.1;
 
 /// What kind of pop to remove.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,12 +230,12 @@ struct Channel {
     low: [f64; RING],
     band: [f64; RING],
     level: [f64; RING],
+    /// The detector's low level at each sample it has decided about.
+    heard: [f64; RING],
     estimate: [f64; RING],
     slots: [Slot; RING],
     event: Option<Event>,
     running: f64,
-    /// The open event's own recent level, for a second pop inside it.
-    event_level: f64,
     events: u64,
 }
 
@@ -242,11 +247,11 @@ impl Channel {
             low: [0.0; RING],
             band: [0.0; RING],
             level: [0.0; RING],
+            heard: [0.0; RING],
             estimate: [0.0; RING],
             slots: [IDLE; RING],
             event: None,
             running: 0.0,
-            event_level: 0.0,
             events: 0,
         }
     }
@@ -257,11 +262,11 @@ impl Channel {
         self.low = [0.0; RING];
         self.band = [0.0; RING];
         self.level = [0.0; RING];
+        self.heard = [0.0; RING];
         self.estimate = [0.0; RING];
         self.slots = [IDLE; RING];
         self.event = None;
         self.running = 0.0;
-        self.event_level = 0.0;
         self.events = 0;
     }
 
@@ -361,16 +366,24 @@ impl Channel {
         let sensitivity = f64::from(params.sensitivity);
         let jump = 10.0_f64.powf((21.0 - 18.0 * sensitivity) / 10.0);
         let share = 0.7 - 0.4 * sensitivity;
-        let floor = whole * FLOOR_FRACTION + FLOOR_EPSILON;
+        // The band at `index` is made of input up to `DETECT_LAG` away on both sides.
+        let reached = (index - DETECT_LAG..=index + DETECT_LAG)
+            .map(|i| self.level[at(i)])
+            .fold(0.0, f64::max);
+        let floor = reached * FLOOR_FRACTION + FLUSH;
+        self.heard[at(index)] = band;
+        let recent = (index - REJUMP_FAR..=index - REJUMP_NEAR)
+            .map(|i| self.heard[at(i)])
+            .fold(0.0, f64::max);
         let open = self.event.is_some_and(|e| e.release.is_none());
         let jump_band = band > floor.max(jump * self.running) && band > share * whole;
         let rejump = open
             && index - self.event.map_or(0, |e| e.onset) >= REJUMP_HOLD
-            && band > floor.max(jump * self.event_level)
+            && band > floor.max(jump.min(REJUMP) * recent)
             && band > share * whole;
         if index < WARM_UP {
-            self.running += (band - self.running) / f64::from(LEVEL_HALF as i32);
-            self.event_level = band;
+            // The loudest, not the last: a dip in a beating bass is not its level.
+            self.running = self.running.max(band);
         } else if (!open && jump_band) || rejump {
             let mode = params.mode;
             let onset = match mode {
@@ -411,7 +424,6 @@ impl Channel {
                 };
             }
             self.event = Some(event);
-            self.event_level = band;
         } else if let Some(mut event) = self.event {
             let (_, fade_out, longest) = event.mode.shape();
             if let Some(end) = event.release {
@@ -427,18 +439,10 @@ impl Channel {
                 };
                 if event.quiet >= RELEASE_HOLD {
                     event.release = Some(index);
-                    // The tail of this event is the programme level now: a new
-                    // pop has to stand above it, and the tail itself must not
-                    // open events again.
-                    self.running = self.event_level;
                 } else if index - event.onset >= longest {
                     // Too long for a pop: this is how loud the programme is now.
                     event.release = Some(index);
-                    self.running = self.event_level;
-                }
-                self.event_level += (band - self.event_level) * EVENT_LEVEL;
-                if self.event_level < FLUSH {
-                    self.event_level = 0.0;
+                    self.running = band;
                 }
                 self.event = Some(event);
             }
