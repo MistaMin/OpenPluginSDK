@@ -262,7 +262,7 @@ fn measure(clean: &[f32], noise: &[f32], p: RepairParams) -> Measure {
     let snr_in = db(power(&c) / power(&nn));
     let snr_out = db(power(&c) / power(&err));
     r.reset();
-    let yn = run(&mut r, &noise);
+    let yn = run(&mut r, noise);
     let noise_red = db(power(&nn) / power(&seg(&yn, lat)));
     r.reset();
     let yc = run(&mut r, clean);
