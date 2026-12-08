@@ -1897,7 +1897,7 @@ Limits: the profile is stationary, so it cannot follow changing noise (relearn, 
 
 ## Dereverb
 
-`Dereverb` shortens reverb tails by late-reverberation suppression on the `Stft`. It does not remove early reflections (about the first 50 ms). The reverb time is set by hand; it is not estimated from the signal.
+`Dereverb` shortens reverb tails by late-reverberation suppression on the `Stft`. It does not remove early reflections (about the first 50 ms). The reverb time is set by hand, or from a suggested starting value (below). For a render there are also the offline dereverb by [weighted prediction error](#dereverberation-by-weighted-prediction-error-offline), which keeps much more of the quiet detail, and a strong mode that runs both.
 
 ```rust
 use openplugin_dsp::{Dereverb, DereverbParams};
@@ -1953,26 +1953,80 @@ CPU: 20 s of stereo at 48 kHz in 0.10 s on one core of the development machine (
 
 Limits: the channels are processed on their own (gains not linked); one reverb time for all frequencies; some warble remains on long tails; `kappa`, the 50 ms and the gain rule are fixed. `process`, `process_in_place`, `set_params` and `reset` do not allocate (`tests/dereverb_conformance.rs`); NaN and infinity in the input are zeroed and nothing of them stays.
 
+### Suggested reverb time
+
+```rust
+use openplugin_dsp::{suggest_t60, DereverbParams};
+
+// On a worker thread: it allocates.
+fn starting_value(left: &[f32], right: &[f32], rate: f32) -> DereverbParams {
+    let mut p = DereverbParams::default();
+    if let Some(t60_s) = suggest_t60(&[left, right], rate) {
+        p.t60_s = t60_s;
+    }
+    p
+}
+```
+
+`suggest_t60` is `estimate_reverb_time` (below) over one band, 88 Hz to 11.3 kHz, at its 10th percentile, kept within 0.2 to 5 s. The suppressor stays real time: the value comes from a stretch analysed first, as a noise profile is learned. A host should:
+
+1. take 10 to 30 s in which notes stop now and then, read from the timeline, or copied in `process` into a buffer made in `prepare`;
+2. call `suggest_t60` on a worker thread;
+3. show the value, set the parameter from it, and let the user change it. `None` (no free decay found) leaves the parameter alone. Do not re-estimate by itself during playback.
+
+How good it is depends on the material:
+
+| material | room added | suggested |
+| --- | --- | --- |
+| notes with 0.15 s rests | 0.5 / 1 / 2 s | 0.51 / 0.85 / 1.04 s |
+| synthetic piece with held notes | 0.5 / 1 / 2 s | 2.3 / 2.0 to 3.1 / 2.0 to 3.1 s |
+| finished mix | 0.5 / 1 / 2 s | 1.3 to 1.6 / 1.4 to 1.5 / 1.4 to 2.4 s |
+
+So it is a starting value. On the six reverberant versions of each of the last two (0.5, 1 and 2 s, with and without early reflections) the suppressor with the suggested value did better on average than with the true one (DRR +0.5 and +0.2 dB, SNR +0.8 and +0.4 dB), because a long value takes more away; the price is quiet detail (21 % kept against 49 % on the synthetic piece, 30 against 42 on the mix) and more change to dry material. On the notes with short rests it did 0.3 dB (1 s) and 1.1 dB (2 s) of DRR worse than the true value.
+
+### Strong mode (offline)
+
+```rust
+use openplugin_dsp::{dereverb_strong, suggest_t60};
+
+fn render(left: &[f32], right: &[f32], rate: f32) -> Vec<Vec<f32>> {
+    let t60_s = suggest_t60(&[left, right], rate).unwrap_or(1.0);
+    dereverb_strong(&[left, right], rate, 0.5, t60_s).expect("equal lengths")
+}
+```
+
+`wpe` with `WpeConfig::music` at the floor, then the suppressor at `amount` 0.5 (`STRONG_AMOUNT`). It cuts the tails more than WPE alone (rests down 10.9 dB against 6.2 on the notes at 1 s) and costs quiet detail. Means over the six reverberant versions of the two pieces (floor 0.5; "quiet kept": how much of the clean signal's energy that lay under the reverb survives):
+
+| | synthetic: DRR gain / SNR gain / quiet kept | mix: DRR gain / SNR gain / quiet kept |
+| --- | --- | --- |
+| suppressor, suggested time (real time) | 1.0 dB / 2.9 dB / 21 % | 1.1 dB / 2.8 dB / 30 % |
+| WPE, floor 0.5 | 2.0 dB / 3.0 dB / 29 % | 4.5 dB / 4.0 dB / 68 % |
+| WPE, floor 0.3 | 3.2 dB / 2.6 dB / 12 % | 5.9 dB / 4.6 dB / 65 % |
+| strong | 3.0 dB / 3.0 dB / 13 % | 5.4 dB / 4.8 dB / 29 % |
+
+On the finished mix WPE alone at floor 0.3 gets more DRR than the strong mode and keeps twice the quiet detail; the strong mode is for when the tails themselves must go.
+
 ## Dereverberation by weighted prediction error (offline)
 
 `wpe(&[&left, &right], &WpeConfig::default())` removes late reverberation from a whole recording by multichannel linear prediction in the STFT domain, and returns the channels time-aligned with the input. It is an offline function: it allocates and holds the whole signal, so call it from a render or an analysis thread, never from `process`.
 
-Method: T. Nakatani, T. Yoshioka, K. Kinoshita, M. Miyoshi and B.-H. Juang, "Speech dereverberation based on variance-normalized delayed linear prediction", IEEE Trans. Audio, Speech, Lang. Process. 18(7):1717-1731, 2010; T. Yoshioka and T. Nakatani, "Generalization of multi-channel linear prediction methods for blind MIMO impulse response shortening", IEEE Trans. Audio, Speech, Lang. Process. 20(10):2707-2720, 2012. In each bin, frame `t` is predicted from frames `t - delay - j` (`j < taps`) of every channel; the prediction is subtracted. The filter minimises the prediction error weighted by the inverse of the desired signal's power, which is re-estimated over `iterations` rounds. The prediction delay keeps the direct sound and early reflections. The `shape` option is the sparse prior of A. Jukic, T. van Waterschoot, T. Gerkmann and S. Doclo, "Multi-channel linear prediction-based speech dereverberation with sparse priors", IEEE/ACM Trans. Audio, Speech, Lang. Process. 23(9):1509-1520, 2015. The filter of each bin is solved by a complex Cholesky factorisation in `f64`.
+Method: T. Nakatani, T. Yoshioka, K. Kinoshita, M. Miyoshi and B.-H. Juang, "Speech dereverberation based on variance-normalized delayed linear prediction", IEEE Trans. Audio, Speech, Lang. Process. 18(7):1717-1731, 2010; T. Yoshioka and T. Nakatani, "Generalization of multi-channel linear prediction methods for blind MIMO impulse response shortening", IEEE Trans. Audio, Speech, Lang. Process. 20(10):2707-2720, 2012. In each bin, frame `t` is predicted from frames `t - delay - j` (`j < taps`) of every channel; the prediction is subtracted. The filter minimises the prediction error weighted by the inverse of the desired signal's power, which is re-estimated over `iterations` rounds. The prediction delay keeps the direct sound and early reflections. The filter of each bin is solved by a complex Cholesky factorisation in `f64`.
 
 ```rust
 use openplugin_dsp::{wpe, WpeConfig};
 
-fn render(left: &[f32], right: &[f32]) -> Vec<Vec<f32>> {
-    wpe(&[left, right], &WpeConfig::default()).expect("equal lengths")
+// `floor` is the amount: 0.7 light, 0.5 the default, 0.3 strong.
+fn render(left: &[f32], right: &[f32], rate: f32, floor: f32) -> Vec<Vec<f32>> {
+    wpe(&[left, right], &WpeConfig::music(rate, floor)).expect("equal lengths")
 }
 ```
 
-Choices, measured on a 20 s synthetic stereo piece (plucked and held notes, a pad, drums) through a 1 s exponential noise tail at 0 dB direct-to-reverberant ratio, 48 kHz (`examples/dereverb_study.rs`, command `wpe`). SRR is the spectral signal-to-reverberation ratio against the direct sound; the reverberant input reads 3.0 dB.
+Choices, measured on a 20 s synthetic stereo piece (plucked and held notes, a pad, drums) through a 1 s exponential noise tail at 0 dB direct-to-reverberant ratio, 48 kHz. SRR is the spectral signal-to-reverberation ratio against the direct sound; the reverberant input reads 3.0 dB.
 
-- **Music needs the output floor.** A sustained note is predictable from its own past, so WPE cancels it: with the papers' setting (2048-sample frames, delay 3, 10 taps, 3 rounds) a chord held 4.5 s came out 64 dB below its direct sound, and the direct sound as a whole lost 5.8 dB. Longer delays, fewer rounds, diagonal loading, a variance floor or a context average reduce that but never below 25 dB of loss. `min_gain` bounds the loss in each time-frequency point: at 0.5 (6 dB) the chord sits 1 dB under its direct level and the SRR rises to 5.9 to 6.7 dB. It is on by default.
-- **The default** (frame 4096, hop 1024, delay 2, taps 10, 3 rounds, `min_gain` 0.5) gave the best SRR, 6.7 dB, with 4.9 dB less energy in the reverb-dominated cells and a dry input left at 48 dB SI-SDR (practically untouched). It costs 0.14 s of one core per second of stereo at 48 kHz.
+- **Music needs the output floor.** A sustained note is predictable from its own past, so WPE cancels it: with the papers' setting (2048-sample frames, delay 3, 10 taps, 3 rounds) a chord held 4.5 s came out 64 dB below its direct sound, and the direct sound as a whole lost 5.8 dB. Longer delays, fewer rounds, diagonal loading, a variance floor or a context average reduce that but never below 25 dB of loss. `min_gain` bounds the loss in each time-frequency point: at 0.5 (6 dB) the chord sits 1 dB under its direct level and the SRR rises to 5.9 to 6.7 dB. It is on by default. Note what that means against the input, which the reverb had made 5 dB louder: a chord held for seconds loses all of the 6 dB the floor allows.
+- **The default** (frame 4096, hop 1024, delay 2, taps 10, 3 rounds, `min_gain` 0.5) gave the best SRR, 6.7 dB, with 4.9 dB less energy in the reverb-dominated cells and a dry input left at 48 dB SI-SDR (practically untouched). It costs 0.14 s of one core per second of stereo at 48 kHz; the bins are shared among the cores, and 20 s of stereo took 0.7 s on the development machine.
 - **Taps and channels.** Two channels predict a tail only as long as about `taps` frames; a longer tail is shortened, not removed (20 taps: 3.9 dB; 40 taps: 4.5 dB, at 0.32 and 1.1 s per second). Each channel alone did worse than the pair. The cost grows with `(channels * taps)^2`.
-- **`shape` above 0 and `context`** cancelled even a dry chord (24 to 67 dB) and are not for music.
+- **Not carried:** a sparse-prior weight and a context average of the variance cancelled even a dry chord (24 to 67 dB).
 - **Padding.** The filter is fitted on frames inside the signal only: the zero padding after the end, with its tiny variance, would otherwise take over the fit and pull the filter to zero.
 
 ## Blind reverb time
@@ -1993,7 +2047,7 @@ fn t60_per_octave(left: &[f32], right: &[f32], rate: f32) -> Vec<Option<f32>> {
 }
 ```
 
-Measured (`examples/dereverb_study.rs`, command `t60`), synthetic stereo music through exponential noise tails, octave bands 125 Hz to 8 kHz:
+Measured, synthetic stereo music through exponential noise tails, octave bands 125 Hz to 8 kHz:
 
 | true T60 | 0.3 s | 0.5 s | 1 s | 2 s | 3 s |
 |---|---|---|---|---|---|
@@ -2004,3 +2058,4 @@ Measured (`examples/dereverb_study.rs`, command `t60`), synthetic stereo music t
 - A frequency-dependent response (2.0 s below 500 Hz, 1.2 s to 4 kHz, 0.6 s above) read 1.27 to 1.40, 1.12 to 1.24 and 0.58: the shape is found, the long low end reads low.
 - Early reflections pull the estimate low (0.6 for 1 s).
 - On a dense, mastered mix the estimator mostly reads the mix's own reverb (about 1 s on the test song) and cannot tell an added 0.3 s or 0.5 s from it. Use it on stems and sparse material, and show the value to the user to confirm.
+- Material whose notes never stop reads long: its decays are the instruments' (see the table under Dereverb).
