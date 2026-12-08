@@ -8,7 +8,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use openplugin_dsp::{GainRule, RepairConfig, RepairMode, RepairParams, SpectralRepair};
+use openplugin_dsp::{GainRule, NoiseSource, RepairConfig, RepairMode, RepairParams, SpectralRepair};
 
 thread_local! {
     // Armed per thread: the test harness's own threads (output capture, the
@@ -104,9 +104,15 @@ fn spectral_repair_audio_path_does_not_allocate() {
     }
     r.stop_learning();
     let loaded = r.load_profile(&bytes);
-    for (i, rule) in [GainRule::SpectralSubtraction, GainRule::Wiener, GainRule::MmseStsa]
-        .into_iter()
-        .enumerate()
+    for (i, rule) in [
+        GainRule::SpectralSubtraction,
+        GainRule::Wiener,
+        GainRule::MmseStsa,
+        GainRule::LogSpectralAmplitude,
+        GainRule::OmLsa,
+    ]
+    .into_iter()
+    .enumerate()
     {
         for mode in [RepairMode::Reduce, RepairMode::Gate] {
             r.set_params(RepairParams {
@@ -123,6 +129,31 @@ fn spectral_repair_audio_path_does_not_allocate() {
             r.tick(0, 0.1);
         }
     }
+    // The tracker, in both new rules and the existing one, with no profile and
+    // with the learned one.
+    for rule in [GainRule::LogSpectralAmplitude, GainRule::OmLsa, GainRule::MmseStsa] {
+        for profile in [false, true] {
+            if profile {
+                r.load_profile(&bytes).unwrap();
+            } else {
+                r.clear_profile();
+            }
+            r.set_params(RepairParams {
+                rule,
+                noise_source: NoiseSource::Tracked,
+                decision_directed: true,
+                ..RepairParams::default()
+            });
+            r.process(0, &x, &mut out);
+            let mut buf = [0.0f32; 64];
+            buf.copy_from_slice(&x[..64]);
+            r.process_in_place(1, &mut buf);
+            r.tick(0, 0.1);
+        }
+    }
+    // Back to the default source and profile.
+    r.set_params(RepairParams::default());
+    r.load_profile(&bytes).unwrap();
     r.reset();
     let (a, d) = disarm();
     assert_eq!(loaded, Ok(()));

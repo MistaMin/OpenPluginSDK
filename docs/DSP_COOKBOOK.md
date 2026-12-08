@@ -1806,7 +1806,7 @@ How to read it:
 
 ## Spectral repair
 
-`SpectralRepair` is a spectral gate and a noise reducer driven by a learned noise profile, built on the `Stft` of the Spectral section. Every hop it computes a real gain per bin from the frame power `P = |X_k|^2` and the learned noise power `N_k`, smooths it, and multiplies the bin. Phase is untouched. It uses sqrt-Hann analysis and synthesis at `frame / 4` hop (exact COLA), so latency is the STFT's, `frame` samples, from `latency()`.
+`SpectralRepair` is a spectral gate and a noise reducer driven by a learned noise profile or by its own noise tracker, built on the `Stft` of the Spectral section. Every hop it computes a real gain per bin from the frame power `P = |X_k|^2` and the learned noise power `N_k`, smooths it, and multiplies the bin. Phase is untouched. It uses sqrt-Hann analysis and synthesis at `frame / 4` hop (exact COLA), so latency is the STFT's, `frame` samples, from `latency()`.
 
 ```rust
 use openplugin_dsp::{GainRule, RepairConfig, RepairParams, SpectralRepair};
@@ -1828,7 +1828,7 @@ let bytes = r.save_profile();  // versioned bytes for plugin state
 
 ### Gains
 
-Sources: S. F. Boll, "Suppression of acoustic noise in speech using spectral subtraction" (IEEE Trans. ASSP 27(2), 1979); M. Berouti, R. Schwartz and J. Makhoul, "Enhancement of speech corrupted by acoustic noise" (ICASSP 1979) for the over-subtraction factor `alpha` and the spectral floor `beta`; Y. Ephraim and D. Malah, "Speech enhancement using a minimum mean-square error short-time spectral amplitude estimator" (IEEE Trans. ASSP 32(6), 1984) for the MMSE-STSA gain and the decision-directed a-priori SNR; Abramowitz and Stegun 9.8.1 to 9.8.4 for the Bessel functions. Written from the papers. For the musical-noise measures below: Y. Uemura, Y. Takahashi, H. Saruwatari, K. Shikano and K. Kondo, "Automatic optimization scheme of spectral subtraction based on musical noise assessment via higher-order statistics" (IWAENC 2008); O. Cappe, "Elimination of the musical noise phenomenon with the Ephraim and Malah noise suppressor" (IEEE Trans. Speech and Audio Processing 2(2), 1994).
+Sources: S. F. Boll, "Suppression of acoustic noise in speech using spectral subtraction" (IEEE Trans. ASSP 27(2), 1979); M. Berouti, R. Schwartz and J. Makhoul, "Enhancement of speech corrupted by acoustic noise" (ICASSP 1979) for the over-subtraction factor `alpha` and the spectral floor `beta`; Y. Ephraim and D. Malah, "Speech enhancement using a minimum mean-square error short-time spectral amplitude estimator" (IEEE Trans. ASSP 32(6), 1984) for the MMSE-STSA gain and the decision-directed a-priori SNR, and "Speech enhancement using a minimum mean-square error log-spectral amplitude estimator" (IEEE Trans. ASSP 33(2), 1985) for the LSA gain; I. Cohen and B. Berdugo, "Speech enhancement for non-stationary noise environments" (Signal Processing 81(11), 2001) for the OM-LSA presence weighting; T. Gerkmann and R. C. Hendriks, "Unbiased MMSE-based noise power estimation with low complexity and low tracking delay" (IEEE Trans. ASLP 20(4), 2012) for the tracker; Abramowitz and Stegun 9.8.1 to 9.8.4 for the Bessel functions and 5.1.22 for the exponential integral. Written from the papers. For the musical-noise measures below: Y. Uemura, Y. Takahashi, H. Saruwatari, K. Shikano and K. Kondo, "Automatic optimization scheme of spectral subtraction based on musical noise assessment via higher-order statistics" (IWAENC 2008); O. Cappe, "Elimination of the musical noise phenomenon with the Ephraim and Malah noise suppressor" (IEEE Trans. Speech and Audio Processing 2(2), 1994).
 
 | Mode or rule | Gain |
 | --- | --- |
@@ -1836,6 +1836,8 @@ Sources: S. F. Boll, "Suppression of acoustic noise in speech using spectral sub
 | `SpectralSubtraction` | `sqrt(max(P - alpha N, beta N) / P)` |
 | `Wiener` | `xi / (1 + xi)` |
 | `MmseStsa` | `(sqrt(pi)/2) (sqrt(v)/gamma) e^(-v/2) [(1+v) I0(v/2) + v I1(v/2)]`, `v = xi gamma / (1 + xi)` |
+| `LogSpectralAmplitude` | `xi/(1 + xi) e^(E1(v)/2)`, `v = xi gamma / (1 + xi)`, `E1` the exponential integral |
+| `OmLsa` | `g_lsa^p G_min^(1 - p)` with the presence probability `p` of the tracker |
 
 `gamma = P / (alpha N)`. The a-priori SNR `xi` is `max(gamma - 1, 0)`, or with `decision_directed` the estimate `a A_{t-1}^2 / (alpha N) + (1 - a) max(gamma - 1, 0)` with `a = 0.98` and `A_{t-1}^2` the previous frame's clean-power estimate, floored at -25 dB (Ephraim and Malah's values). The exponential is folded into exponentially scaled Bessel functions, so a large `v` cannot overflow; they are checked against the power series, and the MMSE gain against a hand value, in `spectral_repair.rs`.
 
@@ -1872,6 +1874,61 @@ White noise of standard deviation 0.1 (learned from 2 s of a different noise seq
 
 The pink noise (`PinkNoise`) is learned like the white: the profile follows the -3 dB per octave tilt (14.8 dB between 200 Hz and 6.4 kHz against the ideal 15.0). The harmonic signal suffers most because its partials sit in many bins, where noise and signal overlap in the same frames; the gate, which acts on whole bins, hurts it least per dB removed. Spending more reduction costs signal: the more aggressive a setting, the lower its SDR.
 
+### Noise tracking
+
+`NoiseSource::Tracked` needs no learn period. Every hop and bin, with `gamma = P / N`, the decision-directed a-priori SNR `xi`, and
+
+`p = 1 / (1 + (1 + xi) exp(-gamma xi / (1 + xi)))`,
+
+the noise power follows `N <- p N + (1 - p) P`: it moves towards the observed power where speech is absent (`p` near 0) and holds where it is present. This is the speech-presence-probability MMSE estimator of Gerkmann and Hendriks (2012): the soft `p` replaces the hard "a-posteriori SNR below one" update of the earlier MMSE tracker, and the estimator needs no bias correction.
+
+Music holds notes and pads, which a plain tracker would learn as noise. Two guards bound that:
+
+- `track_window_ms` (default 3000 ms) is the length of a minimum window over the tracked `N`. `N` is smoothed over 200 ms, averaged over 16 sub-blocks of the window, and the minimum of those means is multiplied by the minimum's bias (1.8 at the default window), so stationary noise is not under-estimated. The gain uses that minimum: a held note is not taken for noise until it has lasted the window, and a rising noise floor is followed once the window has passed it. A falling floor is followed at once.
+- `track_limit_db` (default 12 dB) caps the tracked reduction, whatever `amount_db` says: `floor = max(10^(-amount_db/20), 10^(-track_limit_db/20))`.
+
+The tracker starts from the profile when one is loaded, otherwise from the first frame, and restarts after a reset, a new learn period, or a change of source or window. `start_learning`/`stop_learning` still work in tracked mode and give the tracker a noise-only starting point.
+
+```rust
+use openplugin_dsp::{GainRule, NoiseSource, RepairConfig, RepairParams, SpectralRepair};
+
+let mut r = SpectralRepair::new(RepairConfig::new(48_000.0, 2, 2048))?;
+r.set_params(RepairParams {
+    noise_source: NoiseSource::Tracked,
+    rule: GainRule::OmLsa,
+    amount_db: 18.0,
+    track_window_ms: 3_000.0,
+    track_limit_db: 12.0,
+    ..RepairParams::default()
+});
+r.process_in_place(0, audio);   // no learn period; the tracker follows
+```
+
+Measured (`tests/spectral_repair_tracking.rs`, white noise unless said otherwise, 2048 frame, 48 kHz, MMSE-STSA, decision-directed, `alpha = 1`, no spectral floor, `amount_db = 24`, 12 dB tracked limit and the default 3 s window):
+
+| Case | Measured |
+| --- | --- |
+| Stationary white noise | 8.94 dB reduction, settles in 3.75 s |
+| 10 dB step in the noise power at second 2 | 7.87 dB reduction before, 8.35 dB after, settled 3.25 s after the step; the output level follows the step by 9.54 dB |
+| Held tone 20 dB above the noise | level change -0.01 dB |
+| Tracked limit 6 dB / 24 dB | 5.05 dB / 10.62 dB reduction |
+| Pink noise | 8.33 dB reduction |
+
+The same file measures each gain rule on a music-like signal (a four-chord progression, five harmonics per chord, 0.75 s per chord) with white noise at 0.1 standard deviation (input SNR 0.45 dB) and a 30 dB amount, decision-directed, `alpha = 1`, no spectral floor, learned from 2 s of the noise; and the musical-noise figures (kurtosis ratio, coefficient of variation; the input is 8.89 and 1.00) on the noise-only residual with time smoothing off and 20/120 ms:
+
+| Rule | SNR gain | noise reduction | clean SDR | musical noise off | time 20/120 ms |
+| --- | --- | --- | --- | --- | --- |
+| Spectral subtraction | +6.03 dB | 6.3 dB | 16.9 dB | 2.51, 1.52 | 1.89, 1.24 |
+| Wiener, decision-directed | +13.38 | 27.2 | 14.1 | 209.37, 4.91 | 434.85, 3.34 |
+| MMSE-STSA, decision-directed | +9.63 | 10.6 | 16.6 | 12.08, 1.44 | 1.85, 1.13 |
+| LSA, decision-directed | +12.02 | 15.0 | 15.5 | 28.23, 1.62 | 3.16, 1.19 |
+| OM-LSA, decision-directed | +12.42 | 24.5 | 13.3 | 746.85, 1.95 | 54.65, 1.20 |
+
+Time smoothing lowers the coefficient of variation for every rule and the kurtosis for every
+rule except the decision-directed Wiener on this take, whose on/off events get longer (209 to
+435) while its CV falls (4.91 to 3.34). OM-LSA's raw gain is the most peaky without smoothing
+(747) and comes down to 55, still above the MMSE rule.
+
 ### The profile
 
 `start_learning` clears an accumulator, every frame adds `|X_k|^2`, and `stop_learning` replaces the profile with the mean. Power is averaged, not magnitude: it is what the rules need, and the squared mean magnitude of Gaussian noise is `pi/4` of its mean power. The first `frame / hop` frames after a reset still hold the zeros of start-up and are skipped. While learning the audio passes through unchanged. Convergence against the true power `sigma^2 sum(w^2)` of white noise (`tests/spectral_repair_proof.rs`):
@@ -1889,8 +1946,8 @@ The error falls as `1 / sqrt(frames)` times about 1.5; frames at 75 % overlap ar
 
 ### Identity and real-time notes
 
-Disabled, `amount_db = 0`, while learning, and with no profile, the spectra are not touched, so the output equals a plain `Stft` built from `SpectralRepair::stft_config(frame, hop)` with `Identity`, bit for bit (asserted with `to_bits`), and that is the input delayed by `latency()` to within the STFT's tolerance (1e-5). "Listen to removed" has no effect then.
+Disabled, `amount_db = 0`, while learning, and in Learned mode with no profile, the spectra are not touched, so the output equals a plain `Stft` built from `SpectralRepair::stft_config(frame, hop)` with `Identity`, bit for bit (asserted with `to_bits`), and that is the input delayed by `latency()` to within the STFT's tolerance (1e-5). "Listen to removed" has no effect then.
 
 Nothing allocates in `process`, `process_in_place`, `tick`, `start_learning`, `stop_learning`, `set_params`, `load_profile` or `reset` (`tests/spectral_repair_no_alloc.rs`, with NaN and infinity in the input, host blocks of 37 and every mode and rule); `save_profile` allocates. NaN and infinity in the input are zeroed by the STFT, non-finite parameters are ignored, and every gain is checked finite. The conformance kit passes on a tiny denoiser plugin (`tests/spectral_repair_conformance.rs`: all sample rates 22.05 to 384 kHz, block sizes, hostile input, parameter fuzz including the learn toggle, a state round trip that carries the profile, layouts, allocation and latency by impulse).
 
-Limits: the profile is stationary, so it cannot follow changing noise (relearn, or load another profile); there is no per-band reduction control and no noise tracking; the box frequency smoothing blurs gains across narrow tonal peaks, which costs a little of the signal; the transform is a complex FFT of the real frame, twice the work of a real transform.
+Limits: in Learned mode the profile is stationary, so it cannot follow changing noise (relearn, load another profile, or use the tracker); the tracker keeps a held note out of the noise for its window, so a pad held longer than `track_window_ms` can be learned as noise, which is what the reduction limit bounds; there is no per-band reduction control; the box frequency smoothing blurs gains across narrow tonal peaks, which costs a little of the signal; the transform is a complex FFT of the real frame, twice the work of a real transform.
