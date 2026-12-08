@@ -1974,3 +1974,33 @@ Choices, measured on a 20 s synthetic stereo piece (plucked and held notes, a pa
 - **Taps and channels.** Two channels predict a tail only as long as about `taps` frames; a longer tail is shortened, not removed (20 taps: 3.9 dB; 40 taps: 4.5 dB, at 0.32 and 1.1 s per second). Each channel alone did worse than the pair. The cost grows with `(channels * taps)^2`.
 - **`shape` above 0 and `context`** cancelled even a dry chord (24 to 67 dB) and are not for music.
 - **Padding.** The filter is fitted on frames inside the signal only: the zero padding after the end, with its tiny variance, would otherwise take over the fit and pull the filter to zero.
+
+## Blind reverb time
+
+`estimate_reverb_time(&[&left, &right], rate, &edges_hz, &ReverbTimeConfig::default())` estimates the reverb time (T60) of a recording per band from its free decays. Offline; it allocates.
+
+Method: R. Ratnam, D. L. Jones, B. C. Wheeler, W. D. O'Brien Jr., C. R. Lansing and A. S. Feng, "Blind estimation of reverberation time", J. Acoust. Soc. Am. 114(5):2877-2892, 2003 (maximum-likelihood fit of an exponentially decaying envelope), and H. W. Loellmann, E. Yilmaz, M. Jeub and P. Vary, "An improved algorithm for blind reverberation time estimation", Proc. IWAENC 2010 (fit only segments whose energy falls through all of their sub-blocks, then take a statistic of the many estimates). Here the fit runs on STFT band powers (21 ms frames), over 0.2 s segments of three sub-blocks, on a grid of 240 decay times from 0.05 to 20 s. A decay seen in music is never faster than the room's but often slower (notes fading by themselves), so the result is the 10th percentile of the estimates.
+
+```rust
+use openplugin_dsp::{estimate_reverb_time, ReverbTimeConfig};
+
+fn t60_per_octave(left: &[f32], right: &[f32], rate: f32) -> Vec<Option<f32>> {
+    let edges = [88.0, 177.0, 354.0, 707.0, 1_414.0, 2_828.0, 5_657.0, 11_314.0];
+    estimate_reverb_time(&[left, right], rate, &edges, &ReverbTimeConfig::default())
+        .into_iter()
+        .map(|band| band.t60)
+        .collect()
+}
+```
+
+Measured (`examples/dereverb_study.rs`, command `t60`), synthetic stereo music through exponential noise tails, octave bands 125 Hz to 8 kHz:
+
+| true T60 | 0.3 s | 0.5 s | 1 s | 2 s | 3 s |
+|---|---|---|---|---|---|
+| broadband | 0.33 | 0.53 | 0.92 | 1.47 | 1.67 |
+| octave bands | 0.30 to 0.33 | 0.48 to 0.53 | 0.83 to 0.96 | 1.24 to 1.51 | 1.40 to 1.90 |
+
+- Within 10 % up to 1 s. Above, it reads low (by 25 % at 2 s, 45 % at 3 s): 0.2 s segments in busy music rarely hold a long clean decay. Reading low is the safe side for a suppressor.
+- A frequency-dependent response (2.0 s below 500 Hz, 1.2 s to 4 kHz, 0.6 s above) read 1.27 to 1.40, 1.12 to 1.24 and 0.58: the shape is found, the long low end reads low.
+- Early reflections pull the estimate low (0.6 for 1 s).
+- On a dense, mastered mix the estimator mostly reads the mix's own reverb (about 1 s on the test song) and cannot tell an added 0.3 s or 0.5 s from it. Use it on stems and sparse material, and show the value to the user to confirm.

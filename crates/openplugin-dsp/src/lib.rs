@@ -108,6 +108,7 @@ pub mod scope;
 pub mod plate;
 mod reverb_common;
 pub mod resample;
+pub mod reverb_time;
 pub mod saturation;
 pub mod surround_adapter;
 pub mod simd;
@@ -248,3 +249,4 @@ pub use stft::{
 };
 pub use windows::{bessel_i0, coherent_gain, enbw_bins, WindowKind};
 pub use wpe::{wpe, WpeConfig, WpeError};
+pub use reverb_time::{estimate_reverb_time, BandReverbTime, ReverbTimeConfig};
