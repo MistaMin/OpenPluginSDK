@@ -1,10 +1,10 @@
 //! Pop removal: the low thump a scratch leaves on a disc, and the low burst of
 //! a "p" or "b" on a voice.
 //!
-//! One detector serves both modes. It watches the level below 150 Hz and opens
-//! an event when that level jumps against its running level and carries much of
-//! the signal's whole level. Inside an event the output is the input less an
-//! estimate of the pop; everywhere else it is the input, delayed.
+//! One detector per channel. It watches the level below 150 Hz and opens an event
+//! when that level jumps against its running level and carries much of the
+//! signal's whole level. Inside an event the output is the input less an estimate
+//! of the pop; everywhere else it is the input, delayed.
 //!
 //! - **Thump.** The pulse is estimated by two-pass split-window filtering and
 //!   polynomial fitting, after P. A. A. Esquef, L. W. P. Biscainho and V.
@@ -20,8 +20,10 @@
 //!
 //! The estimates are made on a copy of the signal decimated to about 2 kHz, and
 //! interpolated back. The look-ahead is 100 samples of that copy, 50 ms, and is
-//! the latency. Detection is shared by all channels. Construction allocates;
-//! processing, parameter changes and reset do not. Non-finite input is silence.
+//! the latency. A reset makes the detector listen for one look-ahead (50 ms)
+//! before it can open an event. Construction allocates; processing, parameter
+//! changes and reset do not. Non-finite input is silence; a value smaller than
+//! 1e-30 is flushed, so no subnormal sample leaves `process`.
 //!
 //! This is a tool for a voice, a stem or a marked stretch of a disc transfer: on
 //! a full mix a kick drum looks like a pop.
@@ -53,17 +55,24 @@ const ESTIMATE_LAG: i64 = LOOK_AHEAD - 4;
 const PLOSIVE_HALF: i64 = 80;
 /// The detector's band.
 const DETECT_HZ: f64 = 150.0;
-/// A level below this is never a pop (mean square, -40 dB).
-const FLOOR: f64 = 1e-4;
+/// A level below this fraction of the whole level is never a pop. Relative to
+/// the material, so a quiet recording's pops are found; the tiny absolute part
+/// only keeps arithmetic noise in digital silence from opening events.
+const FLOOR_FRACTION: f64 = 1e-3;
+const FLOOR_EPSILON: f64 = FLUSH;
+/// A second event inside an open one is only looked for this long after the
+/// first onset; before that it is the first event's own rise.
+const REJUMP_HOLD: i64 = 40;
 /// Time constant of the running level.
 const RUNNING: f64 = 1000.0;
-/// The detector only listens for this long after a reset.
-const WARM_UP: i64 = 200;
+/// The detector listens for one look-ahead after a reset: a pop in the first
+/// look-ahead cannot be told from the start of the programme yet.
+const WARM_UP: i64 = LOOK_AHEAD;
 /// An event ends after the level has been down this long.
 const RELEASE_HOLD: u32 = 40;
 /// The onset of a thump is looked for this far around the detection.
 const ONSET_BACK: i64 = 20;
-const ONSET_AHEAD: i64 = 30;
+const ONSET_AHEAD: i64 = DETECT_LAG;
 /// First pass of the split window: half length and half gap.
 const SPLIT_HALF: i64 = 6;
 const SPLIT_GAP: i64 = 2;
@@ -79,6 +88,10 @@ const FIT_GROWTH: f64 = 300.0;
 const CORNER_GLIDE: f64 = 0.05;
 /// Glide of the monitor switch.
 const MONITOR_SECONDS: f64 = 0.02;
+/// A value smaller than this is flushed to zero.
+const FLUSH: f64 = 1e-30;
+/// Follow rate of the open event's own level, per low-rate sample.
+const EVENT_LEVEL: f64 = 0.1;
 
 /// What kind of pop to remove.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,18 +138,38 @@ impl Default for DepopParams {
     }
 }
 
+/// A fade of an earlier event that a later event cuts into: how it is removed
+/// still belongs to the earlier event (its mode and onset).
+#[derive(Clone, Copy)]
+struct Before {
+    end: i64,
+    length: i64,
+    mode: DepopMode,
+    onset: i64,
+}
+
+impl Before {
+    fn gain(&self, index: i64) -> f64 {
+        falling(self.end, self.length, index)
+    }
+}
+
 /// What happens to one low-rate sample.
 #[derive(Clone, Copy)]
 struct Slot {
+    /// The gain of the current event, 0 outside an event.
     gain: f32,
     onset: i64,
     mode: DepopMode,
+    /// The fade of an earlier event this slot is still finishing.
+    before: Option<Before>,
 }
 
 const IDLE: Slot = Slot {
     gain: 0.0,
     onset: 0,
     mode: DepopMode::Plosive,
+    before: None,
 };
 
 #[derive(Clone, Copy)]
@@ -145,8 +178,8 @@ struct Event {
     release: Option<i64>,
     mode: DepopMode,
     quiet: u32,
-    /// Release and fade length of an event this one cut into.
-    before: Option<(i64, i64)>,
+    /// Release and fade of an event this one cut into.
+    before: Option<Before>,
 }
 
 /// What is left of a fade out that began at `end`.
@@ -155,16 +188,14 @@ fn falling(end: i64, length: i64, index: i64) -> f64 {
 }
 
 impl Event {
-    fn gain(&self, index: i64) -> f32 {
+    /// The event's own gain: its fade in and, after the release, its fade out.
+    fn own_gain(&self, index: i64) -> f32 {
         let (fade_in, fade_out, _) = self.mode.shape();
         let rise = raised((index - self.onset + fade_in) as f64 / fade_in as f64);
         let fall = self
             .release
             .map_or(1.0, |end| falling(end, fade_out, index));
-        let before = self
-            .before
-            .map_or(0.0, |(end, length)| falling(end, length, index));
-        (rise * fall).max(before) as f32
+        (rise * fall) as f32
     }
 }
 
@@ -178,6 +209,16 @@ fn at(index: i64) -> usize {
     index as usize & (RING - 1)
 }
 
+/// Flushes a tiny output value to zero, below the smallest normal `f32`.
+#[inline]
+fn flush(value: f32) -> f32 {
+    if f64::from(value).abs() < FLUSH {
+        0.0
+    } else {
+        value
+    }
+}
+
 struct Channel {
     input: Vec<f32>,
     energy: f64,
@@ -185,6 +226,12 @@ struct Channel {
     band: [f64; RING],
     level: [f64; RING],
     estimate: [f64; RING],
+    slots: [Slot; RING],
+    event: Option<Event>,
+    running: f64,
+    /// The open event's own recent level, for a second pop inside it.
+    event_level: f64,
+    events: u64,
 }
 
 impl Channel {
@@ -196,6 +243,11 @@ impl Channel {
             band: [0.0; RING],
             level: [0.0; RING],
             estimate: [0.0; RING],
+            slots: [IDLE; RING],
+            event: None,
+            running: 0.0,
+            event_level: 0.0,
+            events: 0,
         }
     }
 
@@ -206,6 +258,11 @@ impl Channel {
         self.band = [0.0; RING];
         self.level = [0.0; RING];
         self.estimate = [0.0; RING];
+        self.slots = [IDLE; RING];
+        self.event = None;
+        self.running = 0.0;
+        self.event_level = 0.0;
+        self.events = 0;
     }
 
     /// The low-rate signal through a symmetric filter centred on `index`.
@@ -275,6 +332,154 @@ impl Channel {
             }
         }
         fit_at_zero(&powers, moments)
+    }
+
+    /// Levels around `index` of this channel: below 150 Hz, and of the whole
+    /// signal.
+    fn levels(&self, index: i64) -> (f64, f64) {
+        let count = (2 * LEVEL_HALF + 1) as f64;
+        let range = index - LEVEL_HALF..=index + LEVEL_HALF;
+        let band = range.clone().map(|i| self.band[at(i)].powi(2)).sum::<f64>() / count;
+        let whole = range.map(|i| self.level[at(i)]).sum::<f64>() / count;
+        (band, whole)
+    }
+
+    /// Where a thump starts: the first step between neighbours near `index`
+    /// that comes close to the largest one there.
+    fn onset(&self, index: i64) -> i64 {
+        let step = |i: i64| (self.low[at(i)] - self.low[at(i - 1)]).abs();
+        let range = index - ONSET_BACK..=index + ONSET_AHEAD;
+        let largest = range.clone().map(step).fold(0.0, f64::max);
+        range
+            .clone()
+            .find(|&i| step(i) >= 0.4 * largest)
+            .unwrap_or(index)
+    }
+
+    fn detect(&mut self, index: i64, params: DepopParams) {
+        let (band, whole) = self.levels(index);
+        let sensitivity = f64::from(params.sensitivity);
+        let jump = 10.0_f64.powf((21.0 - 18.0 * sensitivity) / 10.0);
+        let share = 0.7 - 0.4 * sensitivity;
+        let floor = whole * FLOOR_FRACTION + FLOOR_EPSILON;
+        let open = self.event.is_some_and(|e| e.release.is_none());
+        let jump_band = band > floor.max(jump * self.running) && band > share * whole;
+        let rejump = open
+            && index - self.event.map_or(0, |e| e.onset) >= REJUMP_HOLD
+            && band > floor.max(jump * self.event_level)
+            && band > share * whole;
+        if index < WARM_UP {
+            self.running += (band - self.running) / f64::from(LEVEL_HALF as i32);
+            self.event_level = band;
+        } else if (!open && jump_band) || rejump {
+            let mode = params.mode;
+            let onset = match mode {
+                DepopMode::Thump => self.onset(index),
+                DepopMode::Plosive => index - LEVEL_HALF,
+            };
+            let (new_fade_in, _, _) = mode.shape();
+            let before = self.event.map(|old| {
+                let (_, old_fade_out, _) = old.mode.shape();
+                // An event that was still open is faded out over the new
+                // event's fade-in, so the two gains add up to one across the
+                // cut; an event already fading keeps its own fade.
+                let (end, length) = match old.release {
+                    Some(end) => (end, old_fade_out),
+                    None => (onset - new_fade_in, new_fade_in),
+                };
+                Before {
+                    end,
+                    length,
+                    mode: old.mode,
+                    onset: old.onset,
+                }
+            });
+            let event = Event {
+                onset,
+                release: None,
+                mode,
+                quiet: 0,
+                before,
+            };
+            self.events += 1;
+            for i in onset - mode.shape().0..index {
+                self.slots[at(i)] = Slot {
+                    gain: event.own_gain(i),
+                    onset,
+                    mode,
+                    before,
+                };
+            }
+            self.event = Some(event);
+            self.event_level = band;
+        } else if let Some(mut event) = self.event {
+            let (_, fade_out, longest) = event.mode.shape();
+            if let Some(end) = event.release {
+                if index - end >= fade_out {
+                    self.event = None;
+                }
+            } else {
+                // 6 dB under the level that opened it.
+                event.quiet = if band < floor.max(0.25 * jump * self.running) {
+                    event.quiet + 1
+                } else {
+                    0
+                };
+                if event.quiet >= RELEASE_HOLD {
+                    event.release = Some(index);
+                    // The tail of this event is the programme level now: a new
+                    // pop has to stand above it, and the tail itself must not
+                    // open events again.
+                    self.running = self.event_level;
+                } else if index - event.onset >= longest {
+                    // Too long for a pop: this is how loud the programme is now.
+                    event.release = Some(index);
+                    self.running = self.event_level;
+                }
+                self.event_level += (band - self.event_level) * EVENT_LEVEL;
+                if self.event_level < FLUSH {
+                    self.event_level = 0.0;
+                }
+                self.event = Some(event);
+            }
+        } else {
+            // A jump that is not a pop may raise the running level only slowly.
+            let heard = band.min(4.0 * self.running + floor);
+            self.running += (heard - self.running) / RUNNING;
+        }
+        if self.running < FLUSH {
+            self.running = 0.0;
+        }
+        self.slots[at(index)] = self.event.map_or(IDLE, |event| Slot {
+            gain: event.own_gain(index),
+            onset: event.onset,
+            mode: event.mode,
+            before: event.before,
+        });
+    }
+
+    /// Makes the estimate of low-rate sample `index`, where the output needs it.
+    fn estimate(&mut self, index: i64, plosive_taps: &[f64; 2 * PLOSIVE_HALF as usize + 1]) {
+        let slot = self.slots[at(index)];
+        let mut removed = 0.0;
+        if slot.gain > 0.0 {
+            removed += f64::from(slot.gain)
+                * match slot.mode {
+                    DepopMode::Thump => self.pulse(index, slot.onset),
+                    DepopMode::Plosive => self.filtered(plosive_taps, index),
+                };
+        }
+        if let Some(before) = slot.before {
+            let gain = before.gain(index);
+            if gain > 0.0 {
+                removed += gain
+                    * match before.mode {
+                        DepopMode::Thump => self.pulse(index, before.onset),
+                        DepopMode::Plosive => self.filtered(plosive_taps, index),
+                    };
+            }
+        }
+        self.estimate[at(index)] = removed;
     }
 }
 
@@ -347,10 +552,6 @@ pub struct Depop {
     /// Corner the plosive taps are designed for, on its way to the setting.
     corner: f64,
     channels: Vec<Channel>,
-    slots: [Slot; RING],
-    event: Option<Event>,
-    running: f64,
-    events: u64,
     /// Input samples taken since the last reset.
     time: i64,
     monitor: f64,
@@ -392,10 +593,6 @@ impl Depop {
             plosive_taps: [0.0; 2 * PLOSIVE_HALF as usize + 1],
             corner: f64::from(DepopParams::default().highpass_hz),
             channels: (0..channels.max(1)).map(|_| Channel::new(length)).collect(),
-            slots: [IDLE; RING],
-            event: None,
-            running: 0.0,
-            events: 0,
             time: 0,
             monitor: 0.0,
             monitor_step: 1.0 / (MONITOR_SECONDS * sample_rate),
@@ -442,10 +639,6 @@ impl Depop {
         for channel in &mut self.channels {
             channel.reset();
         }
-        self.slots = [IDLE; RING];
-        self.event = None;
-        self.running = 0.0;
-        self.events = 0;
         self.time = 0;
         self.monitor = if self.params.monitor { 1.0 } else { 0.0 };
         self.corner = f64::from(self.params.highpass_hz);
@@ -462,9 +655,9 @@ impl Depop {
         self.channels.len()
     }
 
-    /// Events found since the last reset.
+    /// Events found since the last reset, summed over the channels.
     pub fn events(&self) -> u64 {
-        self.events
+        self.channels.iter().map(|c| c.events).sum()
     }
 
     /// Processes a planar block in place. Channels beyond the count given to
@@ -498,31 +691,25 @@ impl Depop {
             let place = (out as f64 + 0.5 * (self.factor - 1) as f64) / self.factor as f64;
             let index = place.floor() as i64;
             let part = place - index as f64;
-            let gain = f64::from(self.slots[at(index)].gain) * (1.0 - part)
-                + f64::from(self.slots[at(index + 1)].gain) * part;
             for (channel, buffer) in self.channels.iter().zip(io.iter_mut()) {
                 let x = channel.input[out as usize & mask];
-                let removed = if gain > 0.0 {
-                    let e = &channel.estimate;
-                    (gain
-                        * cubic(
-                            [
-                                e[at(index - 1)],
-                                e[at(index)],
-                                e[at(index + 1)],
-                                e[at(index + 2)],
-                            ],
-                            part,
-                        )) as f32
-                } else {
-                    0.0
-                };
+                let e = &channel.estimate;
+                let removed = cubic(
+                    [
+                        e[at(index - 1)],
+                        e[at(index)],
+                        e[at(index + 1)],
+                        e[at(index + 2)],
+                    ],
+                    part,
+                ) as f32;
                 let kept = x - removed;
-                buffer[frame] = if self.monitor > 0.0 {
+                let value = if self.monitor > 0.0 {
                     kept + self.monitor as f32 * (removed - kept)
                 } else {
                     kept
                 };
+                buffer[frame] = flush(value);
             }
             self.time += 1;
         }
@@ -540,6 +727,8 @@ impl Depop {
             }
             self.design();
         }
+        let params = self.params;
+        let taps = self.plosive_taps;
         for channel in &mut self.channels {
             let sum: f64 = self
                 .decimator
@@ -554,130 +743,8 @@ impl Depop {
             channel.energy = 0.0;
             let centre = newest - DETECT_HALF;
             channel.band[at(centre)] = channel.filtered(&self.detect_taps, centre);
-        }
-        self.detect(newest - DETECT_LAG);
-        self.estimate(newest - ESTIMATE_LAG);
-    }
-
-    /// Levels around `index`: below 150 Hz, and of the whole signal; the
-    /// loudest channel counts.
-    fn levels(&self, index: i64) -> (f64, f64) {
-        let count = (2 * LEVEL_HALF + 1) as f64;
-        self.channels.iter().fold((0.0, 0.0), |(band, whole), c| {
-            let range = index - LEVEL_HALF..=index + LEVEL_HALF;
-            let b = range.clone().map(|i| c.band[at(i)].powi(2)).sum::<f64>() / count;
-            let w = range.map(|i| c.level[at(i)]).sum::<f64>() / count;
-            (f64::max(band, b), f64::max(whole, w))
-        })
-    }
-
-    /// Where a thump starts: the first step between neighbours near `index`
-    /// that comes close to the largest one there.
-    fn onset(&self, index: i64) -> i64 {
-        let step = |i: i64| {
-            self.channels.iter().fold(0.0, |m, c| {
-                f64::max(m, (c.low[at(i)] - c.low[at(i - 1)]).abs())
-            })
-        };
-        let range = index - ONSET_BACK..=index + ONSET_AHEAD;
-        let largest = range.clone().map(step).fold(0.0, f64::max);
-        range
-            .clone()
-            .find(|&i| step(i) >= 0.4 * largest)
-            .unwrap_or(index)
-    }
-
-    fn detect(&mut self, index: i64) {
-        let (band, whole) = self.levels(index);
-        let sensitivity = f64::from(self.params.sensitivity);
-        let jump = 10.0_f64.powf((21.0 - 18.0 * sensitivity) / 10.0);
-        let share = 0.7 - 0.4 * sensitivity;
-        let open = self.event.is_some_and(|e| e.release.is_none());
-        if index < WARM_UP {
-            self.running += (band - self.running) / f64::from(LEVEL_HALF as i32);
-        } else if !open && band > FLOOR.max(jump * self.running) && band > share * whole {
-            let mode = self.params.mode;
-            let onset = match mode {
-                DepopMode::Thump => self.onset(index),
-                DepopMode::Plosive => index - LEVEL_HALF,
-            };
-            let event = Event {
-                onset,
-                release: None,
-                mode,
-                quiet: 0,
-                before: self
-                    .event
-                    .and_then(|old| old.release.map(|end| (end, old.mode.shape().1))),
-            };
-            self.events += 1;
-            for i in onset - mode.shape().0..index {
-                self.mark(i, &event);
-            }
-            self.event = Some(event);
-        } else if let Some(mut event) = self.event {
-            let (_, fade_out, longest) = event.mode.shape();
-            if let Some(end) = event.release {
-                if index - end >= fade_out {
-                    self.event = None;
-                }
-            } else {
-                // 6 dB under the level that opened it.
-                event.quiet = if band < FLOOR.max(0.25 * jump * self.running) {
-                    event.quiet + 1
-                } else {
-                    0
-                };
-                if event.quiet >= RELEASE_HOLD {
-                    event.release = Some(index);
-                } else if index - event.onset >= longest {
-                    // Too long for a pop: this is how loud the programme is now.
-                    event.release = Some(index);
-                    self.running = band;
-                }
-                self.event = Some(event);
-            }
-        } else {
-            // A jump that is not a pop may raise the running level only slowly.
-            let heard = band.min(4.0 * self.running + FLOOR);
-            self.running += (heard - self.running) / RUNNING;
-        }
-        if self.running < 1e-30 {
-            self.running = 0.0;
-        }
-        self.slots[at(index)] = self.event.map_or(IDLE, |event| Slot {
-            gain: event.gain(index),
-            onset: event.onset,
-            mode: event.mode,
-        });
-    }
-
-    /// Gives a past sample its share of a new event.
-    fn mark(&mut self, index: i64, event: &Event) {
-        let gain = event.gain(index);
-        let slot = &mut self.slots[at(index)];
-        if gain >= slot.gain {
-            *slot = Slot {
-                gain,
-                onset: event.onset,
-                mode: event.mode,
-            };
-        }
-    }
-
-    /// Makes the estimate of low-rate sample `index`, where the output needs it.
-    fn estimate(&mut self, index: i64) {
-        // The interpolation reads two samples to each side.
-        let near = [0, -1, 1, -2, 2]
-            .iter()
-            .map(|d| self.slots[at(index + d)])
-            .find(|slot| slot.gain > 0.0);
-        for channel in &mut self.channels {
-            channel.estimate[at(index)] = match near {
-                Some(slot) if slot.mode == DepopMode::Thump => channel.pulse(index, slot.onset),
-                Some(_) => channel.filtered(&self.plosive_taps, index),
-                None => 0.0,
-            };
+            channel.detect(newest - DETECT_LAG, params);
+            channel.estimate(newest - ESTIMATE_LAG, &taps);
         }
     }
 }
@@ -698,15 +765,17 @@ mod tests {
     fn the_fit_returns_a_cubic_at_zero_also_from_one_side() {
         let curve = |u: f64| 0.3 - 0.5 * u + 0.7 * u * u - 0.2 * u * u * u;
         for (lo, hi) in [(-8, 8), (0, 8), (-8, 0)] {
-            let mut powers = [0.0; 7];
-            let mut moments = [0.0; 4];
+            let (mut powers, mut moments) = ([0.0; 7], [0.0; 4]);
             for i in lo..=hi {
-                let u = f64::from(i) / 8.0;
+                let u = i as f64 / 4.0;
+                let value = curve(u);
+                let mut power = 1.0;
                 for (p, sum) in powers.iter_mut().enumerate() {
-                    *sum += u.powi(p as i32);
-                }
-                for (p, moment) in moments.iter_mut().enumerate() {
-                    *moment += u.powi(p as i32) * curve(u);
+                    *sum += power;
+                    if let Some(moment) = moments.get_mut(p) {
+                        *moment += power * value;
+                    }
+                    power *= u;
                 }
             }
             assert!((fit_at_zero(&powers, moments) - 0.3).abs() < 1e-9);
@@ -715,17 +784,30 @@ mod tests {
 
     #[test]
     fn an_event_that_cuts_into_a_fade_out_carries_it_on() {
-        let (_, length, _) = DepopMode::Thump.shape();
+        let (_, length, _) = DepopMode::Plosive.shape();
         let event = Event {
             onset: 100,
             release: None,
-            mode: DepopMode::Thump,
+            mode: DepopMode::Plosive,
             quiet: 0,
-            before: Some((50, length)),
+            before: Some(Before {
+                end: 50,
+                length,
+                mode: DepopMode::Thump,
+                onset: 0,
+            }),
         };
-        assert_eq!(event.gain(51), falling(50, length, 51) as f32);
-        assert_eq!(event.gain(100), 1.0);
-        assert!((60..110).all(|i| (event.gain(i + 1) - event.gain(i)).abs() < 0.6));
+        // The old fade's tail is still removed as the old event after the new
+        // onset: its estimate comes from the old mode and onset.
+        let slot = Slot {
+            gain: event.own_gain(101),
+            onset: 100,
+            mode: DepopMode::Plosive,
+            before: event.before,
+        };
+        assert_eq!(slot.gain, 1.0);
+        assert_eq!(slot.before.unwrap().gain(51), falling(50, length, 51));
+        assert_eq!(slot.before.unwrap().mode, DepopMode::Thump);
     }
 
     #[test]
