@@ -45,7 +45,7 @@ Not included: the licence texts (`LICENSE-MIT`, `LICENSE-APACHE`) sit at the rep
 
 ## Version
 
-The version is the pre-release `1.0.0-beta`. Cargo does not pick pre-releases for `openplugin = "1.0"`; users write `openplugin = "1.0.0-beta"`. The roadmap's 1.0 item (frozen API, changelog) is a separate step from getting the crates on the registry.
+The version is the pre-release `1.0.0-beta.2`. Cargo does not pick pre-releases for `openplugin = "1.0"`; users write `openplugin = "1.0.0-beta.2"`. The roadmap's 1.0 item (frozen API, changelog) is a separate step from getting the crates on the registry.
 
 ## Commands
 
@@ -80,8 +80,8 @@ A dry run of crates 2 to 6 only works once the crates before it are published, b
 
 ```sh
 cargo new check-openplugin && cd check-openplugin
-cargo add openplugin@1.0.0-beta
+cargo add openplugin@1.0.0-beta.2
 cargo build
 ```
 
-A published version cannot be replaced. If something is wrong, `cargo yank --version 1.0.0-beta <crate>` hides it from new projects, and the fix goes out as the next version.
+A published version cannot be replaced. If something is wrong, `cargo yank --version 1.0.0-beta.2 <crate>` hides it from new projects, and the fix goes out as the next version.
