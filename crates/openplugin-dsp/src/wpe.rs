@@ -25,30 +25,21 @@
 //! The prediction delay keeps the direct sound and early reflections out of
 //! the prediction, so they are not removed.
 //!
-//! Options beyond the papers, all off by default except where stated:
+//! Beyond the papers:
 //!
-//! * `shape` (`p`): the weight `w_t = lambda_t^(p/2 - 1)` of the sparse-prior
-//!   form of A. Jukic, T. van Waterschoot, T. Gerkmann and S. Doclo,
-//!   "Multi-channel linear prediction-based speech dereverberation with
-//!   sparse priors", IEEE/ACM Trans. Audio, Speech, Lang. Process.
-//!   23(9):1509-1520, 2015. `p = 0` is the papers' WPE, `p = 2` plain least
-//!   squares.
-//! * `variance_floor`: `lambda_t` is kept at least this fraction of the
-//!   observed power `|y_t|^2`. A sustained note is predictable from its past,
-//!   so WPE cancels it, and frames where it is cancelled get a tiny variance
-//!   and so a huge weight in the next round, which cancels it more. The floor
-//!   stops that loop.
 //! * `min_gain`: the subtracted part is scaled down wherever the output
 //!   magnitude would fall below `min_gain * |y_t|`: the loss in any
-//!   time-frequency point is bounded.
+//!   time-frequency point is bounded. A sustained note is predictable from its
+//!   own past, so without it WPE cancels held notes.
 //! * `loading`: diagonal loading of `R`, relative to its mean diagonal.
 //!
 //! The filter is solved per bin by a complex Cholesky factorisation in `f64`.
 //! The cost per bin and round is `frames * (channels * taps)^2` for `R` and
-//! `(channels * taps)^3 / 3` for the factorisation.
+//! `(channels * taps)^3 / 3` for the factorisation. Bins are independent and
+//! are shared among the cores.
 //!
-//! This is an offline function: it allocates and holds the whole signal. It
-//! is not for the audio thread.
+//! This is an offline function, for a render: it allocates, holds the whole
+//! signal and starts threads. It is not for the audio thread.
 
 // Per-bin loops index the parallel matrix arrays by row and column.
 #![allow(clippy::needless_range_loop)]
@@ -58,14 +49,13 @@ use crate::windows::WindowKind;
 
 type C64 = Complex<f64>;
 
-/// WPE settings. [`WpeConfig::default`] is the setting measured best on music
-/// at 48 kHz (85 ms frames, 43 ms prediction delay, 10 taps, at most 6 dB
-/// taken from any time-frequency point). The papers' speech setting at 16 kHz
-/// is a 512-sample frame, hop 128, delay 3, 10 taps, `min_gain` 0: on music it
-/// cancels sustained notes.
+/// WPE settings. For music take [`WpeConfig::music`]; [`WpeConfig::default`]
+/// is that at 48 kHz with the floor at 0.5. The papers' speech setting at
+/// 16 kHz is a 512-sample frame, hop 128, delay 3, 10 taps, `min_gain` 0: on
+/// music it cancels sustained notes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WpeConfig {
-    /// STFT frame, a power of two (4096 at 48 kHz is 85 ms).
+    /// STFT frame, a power of two.
     pub frame: usize,
     /// STFT hop; `frame / 4`. Hann analysis and synthesis.
     pub hop: usize,
@@ -75,32 +65,54 @@ pub struct WpeConfig {
     pub taps: usize,
     /// Rounds of variance and filter estimation.
     pub iterations: usize,
-    /// Shape `p` of the sparse prior, `0..=2`; 0 is WPE.
-    pub shape: f64,
-    /// Frames each side averaged into the variance.
-    pub context: usize,
-    /// Variance floor as a fraction of the observed power, `0..1`; 0 is WPE.
-    pub variance_floor: f64,
     /// Smallest output-to-input magnitude per time-frequency point, `0..=1`; 0 is WPE.
     pub min_gain: f64,
     /// Diagonal loading relative to the mean diagonal of `R`.
     pub loading: f64,
 }
 
-impl Default for WpeConfig {
-    fn default() -> Self {
+impl WpeConfig {
+    /// The setting measured best on music, at a sample rate: 85 ms frames (4096
+    /// samples at 44.1 and 48 kHz), 43 ms prediction delay, 10 taps, 3 rounds.
+    ///
+    /// `floor` is the one amount control, the share of each time-frequency
+    /// point that is always kept: 0.7 is light (at most 3 dB taken), 0.3 is
+    /// strong (at most 10 dB). A note held for seconds loses all that the floor
+    /// allows, so keep it at 0.5 (6 dB) or above for material with held notes.
+    /// It is clamped to `0.3..=0.7`, and one that is not finite
+    /// counts as 0.5. The rate is kept within 8 to 768 kHz; one that is not
+    /// finite and positive counts as 48 kHz.
+    ///
+    /// ```
+    /// use openplugin_dsp::WpeConfig;
+    ///
+    /// assert_eq!(WpeConfig::music(48_000.0, 0.5), WpeConfig::default());
+    /// assert_eq!(WpeConfig::music(96_000.0, 1.0).frame, 8192);
+    /// assert_eq!(WpeConfig::music(96_000.0, 0.0).min_gain, 0.3f32 as f64);
+    /// ```
+    pub fn music(sample_rate: f32, floor: f32) -> Self {
+        let rate = if sample_rate.is_finite() && sample_rate > 0.0 {
+            sample_rate.clamp(8_000.0, 768_000.0)
+        } else {
+            48_000.0
+        };
+        let frame = 1usize << (rate * (4096.0 / 48_000.0)).log2().round() as u32;
+        let floor = if floor.is_finite() { floor.clamp(0.3, 0.7) } else { 0.5 };
         Self {
-            frame: 4096,
-            hop: 1024,
+            frame,
+            hop: frame / 4,
             delay: 2,
             taps: 10,
             iterations: 3,
-            shape: 0.0,
-            context: 0,
-            variance_floor: 0.0,
-            min_gain: 0.5,
+            min_gain: floor as f64,
             loading: 1e-6,
         }
+    }
+}
+
+impl Default for WpeConfig {
+    fn default() -> Self {
+        Self::music(48_000.0, 0.5)
     }
 }
 
@@ -116,6 +128,10 @@ pub enum WpeError {
 
 /// Dereverberate `channels` (equal lengths) offline. Returns the processed
 /// channels, the same length and time-aligned with the input (no latency).
+///
+/// For a render or a worker thread, never `process`: it allocates, holds the
+/// spectra of the whole signal (about 400 MB for four minutes of stereo at
+/// 48 kHz) and runs on every core.
 pub fn wpe(channels: &[&[f32]], config: &WpeConfig) -> Result<Vec<Vec<f32>>, WpeError> {
     let d = channels.len();
     let len = channels.first().map_or(0, |c| c.len());
@@ -123,11 +139,8 @@ pub fn wpe(channels: &[&[f32]], config: &WpeConfig) -> Result<Vec<Vec<f32>>, Wpe
         return Err(WpeError::Channels);
     }
     let c = config;
-    let finite = [c.shape, c.variance_floor, c.min_gain, c.loading]
-        .iter()
-        .all(|v| v.is_finite());
-    if !finite
-        || !(0.0..=2.0).contains(&c.shape)
+    if !c.min_gain.is_finite()
+        || !c.loading.is_finite()
         || c.delay == 0
         || c.taps == 0
         || c.iterations == 0
@@ -145,38 +158,69 @@ pub fn wpe(channels: &[&[f32]], config: &WpeConfig) -> Result<Vec<Vec<f32>>, Wpe
     let bins = stft.bins();
     let latency = stft.latency();
     let padded = len + latency + c.frame;
+    let frames = padded / c.hop;
 
-    // Analysis: spec[ch][frame * bins + k].
-    let mut spec: Vec<Vec<Complex<f32>>> = vec![Vec::new(); d];
+    // Analysis. A bin's `frames * d` points lie together, so that bins can be
+    // solved apart: spec[(k * frames + t) * d + ch].
+    let mut spec = vec![Complex::<f32>::default(); bins * frames * d];
     let mut scratch = vec![0.0f32; padded];
+    let mut out = vec![0.0f32; padded];
     for (ch, input) in channels.iter().enumerate() {
         scratch[..len].copy_from_slice(input);
-        scratch[len..].fill(0.0);
-        let store = &mut spec[ch];
-        let mut take = |_: usize, b: &mut [Complex<f32>]| store.extend_from_slice(b);
-        let mut out = vec![0.0f32; padded];
+        let mut t = 0;
+        let mut take = |_: usize, b: &mut [Complex<f32>]| {
+            if t < frames {
+                for (k, v) in b.iter().enumerate() {
+                    spec[(k * frames + t) * d + ch] = *v;
+                }
+            }
+            t += 1;
+        };
         stft.process(ch, &scratch, &mut out, &mut take);
     }
-    let frames = spec[0].len() / bins;
     // Frames past the end of the signal are padding: their zeros are not
     // predictable from the tail before them, and with a weight of 1 / eps they
     // would pull the filter to zero. The filter is fitted on the signal only.
     let fit_frames = (len / c.hop).min(frames);
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|scope| {
+        for part in spec.chunks_mut(bins.div_ceil(cores) * frames * d) {
+            scope.spawn(move || solve_bins(part, d, frames, fit_frames, c));
+        }
+    });
 
+    // Synthesis: the same STFT, its spectra replaced frame by frame.
+    stft.reset();
+    let mut result = Vec::with_capacity(d);
+    for (ch, input) in channels.iter().enumerate() {
+        scratch[..len].copy_from_slice(input);
+        let mut t = 0;
+        let mut put = |_: usize, b: &mut [Complex<f32>]| {
+            if t < frames {
+                for (k, v) in b.iter_mut().enumerate() {
+                    *v = spec[(k * frames + t) * d + ch];
+                }
+            }
+            t += 1;
+        };
+        stft.process(ch, &scratch, &mut out, &mut put);
+        result.push(out[latency..latency + len].to_vec());
+    }
+    Ok(result)
+}
+
+/// Fits and subtracts the prediction in every bin of `part`, `frames * d` points each.
+fn solve_bins(part: &mut [Complex<f32>], d: usize, frames: usize, fit_frames: usize, c: &WpeConfig) {
     let m = d * c.taps;
     let mut y = vec![C64::default(); frames * d];
     let mut x = vec![C64::default(); frames * d];
-    let mut lambda = vec![0.0f64; frames];
     let mut weight = vec![0.0f64; frames];
     let mut r = vec![C64::default(); m * m];
     let mut p = vec![C64::default(); m * d];
     let mut stack = vec![C64::default(); m];
-    for k in 0..bins {
-        for t in 0..frames {
-            for ch in 0..d {
-                let v = spec[ch][t * bins + k];
-                y[t * d + ch] = C64::new(v.re as f64, v.im as f64);
-            }
+    for bin in part.chunks_exact_mut(frames * d) {
+        for (y, v) in y.iter_mut().zip(bin.iter()) {
+            *y = C64::new(v.re as f64, v.im as f64);
         }
         x.copy_from_slice(&y);
         let mean_power = y.iter().map(|v| v.norm_sqr()).sum::<f64>() / (frames * d) as f64;
@@ -185,16 +229,9 @@ pub fn wpe(channels: &[&[f32]], config: &WpeConfig) -> Result<Vec<Vec<f32>>, Wpe
         }
         let eps = 1e-10 * mean_power;
         for _ in 0..c.iterations {
-            for t in 0..frames {
-                lambda[t] = (0..d).map(|ch| x[t * d + ch].norm_sqr()).sum::<f64>() / d as f64;
-            }
-            for t in 0..frames {
-                let lo = t.saturating_sub(c.context);
-                let hi = (t + c.context + 1).min(frames);
-                let avg = lambda[lo..hi].iter().sum::<f64>() / (hi - lo) as f64;
-                let observed = (0..d).map(|ch| y[t * d + ch].norm_sqr()).sum::<f64>() / d as f64;
-                let v = avg.max(c.variance_floor * observed).max(eps);
-                weight[t] = v.powf(c.shape / 2.0 - 1.0);
+            for (w, frame) in weight.iter_mut().zip(x.chunks_exact(d)) {
+                let power = frame.iter().map(|v| v.norm_sqr()).sum::<f64>() / d as f64;
+                *w = 1.0 / power.max(eps);
             }
             r.fill(C64::default());
             p.fill(C64::default());
@@ -243,33 +280,10 @@ pub fn wpe(channels: &[&[f32]], config: &WpeConfig) -> Result<Vec<Vec<f32>>, Wpe
                 }
             }
         }
-        for t in 0..frames {
-            for ch in 0..d {
-                let v = x[t * d + ch];
-                spec[ch][t * bins + k] = Complex::new(v.re as f32, v.im as f32);
-            }
+        for (v, x) in bin.iter_mut().zip(&x) {
+            *v = Complex::new(x.re as f32, x.im as f32);
         }
     }
-
-    // Synthesis: the same STFT, its spectra replaced frame by frame.
-    stft.reset();
-    let mut result = Vec::with_capacity(d);
-    for (ch, input) in channels.iter().enumerate() {
-        scratch[..len].copy_from_slice(input);
-        scratch[len..].fill(0.0);
-        let source = &spec[ch];
-        let mut f = 0usize;
-        let mut put = |_: usize, b: &mut [Complex<f32>]| {
-            if let Some(s) = source.get(f * bins..(f + 1) * bins) {
-                b.copy_from_slice(s);
-            }
-            f += 1;
-        };
-        let mut out = vec![0.0f32; padded];
-        stft.process(ch, &scratch, &mut out, &mut put);
-        result.push(out[latency..latency + len].to_vec());
-    }
-    Ok(result)
 }
 
 /// Stack frames `t - delay - j` of every channel; false when none exists yet.
