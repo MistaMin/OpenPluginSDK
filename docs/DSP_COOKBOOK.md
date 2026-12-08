@@ -1909,7 +1909,7 @@ Measured (`tests/spectral_repair_tracking.rs`, white noise unless said otherwise
 | Case | Measured |
 | --- | --- |
 | Stationary white noise | 8.94 dB reduction, settles in 3.75 s |
-| 10 dB step in the noise power at second 2 | 7.87 dB reduction before, 8.35 dB after, settled 3.25 s after the step; the output level follows the step within 1.5 dB |
+| 10 dB step in the noise power at second 2 | 7.87 dB reduction before, 8.35 dB after, settled 3.25 s after the step; the output level follows the step by 9.54 dB |
 | Held tone 20 dB above the noise | level change -0.01 dB |
 | Tracked limit 6 dB / 24 dB | 5.05 dB / 10.62 dB reduction |
 | Pink noise | 8.33 dB reduction |
