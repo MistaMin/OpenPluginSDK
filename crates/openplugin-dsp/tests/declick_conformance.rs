@@ -84,7 +84,11 @@ impl Plugin for Declicker {
 }
 
 fn options() -> Options {
-    if cfg!(debug_assertions) { Options::quick() } else { Options::default() }
+    let mut o = if cfg!(debug_assertions) { Options::quick() } else { Options::default() };
+    o.strict_denormals = true;
+    o.strict_hostile_output = true;
+    o.verify_latency_by_impulse = true;
+    o
 }
 
 #[test]
@@ -93,6 +97,7 @@ fn declick_plugin_passes_the_conformance_kit() {
     println!("{report}");
     report.assert_pass();
     assert_eq!(report.status(Check::NoAlloc), Status::Pass);
+    assert_eq!(report.status(Check::NoDenormals), Status::Pass);
     assert_eq!(report.status(Check::Latency), Status::Pass);
 }
 
