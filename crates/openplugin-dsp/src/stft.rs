@@ -406,8 +406,24 @@ impl Stft {
         }
     }
 
-    /// Process paired `left` and `right` buffers in place, invoking `processor`
-    /// with both spectra at each synchronized hop. No allocation.
+    /// Process paired `left` and `right` buffers in place through channels 0
+    /// and 1, invoking `processor` with both spectra at each hop. No allocation.
+    ///
+    /// At the edges:
+    ///
+    /// * A transform made with fewer than two channels has no pair: both
+    ///   buffers are silenced, as [`Stft::tick`] gives 0 for a missing channel.
+    /// * The buffers should be equally long. Only the common length is
+    ///   processed; the rest of the longer buffer is silenced and never enters
+    ///   the transform (dry input beside delayed output would be wrong by the
+    ///   latency).
+    /// * This call may be mixed with the per-channel calls. When those have
+    ///   left the two channels at different points of their hop, the pair
+    ///   takes its next frame as soon as either channel is due, so the other
+    ///   has one short hop: the latency stays [`Stft::latency`], that
+    ///   channel's overlap-add gain is off for less than one frame, and from
+    ///   then on the two hop together. [`Stft::reset`] before switching
+    ///   avoids it.
     pub fn process_stereo<P: StereoSpectralProcessor>(
         &mut self,
         left: &mut [f32],
@@ -415,20 +431,26 @@ impl Stft {
         processor: &mut P,
     ) {
         if self.channels.len() < 2 || self.buf2.is_empty() {
+            left.fill(0.0);
+            right.fill(0.0);
             return;
         }
         let n = self.n;
         let hop = self.hop;
         let len = left.len().min(right.len());
+        left[len..].fill(0.0);
+        right[len..].fill(0.0);
         let (c0_slice, c1_slice) = self.channels.split_at_mut(1);
         let c0 = &mut c0_slice[0];
         let c1 = &mut c1_slice[0];
-        for i in 0..len {
-            let lx = if left[i].is_finite() { left[i] } else { 0.0 };
-            let rx = if right[i].is_finite() { right[i] } else { 0.0 };
-            left[i] = c0.step(lx, n);
-            right[i] = c1.step(rx, n);
-            if c0.since == hop && c1.since == hop {
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let lx = if l.is_finite() { *l } else { 0.0 };
+            let rx = if r.is_finite() { *r } else { 0.0 };
+            *l = c0.step(lx, n);
+            *r = c1.step(rx, n);
+            // Either counter: a per-channel call may have left them apart, and
+            // waiting for both to be due at once would never take a frame again.
+            if c0.since >= hop || c1.since >= hop {
                 c0.since = 0;
                 c1.since = 0;
                 Self::analyze_channel(c0, n, &self.analysis, &mut self.buf, &*self.forward, &mut self.scratch);
