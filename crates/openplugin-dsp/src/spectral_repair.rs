@@ -117,7 +117,7 @@
 // published A&S digits.
 #![allow(clippy::needless_range_loop, clippy::excessive_precision)]
 
-use crate::stft::{Complex, SpectralProcessor, Stft, StftConfig, StftError};
+use crate::stft::{Complex, SpectralProcessor, StereoSpectralProcessor, Stft, StftConfig, StftError};
 use crate::windows::WindowKind;
 
 const MAGIC: [u8; 4] = *b"OPNP";
@@ -181,6 +181,18 @@ pub enum NoiseSource {
     Tracked,
 }
 
+/// How stereo channels share gain decisions in [`SpectralRepair::process_stereo`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StereoLink {
+    /// Channels processed independently (default).
+    Independent,
+    /// Shared per-bin gain equals `max(g_L, g_R)`, keeping stereo image and panned audio intact.
+    LinkedMax,
+    /// Encode spectra to mid/side (`(L+R)/2`, `(L-R)/2`), denoise each, and decode.
+    MidSide,
+}
+
 /// Parameters. Out-of-range values are clamped and non-finite ones ignored by
 /// [`SpectralRepair::set_params`].
 /// # Example
@@ -232,6 +244,8 @@ pub struct RepairParams {
     /// Tracked: greatest reduction the tracker may apply, dB (`0..=96`);
     /// independent of `amount_db`, the tighter of the two wins.
     pub track_limit_db: f32,
+    /// Stereo gain linking or mid/side mode for [`SpectralRepair::process_stereo`].
+    pub stereo_link: StereoLink,
 }
 
 impl Default for RepairParams {
@@ -253,6 +267,7 @@ impl Default for RepairParams {
             noise_source: NoiseSource::Learned,
             track_window_ms: 3_000.0,
             track_limit_db: 12.0,
+            stereo_link: StereoLink::Independent,
         }
     }
 }
@@ -277,9 +292,12 @@ pub enum ProfileError {
 
 pub(crate) struct ChannelState {
     pub(crate) profile: Vec<f32>,
+    profile_ms: Vec<f32>,
     profile_frames: u32,
     sum: Vec<f64>,
+    sum_ms: Vec<f64>,
     sum_frames: u32,
+    sum_ms_frames: u32,
     gain: Vec<f32>,
     prev_clean: Vec<f32>,
     warm: u32,
@@ -306,6 +324,8 @@ pub(crate) struct Core {
     pub(crate) ch: Vec<ChannelState>,
     raw: Vec<f32>,
     sm: Vec<f32>,
+    out_gain: Vec<f32>,
+    link_gain: Vec<f32>,
     params: RepairParams,
     att: f32,
     rel: f32,
@@ -344,6 +364,7 @@ impl Core {
                 d.track_window_ms,
             ),
             track_limit_db: f(p.track_limit_db, 0.0, MAX_AMOUNT_DB, d.track_limit_db),
+            stereo_link: p.stereo_link,
         };
         let coef = |ms: f32| {
             if ms <= 0.0 {
@@ -361,17 +382,15 @@ impl Core {
             self.g_min
         };
         self.thr = 10f32.powf(q.threshold_db / 10.0);
-        if q.noise_source != d.noise_source || q.track_window_ms != d.track_window_ms {
+        let domain_changed =
+            (q.stereo_link == StereoLink::MidSide) != (d.stereo_link == StereoLink::MidSide);
+        if q.noise_source != d.noise_source || q.track_window_ms != d.track_window_ms || domain_changed {
             for c in &mut self.ch {
-                c.track.fill(0.0);
-                c.track_smooth.fill(0.0);
-                c.min_hist.fill(f32::INFINITY);
-                c.sub_sum.fill(0.0);
-                c.sub_count = 0;
-                c.finalized = 0;
-                c.track_ready = false;
-                c.min_phase = 0;
-                c.min_slot = 0;
+                c.reset_tracker();
+                if domain_changed {
+                    c.gain.fill(1.0);
+                    c.prev_clean.fill(0.0);
+                }
             }
         }
         self.params = q;
@@ -388,14 +407,10 @@ impl Core {
             *c = x.re * x.re + x.im * x.im;
         }
     }
-}
 
-impl SpectralProcessor for Core {
-    fn process_frame(&mut self, channel: usize, bins: &mut [Complex<f32>]) {
+    /// Compute per-bin final gains into `self.out_gain[..nb]`; returns `false` on bypass.
+    fn compute_frame_gains(&mut self, channel: usize, bins: &[Complex<f32>], use_ms: bool) -> bool {
         let nb = self.bins;
-        if bins.len() != nb || channel >= self.ch.len() {
-            return;
-        }
         let warm = self.ch[channel].warm;
         if warm < self.warm_frames {
             self.ch[channel].warm = warm + 1;
@@ -410,12 +425,12 @@ impl SpectralProcessor for Core {
                 s.sum_frames = s.sum_frames.saturating_add(1);
             }
             self.bypass_frame(channel, bins);
-            return;
+            return false;
         }
         let tracked = self.params.noise_source == NoiseSource::Tracked;
         if !self.active() || (!tracked && self.ch[channel].profile_frames == 0) {
             self.bypass_frame(channel, bins);
-            return;
+            return false;
         }
 
         let p = self.params;
@@ -461,7 +476,11 @@ impl SpectralProcessor for Core {
                 if fresh {
                     // Start from the profile if there is one, else from this frame.
                     let init = if s.profile_frames > 0 {
-                        s.profile[k]
+                        if use_ms {
+                            s.profile_ms[k]
+                        } else {
+                            s.profile[k]
+                        }
                     } else {
                         pw
                     }
@@ -491,6 +510,8 @@ impl SpectralProcessor for Core {
                         s.track_smooth[k]
                     }
                 }
+            } else if use_ms {
+                s.profile_ms[k].max(1e-20)
             } else {
                 s.profile[k].max(1e-20)
             };
@@ -554,15 +575,130 @@ impl SpectralProcessor for Core {
                 self.sm[k] = acc / (hi - lo + 1) as f32;
             }
         }
-        // Time smoothing and application.
+        // Time smoothing into `out_gain`.
         for k in 0..nb {
             let target = self.sm[k];
             let cur = s.gain[k];
             let c = if target > cur { self.att } else { self.rel };
             let g = (c * cur + (1.0 - c) * target).clamp(g_floor, 1.0);
             s.gain[k] = g;
-            let m = if p.listen_removed { 1.0 - g } else { g };
-            bins[k] = Complex::new(bins[k].re * m, bins[k].im * m);
+            self.out_gain[k] = g;
+        }
+        true
+    }
+
+    fn apply_gain_slice(bins: &mut [Complex<f32>], gains: &[f32], listen_removed: bool) {
+        for (bin, &g) in bins.iter_mut().zip(gains.iter()) {
+            let m = if listen_removed { 1.0 - g } else { g };
+            *bin = Complex::new(bin.re * m, bin.im * m);
+        }
+    }
+}
+
+impl ChannelState {
+    fn reset_tracker(&mut self) {
+        self.track.fill(0.0);
+        self.track_smooth.fill(0.0);
+        self.min_hist.fill(f32::INFINITY);
+        self.sub_sum.fill(0.0);
+        self.sub_count = 0;
+        self.finalized = 0;
+        self.track_ready = false;
+        self.min_phase = 0;
+        self.min_slot = 0;
+    }
+}
+
+impl SpectralProcessor for Core {
+    fn process_frame(&mut self, channel: usize, bins: &mut [Complex<f32>]) {
+        let nb = self.bins;
+        if bins.len() != nb || channel >= self.ch.len() {
+            return;
+        }
+        if self.compute_frame_gains(channel, bins, false) {
+            let listen_removed = self.params.listen_removed;
+            Self::apply_gain_slice(bins, &self.out_gain[..nb], listen_removed);
+        }
+    }
+}
+
+impl StereoSpectralProcessor for Core {
+    fn process_stereo_frame(&mut self, left: &mut [Complex<f32>], right: &mut [Complex<f32>]) {
+        let nb = self.bins;
+        if left.len() != nb || right.len() != nb || self.ch.len() < 2 {
+            return;
+        }
+        if self.learning {
+            // Learn both L/R and M/S noise statistics from L/R spectra before any encoding.
+            let warm_both =
+                self.ch[0].warm >= self.warm_frames && self.ch[1].warm >= self.warm_frames;
+            if warm_both {
+                for k in 0..nb {
+                    let m_re = 0.5 * (left[k].re + right[k].re);
+                    let m_im = 0.5 * (left[k].im + right[k].im);
+                    let s_re = 0.5 * (left[k].re - right[k].re);
+                    let s_im = 0.5 * (left[k].im - right[k].im);
+                    self.ch[0].sum_ms[k] += (m_re * m_re + m_im * m_im) as f64;
+                    self.ch[1].sum_ms[k] += (s_re * s_re + s_im * s_im) as f64;
+                }
+                self.ch[0].sum_ms_frames = self.ch[0].sum_ms_frames.saturating_add(1);
+                self.ch[1].sum_ms_frames = self.ch[1].sum_ms_frames.saturating_add(1);
+            }
+            self.compute_frame_gains(0, left, false);
+            self.compute_frame_gains(1, right, false);
+            return;
+        }
+        let listen_removed = self.params.listen_removed;
+        match self.params.stereo_link {
+            StereoLink::Independent => {
+                if self.compute_frame_gains(0, left, false) {
+                    Self::apply_gain_slice(left, &self.out_gain[..nb], listen_removed);
+                }
+                if self.compute_frame_gains(1, right, false) {
+                    Self::apply_gain_slice(right, &self.out_gain[..nb], listen_removed);
+                }
+            }
+            StereoLink::LinkedMax => {
+                let ok0 = self.compute_frame_gains(0, left, false);
+                if ok0 {
+                    self.link_gain[..nb].copy_from_slice(&self.out_gain[..nb]);
+                }
+                let ok1 = self.compute_frame_gains(1, right, false);
+                if ok0 && ok1 {
+                    for k in 0..nb {
+                        let g = self.link_gain[k].max(self.out_gain[k]);
+                        self.out_gain[k] = g;
+                        self.ch[0].gain[k] = g;
+                        self.ch[1].gain[k] = g;
+                    }
+                    Self::apply_gain_slice(left, &self.out_gain[..nb], listen_removed);
+                    Self::apply_gain_slice(right, &self.out_gain[..nb], listen_removed);
+                } else if ok0 {
+                    Self::apply_gain_slice(left, &self.link_gain[..nb], listen_removed);
+                } else if ok1 {
+                    Self::apply_gain_slice(right, &self.out_gain[..nb], listen_removed);
+                }
+            }
+            StereoLink::MidSide => {
+                for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                    let m = Complex::new(0.5 * (l.re + r.re), 0.5 * (l.im + r.im));
+                    let s = Complex::new(0.5 * (l.re - r.re), 0.5 * (l.im - r.im));
+                    *l = m;
+                    *r = s;
+                }
+                if self.compute_frame_gains(0, left, true) {
+                    Self::apply_gain_slice(left, &self.out_gain[..nb], listen_removed);
+                }
+                if self.compute_frame_gains(1, right, true) {
+                    Self::apply_gain_slice(right, &self.out_gain[..nb], listen_removed);
+                }
+                for (m, s) in left.iter_mut().zip(right.iter_mut()) {
+                    let l = *m + *s;
+                    let r = *m - *s;
+                    *m = l;
+                    *s = r;
+                }
+            }
         }
     }
 }
@@ -744,9 +880,12 @@ impl SpectralRepair {
             ch: (0..channels)
                 .map(|_| ChannelState {
                     profile: vec![0.0; bins],
+                    profile_ms: vec![0.0; bins],
                     profile_frames: 0,
                     sum: vec![0.0; bins],
+                    sum_ms: vec![0.0; bins],
                     sum_frames: 0,
+                    sum_ms_frames: 0,
                     gain: vec![1.0; bins],
                     prev_clean: vec![0.0; bins],
                     warm: 0,
@@ -763,6 +902,8 @@ impl SpectralRepair {
                 .collect(),
             raw: vec![1.0; bins],
             sm: vec![1.0; bins],
+            out_gain: vec![1.0; bins],
+            link_gain: vec![1.0; bins],
             params: RepairParams::default(),
             att: 0.0,
             rel: 0.0,
@@ -832,15 +973,7 @@ impl SpectralRepair {
             c.gain.fill(1.0);
             c.prev_clean.fill(0.0);
             c.warm = 0;
-            c.track.fill(0.0);
-            c.track_smooth.fill(0.0);
-            c.min_hist.fill(f32::INFINITY);
-            c.sub_sum.fill(0.0);
-            c.sub_count = 0;
-            c.finalized = 0;
-            c.track_ready = false;
-            c.min_phase = 0;
-            c.min_slot = 0;
+            c.reset_tracker();
         }
     }
 
@@ -849,7 +982,9 @@ impl SpectralRepair {
     pub fn start_learning(&mut self) {
         for c in &mut self.core.ch {
             c.sum.fill(0.0);
+            c.sum_ms.fill(0.0);
             c.sum_frames = 0;
+            c.sum_ms_frames = 0;
         }
         self.core.learning = true;
     }
@@ -867,6 +1002,23 @@ impl SpectralRepair {
                 }
                 c.profile_frames = c.sum_frames;
                 c.track_ready = false;
+            }
+            if c.sum_ms_frames > 0 {
+                let inv = 1.0 / c.sum_ms_frames as f64;
+                for (p, s) in c.profile_ms.iter_mut().zip(&c.sum_ms) {
+                    let v = (*s * inv) as f32;
+                    *p = if v.is_finite() { v } else { 0.0 };
+                }
+            }
+        }
+        if self.core.ch.len() >= 2
+            && self.core.ch[0].profile_frames > 0
+            && self.core.ch[0].sum_ms_frames == 0
+        {
+            for k in 0..self.core.bins {
+                let avg = 0.25 * (self.core.ch[0].profile[k] + self.core.ch[1].profile[k]);
+                self.core.ch[0].profile_ms[k] = avg;
+                self.core.ch[1].profile_ms[k] = avg;
             }
         }
         self.core.ch[0].sum_frames > 0
@@ -895,6 +1047,7 @@ impl SpectralRepair {
     pub fn clear_profile(&mut self) {
         for c in &mut self.core.ch {
             c.profile.fill(0.0);
+            c.profile_ms.fill(0.0);
             c.profile_frames = 0;
             c.track_ready = false;
         }
@@ -909,6 +1062,10 @@ impl SpectralRepair {
             return false;
         }
         c.profile.copy_from_slice(power);
+        c.profile_ms.copy_from_slice(power);
+        for v in &mut c.profile_ms {
+            *v *= 0.5;
+        }
         c.profile_frames = 1;
         c.track_ready = false;
         true
@@ -986,6 +1143,13 @@ impl SpectralRepair {
             }
             c.track_ready = false;
         }
+        if channels >= 2 {
+            for k in 0..bins {
+                let avg = 0.25 * (self.core.ch[0].profile[k] + self.core.ch[1].profile[k]);
+                self.core.ch[0].profile_ms[k] = avg;
+                self.core.ch[1].profile_ms[k] = avg;
+            }
+        }
         Ok(())
     }
 
@@ -999,6 +1163,16 @@ impl SpectralRepair {
     pub fn process_in_place(&mut self, channel: usize, buffer: &mut [f32]) {
         let channel = channel.min(self.core.ch.len() - 1);
         self.stft.process_in_place(channel, buffer, &mut self.core);
+    }
+
+    /// Process paired stereo buffers in place using [`RepairParams::stereo_link`].
+    pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32]) {
+        if self.core.ch.len() < 2 {
+            self.process_in_place(0, left);
+            self.process_in_place(0, right);
+            return;
+        }
+        self.stft.process_stereo(left, right, &mut self.core);
     }
 
     /// One sample in, one out, delayed by [`Self::latency`].
