@@ -143,6 +143,10 @@ const TRACK_BIAS: f32 = 1.8;
 /// Shortest and longest tracked minimum window, ms.
 const TRACK_WINDOW_MIN_MS: f32 = 100.0;
 const TRACK_WINDOW_MAX_MS: f32 = 10_000.0;
+/// Decision-directed weight reserved for the internal SPP-MMSE noise tracker.
+const TRACK_DD_ALPHA: f32 = 0.98;
+/// Number of Bark critical bands for the perceptual masking floor (Virag 1999).
+const NUM_BARK: usize = 25;
 
 /// What the module does with the learned profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,6 +250,21 @@ pub struct RepairParams {
     pub track_limit_db: f32,
     /// Stereo gain linking or mid/side mode for [`SpectralRepair::process_stereo`].
     pub stereo_link: StereoLink,
+    /// Bin-selective onset transient preservation (bypasses DD lag and holds
+    /// rising bins during detected transients).
+    pub transient_preserve: bool,
+    /// Transient hold time in ms (`0..=250`, default `25`).
+    pub transient_hold_ms: f32,
+    /// Onset flux threshold multiplier (`1.1..=10`, default `2.5`).
+    pub transient_sensitivity: f32,
+    /// Virag perceptual masking floor strength (`0..=4`, default `0` = off).
+    pub masking_strength: f32,
+    /// Smooth quadratic soft-knee floor `sqrt(g^2 + g_floor^2)` instead of a hard clamp.
+    pub soft_knee: bool,
+    /// Two-step a-priori SNR refinement (Plapous, Marro, Scalart 2006).
+    pub two_step_snr: bool,
+    /// A-priori SNR floor in dB for gain rules (`-50..=-5`, default `-25`).
+    pub xi_min_db: f32,
 }
 
 impl Default for RepairParams {
@@ -268,6 +287,38 @@ impl Default for RepairParams {
             track_window_ms: 3_000.0,
             track_limit_db: 12.0,
             stereo_link: StereoLink::Independent,
+            transient_preserve: false,
+            transient_hold_ms: 25.0,
+            transient_sensitivity: 2.5,
+            masking_strength: 0.0,
+            soft_knee: false,
+            two_step_snr: false,
+            xi_min_db: -25.0,
+        }
+    }
+}
+
+impl RepairParams {
+    /// Preset tuned for broadband noise reduction on music signals: Mid/Side
+    /// processing, MMSE-STSA with two-step a-priori SNR, Virag perceptual masking
+    /// floor, soft-knee floor, and bin-selective transient preservation.
+    pub fn music() -> Self {
+        Self {
+            rule: GainRule::MmseStsa,
+            over_subtraction: 1.3,
+            spectral_floor: 0.03,
+            decision_directed: true,
+            dd_alpha: 0.92,
+            freq_smooth_bins: 1,
+            stereo_link: StereoLink::MidSide,
+            transient_preserve: true,
+            transient_hold_ms: 25.0,
+            transient_sensitivity: 2.5,
+            masking_strength: 1.0,
+            soft_knee: true,
+            two_step_snr: true,
+            xi_min_db: -18.0,
+            ..Self::default()
         }
     }
 }
@@ -300,6 +351,9 @@ pub(crate) struct ChannelState {
     sum_ms_frames: u32,
     gain: Vec<f32>,
     prev_clean: Vec<f32>,
+    prev_pw: Vec<f32>,
+    bin_hold: Vec<u16>,
+    flux_avg: f32,
     warm: u32,
     /// Tracked noise power per bin (the SPP-MMSE estimate).
     track: Vec<f32>,
@@ -326,13 +380,20 @@ pub(crate) struct Core {
     sm: Vec<f32>,
     out_gain: Vec<f32>,
     link_gain: Vec<f32>,
+    pw_buf: Vec<f32>,
+    n_buf: Vec<f32>,
+    bin_band: Vec<usize>,
+    band_counts: [usize; NUM_BARK],
+    spread: [f32; NUM_BARK * NUM_BARK],
     params: RepairParams,
     att: f32,
     rel: f32,
     g_min: f32,
     g_floor: f32,
+    xi_min: f32,
     track_smoothing: f32,
     thr: f32,
+    hold_frames: u16,
     learning: bool,
     sample_rate: f32,
     hop: usize,
@@ -365,6 +426,13 @@ impl Core {
             ),
             track_limit_db: f(p.track_limit_db, 0.0, MAX_AMOUNT_DB, d.track_limit_db),
             stereo_link: p.stereo_link,
+            transient_preserve: p.transient_preserve,
+            transient_hold_ms: f(p.transient_hold_ms, 0.0, 250.0, d.transient_hold_ms),
+            transient_sensitivity: f(p.transient_sensitivity, 1.1, 10.0, d.transient_sensitivity),
+            masking_strength: f(p.masking_strength, 0.0, 4.0, d.masking_strength),
+            soft_knee: p.soft_knee,
+            two_step_snr: p.two_step_snr,
+            xi_min_db: f(p.xi_min_db, -50.0, -5.0, d.xi_min_db),
         };
         let coef = |ms: f32| {
             if ms <= 0.0 {
@@ -381,7 +449,11 @@ impl Core {
         } else {
             self.g_min
         };
+        self.xi_min = 10f32.powf(q.xi_min_db / 10.0);
         self.thr = 10f32.powf(q.threshold_db / 10.0);
+        self.hold_frames = ((q.transient_hold_ms * 1e-3 * self.sample_rate) / self.hop.max(1) as f32)
+            .round()
+            .clamp(0.0, 1000.0) as u16;
         let domain_changed =
             (q.stereo_link == StereoLink::MidSide) != (d.stereo_link == StereoLink::MidSide);
         if q.noise_source != d.noise_source || q.track_window_ms != d.track_window_ms || domain_changed {
@@ -390,6 +462,9 @@ impl Core {
                 if domain_changed {
                     c.gain.fill(1.0);
                     c.prev_clean.fill(0.0);
+                    c.prev_pw.fill(0.0);
+                    c.bin_hold.fill(0);
+                    c.flux_avg = 0.0;
                 }
             }
         }
@@ -402,10 +477,20 @@ impl Core {
 
     fn bypass_frame(&mut self, channel: usize, bins: &[Complex<f32>]) {
         let s = &mut self.ch[channel];
-        for ((g, c), x) in s.gain.iter_mut().zip(s.prev_clean.iter_mut()).zip(bins) {
+        for (((g, c), p), x) in s
+            .gain
+            .iter_mut()
+            .zip(s.prev_clean.iter_mut())
+            .zip(s.prev_pw.iter_mut())
+            .zip(bins)
+        {
+            let pw = x.re * x.re + x.im * x.im;
             *g = 1.0;
-            *c = x.re * x.re + x.im * x.im;
+            *c = pw;
+            *p = pw;
         }
+        s.bin_hold.fill(0);
+        s.flux_avg = 0.0;
     }
 
     /// Compute per-bin final gains into `self.out_gain[..nb]`; returns `false` on bypass.
@@ -438,6 +523,7 @@ impl Core {
         let thr = self.thr;
         let alpha = p.over_subtraction;
         let beta = p.spectral_floor;
+        let use_mask = p.masking_strength > 0.0 && p.mode == RepairMode::Reduce;
         let s = &mut self.ch[channel];
         let fresh = tracked && !s.track_ready;
         let smooth_coef = self.track_smoothing;
@@ -469,9 +555,21 @@ impl Core {
                 s.min_slot = (s.min_slot + 1) % TRACK_SLOTS;
             }
         }
+
+        // Pass 1: frame bin powers, noise estimate `n`, Bark signal energy, and onset flux.
+        let frame = (nb.saturating_sub(1) * 2).max(4);
+        let k_300 = ((300.0 * frame as f32 / self.sample_rate).round() as usize).clamp(1, nb);
+        let mut flux_num = 0.0f32;
+        let mut flux_den = 1e-12f32;
+        let mut bark_e = [0.0f32; NUM_BARK];
+        let mut log_sum = 0.0f32;
+        let mut lin_sum = 0.0f32;
+        let mut cnt = 0usize;
+
         for k in 0..nb {
             let x = bins[k];
             let pw = x.re * x.re + x.im * x.im;
+            self.pw_buf[k] = pw;
             let n = if tracked {
                 if fresh {
                     // Start from the profile if there is one, else from this frame.
@@ -492,8 +590,9 @@ impl Core {
                     let n_prev = s.track[k].max(TINY);
                     let gamma = pw / n_prev;
                     let ml = (gamma - 1.0).max(0.0);
+                    // Keep the internal tracker on Task 28's calibrated constants.
                     let xi = if p.decision_directed {
-                        p.dd_alpha * s.prev_clean[k] / n_prev + (1.0 - p.dd_alpha) * ml
+                        TRACK_DD_ALPHA * s.prev_clean[k] / n_prev + (1.0 - TRACK_DD_ALPHA) * ml
                     } else {
                         ml
                     }
@@ -515,9 +614,76 @@ impl Core {
             } else {
                 s.profile[k].max(1e-20)
             };
+            self.n_buf[k] = n;
             if tracked {
                 s.sub_sum[k] += s.track_smooth[k];
             }
+            if p.transient_preserve && k >= k_300 {
+                let mag = pw.sqrt();
+                let prev_mag = s.prev_pw[k].sqrt();
+                flux_num += (mag - prev_mag).max(0.0);
+                flux_den += mag + n.sqrt();
+            }
+            if use_mask {
+                bark_e[self.bin_band[k]] += (pw - n).max(0.0);
+                if k > 0 {
+                    let v = pw.max(TINY);
+                    log_sum += v.ln();
+                    lin_sum += v;
+                    cnt += 1;
+                }
+            }
+        }
+        if tracked {
+            s.sub_count += 1;
+            s.track_ready = true;
+            s.min_phase = (s.min_phase + 1) % sub_len as u32;
+        }
+
+        let mut is_onset = false;
+        if p.transient_preserve {
+            let flux = flux_num / flux_den;
+            is_onset = flux > p.transient_sensitivity * s.flux_avg.max(0.02);
+            let mut avg = 0.92 * s.flux_avg + 0.08 * flux;
+            if !avg.is_finite() || avg < 1e-30 {
+                avg = 0.0;
+            }
+            s.flux_avg = avg;
+        }
+
+        let mut mask_t = [0.0f32; NUM_BARK];
+        if use_mask {
+            let tonality = if cnt > 0 && lin_sum > 0.0 {
+                let geom_db = (log_sum / cnt as f32) * 4.342_945;
+                let arith_db = 10.0 * (lin_sum / cnt as f32).log10();
+                ((geom_db - arith_db) / -60.0).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            for i in 0..NUM_BARK {
+                let c_cnt = self.band_counts[i];
+                if c_cnt == 0 {
+                    continue;
+                }
+                let mut exc = 0.0f32;
+                let row = i * NUM_BARK;
+                for j in 0..NUM_BARK {
+                    exc += self.spread[row + j] * bark_e[j];
+                }
+                let offset_db = tonality * (14.5 + i as f32) + (1.0 - tonality) * 5.5;
+                mask_t[i] = exc * 10f32.powf(-offset_db / 10.0) / c_cnt as f32 * p.masking_strength;
+            }
+        }
+
+        // Pass 2: gain rule, Virag perceptual masking floor, and soft-knee floor.
+        for k in 0..nb {
+            let pw = self.pw_buf[k];
+            let n = self.n_buf[k];
+            let g_mask = if use_mask {
+                (mask_t[self.bin_band[k]] / n).sqrt().clamp(g_floor, 1.0)
+            } else {
+                g_floor
+            };
             let g = if p.mode == RepairMode::Gate {
                 if pw >= n * thr {
                     1.0
@@ -527,15 +693,26 @@ impl Core {
             } else if pw <= TINY {
                 1.0
             } else {
+                let bin_transient = p.transient_preserve
+                    && ((is_onset && pw > 2.0 * s.prev_pw[k] && pw > 2.0 * n)
+                        || (pw > p.transient_sensitivity * p.transient_sensitivity * s.prev_pw[k]
+                            && pw > 4.0 * n));
+                if bin_transient {
+                    s.bin_hold[k] = self.hold_frames;
+                }
                 let an = alpha * n;
                 let gamma = pw / an;
                 let ml = (gamma - 1.0).max(0.0);
-                let xi = if p.decision_directed {
+                let mut xi = if p.decision_directed && !bin_transient {
                     p.dd_alpha * s.prev_clean[k] / an + (1.0 - p.dd_alpha) * ml
                 } else {
                     ml
                 }
-                .clamp(XI_MIN, XI_MAX);
+                .clamp(self.xi_min, XI_MAX);
+                if p.two_step_snr {
+                    let g1 = xi / (1.0 + xi);
+                    xi = (g1 * g1 * gamma).clamp(self.xi_min, XI_MAX);
+                }
                 let g = match p.rule {
                     GainRule::SpectralSubtraction => ((pw - an) / pw).max(0.0).sqrt(),
                     GainRule::Wiener => xi / (1.0 + xi),
@@ -550,15 +727,19 @@ impl Core {
                         om_lsa_gain(xi, gamma, presence, g_floor)
                     }
                 };
-                g.max((beta * n / pw).sqrt()).min(1.0)
+                let g = g.max((beta * n / pw).sqrt()).min(1.0);
+                let g = if p.soft_knee {
+                    (g * g + g_floor * g_floor).sqrt()
+                } else {
+                    g
+                };
+                g.clamp(g_floor, 1.0).max(g_mask).min(1.0)
             };
             s.prev_clean[k] = g * g * pw;
+            if p.transient_preserve {
+                s.prev_pw[k] = pw;
+            }
             self.raw[k] = if g.is_finite() { g.clamp(g_floor, 1.0) } else { 1.0 };
-        }
-        if tracked {
-            s.sub_count += 1;
-            s.track_ready = true;
-            s.min_phase = (s.min_phase + 1) % sub_len as u32;
         }
         // Frequency smoothing.
         let r = p.freq_smooth_bins;
@@ -575,11 +756,21 @@ impl Core {
                 self.sm[k] = acc / (hi - lo + 1) as f32;
             }
         }
-        // Time smoothing into `out_gain`.
+        // Time smoothing into `out_gain` with per-bin transient hold.
         for k in 0..nb {
             let target = self.sm[k];
             let cur = s.gain[k];
-            let c = if target > cur { self.att } else { self.rel };
+            let held = p.transient_preserve && s.bin_hold[k] > 0;
+            let c = if target > cur {
+                if held { 0.0 } else { self.att }
+            } else if held {
+                1.0
+            } else {
+                self.rel
+            };
+            if held {
+                s.bin_hold[k] -= 1;
+            }
             let g = (c * cur + (1.0 - c) * target).clamp(g_floor, 1.0);
             s.gain[k] = g;
             self.out_gain[k] = g;
@@ -874,6 +1065,32 @@ impl SpectralRepair {
         } else {
             48_000.0
         };
+        let mut bin_band = vec![0usize; bins];
+        let mut band_counts = [0usize; NUM_BARK];
+        for (k, b_out) in bin_band.iter_mut().enumerate() {
+            let f_hz = k as f32 * sr / config.frame as f32;
+            let z = 13.0 * (0.000_76 * f_hz).atan() + 3.5 * ((f_hz / 7500.0).powi(2)).atan();
+            let b = (z.floor() as usize).min(NUM_BARK - 1);
+            *b_out = b;
+            band_counts[b] += 1;
+        }
+        let mut spread = [0.0f32; NUM_BARK * NUM_BARK];
+        for i in 0..NUM_BARK {
+            let mut row_sum = 0.0f32;
+            for j in 0..NUM_BARK {
+                let dz = i as f32 - j as f32;
+                let t = dz + 0.474;
+                let db = 15.81 + 7.5 * t - 17.5 * (1.0 + t * t).sqrt();
+                let w = 10f32.powf(db / 10.0);
+                spread[i * NUM_BARK + j] = w;
+                row_sum += w;
+            }
+            if row_sum > 0.0 {
+                for j in 0..NUM_BARK {
+                    spread[i * NUM_BARK + j] /= row_sum;
+                }
+            }
+        }
         let mut core = Core {
             bins,
             warm_frames: (config.frame / config.hop.max(1)) as u32,
@@ -888,6 +1105,9 @@ impl SpectralRepair {
                     sum_ms_frames: 0,
                     gain: vec![1.0; bins],
                     prev_clean: vec![0.0; bins],
+                    prev_pw: vec![0.0; bins],
+                    bin_hold: vec![0; bins],
+                    flux_avg: 0.0,
                     warm: 0,
                     track: vec![0.0; bins],
                     track_smooth: vec![0.0; bins],
@@ -904,13 +1124,20 @@ impl SpectralRepair {
             sm: vec![1.0; bins],
             out_gain: vec![1.0; bins],
             link_gain: vec![1.0; bins],
+            pw_buf: vec![0.0; bins],
+            n_buf: vec![0.0; bins],
+            bin_band,
+            band_counts,
+            spread,
             params: RepairParams::default(),
             att: 0.0,
             rel: 0.0,
             g_min: 1.0,
             g_floor: 1.0,
+            xi_min: XI_MIN,
             track_smoothing: (-(config.hop as f32) / (sr * TRACK_SMOOTH_MS * 1e-3)).exp(),
             thr: 1.0,
+            hold_frames: 0,
             learning: false,
             sample_rate: sr,
             hop: config.hop,
@@ -972,6 +1199,9 @@ impl SpectralRepair {
         for c in &mut self.core.ch {
             c.gain.fill(1.0);
             c.prev_clean.fill(0.0);
+            c.prev_pw.fill(0.0);
+            c.bin_hold.fill(0);
+            c.flux_avg = 0.0;
             c.warm = 0;
             c.reset_tracker();
         }
