@@ -128,7 +128,10 @@
 //! [`NoiseSource::Learned`] mode with no profile, the spectra are not touched
 //! at all, so the output equals the plain [`Stft`]
 //! identity path (the input delayed by [`SpectralRepair::latency`]) bit for
-//! bit. "Listen to removed" has no effect then.
+//! bit. "Listen to removed" has no effect then. One exception:
+//! [`SpectralRepair::process_stereo`] under [`StereoLink::MidSide`] encodes
+//! and decodes the spectra it leaves alone (not while learning), and that
+//! rounds in the last bits of the louder channel.
 //!
 //! Nothing allocates after `new` except `save_profile`. Non-finite input is
 //! zeroed by the STFT; non-finite parameters are ignored.
