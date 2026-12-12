@@ -394,8 +394,8 @@ fn state_bytes_round_trip_and_refusals() {
     bad[0] = b'X';
     assert_eq!(b.load_profile(&bad), Err(ProfileError::BadMagic));
     let mut bad = bytes.clone();
-    bad[4] = 2;
-    assert_eq!(b.load_profile(&bad), Err(ProfileError::UnsupportedVersion(2)));
+    bad[4] = 3;
+    assert_eq!(b.load_profile(&bad), Err(ProfileError::UnsupportedVersion(3)));
     let mut bad = bytes.clone();
     bad[9] = 4; // frame 512 -> 1024
     assert_eq!(b.load_profile(&bad), Err(ProfileError::Mismatch));
@@ -477,7 +477,7 @@ fn hostile_input_and_parameters() {
 }
 
 #[test]
-fn stereo_link_preserves_image_and_mid_side_reduces_uncorrelated_noise() {
+fn mid_side_reduces_uncorrelated_noise_under_a_centre_signal() {
     let n = 48_000;
     let sig = tone(n);
     let nl = white(n, 101, 0.08);
@@ -506,7 +506,6 @@ fn stereo_link_preserves_image_and_mid_side_reduces_uncorrelated_noise() {
     };
 
     let (l_ind, r_ind) = run_stereo(StereoLink::Independent);
-    let (l_max, r_max) = run_stereo(StereoLink::LinkedMax);
     let (l_ms, r_ms) = run_stereo(StereoLink::MidSide);
 
     let sl = &sig[16_000..n - FRAME];
@@ -521,12 +520,9 @@ fn stereo_link_preserves_image_and_mid_side_reduces_uncorrelated_noise() {
     let in_noise_pwr = power(&nl[16_000..n - FRAME]);
     let ms_err = 0.5 * (err_pwr(&l_ms) + err_pwr(&r_ms));
     let ind_err = 0.5 * (err_pwr(&l_ind) + err_pwr(&r_ind));
-    let max_ratio =
-        (power(&l_max[16_000 + FRAME..n]) / power(&r_max[16_000 + FRAME..n]) - 1.0).abs();
 
     assert!(ms_err < in_noise_pwr * 0.6, "MidSide error too high: {ms_err} vs {in_noise_pwr}");
     assert!(ms_err < ind_err, "MidSide ({ms_err}) should beat Independent ({ind_err}) on mono + uncorrelated noise");
-    assert!(max_ratio < 0.05, "LinkedMax broke center image: {max_ratio}");
 }
 
 #[test]

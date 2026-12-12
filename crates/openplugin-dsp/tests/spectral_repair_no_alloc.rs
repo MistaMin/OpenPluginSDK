@@ -170,6 +170,19 @@ fn spectral_repair_audio_path_does_not_allocate() {
             xl.copy_from_slice(&x);
             xr.copy_from_slice(&x);
             r.process_stereo(&mut xl, &mut xr);
+            // Host blocks of 37 and of one sample, buffers of unequal length,
+            // and a per-channel call in between.
+            xl.copy_from_slice(&x);
+            xr.copy_from_slice(&x);
+            for (a, b) in xl.chunks_mut(37).zip(xr.chunks_mut(37)) {
+                r.process_stereo(a, b);
+            }
+            for (a, b) in xl.chunks_mut(1).zip(xr.chunks_mut(1)).take(700) {
+                r.process_stereo(a, b);
+            }
+            r.process_stereo(&mut xl[..100], &mut xr[..64]);
+            r.tick(1, 0.1);
+            r.process_stereo(&mut xl[..300], &mut xr[..300]);
         }
     }
     // Back to the default source and profile.

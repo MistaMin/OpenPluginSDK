@@ -47,6 +47,15 @@
 //! over-subtraction factor scales the noise power seen by Wiener and MMSE too
 //! (`N' = alpha N`). `xi` is floored at -25 dB as in the paper.
 //!
+//! With one of the music features on (`soft_knee`, `masking_strength`,
+//! `two_step_snr` or `transient_preserve`) two things differ, as the music
+//! preset was measured: `g_{t-1}` is the gain after the reduction floor, the
+//! soft knee and the masking floor, and the tracker below weighs its own
+//! decision-directed estimate with 0.98 whatever `dd_alpha` says. With all
+//! four off, both are as written above, and every setting that existed before
+//! these features gives the output it gave then
+//! (`tests/spectral_repair_compat.rs`).
+//!
 //! Gains are then smoothed to limit musical noise (isolated spectral peaks
 //! that come and go): a box average across `2r + 1` bins, then a one-pole
 //! smoother over frames per bin with separate attack (gain rising, the gate
@@ -102,6 +111,17 @@
 //! [`SpectralRepair::save_profile`] and [`SpectralRepair::load_profile`] carry
 //! it as versioned bytes and refuse anything else.
 //!
+//! [`StereoLink::MidSide`] needs the noise power of mid `(L + R) / 2` and side
+//! `(L - R) / 2`, which the left and right powers do not determine: it depends
+//! on how far the noise of the two channels is correlated. A learn period fed
+//! through [`SpectralRepair::process_stereo`] measures both, and version 2 of
+//! the profile bytes carries them. A left/right profile that arrives without
+//! them (learned through the per-channel calls, installed with
+//! [`SpectralRepair::set_profile`], or loaded from version 1 bytes) gets
+//! `(P_L + P_R) / 4` for mid and for side, which is exact for uncorrelated
+//! noise of any two levels; for noise common to both channels it puts half of
+//! the mid noise into the side. Relearn in stereo to replace it.
+//!
 //! # Identity
 //!
 //! When disabled, when `amount_db` is zero, while learning, or in
@@ -121,7 +141,11 @@ use crate::stft::{Complex, SpectralProcessor, StereoSpectralProcessor, Stft, Stf
 use crate::windows::WindowKind;
 
 const MAGIC: [u8; 4] = *b"OPNP";
+/// Profile bytes without mid/side powers: what a one-channel instance writes.
 const VERSION: u32 = 1;
+/// Profile bytes with the mid and side powers after the channels: what an
+/// instance of two or more channels writes.
+const VERSION_MS: u32 = 2;
 /// A-priori SNR floor, -25 dB (Ephraim and Malah 1984).
 const XI_MIN: f32 = 0.003_162_277_7;
 /// Cap on the a-priori SNR: above this the gain is one for every rule, and it
@@ -143,7 +167,8 @@ const TRACK_BIAS: f32 = 1.8;
 /// Shortest and longest tracked minimum window, ms.
 const TRACK_WINDOW_MIN_MS: f32 = 100.0;
 const TRACK_WINDOW_MAX_MS: f32 = 10_000.0;
-/// Decision-directed weight reserved for the internal SPP-MMSE noise tracker.
+/// Decision-directed weight of the SPP-MMSE noise tracker while a music
+/// feature is on; without one it is `dd_alpha`, as before those features.
 const TRACK_DD_ALPHA: f32 = 0.98;
 /// Number of Bark critical bands for the perceptual masking floor (Virag 1999).
 const NUM_BARK: usize = 25;
@@ -253,7 +278,8 @@ pub struct RepairParams {
     /// Bin-selective onset transient preservation (bypasses DD lag and holds
     /// rising bins during detected transients).
     pub transient_preserve: bool,
-    /// Transient hold time in ms (`0..=250`, default `25`).
+    /// Transient hold time in ms (`0..=250`, default `25`). Zero holds
+    /// nothing after the onset frame; that frame's attack stays instant.
     pub transient_hold_ms: f32,
     /// Onset flux threshold multiplier (`1.1..=10`, default `2.5`).
     pub transient_sensitivity: f32,
@@ -449,7 +475,8 @@ impl Core {
         } else {
             self.g_min
         };
-        self.xi_min = 10f32.powf(q.xi_min_db / 10.0);
+        // The default is the very constant used before the floor was a parameter.
+        self.xi_min = if q.xi_min_db == -25.0 { XI_MIN } else { 10f32.powf(q.xi_min_db / 10.0) };
         self.thr = 10f32.powf(q.threshold_db / 10.0);
         self.hold_frames = ((q.transient_hold_ms * 1e-3 * self.sample_rate) / self.hop.max(1) as f32)
             .round()
@@ -473,6 +500,20 @@ impl Core {
 
     fn active(&self) -> bool {
         self.params.enabled && self.params.amount_db > 0.0
+    }
+
+    /// Mid/side noise powers for a left/right profile that came without them:
+    /// `(P_L + P_R) / 4` each, exact when the two channels' noise is
+    /// uncorrelated (see "Profile" in the module docs).
+    fn derive_mid_side(&mut self) {
+        if self.ch.len() < 2 {
+            return;
+        }
+        for k in 0..self.bins {
+            let avg = 0.25 * (self.ch[0].profile[k] + self.ch[1].profile[k]);
+            self.ch[0].profile_ms[k] = avg;
+            self.ch[1].profile_ms[k] = avg;
+        }
     }
 
     fn bypass_frame(&mut self, channel: usize, bins: &[Complex<f32>]) {
@@ -524,6 +565,13 @@ impl Core {
         let alpha = p.over_subtraction;
         let beta = p.spectral_floor;
         let use_mask = p.masking_strength > 0.0 && p.mode == RepairMode::Reduce;
+        // No music feature on: the decision-directed state and the tracker's
+        // weight are the ones from before those features, bit for bit.
+        let legacy = !(p.soft_knee
+            || p.masking_strength > 0.0
+            || p.two_step_snr
+            || p.transient_preserve);
+        let track_alpha = if legacy { p.dd_alpha } else { TRACK_DD_ALPHA };
         let s = &mut self.ch[channel];
         let fresh = tracked && !s.track_ready;
         let smooth_coef = self.track_smoothing;
@@ -590,9 +638,8 @@ impl Core {
                     let n_prev = s.track[k].max(TINY);
                     let gamma = pw / n_prev;
                     let ml = (gamma - 1.0).max(0.0);
-                    // Keep the internal tracker on Task 28's calibrated constants.
                     let xi = if p.decision_directed {
-                        TRACK_DD_ALPHA * s.prev_clean[k] / n_prev + (1.0 - TRACK_DD_ALPHA) * ml
+                        track_alpha * s.prev_clean[k] / n_prev + (1.0 - track_alpha) * ml
                     } else {
                         ml
                     }
@@ -670,7 +717,8 @@ impl Core {
                 for j in 0..NUM_BARK {
                     exc += self.spread[row + j] * bark_e[j];
                 }
-                let offset_db = tonality * (14.5 + i as f32) + (1.0 - tonality) * 5.5;
+                // Johnston numbers the critical bands from one.
+                let offset_db = tonality * (14.5 + (i + 1) as f32) + (1.0 - tonality) * 5.5;
                 mask_t[i] = exc * 10f32.powf(-offset_db / 10.0) / c_cnt as f32 * p.masking_strength;
             }
         }
@@ -693,12 +741,17 @@ impl Core {
             } else if pw <= TINY {
                 1.0
             } else {
-                let bin_transient = p.transient_preserve
-                    && ((is_onset && pw > 2.0 * s.prev_pw[k] && pw > 2.0 * n)
+                // Both criteria need a frame onset (never set with the feature
+                // off): in stationary noise a single bin jumps like this by
+                // chance about once in a hundred frames.
+                let bin_transient = is_onset
+                    && ((pw > 2.0 * s.prev_pw[k] && pw > 2.0 * n)
                         || (pw > p.transient_sensitivity * p.transient_sensitivity * s.prev_pw[k]
                             && pw > 4.0 * n));
                 if bin_transient {
-                    s.bin_hold[k] = self.hold_frames;
+                    // At least the onset frame itself, so a zero hold time
+                    // still gets the instant attack.
+                    s.bin_hold[k] = self.hold_frames.max(1);
                 }
                 let an = alpha * n;
                 let gamma = pw / an;
@@ -728,12 +781,17 @@ impl Core {
                     }
                 };
                 let g = g.max((beta * n / pw).sqrt()).min(1.0);
-                let g = if p.soft_knee {
-                    (g * g + g_floor * g_floor).sqrt()
-                } else {
+                if legacy {
+                    // The rule's gain before the floor is what `prev_clean` takes.
                     g
-                };
-                g.clamp(g_floor, 1.0).max(g_mask).min(1.0)
+                } else {
+                    let g = if p.soft_knee {
+                        (g * g + g_floor * g_floor).sqrt()
+                    } else {
+                        g
+                    };
+                    g.clamp(g_floor, 1.0).max(g_mask).min(1.0)
+                }
             };
             s.prev_clean[k] = g * g * pw;
             if p.transient_preserve {
@@ -864,10 +922,11 @@ impl StereoSpectralProcessor for Core {
                     }
                     Self::apply_gain_slice(left, &self.out_gain[..nb], listen_removed);
                     Self::apply_gain_slice(right, &self.out_gain[..nb], listen_removed);
-                } else if ok0 {
-                    Self::apply_gain_slice(left, &self.link_gain[..nb], listen_removed);
-                } else if ok1 {
-                    Self::apply_gain_slice(right, &self.out_gain[..nb], listen_removed);
+                } else if ok0 || ok1 {
+                    // One side is bypassed (it has no profile): its gain is one,
+                    // and the maximum of the pair wins, so neither is reduced.
+                    self.ch[0].gain.fill(1.0);
+                    self.ch[1].gain.fill(1.0);
                 }
             }
             StereoLink::MidSide => {
@@ -1221,10 +1280,17 @@ impl SpectralRepair {
 
     /// End the learn period. A channel that saw at least one frame gets the mean
     /// power as its profile; others keep theirs. Returns whether channel 0 did.
+    ///
+    /// The mid/side powers follow: frames that came through
+    /// [`Self::process_stereo`] give measured ones; when channel 0 or 1 got a
+    /// new profile through the per-channel calls only, they are derived as
+    /// `(P_L + P_R) / 4`; a period with no frames keeps them.
     pub fn stop_learning(&mut self) -> bool {
         self.core.learning = false;
-        for c in &mut self.core.ch {
+        let mut pair_learned = false;
+        for (i, c) in self.core.ch.iter_mut().enumerate() {
             if c.sum_frames > 0 {
+                pair_learned |= i < 2;
                 let inv = 1.0 / c.sum_frames as f64;
                 for (p, s) in c.profile.iter_mut().zip(&c.sum) {
                     let v = (*s * inv) as f32;
@@ -1241,15 +1307,8 @@ impl SpectralRepair {
                 }
             }
         }
-        if self.core.ch.len() >= 2
-            && self.core.ch[0].profile_frames > 0
-            && self.core.ch[0].sum_ms_frames == 0
-        {
-            for k in 0..self.core.bins {
-                let avg = 0.25 * (self.core.ch[0].profile[k] + self.core.ch[1].profile[k]);
-                self.core.ch[0].profile_ms[k] = avg;
-                self.core.ch[1].profile_ms[k] = avg;
-            }
+        if pair_learned && self.core.ch[0].sum_ms_frames == 0 {
+            self.core.derive_mid_side();
         }
         self.core.ch[0].sum_frames > 0
     }
@@ -1285,6 +1344,8 @@ impl SpectralRepair {
 
     /// Install a profile for `channel` from powers per bin (`bins()` values,
     /// finite and not negative). Returns false and changes nothing otherwise.
+    /// With two or more channels the mid/side powers are derived again from
+    /// channels 0 and 1 as `(P_L + P_R) / 4`, as for version 1 bytes.
     pub fn set_profile(&mut self, channel: usize, power: &[f32]) -> bool {
         let bins = self.core.bins;
         let Some(c) = self.core.ch.get_mut(channel) else { return false };
@@ -1292,22 +1353,26 @@ impl SpectralRepair {
             return false;
         }
         c.profile.copy_from_slice(power);
-        c.profile_ms.copy_from_slice(power);
-        for v in &mut c.profile_ms {
-            *v *= 0.5;
-        }
         c.profile_frames = 1;
         c.track_ready = false;
+        self.core.derive_mid_side();
         true
     }
 
-    /// Profile bytes: `"OPNP"`, version 1, frame, hop, channels, then per
+    /// Profile bytes: `"OPNP"`, version, frame, hop, channels, then per
     /// channel a frame count and `bins` f32 powers, then an FNV-1a checksum of
-    /// everything before it. All little-endian. Allocates; not for the audio thread.
+    /// everything before it. All little-endian. A one-channel instance writes
+    /// version 1. With two or more channels the version is 2, and `bins` mid
+    /// powers and `bins` side powers of channels 0 and 1 stand between the
+    /// last channel and the checksum. Allocates; not for the audio thread.
     pub fn save_profile(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(24 + self.core.ch.len() * (4 + 4 * self.core.bins));
+        let pair = self.core.ch.len() >= 2;
+        let mut out = Vec::with_capacity(
+            24 + self.core.ch.len() * (4 + 4 * self.core.bins) + if pair { 8 * self.core.bins } else { 0 },
+        );
         out.extend_from_slice(&MAGIC);
-        for v in [VERSION, self.frame as u32, self.hop as u32, self.core.ch.len() as u32] {
+        let version = if pair { VERSION_MS } else { VERSION };
+        for v in [version, self.frame as u32, self.hop as u32, self.core.ch.len() as u32] {
             out.extend_from_slice(&v.to_le_bytes());
         }
         for c in &self.core.ch {
@@ -1316,13 +1381,25 @@ impl SpectralRepair {
                 out.extend_from_slice(&p.to_le_bytes());
             }
         }
+        if pair {
+            for c in &self.core.ch[..2] {
+                for p in &c.profile_ms {
+                    out.extend_from_slice(&p.to_le_bytes());
+                }
+            }
+        }
         let sum = fnv1a(&out);
         out.extend_from_slice(&sum.to_le_bytes());
         out
     }
 
-    /// Load bytes from [`Self::save_profile`]. All-or-nothing: on any error the
-    /// current profile is unchanged. Does not allocate.
+    /// Load bytes from [`Self::save_profile`], version 1 or 2. All-or-nothing:
+    /// on any error the current profile is unchanged. Does not allocate.
+    ///
+    /// Version 1 bytes for two or more channels hold no mid/side powers: they
+    /// are derived as `(P_L + P_R) / 4`, the same every time, so
+    /// [`StereoLink::MidSide`] then works from an estimate (see "Profile" in
+    /// the module docs).
     pub fn load_profile(&mut self, bytes: &[u8]) -> Result<(), ProfileError> {
         let bins = self.core.bins;
         let channels = self.core.ch.len();
@@ -1334,16 +1411,21 @@ impl SpectralRepair {
         }
         let u32_at = |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
         let version = u32_at(4);
-        if version != VERSION {
+        if version != VERSION && version != VERSION_MS {
             return Err(ProfileError::UnsupportedVersion(version));
         }
+        let has_ms = version == VERSION_MS;
         if u32_at(8) as usize != self.frame
             || u32_at(12) as usize != self.hop
             || u32_at(16) as usize != channels
         {
             return Err(ProfileError::Mismatch);
         }
-        let want = 20 + channels * (4 + 4 * bins) + 4;
+        // Mid and side belong to a pair of channels.
+        if has_ms && channels < 2 {
+            return Err(ProfileError::Mismatch);
+        }
+        let want = 20 + channels * (4 + 4 * bins) + if has_ms { 8 * bins } else { 0 } + 4;
         if bytes.len() < want {
             return Err(ProfileError::Truncated);
         }
@@ -1363,6 +1445,15 @@ impl SpectralRepair {
                 }
             }
         }
+        if has_ms {
+            for _ in 0..2 * bins {
+                let v = f32::from_bits(u32_at(at));
+                at += 4;
+                if !v.is_finite() || v < 0.0 {
+                    return Err(ProfileError::BadValue);
+                }
+            }
+        }
         let mut at = 20;
         for c in &mut self.core.ch {
             c.profile_frames = u32_at(at);
@@ -1373,12 +1464,15 @@ impl SpectralRepair {
             }
             c.track_ready = false;
         }
-        if channels >= 2 {
-            for k in 0..bins {
-                let avg = 0.25 * (self.core.ch[0].profile[k] + self.core.ch[1].profile[k]);
-                self.core.ch[0].profile_ms[k] = avg;
-                self.core.ch[1].profile_ms[k] = avg;
+        if has_ms {
+            for c in &mut self.core.ch[..2] {
+                for p in c.profile_ms.iter_mut() {
+                    *p = f32::from_bits(u32_at(at));
+                    at += 4;
+                }
             }
+        } else {
+            self.core.derive_mid_side();
         }
         Ok(())
     }
@@ -1395,11 +1489,19 @@ impl SpectralRepair {
         self.stft.process_in_place(channel, buffer, &mut self.core);
     }
 
-    /// Process paired stereo buffers in place using [`RepairParams::stereo_link`].
+    /// Process paired stereo buffers in place through channels 0 and 1, using
+    /// [`RepairParams::stereo_link`]; further channels are not touched.
+    ///
+    /// At the edges, as in [`Stft::process_stereo`]: on a one-channel instance
+    /// `left` is processed as channel 0 and `right` is silenced; of buffers
+    /// of unequal length the common part is processed and the rest of the
+    /// longer one silenced; and after per-channel calls that left the pair at
+    /// different points of its hop, the two are brought together within one
+    /// hop at the fixed latency.
     pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32]) {
         if self.core.ch.len() < 2 {
             self.process_in_place(0, left);
-            self.process_in_place(0, right);
+            right.fill(0.0);
             return;
         }
         self.stft.process_stereo(left, right, &mut self.core);
@@ -1498,5 +1600,154 @@ mod tests {
         assert!(r.set_profile(0, &vec![1.0; r.bins()]));
         let good = r.save_profile();
         assert_eq!(r.load_profile(&good), Ok(()));
+    }
+
+    /// A one-channel instance with a flat profile of power one, and one frame
+    /// of its bins to fill.
+    fn flat(p: RepairParams) -> (SpectralRepair, Vec<Complex<f32>>) {
+        let mut r = SpectralRepair::new(RepairConfig::new(48_000.0, 1, 2048)).unwrap();
+        let bins = r.bins();
+        assert!(r.set_profile(0, &vec![1.0; bins]));
+        r.set_params(p);
+        (r, vec![Complex::new(0.0, 0.0); bins])
+    }
+
+    #[test]
+    fn transient_preservation_opens_no_bin_of_stationary_noise() {
+        let (mut r, mut frame) = flat(RepairParams::music());
+        let mut seed = 1u32;
+        let mut opened = 0;
+        for t in 0..400 {
+            // Noise at the profile's level: per bin an exponential power of mean one.
+            for bin in frame.iter_mut() {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let u = ((seed >> 8) as f32 + 1.0) / 16_777_217.0;
+                *bin = Complex::new((-u.ln()).sqrt(), 0.0);
+            }
+            assert!(r.core.compute_frame_gains(0, &frame, false));
+            // The first frames after silence are an onset, and the flux average settles.
+            if t >= 50 {
+                opened += r.core.ch[0].bin_hold.iter().filter(|h| **h > 0).count();
+            }
+        }
+        assert_eq!(opened, 0, "bins of stationary noise were held open");
+    }
+
+    #[test]
+    fn an_onset_gets_the_instant_attack_with_a_zero_hold_time() {
+        let (mut r, mut frame) = flat(RepairParams {
+            transient_hold_ms: 0.0,
+            attack_ms: 500.0,
+            ..RepairParams::music()
+        });
+        // Steady input at the noise level: reduced.
+        frame.fill(Complex::new(1.0, 0.0));
+        for _ in 0..80 {
+            assert!(r.core.compute_frame_gains(0, &frame, false));
+        }
+        let quiet = r.core.out_gain[100];
+        assert!(quiet < 0.5, "{quiet}");
+        // 40 dB up in one frame: every bin opens at once, where the 500 ms
+        // attack alone would have moved about two percent of the way.
+        frame.fill(Complex::new(100.0, 0.0));
+        assert!(r.core.compute_frame_gains(0, &frame, false));
+        let nb = r.core.bins;
+        assert_eq!(r.core.out_gain[..nb], r.core.sm[..nb]);
+        assert!(r.core.out_gain[..nb].iter().all(|g| *g > 0.9));
+        // And nothing is held after the onset frame.
+        assert!(r.core.ch[0].bin_hold.iter().all(|h| *h == 0));
+    }
+
+    #[test]
+    fn two_step_snr_matches_the_hand_value() {
+        // Wiener, maximum-likelihood first step, N = 1 and P = 4 in every bin:
+        // gamma = 4 and xi = 3, so the first gain is 3/4; the second step has
+        // xi = (3/4)^2 * 4 = 9/4, and the gain is (9/4) / (13/4) = 9/13.
+        let p = RepairParams {
+            rule: GainRule::Wiener,
+            over_subtraction: 1.0,
+            spectral_floor: 0.0,
+            amount_db: 96.0,
+            attack_ms: 0.0,
+            release_ms: 0.0,
+            freq_smooth_bins: 0,
+            xi_min_db: -50.0,
+            ..RepairParams::default()
+        };
+        for (two_step, want) in [(false, 0.75f32), (true, 9.0 / 13.0)] {
+            let (mut r, mut frame) = flat(RepairParams { two_step_snr: two_step, ..p });
+            frame.fill(Complex::new(2.0, 0.0));
+            assert!(r.core.compute_frame_gains(0, &frame, false));
+            let nb = r.core.bins;
+            assert!(
+                r.core.out_gain[..nb].iter().all(|g| (g - want).abs() < 1e-6),
+                "two-step {two_step}: {} against {want}",
+                r.core.out_gain[0]
+            );
+        }
+    }
+
+    #[test]
+    fn masking_floor_matches_the_cited_formulas() {
+        // One strong bin near 1 kHz over a spectrum far below the noise: the
+        // tonality is one, only the masker's band has energy above the noise,
+        // and the rule's own gain is at the floor, so each bin's gain is the
+        // masking floor of its band.
+        let (mut r, mut frame) = flat(RepairParams {
+            rule: GainRule::Wiener,
+            over_subtraction: 1.0,
+            spectral_floor: 0.0,
+            amount_db: 96.0,
+            attack_ms: 0.0,
+            release_ms: 0.0,
+            freq_smooth_bins: 0,
+            masking_strength: 1.0,
+            xi_min_db: -50.0,
+            ..RepairParams::default()
+        });
+        let nb = r.core.bins;
+        let masker = 43;
+        frame.fill(Complex::new(1e-9f32.sqrt(), 0.0));
+        frame[masker] = Complex::new(10.0, 0.0);
+        assert!(r.core.compute_frame_gains(0, &frame, false));
+
+        // The formulas again, from the papers, in f64. Zwicker and Terhardt
+        // (1980): z = 13 atan(0.76 f/kHz) + 3.5 atan((f / 7.5 kHz)^2), and the
+        // band is the whole part of z.
+        let band = |k: usize| {
+            let f = k as f32 * 48_000.0 / 2048.0;
+            let z = 13.0 * (0.000_76 * f).atan() + 3.5 * (f / 7500.0).powi(2).atan();
+            (z.floor() as usize).min(NUM_BARK - 1)
+        };
+        let mut count = [0usize; NUM_BARK];
+        for k in 0..nb {
+            count[band(k)] += 1;
+        }
+        // Schroeder, Atal and Hall (1979): the spread in dB at dz Bark above
+        // the masker is 15.81 + 7.5 (dz + 0.474) - 17.5 sqrt(1 + (dz + 0.474)^2).
+        // Each maskee's row is scaled to sum to one.
+        let spread = |dz: f64| {
+            let t = dz + 0.474;
+            10f64.powf((15.81 + 7.5 * t - 17.5 * (1.0 + t * t).sqrt()) / 10.0)
+        };
+        let g_floor = 10f64.powf(-96.0 / 20.0);
+        let from = band(masker);
+        let want: Vec<f64> = (0..NUM_BARK)
+            .map(|i| {
+                let row: f64 = (0..NUM_BARK).map(|j| spread(i as f64 - j as f64)).sum();
+                let excitation = spread(i as f64 - from as f64) / row * (100.0 - 1.0);
+                // Johnston (1988): a tonal masker in band i, counted from one,
+                // masks 14.5 + i dB below the excitation.
+                let threshold = excitation * 10f64.powf(-(14.5 + (i + 1) as f64) / 10.0);
+                (threshold / count[i].max(1) as f64).sqrt().clamp(g_floor, 1.0)
+            })
+            .collect();
+        // The masker's own band and its neighbours sit inside the range.
+        assert!(want[from] > 0.05 && want[from] < 0.9, "{}", want[from]);
+        assert!(want[from + 1] > 0.01 && want[from + 1] < want[from]);
+        for k in (0..nb).filter(|k| *k != masker) {
+            let (got, want) = (r.core.out_gain[k] as f64, want[band(k)]);
+            assert!((got - want).abs() <= 1e-3 * want + 1e-7, "bin {k}: {got} against {want}");
+        }
     }
 }
