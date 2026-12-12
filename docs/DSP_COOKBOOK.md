@@ -1950,6 +1950,35 @@ Disabled, `amount_db = 0`, while learning, and in Learned mode with no profile, 
 
 Nothing allocates in `process`, `process_in_place`, `tick`, `start_learning`, `stop_learning`, `set_params`, `load_profile` or `reset` (`tests/spectral_repair_no_alloc.rs`, with NaN and infinity in the input, host blocks of 37 and every mode and rule); `save_profile` allocates. NaN and infinity in the input are zeroed by the STFT, non-finite parameters are ignored, and every gain is checked finite. The conformance kit passes on a tiny denoiser plugin (`tests/spectral_repair_conformance.rs`: all sample rates 22.05 to 384 kHz, block sizes, hostile input, parameter fuzz including the learn toggle, a state round trip that carries the profile, layouts, allocation and latency by impulse).
 
+### Music denoising
+
+For broadband noise on music mixes, `SpectralRepair::process_stereo` (built on `Stft::process_stereo` and `StereoSpectralProcessor`) and `RepairParams` add:
+
+* `stereo_link`: `Independent` (default), `LinkedMax` (`max(g_L, g_R)` across paired channels to keep panned imaging stable), or `MidSide` (transforms paired spectra into mid `0.5 (L + R)` and side `0.5 (L - R)`, learns matching M/S noise profiles alongside L/R, and decodes back after suppression; saved OPNP v1 profiles seed M/S as `0.25 (P_L + P_R)`).
+* `transient_preserve`, `transient_hold_ms` (default 25 ms), `transient_sensitivity` (default 2.5): per-bin onset preservation that tracks half-wave rectified spectral flux above 300 Hz, bypasses decision-directed lag on rising bins (`> 2x` / `sens^2` previous power and above noise), and holds their gain briefly across release.
+* `masking_strength` (0..=4, 0 = off): perceptual masking floor after N. Virag, "Single channel speech enhancement based on masking properties of the human auditory system" (IEEE Trans. SAP 7(2), 1999) over 25 Zwicker Bark bands with Schroeder asymmetric spreading and Johnston tonality-dependent masking offsets (`T_k`), clamping gains above `sqrt(T_k / N_k)`.
+* `soft_knee`: quadratic floor `sqrt(g^2 + g_floor^2)` instead of hard clipping at `g_floor`.
+* `two_step_snr` (C. Plapous, C. Marro, and P. Scalart, "Improved signal-to-noise ratio estimation for speech enhancement", IEEE Trans. ASLP 14(6), 2006), plus gain-rule `dd_alpha` and `xi_min_db` (-50..-5 dB, default -25 dB). The internal `NoiseSource::Tracked` SPP estimator stays pinned at `dd_alpha = 0.98` and `-25 dB` so tuning gain parameters does not skew the calibrated tracker bias.
+
+`RepairParams::music()` combines `MidSide`, `MmseStsa` (`over_subtraction = 1.3`, `spectral_floor = 0.03`, `dd_alpha = 0.92`, `xi_min_db = -18.0`, `two_step_snr = true`), `masking_strength = 1.0`, `soft_knee = true`, and `transient_preserve = true`. Measured against the restoration bench at 48 kHz stereo (frame 2048, hop 512, latency 2048 samples / 42.67 ms; 13 stationary-noise and `step_white` items + 21-item full average):
+
+| Configuration | Song noise13 SNR+ | Syn noise13 SNR+ | Song onsets E | Musical/s (song) | `step_white` SNR+ (song/syn) | CPU | Latency |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `sdk-main` SS default | +3.50 dB | +3.88 dB | -0.20 dB | 136.8 | +1.10 / +1.31 dB | 0.37% | 2048 |
+| `sdk-main` MMSE-STSA DD (`alpha=1`) | +3.35 | +3.63 | -0.54 | 74.7 | +1.00 / +1.11 | 0.58% | 2048 |
+| Task 28 Learned MMSE-STSA | +3.35 | +3.63 | -0.54 | 74.7 | +1.00 / +1.11 | 0.69% | 2048 |
+| Task 28 Learned LSA | +3.29 | +3.66 | -0.78 | 84.1 | +1.34 / +1.59 | 1.33% | 2048 |
+| Task 28 Learned OM-LSA | +2.70 | +3.23 | -1.01 | 87.7 | +2.33 / +3.06 | 1.71% | 2048 |
+| Task 28 Tracked MMSE-STSA | -0.78 | +0.84 | -0.99 | 86.7 | +1.25 / +2.57 | 0.98% | 2048 |
+| Task 28 Tracked LSA | -1.67 | +0.42 | -1.36 | 91.0 | +0.80 / +2.64 | 2.12% | 2048 |
+| Task 28 Tracked OM-LSA | -2.92 | -0.16 | -1.77 | 91.6 | -0.04 / +2.54 | 2.51% | 2048 |
+| `music()` Learned MMSE-STSA | +3.78 | +4.17 | +0.13 | 80.5 | +0.44 / +0.55 | 0.88% | 2048 |
+| `music()` Learned LSA | +3.82 | +4.22 | +0.12 | 79.8 | +0.46 / +0.60 | 1.54% | 2048 |
+| `music()` Learned OM-LSA | +3.84 | +4.28 | +0.11 | 78.6 | +0.48 / +0.63 | 1.93% | 2048 |
+| `music()` Tracked MMSE-STSA | +1.92 | +2.78 | +0.03 | 82.9 | +2.39 / +3.06 | 1.25% | 2048 |
+| `music()` Tracked LSA | +1.82 | +2.74 | +0.01 | 82.1 | +2.41 / +3.15 | 5.71% | 2048 |
+| `music()` Tracked OM-LSA | +1.72 | +2.73 | +0.00 | 81.7 | +2.41 / +3.19 | 6.33% | 2048 |
+
 Limits: in Learned mode the profile is stationary, so it cannot follow changing noise (relearn, load another profile, or use the tracker); the tracker keeps a held note out of the noise for its window, so a pad held longer than `track_window_ms` can be learned as noise, which is what the reduction limit bounds; there is no per-band reduction control; the box frequency smoothing blurs gains across narrow tonal peaks, which costs a little of the signal; the transform is a complex FFT of the real frame, twice the work of a real transform.
 
 ## Hum removal

@@ -5,7 +5,7 @@
 //! audio path, and the latency check by impulse against `Plugin::latency`.
 
 use openplugin_core::{Category, NotePorts, ParamInfo, Plugin, PluginInfo, Tail, Unit, MAX_AUDIO_CHANNELS};
-use openplugin_dsp::{GainRule, NoiseSource, RepairConfig, RepairParams, SpectralRepair};
+use openplugin_dsp::{GainRule, NoiseSource, RepairConfig, RepairParams, SpectralRepair, StereoLink};
 use openplugin_testing::{conformance, Check, Options, Status};
 
 openplugin_testing::install_allocator!();
@@ -34,6 +34,8 @@ struct Denoiser {
     channels: usize,
     source: NoiseSource,
     rule: GainRule,
+    link: StereoLink,
+    music: bool,
 }
 
 impl Default for Denoiser {
@@ -44,12 +46,18 @@ impl Default for Denoiser {
 
 impl Denoiser {
     fn with(source: NoiseSource, rule: GainRule) -> Self {
+        Self::with_music(source, rule, StereoLink::Independent, false)
+    }
+
+    fn with_music(source: NoiseSource, rule: GainRule, link: StereoLink, music: bool) -> Self {
         let mut p = Self {
             repair: SpectralRepair::new(RepairConfig::new(48_000.0, 2, FRAME)).unwrap(),
-            values: [12.0, 2.0, 0.0, 0.0],
+            values: [12.0, if music { 1.3 } else { 2.0 }, 0.0, 0.0],
             channels: 2,
             source,
             rule,
+            link,
+            music,
         };
         p.apply();
         p
@@ -57,14 +65,20 @@ impl Denoiser {
 
     fn apply(&mut self) {
         let v = self.values;
+        let base = if self.music {
+            RepairParams::music()
+        } else {
+            RepairParams::default()
+        };
         self.repair.set_params(RepairParams {
             amount_db: v[0],
             over_subtraction: v[1],
             rule: self.rule,
             noise_source: self.source,
+            stereo_link: self.link,
             decision_directed: true,
             listen_removed: v[3] >= 0.5,
-            ..RepairParams::default()
+            ..base
         });
         if v[2] >= 0.5 && !self.repair.is_learning() {
             self.repair.start_learning();
@@ -115,6 +129,13 @@ impl Plugin for Denoiser {
         self.repair.load_profile(data).is_ok()
     }
     fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
+        if self.channels == 2 && io.len() >= 2 {
+            let (left_slice, right_slice) = io.split_at_mut(1);
+            let n = frames.min(left_slice[0].len()).min(right_slice[0].len());
+            self.repair
+                .process_stereo(&mut left_slice[0][..n], &mut right_slice[0][..n]);
+            return;
+        }
         for (ch, buf) in io.iter_mut().enumerate().take(self.channels) {
             let n = frames.min(buf.len());
             self.repair.process_in_place(ch, &mut buf[..n]);
@@ -139,6 +160,19 @@ fn denoiser_plugin_passes_the_conformance_kit() {
     ];
     for (name, source, rule) in modes {
         let report = conformance(|| Denoiser::with(source, rule), options());
+        println!("{name}:\n{report}");
+        report.assert_pass();
+        assert_eq!(report.status(Check::NoAlloc), Status::Pass, "{name}");
+        assert_eq!(report.status(Check::Latency), Status::Pass, "{name}");
+    }
+    let music_modes = [
+        ("music learned MMSE-STSA (MidSide)", NoiseSource::Learned, GainRule::MmseStsa, StereoLink::MidSide),
+        ("music learned OM-LSA (MidSide)", NoiseSource::Learned, GainRule::OmLsa, StereoLink::MidSide),
+        ("music tracked MMSE-STSA (MidSide)", NoiseSource::Tracked, GainRule::MmseStsa, StereoLink::MidSide),
+        ("music learned MMSE-STSA (LinkedMax)", NoiseSource::Learned, GainRule::MmseStsa, StereoLink::LinkedMax),
+    ];
+    for (name, source, rule, link) in music_modes {
+        let report = conformance(|| Denoiser::with_music(source, rule, link, true), options());
         println!("{name}:\n{report}");
         report.assert_pass();
         assert_eq!(report.status(Check::NoAlloc), Status::Pass, "{name}");

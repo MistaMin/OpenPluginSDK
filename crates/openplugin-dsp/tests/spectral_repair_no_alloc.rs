@@ -8,7 +8,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use openplugin_dsp::{GainRule, NoiseSource, RepairConfig, RepairMode, RepairParams, SpectralRepair};
+use openplugin_dsp::{GainRule, NoiseSource, RepairConfig, RepairMode, RepairParams, SpectralRepair, StereoLink};
 
 thread_local! {
     // Armed per thread: the test harness's own threads (output capture, the
@@ -83,6 +83,9 @@ fn spectral_repair_audio_path_does_not_allocate() {
     x[5000] = f32::INFINITY;
     x[9000] = f32::NEG_INFINITY;
     let mut out = vec![0.0f32; x.len()];
+    let mut xl = x.clone();
+    let mut xr = x.clone();
+    xr[200] = f32::NAN;
     let mut r = SpectralRepair::new(RepairConfig::new(48_000.0, 2, 1024)).unwrap();
     let bytes = {
         let mut other = SpectralRepair::new(RepairConfig::new(48_000.0, 2, 1024)).unwrap();
@@ -149,6 +152,24 @@ fn spectral_repair_audio_path_does_not_allocate() {
             buf.copy_from_slice(&x[..64]);
             r.process_in_place(1, &mut buf);
             r.tick(0, 0.1);
+        }
+    }
+    // Music preset & stereo link modes via `process_stereo`.
+    r.start_learning();
+    xl.copy_from_slice(&x);
+    xr.copy_from_slice(&x);
+    r.process_stereo(&mut xl, &mut xr);
+    r.stop_learning();
+    for link in [StereoLink::Independent, StereoLink::LinkedMax, StereoLink::MidSide] {
+        for source in [NoiseSource::Learned, NoiseSource::Tracked] {
+            r.set_params(RepairParams {
+                noise_source: source,
+                stereo_link: link,
+                ..RepairParams::music()
+            });
+            xl.copy_from_slice(&x);
+            xr.copy_from_slice(&x);
+            r.process_stereo(&mut xl, &mut xr);
         }
     }
     // Back to the default source and profile.
