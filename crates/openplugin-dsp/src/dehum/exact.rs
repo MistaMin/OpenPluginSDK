@@ -57,6 +57,8 @@ pub(super) const FAULT_ZR: u16 = 512;
 /// No fault: every angle is computed where it is used, as the frozen code
 /// does. What the tick-driven twin runs.
 pub(super) const PLAIN: u16 = 1024;
+/// Fault: the test for settled tones leaves out the fast stages.
+pub(super) const FAULT_FAST: u16 = 2048;
 
 /// What [`Angles::row`] takes for "this harmonic needs no angle".
 pub(super) fn quiet(test: u16, quiet: bool, zr: f64) -> bool {
@@ -81,12 +83,15 @@ pub(super) fn still(fault: u16, all_gliding: bool) -> bool {
 
 /// [`Tone::settled`]; with `FAULT_SETTLED`, the same without the imaginary
 /// part of the first harmonic's second pole, which is the last value to
-/// decay after a hum in sine phase.
+/// decay after a hum in sine phase; with `FAULT_FAST`, the poles alone.
 pub(super) fn settled(fault: u16, tone: &Tone) -> bool {
+    let zero = |c: &Cpx| c.re == 0.0 && c.im == 0.0;
+    if fault & FAULT_FAST != 0 {
+        return tone.harm.iter().all(|h| zero(&h.p1) && zero(&h.p2));
+    }
     if fault & FAULT_SETTLED == 0 {
         return tone.settled();
     }
-    let zero = |c: &Cpx| c.re == 0.0 && c.im == 0.0;
     tone.fast.iter().all(zero)
         && tone.harm.iter().all(|h| zero(&h.p1))
         && tone.harm[1..].iter().all(|h| zero(&h.p2))
@@ -179,6 +184,8 @@ enum Shape {
     Gap(f64, f64, f64),
     /// A sine of this frequency and size, nothing else.
     Sine(f64, f64),
+    /// One sample of this size at this sample, digital silence around it.
+    Spark(u64, f64),
     /// Segments of this length, in turn: 50 Hz hum under music, music alone,
     /// 60 Hz hum, 50 Hz hum that wanders by 0.6 Hz, digital silence, and
     /// 60 Hz hum with special values strewn in.
@@ -246,6 +253,7 @@ impl Sig {
                 }
             }
             Shape::Sine(hz, size) => (size * (tau * hz * t).sin()) as f32,
+            Shape::Spark(at, size) => if now == at { size as f32 } else { 0.0 },
             Shape::Tour(segment) => {
                 let part = (t / segment) as usize % 6;
                 let (hz, hum) = match part {
@@ -1083,6 +1091,27 @@ fn whispers(fault: u16, t: &mut Tally) {
     }
 }
 
+/// A spark one sample before the fifth measurement block end (sample 799 at
+/// 8 kHz), then digital silence, into a fresh processor. A fast stage takes
+/// 7.04e-3 of a sample and a pole 3.53e-3, so from 2.02e-28 to 2.84e-28 that
+/// block end keeps the first fast stage and flushes every pole, whatever the
+/// phase: the fast stages still decay while the poles are zero.
+fn sparks(fault: u16, t: &mut Tally) {
+    let mut seed = 54_000;
+    for mains in [Mains::Hz50, Mains::Auto] {
+        for size in [2.1e-28, 2.4e-28, 2.7e-28] {
+            for layout in [(1, Calls::All(97)), (2, Calls::All(512))] {
+                seed += 1;
+                let first = DehumParams {
+                    mains,
+                    ..DehumParams::default()
+                };
+                both(&scripted(seed, layout, first, Shape::Spark(798, size), 1.0, fault), t);
+            }
+        }
+    }
+}
+
 /// `seconds` in six segments at 48 kHz stereo, automatic mode, 48 notches,
 /// blocks of 512: hum that comes, goes, changes mains and wanders, digital
 /// silence, and special values.
@@ -1159,6 +1188,7 @@ fn quick(t: &mut Tally) {
     arrivals(0, t);
     silences(5.0, 0, t);
     whispers(0, t);
+    sparks(0, t);
 }
 
 #[test]
@@ -1346,6 +1376,12 @@ fn negative_controls() {
     let mut t = Tally::default();
     whispers(FAULT_ZR, &mut t);
     control("quiet by the real part alone", &t, t.cases as usize / 4);
+
+    // The fast stages left out of the settled test: every spark case keeps a
+    // fast stage with no pole, so the whole tick-driven pairing fails.
+    let mut t = Tally::default();
+    sparks(FAULT_FAST, &mut t);
+    control("the fast stages left out of the settled test", &t, t.cases as usize / 2);
 }
 
 // ---------------------------------------------------------------- float modes
@@ -1488,7 +1524,9 @@ fn the_tone_lanes_equal_tick() {
 /// then works under rounding to nearest differs from one that only did the
 /// latter. A measurement block ends in each call at the same bank time, so a
 /// row of angles that outlived the first call would be read in the second.
-fn a_row_outlives_its_call(fault: u16) -> bool {
+/// `entry` picks the calls on two channels: `process_in_place` channel after
+/// channel, one ragged `process_all`, or `tick` sample by sample across them.
+fn a_row_outlives_its_call(fault: u16, entry: usize) -> bool {
     let p = DehumParams {
         mains: Mains::Hz50,
         harmonics: 4,
@@ -1497,18 +1535,32 @@ fn a_row_outlives_its_call(fault: u16) -> bool {
     let x: Vec<f32> = (0..1_000)
         .map(|n| 0.3 * (std::f32::consts::TAU * 50.0 * n as f32 / 48_000.0).sin())
         .collect();
-    let mut twice = <Dehum as Unit>::create(48_000.0, 1, fault);
-    let mut once = <Dehum as Unit>::create(48_000.0, 1, 0);
+    let calls = |d: &mut Dehum, [y0, y1]: &mut [Vec<f32>; 2]| match entry {
+        0 => {
+            d.process_in_place(0, y0);
+            d.process_in_place(1, y1);
+        }
+        1 => d.process_all(&mut [&mut y0[..], &mut y1[..700]]),
+        _ => {
+            for (a, b) in y0.iter_mut().zip(y1.iter_mut()) {
+                *a = d.tick(0, *a);
+                *b = d.tick(1, *b);
+            }
+        }
+    };
+    let mut twice = <Dehum as Unit>::create(48_000.0, 2, fault);
+    let mut once = <Dehum as Unit>::create(48_000.0, 2, 0);
     twice.set_params(p);
     once.set_params(p);
-    in_mode(fp::ZERO, || twice.process_in_place(0, &mut x.clone()));
+    in_mode(fp::ZERO, || calls(&mut twice, &mut [x.clone(), x.clone()]));
     twice.reset();
-    let (mut ya, mut yb) = (x.clone(), x);
+    let (mut ya, mut yb) = ([x.clone(), x.clone()], [x.clone(), x]);
     in_mode(fp::NEAREST, || {
-        twice.process_in_place(0, &mut ya);
-        once.process_in_place(0, &mut yb);
+        calls(&mut twice, &mut ya);
+        calls(&mut once, &mut yb);
     });
-    inside(&twice) != inside(&once) || ya.iter().zip(&yb).any(|(p, q)| p.to_bits() != q.to_bits())
+    inside(&twice) != inside(&once)
+        || ya.iter().flatten().zip(yb.iter().flatten()).any(|(p, q)| p.to_bits() != q.to_bits())
 }
 
 /// The part of the quick matrix that every mode runs with the other tests.
@@ -1519,6 +1571,7 @@ fn sample(t: &mut Tally) {
     arrivals(0, t);
     silences(if debug { 3.0 } else { 5.0 }, 0, t);
     whispers(0, t);
+    sparks(0, t);
 }
 
 /// Runs `matrix` and the tone lanes in each of `list`'s modes; the names of
@@ -1576,8 +1629,11 @@ fn in_modes(list: &[(String, u64)], matrix: fn(&mut Tally), supported: bool) -> 
 fn float_modes() {
     assert_eq!(in_modes(&modes(false), sample, true), Vec::<String>::new());
     if fp::MASK != 0 {
-        assert!(!a_row_outlives_its_call(0));
-        assert!(a_row_outlives_its_call(FAULT_KEPT), "the control: rows kept between calls");
+        for entry in 0..3 {
+            assert!(!a_row_outlives_its_call(0, entry), "entry {entry}");
+            let control = a_row_outlives_its_call(FAULT_KEPT, entry);
+            assert!(control, "the control: rows kept between calls, entry {entry}");
+        }
     }
 }
 
