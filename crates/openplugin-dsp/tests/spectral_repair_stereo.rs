@@ -39,7 +39,12 @@ fn stereo(r: &mut SpectralRepair, left: &mut [f32], right: &mut [f32], block: us
 /// A stereo instance that learned, in stereo, noise common to both channels:
 /// all of it is in the mid and none in the side.
 fn learned_centre() -> SpectralRepair {
-    let mut r = repair(2);
+    learned_centre_of(2)
+}
+
+/// The same with `channels` channels, of which 0 and 1 are the pair.
+fn learned_centre_of(channels: usize) -> SpectralRepair {
+    let mut r = repair(channels);
     let noise = white(48_000, 7, 0.05);
     let (mut l, mut rr) = (noise.clone(), noise);
     r.start_learning();
@@ -182,6 +187,55 @@ fn mid_side_powers_are_measured_in_stereo_and_derived_otherwise() {
     let derived = mid_side(&c.save_profile(), bins);
     let (left, right) = (c.profile(0).unwrap(), c.profile(1).unwrap());
     assert!(derived[..bins].iter().zip(left.iter().zip(right)).all(|(m, (l, r))| *m == 0.25 * (l + r)));
+    assert_eq!(derived[..bins], derived[bins..]);
+}
+
+#[test]
+fn a_profile_for_a_further_channel_leaves_the_pair_alone() {
+    // Two instances of three channels with the same measured mid and side
+    // powers. Derived ones would be equal to each other; these are not.
+    let (mut a, mut b) = (learned_centre_of(3), learned_centre_of(3));
+    let bins = a.bins();
+    let before = b.save_profile();
+    let measured = mid_side(&before, bins);
+    assert!(measured[..bins] != measured[bins..]);
+
+    // Both reduce the same stream in Mid/Side. Part way, `b` gets a profile
+    // for channel 2. The pair must not notice: not in the audio that
+    // follows, and not in what it saves.
+    for r in [&mut a, &mut b] {
+        r.reset();
+        r.set_params(RepairParams::music());
+    }
+    let x = (white(40_000, 81, 0.1), white(40_000, 82, 0.1));
+    let (mut al, mut ar) = x.clone();
+    let (mut bl, mut br) = x;
+    let cut = 20_000;
+    stereo(&mut a, &mut al[..cut], &mut ar[..cut], 512);
+    stereo(&mut b, &mut bl[..cut], &mut br[..cut], 512);
+    assert!(b.set_profile(2, &vec![1e-3; bins]));
+    stereo(&mut a, &mut al[cut..], &mut ar[cut..], 512);
+    stereo(&mut b, &mut bl[cut..], &mut br[cut..], 512);
+    assert!(al == bl && ar == br, "a profile for channel 2 changed the pair's audio");
+    let after = b.save_profile();
+    let pair = 20 + 2 * (4 + 4 * bins);
+    assert_eq!(after[..pair], before[..pair]);
+    assert_eq!(mid_side(&after, bins), measured);
+    assert_eq!(b.profile(2), Some(&vec![1e-3; bins][..]));
+
+    // Refused powers change nothing, for a channel of the pair as for another.
+    for ch in [0, 2] {
+        assert!(!b.set_profile(ch, &vec![f32::NAN; bins]));
+        assert!(!b.set_profile(ch, &vec![1e-3; bins - 1]));
+    }
+    assert!(!b.set_profile(3, &vec![1e-3; bins]));
+    assert_eq!(b.save_profile(), after);
+
+    // A profile for channel 0 or 1 is the pair's own: mid and side follow it.
+    assert!(b.set_profile(1, &vec![4e-3; bins]));
+    let derived = mid_side(&b.save_profile(), bins);
+    let left = b.profile(0).unwrap();
+    assert!(derived[..bins].iter().zip(left).all(|(m, l)| *m == 0.25 * (*l + 4e-3)));
     assert_eq!(derived[..bins], derived[bins..]);
 }
 

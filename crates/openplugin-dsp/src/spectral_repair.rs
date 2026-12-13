@@ -1347,8 +1347,10 @@ impl SpectralRepair {
 
     /// Install a profile for `channel` from powers per bin (`bins()` values,
     /// finite and not negative). Returns false and changes nothing otherwise.
-    /// With two or more channels the mid/side powers are derived again from
-    /// channels 0 and 1 as `(P_L + P_R) / 4`, as for version 1 bytes.
+    /// A profile for channel 0 or 1 is a new left/right profile: with two or
+    /// more channels the mid/side powers are derived again as
+    /// `(P_L + P_R) / 4`, as for version 1 bytes. A profile for a further
+    /// channel leaves them as they are.
     pub fn set_profile(&mut self, channel: usize, power: &[f32]) -> bool {
         let bins = self.core.bins;
         let Some(c) = self.core.ch.get_mut(channel) else { return false };
@@ -1358,7 +1360,10 @@ impl SpectralRepair {
         c.profile.copy_from_slice(power);
         c.profile_frames = 1;
         c.track_ready = false;
-        self.core.derive_mid_side();
+        // Mid and side are of channels 0 and 1 alone.
+        if channel < 2 {
+            self.core.derive_mid_side();
+        }
         true
     }
 
