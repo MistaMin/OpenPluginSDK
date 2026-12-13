@@ -465,10 +465,17 @@ mod tests {
         // A call raised its soft bit; a block meets it and spins; the call takes the plugin late in
         // that spin (about 15 of 20 us) and holds it about 10 us, less than the spin. The hold's
         // budget runs from the block's first sight of the holder, so the block is processed. With
-        // one budget from the block's start it was skipped. A round counts only when the call
-        // provably held the plugin for less than AUDIO_SPIN (measured around it on its own
-        // thread); a loaded machine that stretches a hold makes the round count for nothing, it
-        // cannot make the test fail: a skip needs a holder seen AUDIO_SPIN after the first sight.
+        // one budget from the block's start it was skipped. A round counts only when the call was
+        // provably let in within the block's soft-bit turn, on the block's own clock (its start,
+        // from the look hook), and held the plugin for less than AUDIO_SPIN (measured around it on
+        // its own thread): the hold then ends before the block's cap from entry and within the
+        // budget from any sight of it, so no scheduling makes a counted round dry. A loaded machine
+        // that stretches a hold, or keeps the block's thread off the processor until the call gets
+        // in after the turn (the cap may then cut the hold short: a documented limit), makes the
+        // round count for nothing.
+        thread_local! {
+            static BLOCK_START: Cell<Option<Instant>> = const { Cell::new(None) };
+        }
         let (mut counted, mut rounds) = (0u32, 0u32);
         let deadline = Instant::now() + Duration::from_secs(10);
         while counted < 50 && Instant::now() < deadline {
@@ -476,10 +483,13 @@ mod tests {
             let gate = PluginGate::new();
             gate.word.fetch_or(WANT, Ordering::AcqRel);
             let entering = AtomicBool::new(false);
-            let (processed, held) = std::thread::scope(|scope| {
+            let ((processed, start), call) = std::thread::scope(|scope| {
                 let block = scope.spawn(|| {
+                    AT_LOOK.with(|hook| {
+                        hook.set(Some(|_: &AtomicU32, start: Instant| BLOCK_START.with(|cell| cell.set(Some(start)))))
+                    });
                     entering.store(true, Ordering::Release);
-                    gate.enter_block().is_some()
+                    (gate.enter_block().is_some(), BLOCK_START.with(Cell::get))
                 });
                 while !entering.load(Ordering::Acquire) {
                     std::hint::spin_loop();
@@ -489,22 +499,26 @@ mod tests {
                     std::hint::spin_loop();
                 }
                 let took = Instant::now();
-                let held = gate.enter_state(Duration::ZERO).map(|hold| {
+                let call = gate.enter_state(Duration::ZERO).map(|hold| {
+                    let got = Instant::now();
                     while took.elapsed() < Duration::from_micros(10) {
                         std::hint::spin_loop();
                     }
                     drop(hold);
-                    took.elapsed()
+                    (got, took.elapsed())
                 });
-                (block.join().unwrap(), held)
+                (block.join().unwrap(), call)
             });
-            if let Some(held) = held.filter(|held| *held < AUDIO_SPIN) {
+            // In by `got`, before the block's turn ended; out by `took + held`, before its cap.
+            let in_turn = call.zip(start).filter(|&((got, held), start)| got < start + AUDIO_SPIN && held < AUDIO_SPIN);
+            if let Some(((got, held), start)) = in_turn {
                 counted += 1;
-                assert!(processed, "round {rounds}: a hold of {held:?} after a late entry cost the block");
+                let late = got - start;
+                assert!(processed, "round {rounds}: a hold of {held:?} let in {late:?} into the turn cost the block");
             }
             assert_eq!(gate.dry_blocks(), u64::from(!processed));
         }
-        assert!(counted > 0, "no round had a call holding the plugin for less than the spin ({rounds} rounds)");
+        assert!(counted > 0, "no round had a call let in within the turn for a hold under the spin ({rounds} rounds)");
     }
 
     #[test]
