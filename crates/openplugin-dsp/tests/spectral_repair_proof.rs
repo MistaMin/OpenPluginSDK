@@ -3,8 +3,8 @@
 //! convergence, state bytes and hostile input.
 
 use openplugin_dsp::{
-    Complex, GainRule, Identity, PinkNoise, ProfileError, RepairConfig, RepairMode, RepairParams,
-    SpectralRepair, Stft, StftConfig, WhiteNoise,
+    Complex, GainRule, Identity, NoiseSource, PinkNoise, ProfileError, RepairConfig, RepairMode,
+    RepairParams, SpectralRepair, StereoLink, Stft, StftConfig, WhiteNoise,
 };
 
 const SR: f32 = 48_000.0;
@@ -394,8 +394,8 @@ fn state_bytes_round_trip_and_refusals() {
     bad[0] = b'X';
     assert_eq!(b.load_profile(&bad), Err(ProfileError::BadMagic));
     let mut bad = bytes.clone();
-    bad[4] = 2;
-    assert_eq!(b.load_profile(&bad), Err(ProfileError::UnsupportedVersion(2)));
+    bad[4] = 3;
+    assert_eq!(b.load_profile(&bad), Err(ProfileError::UnsupportedVersion(3)));
     let mut bad = bytes.clone();
     bad[9] = 4; // frame 512 -> 1024
     assert_eq!(b.load_profile(&bad), Err(ProfileError::Mismatch));
@@ -464,4 +464,301 @@ fn hostile_input_and_parameters() {
     assert!(!r.set_profile(0, &[f32::NAN; 1025]));
     assert!(!r.set_profile(0, &[1.0; 3]));
     assert!(!r.set_profile(9, &[1.0; 1025]));
+    r.set_params(RepairParams {
+        transient_hold_ms: f32::NAN,
+        transient_sensitivity: 0.2,
+        masking_strength: -3.0,
+        xi_min_db: f32::INFINITY,
+        ..RepairParams::music()
+    });
+    let pm = r.params();
+    assert!(pm.transient_hold_ms.is_finite() && pm.xi_min_db.is_finite());
+    assert!(pm.transient_sensitivity >= 1.1 && pm.masking_strength >= 0.0);
+}
+
+#[test]
+fn mid_side_reduces_uncorrelated_noise_under_a_centre_signal() {
+    let n = 48_000;
+    let sig = tone(n);
+    let nl = white(n, 101, 0.08);
+    let nr = white(n, 202, 0.08);
+
+    let run_stereo = |link: StereoLink| {
+        let mut r = SpectralRepair::new(RepairConfig::new(SR, 2, FRAME)).unwrap();
+        let mut l_learn = white(48_000, 11, 0.08);
+        let mut r_learn = white(48_000, 22, 0.08);
+        r.start_learning();
+        r.process_stereo(&mut l_learn, &mut r_learn);
+        assert!(r.stop_learning());
+        r.reset();
+        r.set_params(RepairParams {
+            amount_db: 24.0,
+            rule: GainRule::MmseStsa,
+            over_subtraction: 1.0,
+            decision_directed: true,
+            stereo_link: link,
+            ..RepairParams::default()
+        });
+        let mut l = add(&sig, &nl);
+        let mut r_buf = add(&sig, &nr);
+        r.process_stereo(&mut l, &mut r_buf);
+        (l, r_buf)
+    };
+
+    let (l_ind, r_ind) = run_stereo(StereoLink::Independent);
+    let (l_ms, r_ms) = run_stereo(StereoLink::MidSide);
+
+    let sl = &sig[16_000..n - FRAME];
+    let err_pwr = |buf: &[f32]| -> f64 {
+        let d: Vec<f32> = buf[16_000 + FRAME..n]
+            .iter()
+            .zip(sl)
+            .map(|(y, s)| y - s)
+            .collect();
+        power(&d)
+    };
+    let in_noise_pwr = power(&nl[16_000..n - FRAME]);
+    let ms_err = 0.5 * (err_pwr(&l_ms) + err_pwr(&r_ms));
+    let ind_err = 0.5 * (err_pwr(&l_ind) + err_pwr(&r_ind));
+
+    assert!(ms_err < in_noise_pwr * 0.6, "MidSide error too high: {ms_err} vs {in_noise_pwr}");
+    assert!(ms_err < ind_err, "MidSide ({ms_err}) should beat Independent ({ind_err}) on mono + uncorrelated noise");
+}
+
+#[test]
+fn transient_preserve_holds_onset_energy() {
+    let n = 96_000;
+    let burst_at = 48_000;
+    let burst_len = 720;
+    let mut clean = vec![0.0f32; n];
+    for (i, dst) in clean[burst_at..burst_at + burst_len].iter_mut().enumerate() {
+        let env = (-((i as f32) / 240.0)).exp();
+        let time = i as f32 / SR;
+        *dst = 0.6
+            * env
+            * ((2.0 * std::f32::consts::PI * 900.0 * time).sin()
+                + (2.0 * std::f32::consts::PI * 2_700.0 * time).sin());
+    }
+    let noise = white(n, 303, 0.04);
+    let mix = add(&clean, &noise);
+
+    let run_case = |preserve: bool| {
+        let mut r = learned(
+            "white",
+            0.04,
+            RepairParams {
+                rule: GainRule::MmseStsa,
+                over_subtraction: 1.8,
+                amount_db: 24.0,
+                decision_directed: true,
+                dd_alpha: 0.96,
+                attack_ms: 20.0,
+                release_ms: 80.0,
+                transient_preserve: preserve,
+                transient_hold_ms: 30.0,
+                transient_sensitivity: 2.0,
+                ..RepairParams::default()
+            },
+        );
+        let y = run(&mut r, &mix);
+        power(&y[burst_at + FRAME..burst_at + FRAME + burst_len])
+    };
+
+    let e_off = run_case(false);
+    let e_on = run_case(true);
+    assert!(e_on > e_off, "transient_preserve did not protect onset: on={e_on} off={e_off}");
+}
+
+#[test]
+fn perceptual_masking_floor_keeps_masked_energy() {
+    let n = 48_000;
+    let masker: Vec<f32> = (0..n)
+        .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / SR).sin())
+        .collect();
+    let mix = add(&masker, &white(n, 404, 0.03));
+
+    let run_case = |strength: f32| {
+        let mut r = learned(
+            "white",
+            0.03,
+            RepairParams {
+                rule: GainRule::MmseStsa,
+                over_subtraction: 2.0,
+                amount_db: 30.0,
+                spectral_floor: 0.0,
+                decision_directed: true,
+                masking_strength: strength,
+                ..RepairParams::default()
+            },
+        );
+        let y = run(&mut r, &mix);
+        power(&y[24_000..])
+    };
+
+    let p_off = run_case(0.0);
+    let p_mask = run_case(2.5);
+    assert!(p_mask > p_off, "masking_strength should retain more masked power: {p_mask} <= {p_off}");
+}
+
+#[test]
+fn soft_knee_raises_residual_floor_smoothly() {
+    let n = 48_000;
+    let noise = white(n, 505, 0.05);
+    let run_case = |soft: bool| {
+        let mut r = learned(
+            "white",
+            0.05,
+            RepairParams {
+                rule: GainRule::MmseStsa,
+                amount_db: 18.0,
+                over_subtraction: 2.0,
+                spectral_floor: 0.0,
+                decision_directed: true,
+                soft_knee: soft,
+                ..RepairParams::default()
+            },
+        );
+        let y = run(&mut r, &noise);
+        power(&y[24_000..])
+    };
+
+    let p_in = power(&noise[24_000..]);
+    let p_hard = run_case(false);
+    let p_soft = run_case(true);
+    assert!(p_soft > p_hard, "soft_knee should exceed hard floor residual: {p_soft} <= {p_hard}");
+    assert!(p_soft < 0.25 * p_in, "soft_knee must still attenuate heavily: {p_soft} vs {p_in}");
+}
+
+#[test]
+fn two_step_snr_and_xi_min_db_show_effect() {
+    let n = 48_000;
+    let noise = white(n, 606, 0.06);
+    let run_case = |two_step: bool, xi_min_db: f32| {
+        let mut r = learned(
+            "white",
+            0.06,
+            RepairParams {
+                rule: GainRule::Wiener,
+                over_subtraction: 1.0,
+                spectral_floor: 0.0,
+                amount_db: 40.0,
+                decision_directed: true,
+                dd_alpha: 0.95,
+                two_step_snr: two_step,
+                xi_min_db,
+                ..RepairParams::default()
+            },
+        );
+        let y = run(&mut r, &noise);
+        power(&y[24_000..])
+    };
+
+    let p_xi_lo = run_case(false, -35.0);
+    let p_xi_hi = run_case(false, -15.0);
+    let p_tsnr = run_case(true, -35.0);
+    assert!(p_xi_hi > p_xi_lo, "higher xi_min_db should raise noise floor: {p_xi_hi} <= {p_xi_lo}");
+    assert!(
+        p_tsnr < p_xi_lo,
+        "two_step_snr should lower Wiener residual noise bias: {p_tsnr} >= {p_xi_lo}"
+    );
+}
+
+#[test]
+fn music_preset_beats_default_on_stereo_music_fixture() {
+    let n = 288_000; // 6 s @ 48 kHz: 1 s lead-in + 5 s stereo music
+    let lead = 48_000;
+    let mut cl = vec![0.0f32; n];
+    let mut cr = vec![0.0f32; n];
+    let mut onsets = Vec::new();
+
+    for (i, (lc, rc)) in cl[lead..n].iter_mut().zip(&mut cr[lead..n]).enumerate() {
+        let time = i as f32 / SR;
+        // Sustained bass + wide stereo harmonic pad.
+        let bass = 0.22 * (2.0 * std::f32::consts::PI * 82.4 * time).sin();
+        let pad_m = 0.16 * (2.0 * std::f32::consts::PI * 220.0 * time).sin()
+            + 0.10 * (2.0 * std::f32::consts::PI * 330.0 * time).sin()
+            + 0.06 * (2.0 * std::f32::consts::PI * 660.0 * time).sin();
+        let pad_s = 0.08 * (2.0 * std::f32::consts::PI * 440.0 * time + 0.7).sin();
+        *lc = bass + pad_m + pad_s;
+        *rc = bass + pad_m - pad_s;
+    }
+    // Sharp percussion bursts every 0.4 s.
+    for pos in (lead + 9_600..n - 2_048).step_by(19_200) {
+        onsets.push(pos);
+        for (j, (lc, rc)) in cl[pos..pos + 480]
+            .iter_mut()
+            .zip(&mut cr[pos..pos + 480])
+            .enumerate()
+        {
+            let env = (-((j as f32) / 140.0)).exp();
+            let tj = j as f32 / SR;
+            let hit = 0.35 * env * (2.0 * std::f32::consts::PI * 2_400.0 * tj).sin();
+            *lc += hit;
+            *rc += 0.8 * hit;
+        }
+    }
+
+    let nl = add(&white(n, 701, 0.045), &pink(n, 702, 0.045));
+    let nr = add(&white(n, 703, 0.045), &pink(n, 704, 0.045));
+    let dl = add(&cl, &nl);
+    let dr = add(&cr, &nr);
+
+    let eval = |p: RepairParams| {
+        let mut r = SpectralRepair::new(RepairConfig::new(SR, 2, FRAME)).unwrap();
+        if p.noise_source == NoiseSource::Learned {
+            let mut ll = dl[..lead].to_vec();
+            let mut lr = dr[..lead].to_vec();
+            r.start_learning();
+            r.process_stereo(&mut ll, &mut lr);
+            assert!(r.stop_learning());
+            r.reset();
+        }
+        r.set_params(p);
+        let mut yl = dl.clone();
+        let mut yr = dr.clone();
+        yl.resize(n + FRAME, 0.0);
+        yr.resize(n + FRAME, 0.0);
+        r.process_stereo(&mut yl, &mut yr);
+
+        let a = lead + FRAME;
+        let b = n - FRAME;
+        let sig_p = 0.5 * (power(&cl[lead..b - FRAME]) + power(&cr[lead..b - FRAME]));
+        let err_l: Vec<f32> = yl[a..b].iter().zip(&cl[lead..b - FRAME]).map(|(y, c)| y - c).collect();
+        let err_r: Vec<f32> = yr[a..b].iter().zip(&cr[lead..b - FRAME]).map(|(y, c)| y - c).collect();
+        let err_p = 0.5 * (power(&err_l) + power(&err_r));
+        let snr_out = db(sig_p / err_p);
+        let onset_keep: f64 = onsets
+            .iter()
+            .map(|&p0| power(&yl[p0 + FRAME..p0 + FRAME + 240]) / power(&cl[p0..p0 + 240]))
+            .sum::<f64>()
+            / onsets.len() as f64;
+        (snr_out, onset_keep)
+    };
+
+    let snr_in = db(
+        (power(&cl[lead..n - 2 * FRAME]) + power(&cr[lead..n - 2 * FRAME]))
+            / (power(&nl[lead..n - 2 * FRAME]) + power(&nr[lead..n - 2 * FRAME])),
+    );
+    let (snr_def, onset_def) = eval(RepairParams::default());
+    let (snr_mus, onset_mus) = eval(RepairParams::music());
+    let (snr_trk_base, _) = eval(RepairParams {
+        noise_source: NoiseSource::Tracked,
+        rule: GainRule::MmseStsa,
+        over_subtraction: 1.0,
+        decision_directed: true,
+        ..RepairParams::default()
+    });
+    let (snr_trk_mus, _) = eval(RepairParams {
+        noise_source: NoiseSource::Tracked,
+        ..RepairParams::music()
+    });
+
+    assert!(
+        snr_mus > snr_def && onset_mus > onset_def,
+        "music preset ({snr_mus:.2} dB, onset {onset_mus:.3}) must beat default ({snr_def:.2} dB, onset {onset_def:.3})"
+    );
+    assert!(
+        snr_trk_mus > snr_in && snr_trk_mus > snr_trk_base,
+        "music+Tracked ({snr_trk_mus:.2} dB) must beat input ({snr_in:.2} dB) and bare Tracked ({snr_trk_base:.2} dB)"
+    );
 }

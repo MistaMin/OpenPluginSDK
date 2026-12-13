@@ -74,6 +74,18 @@ impl<F: FnMut(usize, &mut [Complex<f32>])> SpectralProcessor for F {
     }
 }
 
+/// Paired-channel callback invoked at every hop by [`Stft::process_stereo`].
+pub trait StereoSpectralProcessor {
+    /// Process left and right bins (`0..=frame/2`) simultaneously in place.
+    fn process_stereo_frame(&mut self, left: &mut [Complex<f32>], right: &mut [Complex<f32>]);
+}
+
+impl<F: FnMut(&mut [Complex<f32>], &mut [Complex<f32>])> StereoSpectralProcessor for F {
+    fn process_stereo_frame(&mut self, left: &mut [Complex<f32>], right: &mut [Complex<f32>]) {
+        self(left, right)
+    }
+}
+
 /// A processor that leaves the spectrum alone.
 /// # Example
 ///
@@ -207,6 +219,19 @@ struct Channel {
     since: usize,
 }
 
+impl Channel {
+    #[inline]
+    fn step(&mut self, x: f32, n: usize) -> f32 {
+        let pos = self.pos;
+        self.input[pos] = x;
+        let y = self.acc[pos];
+        self.acc[pos] = 0.0;
+        self.pos = if pos + 1 == n { 0 } else { pos + 1 };
+        self.since += 1;
+        y
+    }
+}
+
 /// Multichannel STFT analysis/resynthesis.
 /// `new` allocates; `process`, `process_in_place` and `tick` do not. See
 /// [`SpectralProcessor`] and [`Identity`] for examples.
@@ -217,6 +242,7 @@ pub struct Stft {
     inverse: Arc<dyn Fft<f32>>,
     scratch: Vec<Complex<f32>>,
     buf: Vec<Complex<f32>>,
+    buf2: Vec<Complex<f32>>,
     analysis: Vec<f32>,
     /// Synthesis window already divided by the OLA gain and by `n`.
     synthesis: Vec<f32>,
@@ -250,6 +276,7 @@ impl Stft {
         let scratch_len = forward
             .get_inplace_scratch_len()
             .max(inverse.get_inplace_scratch_len());
+        let ch_count = channels.max(1);
         Ok(Self {
             n,
             hop: config.hop,
@@ -257,10 +284,15 @@ impl Stft {
             inverse,
             scratch: vec![Complex::default(); scratch_len],
             buf: vec![Complex::default(); n],
+            buf2: if ch_count >= 2 {
+                vec![Complex::default(); n]
+            } else {
+                Vec::new()
+            },
             analysis,
             synthesis,
             report,
-            channels: (0..channels.max(1))
+            channels: (0..ch_count)
                 .map(|_| Channel {
                     input: vec![0.0; n],
                     acc: vec![0.0; n],
@@ -336,40 +368,112 @@ impl Stft {
         }
     }
 
+    fn analyze_channel(
+        c: &Channel,
+        n: usize,
+        analysis: &[f32],
+        buf: &mut [Complex<f32>],
+        forward: &dyn Fft<f32>,
+        scratch: &mut [Complex<f32>],
+    ) {
+        // Oldest sample of the frame is at `c.pos`.
+        let start = c.pos;
+        for k in 0..n {
+            let idx = if start + k >= n { start + k - n } else { start + k };
+            buf[k] = Complex::new(c.input[idx] * analysis[k], 0.0);
+        }
+        forward.process_with_scratch(buf, scratch);
+    }
+
+    fn synthesize_channel(
+        c: &mut Channel,
+        n: usize,
+        synthesis: &[f32],
+        buf: &mut [Complex<f32>],
+        inverse: &dyn Fft<f32>,
+        scratch: &mut [Complex<f32>],
+    ) {
+        buf[0].im = 0.0;
+        buf[n / 2].im = 0.0;
+        for k in 1..n / 2 {
+            buf[n - k] = buf[k].conj();
+        }
+        inverse.process_with_scratch(buf, scratch);
+        let start = c.pos;
+        for k in 0..n {
+            let idx = if start + k >= n { start + k - n } else { start + k };
+            c.acc[idx] += buf[k].re * synthesis[k];
+        }
+    }
+
+    /// Process paired `left` and `right` buffers in place through channels 0
+    /// and 1, invoking `processor` with both spectra at each hop. No allocation.
+    ///
+    /// At the edges:
+    ///
+    /// * A transform made with fewer than two channels has no pair: both
+    ///   buffers are silenced, as [`Stft::tick`] gives 0 for a missing channel.
+    /// * The buffers should be equally long. Only the common length is
+    ///   processed; the rest of the longer buffer is silenced and never enters
+    ///   the transform (dry input beside delayed output would be wrong by the
+    ///   latency).
+    /// * This call may be mixed with the per-channel calls. When those have
+    ///   left the two channels at different points of their hop, the pair
+    ///   takes its next frame as soon as either channel is due, so the other
+    ///   has one short hop: the latency stays [`Stft::latency`], that
+    ///   channel's overlap-add gain is off for less than one frame, and from
+    ///   then on the two hop together. [`Stft::reset`] before switching
+    ///   avoids it.
+    pub fn process_stereo<P: StereoSpectralProcessor>(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        processor: &mut P,
+    ) {
+        if self.channels.len() < 2 || self.buf2.is_empty() {
+            left.fill(0.0);
+            right.fill(0.0);
+            return;
+        }
+        let n = self.n;
+        let hop = self.hop;
+        let len = left.len().min(right.len());
+        left[len..].fill(0.0);
+        right[len..].fill(0.0);
+        let (c0_slice, c1_slice) = self.channels.split_at_mut(1);
+        let c0 = &mut c0_slice[0];
+        let c1 = &mut c1_slice[0];
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let lx = if l.is_finite() { *l } else { 0.0 };
+            let rx = if r.is_finite() { *r } else { 0.0 };
+            *l = c0.step(lx, n);
+            *r = c1.step(rx, n);
+            // Either counter: a per-channel call may have left them apart, and
+            // waiting for both to be due at once would never take a frame again.
+            if c0.since >= hop || c1.since >= hop {
+                c0.since = 0;
+                c1.since = 0;
+                Self::analyze_channel(c0, n, &self.analysis, &mut self.buf, &*self.forward, &mut self.scratch);
+                Self::analyze_channel(c1, n, &self.analysis, &mut self.buf2, &*self.forward, &mut self.scratch);
+                processor.process_stereo_frame(&mut self.buf[..=n / 2], &mut self.buf2[..=n / 2]);
+                Self::synthesize_channel(c0, n, &self.synthesis, &mut self.buf, &*self.inverse, &mut self.scratch);
+                Self::synthesize_channel(c1, n, &self.synthesis, &mut self.buf2, &*self.inverse, &mut self.scratch);
+            }
+        }
+    }
+
     /// One sample in, one sample out (delayed by [`Stft::latency`]). A
     /// `channel` the transform was not made with gives 0.
     pub fn tick<P: SpectralProcessor>(&mut self, channel: usize, x: f32, processor: &mut P) -> f32 {
         let x = if x.is_finite() { x } else { 0.0 };
         let n = self.n;
         let Some(c) = self.channels.get_mut(channel) else { return 0.0 };
-        let pos = c.pos;
-        c.input[pos] = x;
-        let y = c.acc[pos];
-        c.acc[pos] = 0.0;
-        c.pos = if pos + 1 == n { 0 } else { pos + 1 };
-        c.since += 1;
+        let y = c.step(x, n);
         if c.since == self.hop {
             c.since = 0;
-            // Oldest sample of the frame is at `c.pos`.
-            let start = c.pos;
-            for k in 0..n {
-                let idx = if start + k >= n { start + k - n } else { start + k };
-                self.buf[k] = Complex::new(c.input[idx] * self.analysis[k], 0.0);
-            }
-            self.forward
-                .process_with_scratch(&mut self.buf, &mut self.scratch);
+            Self::analyze_channel(c, n, &self.analysis, &mut self.buf, &*self.forward, &mut self.scratch);
             processor.process_frame(channel, &mut self.buf[..=n / 2]);
-            self.buf[0].im = 0.0;
-            self.buf[n / 2].im = 0.0;
-            for k in 1..n / 2 {
-                self.buf[n - k] = self.buf[k].conj();
-            }
-            self.inverse
-                .process_with_scratch(&mut self.buf, &mut self.scratch);
-            for k in 0..n {
-                let idx = if start + k >= n { start + k - n } else { start + k };
-                c.acc[idx] += self.buf[k].re * self.synthesis[k];
-            }
+            Self::synthesize_channel(c, n, &self.synthesis, &mut self.buf, &*self.inverse, &mut self.scratch);
         }
         y
     }

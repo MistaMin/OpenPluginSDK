@@ -254,11 +254,11 @@ pub use spectrum::{
 };
 pub use spectral_repair::{
     GainRule, NoiseSource, ProfileError, RepairConfig, RepairMode, RepairParams, SpectralRepair,
-    MAX_AMOUNT_DB, MAX_SMOOTH_BINS,
+    StereoLink, MAX_AMOUNT_DB, MAX_SMOOTH_BINS,
 };
 pub use stft::{
-    check_ola, check_ola_windows, Complex, Identity, OlaReport, SpectralProcessor, Stft,
-    StftConfig, StftError,
+    check_ola, check_ola_windows, Complex, Identity, OlaReport, SpectralProcessor,
+    StereoSpectralProcessor, Stft, StftConfig, StftError,
 };
 pub use windows::{bessel_i0, coherent_gain, enbw_bins, WindowKind};
 pub use wpe::{wpe, WpeConfig, WpeError};
