@@ -1995,6 +1995,38 @@ How to read the table:
 
 Limits: in Learned mode the profile is stationary, so it cannot follow changing noise (relearn, load another profile, or use the tracker); the tracker keeps a held note out of the noise for its window, so a pad held longer than `track_window_ms` can be learned as noise, which is what the reduction limit bounds; there is no per-band reduction control; the box frequency smoothing blurs gains across narrow tonal peaks, which costs a little of the signal; the transform is a complex FFT of the real frame, twice the work of a real transform.
 
+### Cost and the exact shortcuts
+
+The LSA and OM-LSA rules spend most of their time in the exponential integral `E1(v)`: a series with one `ln` below `v = 1`, a 128-step continued fraction above, then an `exp`. Three shortcuts avoid that work. None changes a bit of the output, of the gains kept between frames or of a saved profile; where a shortcut is not certain the original operations run.
+
+- **Floor skip.** The gain ends as `max(g, floor)`. `exp(E1(v))` is at most `e^(-gamma_E) (1 + v + (e - 2) v^2) / v` below one and at most 1.2454 above it, which bounds the gain with a few multiplications. Where the bound, with a margin of 3e-6, is under the floor (and, for OM-LSA, the gain floor is too), the result is the floor whatever the integral is, and it is not evaluated.
+- **Early end of the fraction.** One step `f -> num / (den + f)` never rises when `f` rises, under any monotone rounding. So the full 128-step value lies between the `m`-step and the `(m + 1)`-step values. Equal: that is the value. Within 1e-11: the gain from it is taken only when the interval around it of relative half-width 1e-10 rounds to one f32; else all 128 steps run. `m` is 6 to 36 by a table of `v`, from 4 up; the table decides speed, never the result.
+- **Series.** A 14-term polynomial in place of the division loop, sharing the `ln`, is within 1e-13 of the loop's sum; the gain from it is accepted by the same f32 test.
+
+The certificate and the floor skip rely on the platform's f64 `exp` being within 1e-11 (relative) of the true function. `ln` enters only the floor skip, through its absolute error, with a much looser bound. `maths_library_is_as_accurate_as_assumed` samples both against a series that calls no library, itself good to about 1e-13, over the ranges the rules use, and asserts 1e-12. It is a sampled check: it can show the assumption holds at its samples, but it cannot prove it for an arbitrary library, and a library that is worse only between its samples would not be seen. The shortcuts are guaranteed only for a library that meets the assumption.
+
+The STFT's overlap-add runs as two straight pieces when the inverse transform of the frame is all finite, and as the original indexed loop when it is not. With finite products each sum has at most one NaN operand, so the NaN that survives does not depend on the instruction the compiler picks; with a NaN on both sides it would.
+
+The source before this change is kept as a test-only module, compiled in the same build as the new one. `spectral_repair::exact_tests` runs both on the same input and compares every output sample and, at intervals, every word of the state reachable from the tests (the profile and its accumulator, the gains kept between frames, the tracker, the smoothed gains, the STFT's buffers) and the saved profile bytes with `to_bits`, NaN sign and payload included: rules, modes, frame sizes 4 to 4096, hops, 1 to 6 channels, 8 to 384 kHz and refused rates, host blocks from 1 sample, resets, learning, profile round trips, hostile and non-finite parameters, NaN, infinity, subnormal and `f32::MAX` input. The full matrix (`--ignored`) is 869 cases and 266245939 samples with no differing bit, on aarch64 and on x86_64; the four negative controls fail and the fifth stays at 0, as designed. The NaN bits of the old source itself change with the optimisation level while its values do not, so the comparison is only ever between two modules of one build. Four faults put in on purpose (one gain bit, a skip bound four times too low, a two-step fraction with no test, a four-term series) each fail most of their cases. A fifth, the fraction at the table's depth with no test, fails none: its error is below the f32 rounding, which the matrix cannot see and only the proof covers.
+
+Time per stereo sample at 48 kHz, frame 2048, host block 512, on the integration machine (macOS arm64), median of 5 interleaved whole-module pairs; the raw TSV log has the loads before and after each row and the same-bits flag. The minimum ratio is shown after the median.
+
+| Rule | Program, noise | Before, ns | After, ns | Ratio (median / min) |
+| --- | --- | --- | --- | --- |
+| LSA, decision-directed | white, 10 dB | 559 | 132 | 3.8 / 2.3 |
+| LSA, decision-directed | pink, 30 dB | 1442 | 243 | 5.5 / 5.1 |
+| OM-LSA, decision-directed | white, 10 dB | 753 | 194 | 2.3 / 1.8 |
+| OM-LSA, decision-directed | pink, 30 dB | 1871 | 428 | 4.4 / 3.0 |
+| LSA, tracked noise | white, 10 dB | 1181 | 251 | 4.2 / 2.9 |
+| LSA, tracked noise | pink, 30 dB | 1123 | 290 | 4.0 / 3.5 |
+| OM-LSA, tracked noise | white, 10 dB | 588 | 257 | 2.2 / 1.8 |
+| OM-LSA, tracked noise | pink, 30 dB | 1366 | 408 | 3.3 / 2.8 |
+| Wiener, decision-directed | white, 10 dB | 139 | 82 | 1.2 / 1.1 |
+| Identity (disabled) | white, 10 dB | 66 | 37 | 1.8 / 0.6 |
+
+At 10 dB most bins are skipped and what is left is the frame's fixed work: the two transforms, the per-bin power and smoothing, the tracker. At 30 dB few bins reach the floor and the early end carries the gain. OM-LSA keeps a `ln`, an `exp` and the presence probability for every bin that is not skipped.
+
+
 ## Hum removal
 
 `Dehum` removes mains hum and buzz: a fundamental at 50 or 60 Hz and its harmonics, with no look-ahead (latency 0). The mains frequency is set, or found automatically, and followed as it drifts.

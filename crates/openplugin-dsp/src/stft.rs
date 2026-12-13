@@ -351,9 +351,9 @@ impl Stft {
         output: &mut [f32],
         processor: &mut P,
     ) {
-        for (x, y) in input.iter().zip(output.iter_mut()) {
-            *y = self.tick(channel, *x, processor);
-        }
+        let len = input.len().min(output.len());
+        output[..len].copy_from_slice(&input[..len]);
+        self.process_in_place(channel, &mut output[..len], processor);
     }
 
     /// Process a buffer in place for one channel.
@@ -363,8 +363,94 @@ impl Stft {
         buffer: &mut [f32],
         processor: &mut P,
     ) {
-        for s in buffer.iter_mut() {
-            *s = self.tick(channel, *s, processor);
+        if channel >= self.channels.len() {
+            // As `tick`: a channel the transform was not made with gives 0.
+            buffer.fill(0.0);
+            return;
+        }
+        let (n, hop) = (self.n, self.hop);
+        let mut done = 0;
+        while done < buffer.len() {
+            // What `tick` does sample by sample, for a run that ends at the
+            // next frame, at the end of the rings or with the buffer.
+            let c = &mut self.channels[channel];
+            let pos = c.pos;
+            let take = (hop - c.since).min(buffer.len() - done).min(n - pos);
+            let run = &mut buffer[done..done + take];
+            let rings = c.input[pos..pos + take].iter_mut().zip(&mut c.acc[pos..pos + take]);
+            for (s, (held, acc)) in run.iter_mut().zip(rings) {
+                let x = *s;
+                *held = if x.is_finite() { x } else { 0.0 };
+                *s = *acc;
+                *acc = 0.0;
+            }
+            c.pos = if pos + take == n { 0 } else { pos + take };
+            c.since += take;
+            done += take;
+            if c.since == hop {
+                c.since = 0;
+                self.run_frame(channel, processor);
+            }
+        }
+    }
+
+    /// One frame of `channel`, whose oldest sample is at the ring position:
+    /// window, transform, callback, inverse transform, overlap-add. The rings
+    /// are walked as two straight pieces, `start..n` then `0..start`.
+    fn run_frame<P: SpectralProcessor>(&mut self, channel: usize, processor: &mut P) {
+        let n = self.n;
+        let c = &mut self.channels[channel];
+        let start = c.pos;
+        let split = n - start;
+        {
+            let (late, early) = c.input.split_at(start);
+            let (buf_early, buf_late) = self.buf.split_at_mut(split);
+            let (win_early, win_late) = self.analysis.split_at(split);
+            for ((b, x), w) in buf_early.iter_mut().zip(early).zip(win_early) {
+                *b = Complex::new(*x * *w, 0.0);
+            }
+            for ((b, x), w) in buf_late.iter_mut().zip(late).zip(win_late) {
+                *b = Complex::new(*x * *w, 0.0);
+            }
+        }
+        self.forward
+            .process_with_scratch(&mut self.buf, &mut self.scratch);
+        processor.process_frame(channel, &mut self.buf[..=n / 2]);
+        self.buf[0].im = 0.0;
+        self.buf[n / 2].im = 0.0;
+        for k in 1..n / 2 {
+            self.buf[n - k] = self.buf[k].conj();
+        }
+        self.inverse
+            .process_with_scratch(&mut self.buf, &mut self.scratch);
+        // A sum that meets a NaN on both sides keeps one of the two, and
+        // which one follows the instruction the compiler picks: the bits of
+        // such a sum belong to a build, not to the source.
+        let mut finite = true;
+        for b in self.buf.iter() {
+            finite &= b.re.is_finite();
+        }
+        if finite {
+            // No product is a NaN here (the windows are finite), so a sum
+            // has at most one NaN operand, the accumulator's, and then its
+            // result is that NaN whatever the order of the operands. Every
+            // other sum is commutative bit for bit. The frame is added in
+            // two straight pieces.
+            let (late, early) = c.acc.split_at_mut(start);
+            let (buf_early, buf_late) = self.buf.split_at(split);
+            let (win_early, win_late) = self.synthesis.split_at(split);
+            for ((a, b), w) in early.iter_mut().zip(buf_early).zip(win_early) {
+                *a += b.re * *w;
+            }
+            for ((a, b), w) in late.iter_mut().zip(buf_late).zip(win_late) {
+                *a += b.re * *w;
+            }
+        } else {
+            // The statement as `tick` always had it, not rearranged.
+            for k in 0..n {
+                let idx = if start + k >= n { start + k - n } else { start + k };
+                c.acc[idx] += self.buf[k].re * self.synthesis[k];
+            }
         }
     }
 
@@ -476,6 +562,19 @@ impl Stft {
             Self::synthesize_channel(c, n, &self.synthesis, &mut self.buf, &*self.inverse, &mut self.scratch);
         }
         y
+    }
+}
+
+#[cfg(test)]
+impl Stft {
+    /// The rings and counters of every channel, for tests that compare state
+    /// (the transform scratch is not state).
+    pub(crate) fn state_words(&self, out: &mut Vec<u64>) {
+        for c in &self.channels {
+            out.extend(c.input.iter().map(|x| x.to_bits() as u64));
+            out.extend(c.acc.iter().map(|x| x.to_bits() as u64));
+            out.extend([c.pos as u64, c.since as u64]);
+        }
     }
 }
 
