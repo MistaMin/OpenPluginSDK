@@ -894,6 +894,38 @@ fn a_section_that_overflows_inside_a_run() {
     }
 }
 
+/// Input whose output overflows again and again: the first overflowing run
+/// is done again by the sample path, and from then on the channel stays on
+/// the sample path, because every further overflow keeps its caution up.
+#[test]
+fn overflow_again_and_again() {
+    let p = DehumParams {
+        mains: Mains::Hz50,
+        harmonics: 48,
+        ..DehumParams::default()
+    };
+    let mut plain = Ticked::create(48_000.0, 2, 0);
+    let mut lanes = <Dehum as Unit>::create(48_000.0, 2, 0);
+    plain.set(p);
+    lanes.set_params(p);
+    let mut cautious = 0;
+    for blk in 0..400_usize {
+        let x: Vec<f32> = (0..512)
+            .map(|i| if ((blk * 512 + i) / 7) & 1 == 0 { f32::MAX } else { -f32::MAX })
+            .collect();
+        let (mut ya, mut yb) = (vec![x.clone(), x.clone()], vec![x.clone(), x]);
+        let mut ra: Vec<&mut [f32]> = ya.iter_mut().map(|v| &mut v[..]).collect();
+        plain.all(&mut ra);
+        let mut rb: Vec<&mut [f32]> = yb.iter_mut().map(|v| &mut v[..]).collect();
+        lanes.process_all(&mut rb);
+        assert!(first_difference(&ya, &yb).is_none(), "block {blk}");
+        assert_eq!(inside(&plain.0), inside(&lanes), "block {blk}");
+        cautious += usize::from(lanes.channels[0].caution > 0);
+    }
+    // Cautious at the end of nearly every block.
+    assert!(cautious > 360, "cautious after {cautious} of 400 blocks");
+}
+
 /// The matrix must notice each fault. A fault that no case notices would mean
 /// the matrix does not reach the code the fault sits in.
 #[test]

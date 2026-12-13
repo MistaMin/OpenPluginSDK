@@ -48,8 +48,9 @@
 //! arrives, a notch that has faded out, an output that overflows. Each run is
 //! checked for them afterwards, and a run that met one is taken back and done
 //! again by the sample path's own code, so those cases are exact as well.
-//! After an overflow the next few runs go by the sample path at once, so
-//! hostile input costs little more than it does there.
+//! After an overflow the channel goes by the sample path itself, until
+//! eight control segments in a row have passed without another, so hostile
+//! input costs what it costs there.
 
 use std::f64::consts::TAU;
 
@@ -83,7 +84,8 @@ const PAIRS: usize = GROUP / 2;
 /// Fewest active sections for the lanes. A shorter chain gains nothing from
 /// them (their state lives in memory), so it stays on the sample path.
 const MIN_LANES: usize = 4;
-/// Runs that go by the sample path at once after one whose output overflowed.
+/// Control segments that go by the sample path after an output overflowed,
+/// counted again from every further overflow.
 const CAUTION: u8 = 8;
 /// Time constant of the coefficient and depth glide.
 const GLIDE_SECONDS: f64 = 0.03;
@@ -1090,7 +1092,7 @@ struct Channel {
     active_until: usize,
     /// Fundamental the notch targets were computed for; NaN forces them anew.
     aimed_hz: f64,
-    /// Runs still to go by the sample path after an output overflowed.
+    /// Control segments still to go by the sample path after an overflow.
     caution: u8,
     /// Fault switches of the exact-bit tests' negative controls.
     #[cfg(test)]
@@ -1263,8 +1265,7 @@ impl Channel {
             }
             return;
         }
-        if io.len() < MIN_WAVE || self.caution > 0 {
-            self.caution = self.caution.saturating_sub(1);
+        if io.len() < MIN_WAVE {
             return self.replay(io, out, lead, fundamental, params);
         }
         let mut saved = [Section::IDLE; MAX_HUM_HARMONICS];
@@ -1495,20 +1496,74 @@ impl Dehum {
         }
     }
 
+    /// The sample path, as it was first written: the definition of the output.
     #[inline]
     fn tick_channel(&mut self, channel: usize, x: f32) -> f32 {
         let Some(c) = self.channels.get_mut(channel) else {
             return x;
         };
         if c.control_left == 0 {
-            c.aim(self.tracker.notch_hz(), self.params);
+            let fund = self.tracker.notch_hz();
+            c.aim(fund, self.params);
             c.control_left = CONTROL_INTERVAL;
         }
         c.control_left -= 1;
 
-        let dry = dry(x);
-        Self::track(&mut self.tracker, &mut self.votes, c, channel, dry);
-        c.tick_sections(dry)
+        let dry = if x.is_finite() { f64::from(x) } else { 0.0 };
+        let (r50, r60) = match self.tracker.mode {
+            Mains::Hz50 => (c.tones[0].tick(dry), None),
+            Mains::Hz60 => (None, c.tones[1].tick(dry)),
+            Mains::Auto => (c.tones[0].tick(dry), c.tones[1].tick(dry)),
+        };
+        let mut block_done = false;
+        let mut ch_block_idx = 0_u64;
+        if r50.is_some() || r60.is_some() {
+            c.vote.seen = true;
+            c.block_idx += 1;
+            if let Some(v50) = r50 {
+                c.vote.r50 = v50;
+            }
+            if let Some(v60) = r60 {
+                c.vote.r60 = v60;
+            }
+            ch_block_idx = c.block_idx;
+            if let Some(slot) = self.votes.get_mut(channel) {
+                *slot = c.vote;
+            }
+            block_done = true;
+        }
+
+        let mut y = dry;
+        let active = c.active_until.min(c.sections.len());
+        let glide = c.glide;
+        for section in &mut c.sections[..active] {
+            y = section.tick(y, glide);
+        }
+
+        if block_done {
+            self.tracker.update(&self.votes, ch_block_idx);
+        }
+
+        let out = flush(y) as f32;
+        if out.is_finite() {
+            out
+        } else {
+            if let Some(ch) = self.channels.get_mut(channel) {
+                ch.sections.fill(Section::IDLE);
+                ch.active_until = 0;
+                ch.aimed_hz = f64::NAN;
+            }
+            0.0
+        }
+    }
+
+    /// The sample path over a stretch. A function of its own, so that it
+    /// compiles as it did when it was the whole block path.
+    #[inline(never)]
+    fn sample_path(&mut self, channel: usize, buffer: &mut [f32]) {
+        for sample in buffer {
+            *sample = self.tick_channel(channel, *sample);
+        }
     }
 
     /// Processes one channel block in place. Out-of-range channels pass through
@@ -1524,12 +1579,18 @@ impl Dehum {
                 c.aim(self.tracker.notch_hz(), self.params);
                 c.control_left = CONTROL_INTERVAL;
             }
-            // A few sections: the rest of the control segment by the sample
-            // path itself, which is as fast for a short chain.
-            if (1..MIN_LANES).contains(&c.active_until) {
+            // A few sections, or caution after an overflow: the rest of the
+            // control segment by the sample path itself.
+            if c.caution > 0 || (1..MIN_LANES).contains(&c.active_until) {
+                c.caution = c.caution.saturating_sub(1);
+                let notches = c.active_until;
                 let end = done + c.control_left.min(buffer.len() - done);
-                for sample in &mut buffer[done..end] {
-                    *sample = self.tick_channel(channel, *sample);
+                self.sample_path(channel, &mut buffer[done..end]);
+                // An overflow there (it leaves no notch) keeps the caution up.
+                if let Some(c) = self.channels.get_mut(channel) {
+                    if notches > 0 && c.active_until == 0 {
+                        c.caution = CAUTION;
+                    }
                 }
                 done = end;
                 continue;
