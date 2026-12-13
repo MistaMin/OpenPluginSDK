@@ -25,8 +25,65 @@
 //! so latency is zero. Construction allocates; processing, parameter changes
 //! and reset do not. Non-finite input is treated as silence and output
 //! subnormals are flushed to zero.
+//!
+//! # The block path
+//!
+//! The block calls and [`Dehum::tick`] give the same output, bit for bit;
+//! `tick` is the definition. A block is cut into runs that end where a notch
+//! target moves (at most every 32 samples, and seldom). In a run the tracker
+//! goes first, because no notch reads it between two targets: the detector
+//! tones in a loop of their own up to the end of their measurement block, in
+//! automatic mode the 50 Hz and the 60 Hz tone side by side in the two lanes
+//! of one vector (`dehum/pair.rs`). Then the notches take the whole run,
+//! sixteen sections together:
+//! each section is one sample behind the one before it, so it still sees its
+//! inputs in order and does the arithmetic of the sample path, value by value,
+//! while the processor works on sixteen independent chains instead of one
+//! chain through every section. The sections sit in pairs of plain `f64`
+//! lanes, which the compiler turns into two-lane vector instructions; those
+//! round each lane exactly as the scalar ones do. There is no fused
+//! multiply-add, no reordered sum and no instruction-set requirement. With
+//! fewer than four notches active a block stays on the sample path, which is
+//! as fast for so short a chain.
+//!
+//! The lanes leave out the rare branches of the sample path: a glide that
+//! arrives, a notch that has faded out, an output that overflows. Each run is
+//! checked for them afterwards, and a run that met one is taken back and done
+//! again by the sample path's own code, so those cases are exact as well.
+//! After an overflow the channel goes by the sample path itself, until
+//! eight control segments in a row have passed without another, so hostile
+//! input costs what it costs there.
+//!
+//! The detector leaves out three things that reach no bit. The sines and
+//! cosines a measurement block ends with depend on its time alone, so one row
+//! of them serves every tone that ends a block at that time within one call:
+//! the two tones of a channel, and every channel of a `process_all` call no
+//! longer than a measurement block. A harmonic whose demodulator output is
+//! zero takes no angle, because its products are zeros whatever the angle
+//! is. And digital silence into a tone whose filters hold zeros moves nothing
+//! but its oscillator, so after one whole sample only the oscillator turns.
+//!
+//! The scratch of a run (4 KiB of dry samples, 5.4 KiB of sections as they
+//! were before it) is allocated with the processor; a block call keeps under
+//! 2 KiB of lanes on its stack.
+//!
+//! # Float modes
+//!
+//! The block calls equal `tick` in the modes a host leaves on its audio
+//! thread: rounding to nearest or toward zero, each with or without flush to
+//! zero (on x86_64 also denormals-are-zero, alone or with it). Rounding toward
+//! plus or minus infinity is outside this promise: on aarch64 a detector
+//! value can then differ from `tick` in its last bit, because compiled code
+//! may take the sign of a product from either factor, which gives the same
+//! number only where rounding is symmetric.
 
 use std::f64::consts::TAU;
+
+#[cfg(test)]
+mod exact;
+mod pair;
+#[cfg(test)]
+mod reference;
 
 /// Greatest number of notch sections per channel, including the fundamental.
 pub const MAX_HUM_HARMONICS: usize = 48;
@@ -42,6 +99,20 @@ pub const MAX_HUM_DEPTH_DB: f32 = 60.0;
 const MAX_GLIDE_HZ: f64 = 5.0;
 /// Control period of the notch targets, in samples.
 const CONTROL_INTERVAL: usize = 32;
+/// Longest run the block path takes through the notches in one go.
+const MAX_RUN: usize = 512;
+/// Shortest run worth the lane schedule; a shorter one goes sample by sample.
+const MIN_WAVE: usize = 8;
+/// Sections that advance together in the lane schedule.
+const GROUP: usize = 16;
+/// Two-lane pairs of one group.
+const PAIRS: usize = GROUP / 2;
+/// Fewest active sections for the lanes. A shorter chain gains nothing from
+/// them (their state lives in memory), so it stays on the sample path.
+const MIN_LANES: usize = 4;
+/// Control segments that go by the sample path after an output overflowed,
+/// counted again from every further overflow.
+const CAUTION: u8 = 8;
 /// Time constant of the coefficient and depth glide.
 const GLIDE_SECONDS: f64 = 0.03;
 /// Frequency measurement period of the tracker.
@@ -98,6 +169,10 @@ const DFS_ALL: [f64; 29] = [
 /// Sideband offsets around each harmonic so 2 Hz periodic kick/beat lines
 /// raise the background floor instead of triggering false detections.
 const BG_DFS: [f64; 8] = [-3.0, -2.5, -2.0, -1.5, 1.5, 2.0, 2.5, 3.0];
+
+/// Offsets a measurement block takes an angle for, per harmonic: the tracked
+/// ones, then the sidebands.
+const ANGLES: usize = DFS_ALL.len() + BG_DFS.len();
 
 /// Mains fundamental setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,6 +347,290 @@ fn flush(x: f64) -> f64 {
     if x.abs() < 1e-30 { 0.0 } else { x }
 }
 
+/// Non-finite input counts as silence.
+#[inline]
+fn dry(x: f32) -> f64 {
+    if x.is_finite() { f64::from(x) } else { 0.0 }
+}
+
+/// Two sections side by side, one per lane.
+type Pair = [f64; 2];
+
+/// What the lanes of a group move toward their targets: nothing,
+const GLIDE_NONE: u8 = 0;
+/// the coefficient that follows the notch frequency,
+const GLIDE_PITCH: u8 = 1;
+/// or all coefficients and the mix.
+const GLIDE_ALL: u8 = 2;
+
+#[inline(always)]
+fn add2(a: Pair, b: Pair) -> Pair {
+    [a[0] + b[0], a[1] + b[1]]
+}
+
+#[inline(always)]
+fn sub2(a: Pair, b: Pair) -> Pair {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+#[inline(always)]
+fn mul2(a: Pair, b: Pair) -> Pair {
+    [a[0] * b[0], a[1] * b[1]]
+}
+
+#[inline(always)]
+fn flush2(a: Pair) -> Pair {
+    [flush(a[0]), flush(a[1])]
+}
+
+/// One group of sections laid out for [`Lanes::run`]: pair `j` holds section
+/// `j` of the group in lane 0 and section `j + pairs` in lane 1.
+struct Lanes {
+    b0: [Pair; PAIRS],
+    c: [Pair; PAIRS],
+    r: [Pair; PAIRS],
+    mix: [Pair; PAIRS],
+    target_b0: [Pair; PAIRS],
+    target_c: [Pair; PAIRS],
+    target_r: [Pair; PAIRS],
+    target_mix: [Pair; PAIRS],
+    /// Input history. The two slots change roles (`x1`, `x2`) every step.
+    xs: [[Pair; PAIRS]; 2],
+    /// Output history, likewise.
+    ys: [[Pair; PAIRS]; 2],
+    /// `wave[j]` is the input of pair `j` and `wave[j + 1]` its output.
+    wave: [Pair; PAIRS + 1],
+    /// Fault switches of the exact-bit tests' negative controls.
+    #[cfg(test)]
+    fault: u16,
+}
+
+impl Lanes {
+    const ZERO: Self = Self {
+        b0: [[0.0; 2]; PAIRS],
+        c: [[0.0; 2]; PAIRS],
+        r: [[0.0; 2]; PAIRS],
+        mix: [[0.0; 2]; PAIRS],
+        target_b0: [[0.0; 2]; PAIRS],
+        target_c: [[0.0; 2]; PAIRS],
+        target_r: [[0.0; 2]; PAIRS],
+        target_mix: [[0.0; 2]; PAIRS],
+        xs: [[[0.0; 2]; PAIRS]; 2],
+        ys: [[[0.0; 2]; PAIRS]; 2],
+        wave: [[0.0; 2]; PAIRS + 1],
+        #[cfg(test)]
+        fault: 0,
+    };
+
+    /// Takes `io` through `sections` (one group, none of them idle) in place.
+    /// Step `n` gives sample `n - s` to section `s`, so every section gets its
+    /// inputs in order, from the section before it, one step later. A section
+    /// is read from its struct at its first step and written back after its
+    /// last; what its lane computes before and after is never used.
+    ///
+    /// The arithmetic is that of [`Section::tick`], operation for operation,
+    /// without its branches. `GLIDE` says what every lane moves toward its
+    /// targets: with `GLIDE_ALL` the three coefficients and the mix, with
+    /// `GLIDE_PITCH` only `c`, the one coefficient that depends on the notch
+    /// frequency (for groups whose other values sit on their targets, where
+    /// the glide of `tick` adds zero to them), with `GLIDE_NONE` nothing. No
+    /// lane tests for arrival. `false` says a branch would have been taken (or a lane
+    /// that should stand still moved): the result must then be thrown away. A
+    /// value that is not finite is not looked for here: it runs on through
+    /// every later section into the output, where the caller finds it.
+    #[inline(never)]
+    fn run<const GLIDE: u8>(
+        &mut self,
+        sections: &mut [Section],
+        io: &mut [f64],
+        glide: f64,
+    ) -> bool {
+        let m = sections.len().min(GROUP);
+        let len = io.len();
+        if m == 0 || len == 0 {
+            return true;
+        }
+        let pairs = m.div_ceil(2).min(PAIRS);
+        let lane = |s: usize| if s < pairs { (s, 0) } else { (s - pairs, 1) };
+        let (tap_j, tap_k) = lane(m - 1);
+        let g = [glide, glide];
+        let mut regular = true;
+        self.wave[0] = [io[0], 0.0];
+        for n in 0..len + m - 1 {
+            let newest = n & 1;
+            if let Some(section) = sections.get(n) {
+                self.load(section, lane(n), newest);
+            }
+            // The pairs from last to first: pair `j` reads the output its
+            // neighbour `j - 1` left in the step before. Written out, not
+            // looped: a loop gets vectorised across the pairs as well, with
+            // lane shuffles that cost more than the arithmetic.
+            if pairs > 7 {
+                self.pair::<GLIDE>(7, newest, g);
+            }
+            if pairs > 6 {
+                self.pair::<GLIDE>(6, newest, g);
+            }
+            if pairs > 5 {
+                self.pair::<GLIDE>(5, newest, g);
+            }
+            if pairs > 4 {
+                self.pair::<GLIDE>(4, newest, g);
+            }
+            if pairs > 3 {
+                self.pair::<GLIDE>(3, newest, g);
+            }
+            if pairs > 2 {
+                self.pair::<GLIDE>(2, newest, g);
+            }
+            if pairs > 1 {
+                self.pair::<GLIDE>(1, newest, g);
+            }
+            self.pair::<GLIDE>(0, newest, g);
+            // The last section has finished sample `n + 1 - m`.
+            if n + 1 >= m {
+                io[n + 1 - m] = self.wave[tap_j + 1][tap_k];
+            }
+            // Section `n + 1 - len` has finished the run.
+            let finished = (n + 1).checked_sub(len);
+            if let Some((s, section)) = finished.and_then(|s| Some((s, sections.get_mut(s)?))) {
+                regular &= self.store::<GLIDE>(section, lane(s), 1 - newest);
+            }
+            let next = if n + 1 < len { io[n + 1] } else { 0.0 };
+            self.wave[0] = [next, self.wave[pairs][0]];
+        }
+        regular
+    }
+
+    /// One step of pair `j`: both lanes at once, every load before the first
+    /// store. `newest` is the history slot that holds `x1` and `y1`; the
+    /// other one holds `x2` and `y2` and takes the new values.
+    #[inline(always)]
+    fn pair<const GLIDE: u8>(&mut self, j: usize, newest: usize, g: Pair) {
+        let (mut b0, mut c, mut r, mut mix) = (self.b0[j], self.c[j], self.r[j], self.mix[j]);
+        if GLIDE >= GLIDE_PITCH {
+            c = add2(c, mul2(g, sub2(self.target_c[j], c)));
+        }
+        if GLIDE >= GLIDE_ALL {
+            b0 = add2(b0, mul2(g, sub2(self.target_b0[j], b0)));
+            r = add2(r, mul2(g, sub2(self.target_r[j], r)));
+            mix = add2(mix, mul2(g, sub2(self.target_mix[j], mix)));
+        }
+        let (newest, older) = (newest & 1, 1 - (newest & 1));
+        let x = self.wave[j];
+        let (x1, x2) = (self.xs[newest][j], self.xs[older][j]);
+        let (y1, y2) = (self.ys[newest][j], self.ys[older][j]);
+        let y = sub2(
+            add2(mul2(b0, add2(x, x2)), mul2(c, sub2(x1, y1))),
+            mul2(r, y2),
+        );
+        let out = add2(x, mul2(mix, sub2(y, x)));
+        if GLIDE >= GLIDE_PITCH {
+            self.c[j] = c;
+        }
+        if GLIDE >= GLIDE_ALL {
+            self.b0[j] = b0;
+            self.r[j] = r;
+            self.mix[j] = mix;
+        }
+        self.xs[older][j] = flush2(x);
+        self.ys[older][j] = flush2(y);
+        self.wave[j + 1] = out;
+    }
+
+    #[inline]
+    fn load(&mut self, s: &Section, (j, k): (usize, usize), newest: usize) {
+        self.b0[j][k] = s.coeff.b0;
+        self.c[j][k] = s.coeff.c;
+        self.r[j][k] = s.coeff.r;
+        self.mix[j][k] = s.mix;
+        self.target_b0[j][k] = s.target.b0;
+        self.target_c[j][k] = s.target.c;
+        self.target_r[j][k] = s.target.r;
+        self.target_mix[j][k] = s.mix_target;
+        self.xs[newest][j][k] = s.x1;
+        self.xs[1 - newest][j][k] = s.x2;
+        self.ys[newest][j][k] = s.y1;
+        self.ys[1 - newest][j][k] = s.y2;
+    }
+
+    /// Writes a lane back to its section. `false`: the lane did something
+    /// [`Section::tick`] would not have done.
+    ///
+    /// A gliding lane is tested once, here, for the arrivals `tick` tests for
+    /// in every sample. That is enough: with `0 <= glide < 0.5` every step
+    /// `v + glide * (t - v)` lands between `v` and `t` (rounding keeps order),
+    /// so the distances `|v - t|` never grow and a test that fails after the
+    /// last sample failed after every sample before it.
+    #[inline]
+    fn store<const GLIDE: u8>(
+        &self,
+        s: &mut Section,
+        (j, k): (usize, usize),
+        newest: usize,
+    ) -> bool {
+        let mut regular = true;
+        if GLIDE >= GLIDE_PITCH {
+            let now = Coeff {
+                b0: self.b0[j][k],
+                c: self.c[j][k],
+                r: self.r[j][k],
+            };
+            let mix = self.mix[j][k];
+            let t = s.target;
+            let same = |a: f64, b: f64| a.to_bits() == b.to_bits();
+            regular = if !s.ramping {
+                // A settled lane glides from its target to its target.
+                same(now.b0, s.coeff.b0)
+                    && same(now.c, s.coeff.c)
+                    && same(now.r, s.coeff.r)
+                    && same(mix, s.mix)
+            } else if same(s.mix, s.mix_target) {
+                // The mix has arrived; `tick` waits for the coefficients.
+                let waiting = (now.b0 - t.b0).abs() >= 1e-11
+                    || (now.c - t.c).abs() >= 1e-11
+                    || (now.r - t.r).abs() >= 1e-11;
+                #[cfg(test)]
+                let waiting = waiting || self.fault & exact::FAULT_ARRIVAL != 0;
+                same(mix, s.mix) && waiting
+            } else {
+                // `tick` waits for the mix to come within its snap distance.
+                (mix - s.mix_target).abs() >= 1e-5
+            };
+            s.coeff = now;
+            s.mix = mix;
+        }
+        s.x1 = self.xs[newest][j][k];
+        s.x2 = self.xs[1 - newest][j][k];
+        s.y1 = self.ys[newest][j][k];
+        s.y2 = self.ys[1 - newest][j][k];
+        regular
+    }
+}
+
+/// Takes `io` through `sections` in place with [`Section::tick`] itself, every
+/// section one sample behind the one before it: the schedule of the lanes
+/// with every branch of the sample path, except the reset of all sections
+/// after an output that is not finite.
+fn wave_ticks(sections: &mut [Section], io: &mut [f64], glide: f64) {
+    let (m, len) = (sections.len().min(MAX_HUM_HARMONICS), io.len());
+    if m == 0 || len == 0 {
+        return;
+    }
+    let mut carry = [0.0_f64; MAX_HUM_HARMONICS];
+    for n in 0..len + m - 1 {
+        for s in ((n + 1).saturating_sub(len)..=n.min(m - 1)).rev() {
+            let x = if s == 0 { io[n] } else { carry[s - 1] };
+            let y = sections[s].tick(x, glide);
+            if s == m - 1 {
+                io[n - s] = y;
+            } else {
+                carry[s] = y;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Cpx {
     re: f64,
@@ -382,8 +741,9 @@ impl Tone {
         }
     }
 
-    #[inline]
-    fn tick(&mut self, x: f64) -> Option<ToneReading> {
+    /// The arithmetic of one sample: everything but the block count.
+    #[inline(always)]
+    fn demodulate(&mut self, x: f64) {
         let c1 = self.osc_cos;
         let s1 = self.osc_sin;
 
@@ -416,6 +776,39 @@ impl Tone {
         let next_sin = s1 * self.step_cos + c1 * self.step_sin;
         self.osc_cos = next_cos;
         self.osc_sin = next_sin;
+    }
+
+    /// [`Tone::demodulate`] over samples that end no measurement block: fewer
+    /// than `block_left` of them. One loop, with the state in registers.
+    fn demodulate_run(&mut self, dry: &[f64]) {
+        for x in dry {
+            self.demodulate(*x);
+        }
+        self.block_left -= dry.len();
+    }
+
+    /// The oscillator step of [`Tone::demodulate`], alone.
+    #[inline(always)]
+    fn turn(&mut self) {
+        let c1 = self.osc_cos;
+        let s1 = self.osc_sin;
+        let next_cos = c1 * self.step_cos - s1 * self.step_sin;
+        let next_sin = s1 * self.step_cos + c1 * self.step_sin;
+        self.osc_cos = next_cos;
+        self.osc_sin = next_sin;
+    }
+
+    /// Every filter state a sample moves is a zero, of either sign: the four
+    /// fast stages and both poles of the four harmonics. Sound leaves at the
+    /// first comparison.
+    fn settled(&self) -> bool {
+        let zero = |c: &Cpx| c.re == 0.0 && c.im == 0.0;
+        self.fast.iter().all(zero) && self.harm.iter().all(|h| zero(&h.p1) && zero(&h.p2))
+    }
+
+    #[inline]
+    fn tick(&mut self, x: f64, angles: &mut Angles) -> Option<ToneReading> {
+        self.demodulate(x);
 
         self.block_left -= 1;
         if self.block_left > 0 {
@@ -429,10 +822,10 @@ impl Tone {
         if self.bank_time >= BANK_WRAP_SECONDS {
             self.bank_time -= BANK_WRAP_SECONDS;
         }
-        Some(self.finish_block())
+        Some(self.finish_block(angles))
     }
 
-    fn finish_block(&mut self) -> ToneReading {
+    fn finish_block(&mut self, angles: &mut Angles) -> ToneReading {
         for stage in &mut self.fast {
             stage.re = flush(stage.re);
             stage.im = flush(stage.im);
@@ -469,12 +862,13 @@ impl Tone {
             harm.p2.re = flush(harm.p2.re);
             harm.p2.im = flush(harm.p2.im);
 
-            let k = (idx + 1) as f64;
             let zr = 2.0 * harm.p2.re;
             let zi = 2.0 * harm.p2.im;
+            let (tracked, sidebands) = angles
+                .row(self.bank_time, idx, zr, zi)
+                .split_at(DFS_ALL.len());
 
-            for ((&df, e1), e2) in DFS_ALL.iter().zip(&mut harm.c1).zip(&mut harm.c2) {
-                let (sa, ca) = (TAU * k * df * self.bank_time).sin_cos();
+            for ((&(sa, ca), e1), e2) in tracked.iter().zip(&mut harm.c1).zip(&mut harm.c2) {
                 let r = zr * ca + zi * sa;
                 let im = zi * ca - zr * sa;
                 e1.re = flush(e1.re + self.g_bank * (r - e1.re));
@@ -484,8 +878,7 @@ impl Tone {
             }
 
             let mut bg_sq = 0.0_f64;
-            for ((&df, e1), e2) in BG_DFS.iter().zip(&mut harm.bg1).zip(&mut harm.bg2) {
-                let (sa, ca) = (TAU * k * df * self.bank_time).sin_cos();
+            for ((&(sa, ca), e1), e2) in sidebands.iter().zip(&mut harm.bg1).zip(&mut harm.bg2) {
                 let r = zr * ca + zi * sa;
                 let im = zi * ca - zr * sa;
                 e1.re = flush(e1.re + self.g_bank * (r - e1.re));
@@ -589,6 +982,90 @@ impl Tone {
             auto_on,
             auto_keep,
         }
+    }
+}
+
+/// The `(sin, cos)` of `TAU * k * df * bank_time` for the harmonics `k` of 1
+/// to 4 and every offset `df`, at one bank time: what a measurement block
+/// ends with. They depend on the bank time alone, and every tone of a
+/// processor counts its bank time alike. So the first tone that ends a block
+/// at a bank time computes a harmonic's row, and every other tone that ends
+/// one there in the same call reads it: the other tone of the channel always,
+/// the other channels when a `process_all` call is no longer than a
+/// measurement block.
+///
+/// Equal operands give equal `sin_cos` bits only within one float mode, and a
+/// host may come back in another. So every processing call starts with
+/// [`Angles::clear`]: no row outlives the call it was computed in.
+// shortcut: one bank time is kept, so the channels of a call longer than a
+// measurement block share no rows; keep a row per block end if that matters.
+struct Angles {
+    /// Bits of the bank time the rows are for.
+    time: u64,
+    /// The harmonics whose row is computed.
+    full: [bool; 4],
+    rows: [[(f64, f64); ANGLES]; 4],
+    /// Switches of the exact-bit tests.
+    #[cfg(test)]
+    test: u16,
+}
+
+/// The angle zero, for a harmonic that needs none.
+const NO_ANGLES: [(f64, f64); ANGLES] = [(0.0, 1.0); ANGLES];
+
+impl Angles {
+    const EMPTY: Self = Self {
+        time: 0,
+        full: [false; 4],
+        rows: [[(0.0, 0.0); ANGLES]; 4],
+        #[cfg(test)]
+        test: 0,
+    };
+
+    /// Drops every row: the start of a processing call.
+    #[inline]
+    fn clear(&mut self) {
+        #[cfg(test)]
+        if self.test & exact::FAULT_KEPT != 0 {
+            return;
+        }
+        self.full = [false; 4];
+    }
+
+    /// The row of harmonic `idx + 1` at `bank_time`, for a bank output of
+    /// `zr + i zi`.
+    ///
+    /// An output of zero (either sign, both parts) needs no angle. The
+    /// products `r` and `im` that a block end forms from it are zeros
+    /// whatever the angle is, and the states they move are `flush` outputs:
+    /// `+0.0`, or at least 1e-30 in size. For a state `e` that is not zero,
+    /// `±0 - e` is `-e` exactly. For a zero one the sum is a zero, which
+    /// `flush` returns as `+0.0`. No bit depends on the angle, so none is
+    /// computed.
+    fn row(&mut self, bank_time: f64, idx: usize, zr: f64, zi: f64) -> &[(f64, f64); ANGLES] {
+        let quiet = zr == 0.0 && zi == 0.0;
+        #[cfg(test)]
+        let quiet = exact::quiet(self.test, quiet, zr);
+        if quiet {
+            return &NO_ANGLES;
+        }
+        let bits = bank_time.to_bits();
+        let moved = self.time != bits;
+        #[cfg(test)]
+        let moved = exact::moved(self.test, moved);
+        if moved {
+            self.time = bits;
+            self.full = [false; 4];
+        }
+        let k = (idx + 1) as f64;
+        let (full, row) = (&mut self.full[idx & 3], &mut self.rows[idx & 3]);
+        if !*full {
+            for (slot, &df) in row.iter_mut().zip(DFS_ALL.iter().chain(&BG_DFS)) {
+                *slot = (TAU * k * df * bank_time).sin_cos();
+            }
+            *full = true;
+        }
+        row
     }
 }
 
@@ -755,6 +1232,11 @@ struct Channel {
     active_until: usize,
     /// Fundamental the notch targets were computed for; NaN forces them anew.
     aimed_hz: f64,
+    /// Control segments still to go by the sample path after an overflow.
+    caution: u8,
+    /// Fault switches of the exact-bit tests' negative controls.
+    #[cfg(test)]
+    fault: u16,
 }
 
 impl Channel {
@@ -769,6 +1251,9 @@ impl Channel {
             control_left: 0,
             active_until: 0,
             aimed_hz: f64::NAN,
+            caution: 0,
+            #[cfg(test)]
+            fault: 0,
         }
     }
 
@@ -818,7 +1303,216 @@ impl Channel {
         self.reset_tones();
         self.sections.fill(Section::IDLE);
         self.active_until = 0;
+        self.caution = 0;
         self.retune();
+    }
+
+    /// One sample through the cascade, section after section: the schedule
+    /// that defines the output.
+    #[inline]
+    fn tick_sections(&mut self, dry: f64) -> f32 {
+        let mut y = dry;
+        let active = self.active_until.min(self.sections.len());
+        let glide = self.glide;
+        for section in &mut self.sections[..active] {
+            y = section.tick(y, glide);
+        }
+        let out = flush(y) as f32;
+        if out.is_finite() {
+            out
+        } else {
+            self.sections.fill(Section::IDLE);
+            self.active_until = 0;
+            self.aimed_hz = f64::NAN;
+            0.0
+        }
+    }
+
+    /// The sample path over one run: `dry` through the cascade, sample by
+    /// sample. A control point inside the run (the first after `lead`
+    /// samples) had nothing to move when the tracker passed it, so it matters
+    /// only after a reset, which takes the notches back to `fundamental`.
+    fn replay(
+        &mut self,
+        dry: &[f64],
+        out: &mut [f32],
+        lead: usize,
+        fundamental: f64,
+        params: DehumParams,
+    ) {
+        let mut left = lead;
+        for (o, d) in out.iter_mut().zip(dry) {
+            if left == 0 {
+                self.aim(fundamental, params);
+                left = CONTROL_INTERVAL;
+            }
+            left -= 1;
+            *o = self.tick_sections(*d);
+        }
+    }
+
+    /// The tones in use (`on`: 50 Hz, 60 Hz) over samples that end no
+    /// measurement block of theirs.
+    ///
+    /// Digital silence into settled tones takes a path of its own. Every
+    /// filter stage moves by `s + lp * (input - s)`, and with a zero for the
+    /// sample every input is a zero. One whole sample takes a state that is a
+    /// zero, of either sign, to the zero this update keeps for either sign of
+    /// the sample (`-0.0` when rounding toward minus infinity, `+0.0`
+    /// otherwise; the flush modes leave zeros alone). From the second sample
+    /// on a stretch of zeros therefore changes nothing but the oscillator,
+    /// which turns by its own two expressions.
+    fn tones_run(&mut self, on: [bool; 2], dry: &[f64]) {
+        let Some(first) = dry.first() else {
+            return;
+        };
+        #[cfg(test)]
+        let fault = self.fault;
+        #[cfg(test)]
+        let settled = |tone: &Tone| exact::settled(fault, tone);
+        #[cfg(not(test))]
+        let settled = Tone::settled;
+        let [a, b] = &mut self.tones;
+        if (!on[0] || settled(a)) && (!on[1] || settled(b)) && dry.iter().all(|x| *x == 0.0) {
+            if on[0] {
+                a.demodulate(*first);
+            }
+            if on[1] {
+                b.demodulate(*first);
+            }
+            // Both in one loop: one oscillator turns while the other waits
+            // for its products.
+            for _ in 1..dry.len() {
+                if on[0] {
+                    a.turn();
+                }
+                if on[1] {
+                    b.turn();
+                }
+            }
+            if on[0] {
+                a.block_left -= dry.len();
+            }
+            if on[1] {
+                b.block_left -= dry.len();
+            }
+            return;
+        }
+        match on {
+            [true, true] => {
+                #[cfg(test)]
+                if fault & exact::FAULT_LANES != 0 {
+                    exact::cross(&mut self.tones);
+                }
+                pair::demodulate(&mut self.tones, dry);
+                #[cfg(test)]
+                if fault & exact::FAULT_LANES != 0 {
+                    exact::cross(&mut self.tones);
+                }
+            }
+            [true, false] => a.demodulate_run(dry),
+            [false, true] => b.demodulate_run(dry),
+            [false, false] => {}
+        }
+    }
+
+    /// The lane schedule over one run, group after group. `false`: some lane
+    /// met a case the lanes leave out, and the sections and `io` are spoilt.
+    fn run_lanes(&mut self, io: &mut [f64]) -> bool {
+        let active = self.active_until.min(self.sections.len());
+        let glide = self.glide;
+        #[cfg(test)]
+        let fault = self.fault;
+        let sections = &mut self.sections[..active];
+        if !(0.0..0.5).contains(&glide) || sections.iter().any(|s| s.mix == 0.0 && !s.ramping) {
+            return false;
+        }
+        let mut lanes = Lanes::ZERO;
+        #[cfg(test)]
+        {
+            lanes.fault = fault;
+        }
+        for group in sections.chunks_mut(GROUP) {
+            // Where a value sits on its target, bit for bit, and is not zero,
+            // the glide of `tick` computes `v + glide * 0.0`, which is `v`.
+            let rests = |v: f64, target: f64| v.to_bits() == target.to_bits() && v != 0.0;
+            let still = !group.iter().any(|s| s.ramping);
+            #[cfg(test)]
+            let still = still || exact::still(fault, group.iter().all(|s| s.ramping));
+            let regular = if still {
+                lanes.run::<GLIDE_NONE>(group, io, glide)
+            } else if group.iter().all(|s| {
+                rests(s.coeff.b0, s.target.b0)
+                    && rests(s.coeff.r, s.target.r)
+                    && rests(s.mix, s.mix_target)
+            }) {
+                lanes.run::<GLIDE_PITCH>(group, io, glide)
+            } else {
+                lanes.run::<GLIDE_ALL>(group, io, glide)
+            };
+            if !regular {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Takes one run through the cascade: `out` holds the input and gets the
+    /// output, `io` holds the dry samples and is scratch, and so is `saved`,
+    /// which has room for every section. The lanes go first; a run that met
+    /// one of the cases they leave out is done again with [`Section::tick`],
+    /// and a run whose output overflows (which resets every section in the
+    /// middle of the run) by the sample path.
+    fn run(
+        &mut self,
+        io: &mut [f64],
+        saved: &mut [Section],
+        out: &mut [f32],
+        lead: usize,
+        fundamental: f64,
+        params: DehumParams,
+    ) {
+        let active = self.active_until.min(self.sections.len());
+        if active == 0 {
+            // No notch: the sample path only rounds the dry sample, and a dry
+            // sample came from a finite `f32`, so nothing can overflow.
+            for (o, d) in out.iter_mut().zip(io.iter()) {
+                *o = flush(*d) as f32;
+            }
+            return;
+        }
+        if io.len() < MIN_WAVE {
+            return self.replay(io, out, lead, fundamental, params);
+        }
+        saved[..active].copy_from_slice(&self.sections[..active]);
+        let again = |io: &mut [f64], out: &[f32]| {
+            for (d, x) in io.iter_mut().zip(out) {
+                *d = dry(*x);
+            }
+        };
+
+        let regular = self.run_lanes(io);
+        #[cfg(test)]
+        let regular = regular || self.fault & exact::FAULT_NO_EVENT != 0;
+        if !regular {
+            self.sections[..active].copy_from_slice(&saved[..active]);
+            again(io, out);
+            wave_ticks(&mut self.sections[..active], io, self.glide);
+        }
+
+        let finite = io.iter().all(|v| (flush(*v) as f32).is_finite());
+        #[cfg(test)]
+        let finite = finite || self.fault & exact::FAULT_NO_REPLAY != 0;
+        if finite {
+            for (o, v) in out.iter_mut().zip(io.iter()) {
+                *o = flush(*v) as f32;
+            }
+        } else {
+            self.sections[..active].copy_from_slice(&saved[..active]);
+            again(io, out);
+            self.replay(io, out, lead, fundamental, params);
+            self.caution = CAUTION;
+        }
     }
 }
 
@@ -850,6 +1544,13 @@ pub struct Dehum {
     tracker: SharedTracker,
     channels: Vec<Channel>,
     votes: Vec<ChannelVote>,
+    /// The block-end angles of this processing call.
+    angles: Angles,
+    /// Scratch of the block calls, allocated here so that no call builds it
+    /// on its stack: the dry samples of a run,
+    io: Vec<f64>,
+    /// and the sections as they were before it, for a run that is done again.
+    saved: Vec<Section>,
 }
 
 impl Dehum {
@@ -867,6 +1568,9 @@ impl Dehum {
             tracker: SharedTracker::new(params.mains),
             channels: (0..n_ch).map(|_| Channel::new(sample_rate)).collect(),
             votes: vec![ChannelVote::default(); n_ch],
+            angles: Angles::EMPTY,
+            io: vec![0.0; MAX_RUN],
+            saved: vec![Section::IDLE; MAX_HUM_HARMONICS],
         }
     }
 
@@ -944,6 +1648,77 @@ impl Dehum {
         }
     }
 
+    /// Gives one sample of `channel` to its detector tones and a finished
+    /// measurement block to the shared tracker. Reads no notch state, and no
+    /// notch reads the tracker between two control points.
+    #[inline]
+    fn track(
+        tracker: &mut SharedTracker,
+        votes: &mut [ChannelVote],
+        angles: &mut Angles,
+        c: &mut Channel,
+        channel: usize,
+        dry: f64,
+    ) {
+        let (r50, r60) = match tracker.mode {
+            Mains::Hz50 => (c.tones[0].tick(dry, angles), None),
+            Mains::Hz60 => (None, c.tones[1].tick(dry, angles)),
+            Mains::Auto => (c.tones[0].tick(dry, angles), c.tones[1].tick(dry, angles)),
+        };
+        if r50.is_some() || r60.is_some() {
+            c.vote.seen = true;
+            c.block_idx += 1;
+            if let Some(v50) = r50 {
+                c.vote.r50 = v50;
+            }
+            if let Some(v60) = r60 {
+                c.vote.r60 = v60;
+            }
+            if let Some(slot) = votes.get_mut(channel) {
+                *slot = c.vote;
+            }
+            tracker.update(votes, c.block_idx);
+        }
+    }
+
+    /// [`Dehum::track`] over a stretch of one channel. A tone reads nothing
+    /// but its own state and the sample, so the samples that end no
+    /// measurement block go through the tones in a loop of their own
+    /// ([`Channel::tones_run`]); a sample that ends one goes through `track`,
+    /// where the votes and the tracker see it as they always do.
+    fn track_run(
+        tracker: &mut SharedTracker,
+        votes: &mut [ChannelVote],
+        angles: &mut Angles,
+        c: &mut Channel,
+        channel: usize,
+        dry: &[f64],
+    ) {
+        let (use50, use60) = match tracker.mode {
+            Mains::Hz50 => (true, false),
+            Mains::Hz60 => (false, true),
+            Mains::Auto => (true, true),
+        };
+        let mut rest = dry;
+        while !rest.is_empty() {
+            let mut quiet = rest.len();
+            if use50 {
+                quiet = quiet.min(c.tones[0].block_left.saturating_sub(1));
+            }
+            if use60 {
+                quiet = quiet.min(c.tones[1].block_left.saturating_sub(1));
+            }
+            let (head, tail) = rest.split_at(quiet);
+            c.tones_run([use50, use60], head);
+            rest = tail;
+            if let Some((x, tail)) = rest.split_first() {
+                Self::track(tracker, votes, angles, c, channel, *x);
+                rest = tail;
+            }
+        }
+    }
+
+    /// The sample path, as it was first written: the definition of the output.
     #[inline]
     fn tick_channel(&mut self, channel: usize, x: f32) -> f32 {
         let Some(c) = self.channels.get_mut(channel) else {
@@ -957,10 +1732,11 @@ impl Dehum {
         c.control_left -= 1;
 
         let dry = if x.is_finite() { f64::from(x) } else { 0.0 };
+        let angles = &mut self.angles;
         let (r50, r60) = match self.tracker.mode {
-            Mains::Hz50 => (c.tones[0].tick(dry), None),
-            Mains::Hz60 => (None, c.tones[1].tick(dry)),
-            Mains::Auto => (c.tones[0].tick(dry), c.tones[1].tick(dry)),
+            Mains::Hz50 => (c.tones[0].tick(dry, angles), None),
+            Mains::Hz60 => (None, c.tones[1].tick(dry, angles)),
+            Mains::Auto => (c.tones[0].tick(dry, angles), c.tones[1].tick(dry, angles)),
         };
         let mut block_done = false;
         let mut ch_block_idx = 0_u64;
@@ -1004,14 +1780,81 @@ impl Dehum {
         }
     }
 
+    /// The sample path over a stretch. A function of its own, so that it
+    /// compiles as it did when it was the whole block path.
+    #[inline(never)]
+    fn sample_path(&mut self, channel: usize, buffer: &mut [f32]) {
+        for sample in buffer {
+            *sample = self.tick_channel(channel, *sample);
+        }
+    }
+
     /// Processes one channel block in place. Out-of-range channels pass through
     /// untouched. No allocation.
     pub fn process_in_place(&mut self, channel: usize, buffer: &mut [f32]) {
-        if channel >= self.channels.len() {
-            return;
-        }
-        for sample in buffer {
-            *sample = self.tick_channel(channel, *sample);
+        self.angles.clear();
+        self.block(channel, buffer);
+    }
+
+    /// One channel block in place, inside a processing call.
+    fn block(&mut self, channel: usize, buffer: &mut [f32]) {
+        let mut done = 0;
+        while done < buffer.len() {
+            let Some(c) = self.channels.get_mut(channel) else {
+                return;
+            };
+            if c.control_left == 0 {
+                c.aim(self.tracker.notch_hz(), self.params);
+                c.control_left = CONTROL_INTERVAL;
+            }
+            // A few sections, or caution after an overflow: the rest of the
+            // control segment by the sample path itself.
+            if c.caution > 0 || (1..MIN_LANES).contains(&c.active_until) {
+                c.caution = c.caution.saturating_sub(1);
+                let notches = c.active_until;
+                let end = done + c.control_left.min(buffer.len() - done);
+                self.sample_path(channel, &mut buffer[done..end]);
+                // An overflow there (it leaves no notch) keeps the caution up.
+                if let Some(c) = self.channels.get_mut(channel) {
+                    if notches > 0 && c.active_until == 0 {
+                        c.caution = CAUTION;
+                    }
+                }
+                done = end;
+                continue;
+            }
+            let lead = c.control_left;
+            let fundamental = c.aimed_hz;
+            let most = MAX_RUN.min(buffer.len() - done);
+            let mut len = 0;
+            loop {
+                let stretch = c.control_left.min(most - len);
+                let part = &mut self.io[len..len + stretch];
+                for (d, x) in part.iter_mut().zip(&buffer[done + len..]) {
+                    *d = dry(*x);
+                }
+                Self::track_run(&mut self.tracker, &mut self.votes, &mut self.angles, c, channel, part);
+                c.control_left -= stretch;
+                len += stretch;
+                // A control point that has nothing to move does not end the run.
+                if len == most || self.tracker.notch_hz() != c.aimed_hz {
+                    break;
+                }
+                c.control_left = CONTROL_INTERVAL;
+            }
+            c.run(
+                &mut self.io[..len],
+                &mut self.saved,
+                &mut buffer[done..done + len],
+                lead,
+                fundamental,
+                self.params,
+            );
+            #[cfg(test)]
+            if c.fault & exact::FAULT_BIT != 0 {
+                buffer[done] = f32::from_bits(buffer[done].to_bits() ^ 1);
+            }
+            done += len;
         }
     }
 
@@ -1026,14 +1869,16 @@ impl Dehum {
     /// Processes every channel of a planar block in place. All channels share one
     /// tracker decision while keeping independent notch state. No allocation.
     pub fn process_all(&mut self, io: &mut [&mut [f32]]) {
+        self.angles.clear();
         for (channel, buffer) in io.iter_mut().enumerate().take(self.channels.len()) {
-            self.process_in_place(channel, buffer);
+            self.block(channel, buffer);
         }
     }
 
     /// One sample in, one sample out. Out-of-range channels pass `x` through
     /// untouched. No allocation.
     pub fn tick(&mut self, channel: usize, x: f32) -> f32 {
+        self.angles.clear();
         self.tick_channel(channel, x)
     }
 }
