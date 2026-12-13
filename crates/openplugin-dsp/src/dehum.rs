@@ -31,8 +31,9 @@
 //! The block calls and [`Dehum::tick`] give the same output, bit for bit;
 //! `tick` is the definition. A block is cut into runs that end where a notch
 //! target moves (at most every 32 samples, and seldom). In a run the tracker
-//! goes first, sample by sample, because no notch reads it between two
-//! targets. Then the notches take the whole run, sixteen sections together:
+//! goes first, because no notch reads it between two targets: each detector
+//! tone in a loop of its own up to the end of its measurement block. Then the
+//! notches take the whole run, sixteen sections together:
 //! each section is one sample behind the one before it, so it still sees its
 //! inputs in order and does the arithmetic of the sample path, value by value,
 //! while the processor works on sixteen independent chains instead of one
@@ -701,8 +702,9 @@ impl Tone {
         }
     }
 
-    #[inline]
-    fn tick(&mut self, x: f64) -> Option<ToneReading> {
+    /// The arithmetic of one sample: everything but the block count.
+    #[inline(always)]
+    fn demodulate(&mut self, x: f64) {
         let c1 = self.osc_cos;
         let s1 = self.osc_sin;
 
@@ -735,6 +737,20 @@ impl Tone {
         let next_sin = s1 * self.step_cos + c1 * self.step_sin;
         self.osc_cos = next_cos;
         self.osc_sin = next_sin;
+    }
+
+    /// [`Tone::demodulate`] over samples that end no measurement block: fewer
+    /// than `block_left` of them. One loop, with the state in registers.
+    fn demodulate_run(&mut self, dry: &[f64]) {
+        for x in dry {
+            self.demodulate(*x);
+        }
+        self.block_left -= dry.len();
+    }
+
+    #[inline]
+    fn tick(&mut self, x: f64) -> Option<ToneReading> {
+        self.demodulate(x);
 
         self.block_left -= 1;
         if self.block_left > 0 {
@@ -1438,6 +1454,47 @@ impl Dehum {
         }
     }
 
+    /// [`Dehum::track`] over a stretch of one channel. A tone reads nothing
+    /// but its own state and the sample, so the samples that end no
+    /// measurement block go through each tone in a loop of its own; a sample
+    /// that ends one goes through `track`, where the votes and the tracker
+    /// see it as they always do.
+    fn track_run(
+        tracker: &mut SharedTracker,
+        votes: &mut [ChannelVote],
+        c: &mut Channel,
+        channel: usize,
+        dry: &[f64],
+    ) {
+        let (use50, use60) = match tracker.mode {
+            Mains::Hz50 => (true, false),
+            Mains::Hz60 => (false, true),
+            Mains::Auto => (true, true),
+        };
+        let mut rest = dry;
+        while !rest.is_empty() {
+            let mut quiet = rest.len();
+            if use50 {
+                quiet = quiet.min(c.tones[0].block_left.saturating_sub(1));
+            }
+            if use60 {
+                quiet = quiet.min(c.tones[1].block_left.saturating_sub(1));
+            }
+            let (head, tail) = rest.split_at(quiet);
+            if use50 {
+                c.tones[0].demodulate_run(head);
+            }
+            if use60 {
+                c.tones[1].demodulate_run(head);
+            }
+            rest = tail;
+            if let Some((x, tail)) = rest.split_first() {
+                Self::track(tracker, votes, c, channel, *x);
+                rest = tail;
+            }
+        }
+    }
+
     #[inline]
     fn tick_channel(&mut self, channel: usize, x: f32) -> f32 {
         let Some(c) = self.channels.get_mut(channel) else {
@@ -1483,10 +1540,11 @@ impl Dehum {
             let mut len = 0;
             loop {
                 let stretch = c.control_left.min(most - len);
-                for (d, x) in io[len..len + stretch].iter_mut().zip(&buffer[done + len..]) {
+                let part = &mut io[len..len + stretch];
+                for (d, x) in part.iter_mut().zip(&buffer[done + len..]) {
                     *d = dry(*x);
-                    Self::track(&mut self.tracker, &mut self.votes, c, channel, *d);
                 }
+                Self::track_run(&mut self.tracker, &mut self.votes, c, channel, part);
                 c.control_left -= stretch;
                 len += stretch;
                 // A control point that has nothing to move does not end the run.
