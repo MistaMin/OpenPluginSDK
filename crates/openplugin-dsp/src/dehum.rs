@@ -25,8 +25,21 @@
 //! so latency is zero. Construction allocates; processing, parameter changes
 //! and reset do not. Non-finite input is treated as silence and output
 //! subnormals are flushed to zero.
+//!
+//! The block calls and [`Dehum::tick`] give the same output, bit for bit. A
+//! block runs one control segment at a time: first the tracker, sample by
+//! sample, then the notches section by section, four neighbouring sections
+//! together, each one sample behind the one before it. Every section still
+//! sees its inputs in order and does the same arithmetic; only the schedule
+//! differs, which breaks the long dependency chain of one sample through all
+//! sections.
 
 use std::f64::consts::TAU;
+
+#[cfg(test)]
+mod exact;
+#[cfg(test)]
+mod reference;
 
 /// Greatest number of notch sections per channel, including the fundamental.
 pub const MAX_HUM_HARMONICS: usize = 48;
@@ -755,6 +768,9 @@ struct Channel {
     active_until: usize,
     /// Fundamental the notch targets were computed for; NaN forces them anew.
     aimed_hz: f64,
+    /// Fault switches of the exact-bit tests' negative controls.
+    #[cfg(test)]
+    fault: u8,
 }
 
 impl Channel {
@@ -769,6 +785,8 @@ impl Channel {
             control_left: 0,
             active_until: 0,
             aimed_hz: f64::NAN,
+            #[cfg(test)]
+            fault: 0,
         }
     }
 
@@ -819,6 +837,89 @@ impl Channel {
         self.sections.fill(Section::IDLE);
         self.active_until = 0;
         self.retune();
+    }
+
+    /// One sample through the cascade, section after section: the schedule
+    /// that defines the output.
+    #[inline]
+    fn tick_sections(&mut self, dry: f64) -> f32 {
+        let mut y = dry;
+        let active = self.active_until.min(self.sections.len());
+        let glide = self.glide;
+        for section in &mut self.sections[..active] {
+            y = section.tick(y, glide);
+        }
+        let out = flush(y) as f32;
+        if out.is_finite() {
+            out
+        } else {
+            self.sections.fill(Section::IDLE);
+            self.active_until = 0;
+            self.aimed_hz = f64::NAN;
+            0.0
+        }
+    }
+
+    /// Runs one control segment (no retargeting inside, at most
+    /// `CONTROL_INTERVAL` samples) through the cascade, section-major: four
+    /// neighbouring sections advance together, each one sample behind the one
+    /// before it. An output that is not finite resets every section in the
+    /// middle of a segment, which this schedule cannot follow, so that segment
+    /// is taken back and run again sample by sample.
+    fn run_segment(&mut self, dry: &[f64], out: &mut [f32]) {
+        let len = dry.len().min(out.len()).min(CONTROL_INTERVAL);
+        let active = self.active_until.min(self.sections.len());
+        let glide = self.glide;
+        let mut saved = [Section::IDLE; MAX_HUM_HARMONICS];
+        saved[..active].copy_from_slice(&self.sections[..active]);
+        let mut y = [0.0_f64; CONTROL_INTERVAL];
+        y[..len].copy_from_slice(&dry[..len]);
+
+        let mut quads = self.sections[..active].chunks_exact_mut(4);
+        for quad in &mut quads {
+            if let [a, b, c, d] = quad {
+                let (mut ab, mut bc, mut cd) = (0.0, 0.0, 0.0);
+                for n in 0..len + 3 {
+                    if n >= 3 {
+                        y[n - 3] = d.tick(cd, glide);
+                    }
+                    if (2..len + 2).contains(&n) {
+                        cd = c.tick(bc, glide);
+                    }
+                    if (1..len + 1).contains(&n) {
+                        bc = b.tick(ab, glide);
+                    }
+                    if n < len {
+                        ab = a.tick(y[n], glide);
+                    }
+                }
+            }
+        }
+        for section in quads.into_remainder() {
+            for v in &mut y[..len] {
+                *v = section.tick(*v, glide);
+            }
+        }
+
+        let mut finite = true;
+        for (o, v) in out.iter_mut().zip(&y[..len]) {
+            *o = flush(*v) as f32;
+            finite &= o.is_finite();
+        }
+        #[cfg(test)]
+        if self.fault & 1 != 0 && len > 5 {
+            out[5] = f32::from_bits(out[5].to_bits() ^ 1);
+        }
+        #[cfg(test)]
+        if self.fault & 2 != 0 {
+            finite = true;
+        }
+        if !finite {
+            self.sections[..active].copy_from_slice(&saved[..active]);
+            for (o, d) in out.iter_mut().zip(&dry[..len]) {
+                *o = self.tick_sections(*d);
+            }
+        }
     }
 }
 
@@ -944,26 +1045,22 @@ impl Dehum {
         }
     }
 
+    /// Gives one sample of `channel` to its detector tones and a finished
+    /// measurement block to the shared tracker. Reads no notch state, and no
+    /// notch reads the tracker between two control points.
     #[inline]
-    fn tick_channel(&mut self, channel: usize, x: f32) -> f32 {
-        let Some(c) = self.channels.get_mut(channel) else {
-            return x;
-        };
-        if c.control_left == 0 {
-            let fund = self.tracker.notch_hz();
-            c.aim(fund, self.params);
-            c.control_left = CONTROL_INTERVAL;
-        }
-        c.control_left -= 1;
-
-        let dry = if x.is_finite() { f64::from(x) } else { 0.0 };
-        let (r50, r60) = match self.tracker.mode {
+    fn track(
+        tracker: &mut SharedTracker,
+        votes: &mut [ChannelVote],
+        c: &mut Channel,
+        channel: usize,
+        dry: f64,
+    ) {
+        let (r50, r60) = match tracker.mode {
             Mains::Hz50 => (c.tones[0].tick(dry), None),
             Mains::Hz60 => (None, c.tones[1].tick(dry)),
             Mains::Auto => (c.tones[0].tick(dry), c.tones[1].tick(dry)),
         };
-        let mut block_done = false;
-        let mut ch_block_idx = 0_u64;
         if r50.is_some() || r60.is_some() {
             c.vote.seen = true;
             c.block_idx += 1;
@@ -973,45 +1070,51 @@ impl Dehum {
             if let Some(v60) = r60 {
                 c.vote.r60 = v60;
             }
-            ch_block_idx = c.block_idx;
-            if let Some(slot) = self.votes.get_mut(channel) {
+            if let Some(slot) = votes.get_mut(channel) {
                 *slot = c.vote;
             }
-            block_done = true;
+            tracker.update(votes, c.block_idx);
         }
+    }
 
-        let mut y = dry;
-        let active = c.active_until.min(c.sections.len());
-        let glide = c.glide;
-        for section in &mut c.sections[..active] {
-            y = section.tick(y, glide);
+    #[inline]
+    fn tick_channel(&mut self, channel: usize, x: f32) -> f32 {
+        let Some(c) = self.channels.get_mut(channel) else {
+            return x;
+        };
+        if c.control_left == 0 {
+            c.aim(self.tracker.notch_hz(), self.params);
+            c.control_left = CONTROL_INTERVAL;
         }
+        c.control_left -= 1;
 
-        if block_done {
-            self.tracker.update(&self.votes, ch_block_idx);
-        }
-
-        let out = flush(y) as f32;
-        if out.is_finite() {
-            out
-        } else {
-            if let Some(ch) = self.channels.get_mut(channel) {
-                ch.sections.fill(Section::IDLE);
-                ch.active_until = 0;
-                ch.aimed_hz = f64::NAN;
-            }
-            0.0
-        }
+        let dry = if x.is_finite() { f64::from(x) } else { 0.0 };
+        Self::track(&mut self.tracker, &mut self.votes, c, channel, dry);
+        c.tick_sections(dry)
     }
 
     /// Processes one channel block in place. Out-of-range channels pass through
     /// untouched. No allocation.
     pub fn process_in_place(&mut self, channel: usize, buffer: &mut [f32]) {
-        if channel >= self.channels.len() {
+        let Some(c) = self.channels.get_mut(channel) else {
             return;
-        }
-        for sample in buffer {
-            *sample = self.tick_channel(channel, *sample);
+        };
+        let mut dry = [0.0_f64; CONTROL_INTERVAL];
+        let mut done = 0;
+        while done < buffer.len() {
+            if c.control_left == 0 {
+                c.aim(self.tracker.notch_hz(), self.params);
+                c.control_left = CONTROL_INTERVAL;
+            }
+            let len = c.control_left.min(buffer.len() - done);
+            c.control_left -= len;
+            let segment = &mut buffer[done..done + len];
+            for (d, x) in dry.iter_mut().zip(segment.iter()) {
+                *d = if x.is_finite() { f64::from(*x) } else { 0.0 };
+                Self::track(&mut self.tracker, &mut self.votes, c, channel, *d);
+            }
+            c.run_segment(&dry[..len], segment);
+            done += len;
         }
     }
 
