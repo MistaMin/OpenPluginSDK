@@ -2049,7 +2049,7 @@ let _hz = dehum.tracked_hz(0);
 
 On the finished stereo mix and synthetic test bench (`-20 dB` hum, 10 harmonics, fixed mode), log-spectral distance falls from `1.39` to `0.72 dB` (`1 Hz` 50 Hz mix) and `1.38` to `0.70 dB` (`1 Hz` 60 Hz mix), while `segSNR` rises from `16.6` to `18.8–22.5 dB` on the mix; at 0.5 Hz width waveform SNR stays ~`3 dB` higher because narrower notches remove less music lying on harmonics. Use the narrowest width and the fewest harmonics that remove the hum.
 
-Measured release CPU on stereo 48 kHz 512-sample blocks: `0.17%` of one core in idle `Auto`, `0.12%` in 1-harmonic Fixed, `0.81%` in 16-harmonic Fixed, and `3.18%` in 48-harmonic Fixed.
+Measured release CPU on stereo 48 kHz 512-sample blocks (a song with 50 Hz hum, an arm64 desktop): `0.18%` of one core in idle `Auto`, `0.16%` in 1-harmonic Fixed, `0.27%` in 16-harmonic Fixed, and `0.64%` in 48-harmonic Fixed. The block calls run the notches sixteen sections at a time in pairs of `f64` lanes; sample by sample through `tick` the same work costs `0.93%` and `3.15%`. Both give the same output, bit for bit (`src/dehum/exact.rs`).
 
 The plug-in passes the strict conformance kit (`tests/dehum_conformance.rs` in `--release` across `22.05`–`384 kHz`), including strict output denormal, allocation, hostile-input, and latency checks.
 
