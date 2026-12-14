@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      spectral_release_matrix:
+        description: Run the SpectralRepair release tests on the native x86_64 runners
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -81,6 +86,12 @@ jobs:
       - name: SIMD kernels in release, with the speed-up report
         working-directory: OpenPluginSDK
         run: cargo test -p openplugin-dsp --release --lib simd -- --include-ignored --nocapture
+      # Opt-in, manual only: the ignored long SpectralRepair tests on both
+      # native x86_64 runners. Pushes and pull requests never run this step.
+      - name: SpectralRepair release matrix (manual, opt-in)
+        if: github.event_name == 'workflow_dispatch' && inputs.spectral_release_matrix
+        working-directory: OpenPluginSDK
+        run: cargo test -p openplugin-dsp --release --lib spectral_repair -- --include-ignored --nocapture
       # The test binaries built above link the C runtime statically
       # (.cargo/config.toml): none may import vcruntime*, msvcp* or concrt*.
       - name: No Visual C++ runtime imports (dumpbin /dependents)
