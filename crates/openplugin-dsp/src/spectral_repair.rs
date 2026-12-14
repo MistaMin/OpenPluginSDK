@@ -143,6 +143,13 @@
 use crate::stft::{Complex, SpectralProcessor, StereoSpectralProcessor, Stft, StftConfig, StftError};
 use crate::windows::WindowKind;
 
+#[cfg(test)]
+mod exact_tests;
+#[cfg(test)]
+mod reference;
+#[cfg(test)]
+mod reference_stft;
+
 const MAGIC: [u8; 4] = *b"OPNP";
 /// Profile bytes without mid/side powers: what a one-channel instance writes.
 const VERSION: u32 = 1;
@@ -391,6 +398,9 @@ pub(crate) struct ChannelState {
     /// `TRACK_SLOTS` completed sub-block means per bin, a ring; `INFINITY`
     /// until a slot is filled.
     min_hist: Vec<f32>,
+    /// The minimum of each bin's slots, folded when a slot is written; in use
+    /// only while every slot is filled.
+    min_cache: Vec<f32>,
     /// Sum of `track_smooth` over the current sub-block, per bin.
     sub_sum: Vec<f32>,
     sub_count: u32,
@@ -401,12 +411,62 @@ pub(crate) struct ChannelState {
     min_slot: usize,
 }
 
+/// An LSA bin whose continued fraction is evaluated after the bin loop.
+#[derive(Clone, Copy, Default)]
+struct Parked {
+    v: f64,
+    k: u32,
+    ratio: f32,
+    /// The LSA gain, filled in by [`fractions`].
+    lsa: f32,
+}
+
+/// Scratch of one frame of the LSA rules: per bin, what the rule needs before
+/// its exponential integral.
+struct LsaScratch {
+    pw: Vec<f32>,
+    n: Vec<f32>,
+    gamma: Vec<f32>,
+    xi: Vec<f32>,
+    floor: Vec<f32>,
+    ratio: Vec<f32>,
+    /// `ratio * gamma`, the argument of the exponential integral.
+    v: Vec<f64>,
+    /// 1 where the bin needs the rule's gain, 0 where the floor decides.
+    keep: Vec<u8>,
+    /// The rule's gain before the floor; zero where the floor decides.
+    gain: Vec<f32>,
+    /// The bins that need a gain and have `v` below one.
+    series: Vec<u32>,
+}
+
+impl LsaScratch {
+    fn new(bins: usize) -> Self {
+        let v = || vec![0.0; bins];
+        Self {
+            pw: v(),
+            n: v(),
+            gamma: v(),
+            xi: v(),
+            floor: v(),
+            ratio: v(),
+            v: vec![0.0; bins],
+            keep: vec![0; bins],
+            gain: v(),
+            series: vec![0; bins],
+        }
+    }
+}
+
 pub(crate) struct Core {
     bins: usize,
     warm_frames: u32,
     pub(crate) ch: Vec<ChannelState>,
     raw: Vec<f32>,
     sm: Vec<f32>,
+    /// Scratch of one frame: the bins waiting for their continued fraction.
+    parked: Vec<Parked>,
+    lsa: LsaScratch,
     out_gain: Vec<f32>,
     link_gain: Vec<f32>,
     pw_buf: Vec<f32>,
@@ -539,6 +599,17 @@ impl Core {
 
     /// Compute per-bin final gains into `self.out_gain[..nb]`; returns `false` on bypass.
     fn compute_frame_gains(&mut self, channel: usize, bins: &[Complex<f32>], use_ms: bool) -> bool {
+        let p0 = self.params;
+        let legacy0 = !(p0.soft_knee
+            || p0.masking_strength > 0.0
+            || p0.two_step_snr
+            || p0.transient_preserve);
+        if legacy0
+            && p0.mode == RepairMode::Reduce
+            && matches!(p0.rule, GainRule::LogSpectralAmplitude | GainRule::OmLsa)
+        {
+            return self.legacy_lsa_frame(channel, bins, use_ms);
+        }
         let nb = self.bins;
         let warm = self.ch[channel].warm;
         if warm < self.warm_frames {
@@ -601,6 +672,12 @@ impl Core {
                         s.sub_sum[k] = 0.0;
                     }
                     s.finalized = (s.finalized + 1).min(TRACK_SLOTS as u8);
+                    if s.finalized as usize == TRACK_SLOTS {
+                        for k in 0..nb {
+                            let hist = &s.min_hist[k * TRACK_SLOTS..(k + 1) * TRACK_SLOTS];
+                            s.min_cache[k] = hist.iter().copied().fold(f32::INFINITY, f32::min);
+                        }
+                    }
                 }
                 s.sub_count = 0;
                 s.min_slot = (s.min_slot + 1) % TRACK_SLOTS;
@@ -1055,6 +1132,669 @@ fn om_lsa_gain(xi: f32, gamma: f32, presence: f32, floor: f32) -> f32 {
     (presence * lsa.ln() + (1.0 - presence) * floor.ln()).exp() as f32
 }
 
+
+/// Steps of the continued fraction of [`e1`].
+const FRACTION_STEPS: u32 = 128;
+
+/// Steps `from`, `from - 1`, ..., 1 of the continued fraction of A&S 5.1.22
+/// for `v`, starting from zero.
+fn fraction(v: f64, from: u32) -> f64 {
+    let mut f = 0.0;
+    for k in (1..=from).rev() {
+        let num = k.div_ceil(2) as f64;
+        let den = if k % 2 == 0 { v } else { 1.0 };
+        f = num / (den + f);
+    }
+    f
+}
+
+/// `E1(v)` from the value `f` of its continued fraction.
+fn e1_from_fraction(v: f64, f: f64) -> f64 {
+    (-v).exp() / (v + f)
+}
+
+/// Fractions evaluated side by side: the processor overlaps their divisions,
+/// which one chain of 128 dependent steps does not allow.
+const LANES: usize = 8;
+
+/// [`fraction`] for `LANES` values at once, carrying on from `f`. Each lane
+/// does the operations of the scalar loop, in its order.
+fn fraction_lanes(v: &[f64; LANES], f: &mut [f64; LANES], from: u32) {
+    for k in (1..=from).rev() {
+        let num = k.div_ceil(2) as f64;
+        if k % 2 == 0 {
+            for l in 0..LANES {
+                f[l] = num / (v[l] + f[l]);
+            }
+        } else {
+            for l in 0..LANES {
+                f[l] = num / (1.0 + f[l]);
+            }
+        }
+    }
+}
+
+/// The sum of the series of [`e1`], `sum_k (-v)^k / (k k!)`, cut after 14 terms:
+/// the coefficients `(-1)^k / (k k!)`.
+const SERIES: [f64; 14] = [
+    -1.0,
+    1.0 / 4.0,
+    -1.0 / 18.0,
+    1.0 / 96.0,
+    -1.0 / 600.0,
+    1.0 / 4_320.0,
+    -1.0 / 35_280.0,
+    1.0 / 322_560.0,
+    -1.0 / 3_265_920.0,
+    1.0 / 36_288_000.0,
+    -1.0 / 439_084_800.0,
+    1.0 / 5_748_019_200.0,
+    -1.0 / 80_951_270_400.0,
+    1.0 / 1_220_496_076_800.0,
+];
+
+/// A close value of the sum that the series loop of [`e1`] computes, for
+/// `0 <= v < 1`, without a division: within 1e-13 of it.
+///
+/// Both are near the exact sum `S`. The loop: its terms carry a relative
+/// rounding error of at most `(2k + 1)` half-units, its partial sums stay
+/// below one, and it stops when a term is below 1e-18, so it is within 1e-14
+/// of `S`. This polynomial: the terms left out are below `1 / (15 * 15!)`,
+/// 5.1e-14, and the rounding of 14 steps on values below 1.4 is under 1e-14.
+fn series_close(v: f64, terms: usize) -> f64 {
+    let mut s = 0.0;
+    for c in SERIES[..terms].iter().rev() {
+        s = s * v + c;
+    }
+    s * v
+}
+
+/// Half-width, relative, of the interval around a gain from a close `E1` that
+/// must round to one f32: see [`certified_lsa`].
+const CLOSE: f64 = 1e-10;
+
+/// The LSA gain from `e1_close`, a value within 1e-11 of the `E1` that the
+/// plain path computes, when that is certain to be the plain path's f32;
+/// `None` when it is not certain.
+///
+/// Let `e` be the plain path's `E1`, `y = ratio * exp(e / 2)` its gain before
+/// the rounding to f32, and `y'` the same from `e_close`. With the platform's
+/// `exp` within 1e-11 (relative) of the true exponential (the module's
+/// assumption) and `|e - e_close| <= 1e-11`, the two differ by at most
+/// `exp(5e-12) (1 + 1e-11)^2` and two f64 roundings: `|y - y'| < 2.7e-11 y'`.
+/// So `y` lies between `y' (1 - CLOSE)` and `y' (1 + CLOSE)`. Rounding to f32
+/// is monotone: when both ends round to the same f32, so does `y`. NaN fails
+/// the comparison; an overflow to infinity passes it on both ends.
+#[inline]
+fn certified_lsa(ratio: f32, e1_close: f64) -> Option<f32> {
+    let y = ratio as f64 * (0.5 * e1_close).exp();
+    let lo = (y * (1.0 - CLOSE)) as f32;
+    let hi = (y * (1.0 + CLOSE)) as f32;
+    if lo == hi { Some(lo) } else { None }
+}
+
+/// The LSA gain for `v < 1`, with the bits of `lsa_from_e1(ratio, e1(v))`.
+///
+/// The close `E1` shares the logarithm and the first subtraction with the
+/// plain path, so the two differ by the difference of the sums, under 1e-13
+/// ([`series_close`]), and by the rounding of the last subtraction, under
+/// 1.2e-13 since `E1` is below 691 for `v >= 1e-300`.
+#[inline]
+fn lsa_below_one(ratio: f32, v: f64, fault: u32) -> f32 {
+    let terms = if fault & FAULT_SHORT_SERIES != 0 { 4 } else { SERIES.len() };
+    let close = -0.577_215_664_901_532_9 - v.ln() - series_close(v, terms);
+    match certified_lsa(ratio, close) {
+        Some(lsa) => lsa,
+        None => {
+            #[cfg(test)]
+            exact_tests::count_series_fallback();
+            lsa_from_e1(ratio, e1(v))
+        }
+    }
+}
+
+/// Largest distance between the `m`-step and `(m + 1)`-step fractions,
+/// relative to `v`, at which the `m`-step one is used as a close value. `E1`
+/// is `exp(-v) / (v + f)` and at most 0.22 for `v >= 1`, so the close `E1` is
+/// then within 2.2e-12 of the plain path's.
+const BRACKET: f64 = 1e-11;
+
+/// Where the early end is tried, and at which depth: for `v` at or above the
+/// first number, the `m`-step and `(m + 1)`-step fractions with `m` the
+/// second. Below the last entry all 128 steps run. The depths are the largest
+/// at which a scan of `v` found the two fractions further apart than half of
+/// `BRACKET`, plus two; they decide speed only, never the result.
+const BRACKETED: [(f64, u32); 5] = [(300.0, 6), (50.0, 10), (16.0, 15), (8.0, 22), (4.0, 36)];
+
+/// Fills in the LSA gain of every parked bin, with the bits of
+/// `lsa_from_e1(ratio, e1(v))`.
+///
+/// Proof of the bracket. One step of the fraction is `f -> num / (den + f)`
+/// with `num > 0` and `den >= 1`. For `f >= 0`, under any monotone rounding
+/// (IEEE 754 round to nearest is one), the rounded sum does not fall when `f`
+/// rises, and the rounded quotient does not rise when its divisor rises: a
+/// step never increases when `f` increases, and its result is not negative.
+/// Steps `m, ..., 1` together are therefore a monotone map `G`. The full
+/// fraction is `G(y)`, where `y` is what steps `128, ..., m + 1` hand over.
+/// `y` is one step `m + 1` applied to a value that is not negative, so
+/// `0 <= y <= step_{m+1}(0)`. Hence the full value lies between `G(0)`, the
+/// `m`-step fraction, and `G(step_{m+1}(0))`, the `(m + 1)`-step fraction.
+///
+/// So: if the two are the same number, the full value is that number, and
+/// the gain follows with the plain operations. If they are within `BRACKET`,
+/// the `m`-step fraction gives a close `E1` for [`certified_lsa`]. In every
+/// other case, and when that check fails, the bin runs every step.
+fn fractions(parked: &mut [Parked], fault: u32) {
+    const HALF: usize = LANES / 2;
+    let mut full = [0usize; LANES];
+    let mut n_full = 0;
+    let mut cut = [[0usize; HALF]; BRACKETED.len()];
+    let mut n_cut = [0usize; BRACKETED.len()];
+    for i in 0..parked.len() {
+        let v = parked[i].v;
+        if let Some(c) = BRACKETED.iter().position(|&(from, _)| v >= from) {
+            cut[c][n_cut[c]] = i;
+            n_cut[c] += 1;
+            if n_cut[c] == HALF {
+                fractions_bracketed(parked, &cut[c], BRACKETED[c].1, fault);
+                n_cut[c] = 0;
+            }
+        } else {
+            full[n_full] = i;
+            n_full += 1;
+            if n_full == LANES {
+                fractions_full(parked, &full);
+                n_full = 0;
+            }
+        }
+    }
+    fractions_full(parked, &full[..n_full]);
+    for c in 0..BRACKETED.len() {
+        fractions_bracketed(parked, &cut[c][..n_cut[c]], BRACKETED[c].1, fault);
+    }
+}
+
+/// All 128 steps for up to `LANES` parked bins.
+fn fractions_full(parked: &mut [Parked], which: &[usize]) {
+    if which.is_empty() {
+        return;
+    }
+    // Lanes without a bin work on 1.0 and are dropped.
+    let mut v = [1.0; LANES];
+    for (lane, &i) in v.iter_mut().zip(which) {
+        *lane = parked[i].v;
+    }
+    let mut f = [0.0; LANES];
+    fraction_lanes(&v, &mut f, FRACTION_STEPS);
+    for (&i, f) in which.iter().zip(f) {
+        let q = &mut parked[i];
+        q.lsa = lsa_from_e1(q.ratio, e1_from_fraction(q.v, f));
+    }
+}
+
+/// The `m`-step and `(m + 1)`-step fractions for up to `LANES / 2` parked
+/// bins, and the gain from them where [`fractions`] allows it.
+fn fractions_bracketed(parked: &mut [Parked], which: &[usize], m: u32, fault: u32) {
+    const HALF: usize = LANES / 2;
+    if which.is_empty() {
+        return;
+    }
+    let m = if fault & FAULT_SHALLOW != 0 { 2 } else { m };
+    let unchecked = fault & (FAULT_UNCHECKED | FAULT_SHALLOW) != 0;
+    let mut v = [1.0; LANES];
+    for (l, &i) in which.iter().enumerate() {
+        v[l] = parked[i].v;
+        v[HALF + l] = parked[i].v;
+    }
+    // The upper lanes take step m + 1 first.
+    let mut f = [0.0; LANES];
+    let num = (m + 1).div_ceil(2) as f64;
+    for l in HALF..LANES {
+        let den = if (m + 1) % 2 == 0 { v[l] } else { 1.0 };
+        f[l] = num / (den + f[l]);
+    }
+    fraction_lanes(&v, &mut f, m);
+    #[cfg(test)]
+    let (mut same, mut close, mut fell_back) = (0u64, 0u64, 0u64);
+    for (l, &i) in which.iter().enumerate() {
+        let q = &mut parked[i];
+        let (below, above) = (f[l], f[HALF + l]);
+        let lsa = if below.to_bits() == above.to_bits() || unchecked {
+            #[cfg(test)]
+            {
+                same += 1;
+            }
+            Some(lsa_from_e1(q.ratio, e1_from_fraction(q.v, below)))
+        } else if (above - below).abs() <= BRACKET * q.v {
+            #[cfg(test)]
+            {
+                close += 1;
+            }
+            certified_lsa(q.ratio, e1_from_fraction(q.v, below))
+        } else {
+            None
+        };
+        q.lsa = match lsa {
+            Some(lsa) => lsa,
+            None => {
+                #[cfg(test)]
+                {
+                    fell_back += 1;
+                }
+                lsa_from_e1(q.ratio, e1_from_fraction(q.v, fraction(q.v, FRACTION_STEPS)))
+            }
+        };
+    }
+    #[cfg(test)]
+    exact_tests::count_bracketed(same, close, fell_back);
+}
+
+/// The LSA gain is the ratio times at most this factor above its exact value
+/// `ratio * exp(E1(v) / 2)`, squared: see [`lsa_below_floor`].
+const SKIP_MARGIN: f64 = 1.000_003;
+
+/// True only when the LSA gain of the bin (and, for OM-LSA, the weighted gain)
+/// is certain to be below the spectral floor `floor`, so that
+/// `gain.max(floor)` is `floor` whatever the gain's bits. `om_bound` is the
+/// clamped gain floor of OM-LSA, or zero for plain LSA. NaN anywhere gives
+/// false.
+///
+/// The exact LSA gain is `G = ratio * exp(E1(v) / 2)`. Bounds on `exp(E1(v))`:
+///
+/// * `v < 1`: the series `E1(v) = -gamma_E - ln v + v - v^2/4 + v^3/18 - ...`
+///   alternates with falling terms, so `E1(v) <= -gamma_E - ln v + v`, and
+///   `e^v <= 1 + v + (e - 2) v^2` on `[0, 1]` because `(e^v - 1 - v) / v^2` has
+///   a power series with positive coefficients and is `e - 2` at one. So
+///   `exp(E1(v)) <= e^(-gamma_E) (1 + v + (e - 2) v^2) / v`.
+/// * `v >= 1`: `E1` falls, so `exp(E1(v)) <= exp(E1(1)) < 1.2454`.
+///
+/// The bin is skipped when `G^2 * SKIP_MARGIN < floor^2`, tested without a
+/// division. `SKIP_MARGIN` is `(1 + 1e-6)^2` and a little more. It covers
+/// what separates the gain this module computes from `G`: the rounding of the
+/// gain to f32 twice (6e-8 each), the f64 rounding of the series and of this
+/// test (under 1e-13), the 128-step fraction's distance from `E1` (under 1e-12
+/// relative), and the platform's `ln` and `exp`. With these within 1e-11
+/// (relative; the module's assumption, and 2.4e-10 would do here), the
+/// computed `E1` is within 2e-7 of the true one (the logarithm is below 691
+/// in magnitude because `v >= 1e-300`), the computed gain is within 4e-7
+/// (relative) of `G`, and the OM-LSA mean, a mean of two logarithms that are
+/// each at most `ln` of the larger gain, is within 4e-7 of `max(G, om_bound)`.
+#[inline(always)]
+fn lsa_below_floor(ratio: f32, v: f64, om_bound: f64, floor: f32, margin: f64) -> bool {
+    /// `e^(-gamma_E)`, rounded up.
+    const C: f64 = 0.561_459_5;
+    /// `e - 2`, rounded up.
+    const E2: f64 = 0.718_281_9;
+    /// `exp(E1(1))`, rounded up.
+    const ABOVE_ONE: f64 = 1.2454;
+    let r = ratio as f64;
+    let fl = floor as f64;
+    let g2 = r * r * margin;
+    let fl2 = fl * fl;
+    // Both bounds and then a choice: no branch, so a loop of these can be vectorised.
+    let below_one = g2 * C * (1.0 + v + E2 * v * v) < fl2 * v;
+    let above_one = g2 * ABOVE_ONE < fl2;
+    let lsa_below = if v < 1.0 { below_one } else { above_one };
+    lsa_below & (om_bound * om_bound * margin < fl2)
+}
+
+/// Ephraim and Malah 1985 log-spectral amplitude gain from the ratio
+/// `xi / (1 + xi)` and `E1(v)`: `ratio * exp(E1(v) / 2)`.
+fn lsa_from_e1(ratio: f32, e1: f64) -> f32 {
+    (ratio as f64 * (0.5 * e1).exp()) as f32
+}
+
+/// The OM-LSA gain with the logarithm of the clamped floor already taken: the
+/// floor is one number per frame, and its logarithm one number with it.
+fn om_lsa_with(lsa: f32, presence: f32, ln_floor: f64) -> f32 {
+    let lsa = lsa.max(1e-12) as f64;
+    let presence = (presence as f64).clamp(0.0, 1.0);
+    (presence * lsa.ln() + (1.0 - presence) * ln_floor).exp() as f32
+}
+
+// Faults for the negative controls of the tests; never set outside them.
+/// Flip the lowest bit of one gain per frame.
+const FAULT_GAIN_BIT: u32 = 1;
+/// The floor skip with a bound four times too low.
+const FAULT_UNSOUND_SKIP: u32 = 2;
+/// Take the `m`-step fraction without any check.
+const FAULT_UNCHECKED: u32 = 4;
+/// Take the two-step fraction without any check.
+const FAULT_SHALLOW: u32 = 8;
+/// Cut the series polynomial to four terms and trust it as before.
+const FAULT_SHORT_SERIES: u32 = 16;
+
+#[cfg(test)]
+fn fault_bits() -> u32 {
+    exact_tests::FAULT.with(|f| f.get())
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn fault_bits() -> u32 {
+    0
+}
+
+/// What the bin loops need of one frame.
+#[derive(Clone, Copy)]
+struct Frame {
+    p: RepairParams,
+    g_floor: f32,
+    tracked: bool,
+    /// The tracker starts with this frame.
+    fresh: bool,
+    smooth_coef: f32,
+    xi_min: f32,
+    use_ms: bool,
+}
+
+impl ChannelState {
+    /// The noise power of bin `k` for a frame whose power there is `pw`: the
+    /// profile, or one step of the tracker.
+    #[inline(always)]
+    fn noise(&mut self, k: usize, pw: f32, f: &Frame) -> f32 {
+        if !f.tracked {
+            return self.profile[k].max(1e-20);
+        }
+        let p = &f.p;
+        let n = if f.fresh {
+            // Start from the profile if there is one, else from this frame.
+            let init = if self.profile_frames > 0 {
+                if f.use_ms {
+                    self.profile_ms[k]
+                } else {
+                    self.profile[k]
+                }
+            } else {
+                pw
+            }
+            .max(TINY);
+            self.track[k] = init;
+            self.track_smooth[k] = init;
+            init
+        } else {
+            let n_prev = self.track[k].max(TINY);
+            let gamma = pw / n_prev;
+            let ml = (gamma - 1.0).max(0.0);
+            let xi = if p.decision_directed {
+                p.dd_alpha * self.prev_clean[k] / n_prev + (1.0 - p.dd_alpha) * ml
+            } else {
+                ml
+            }
+            .clamp(f.xi_min, XI_MAX);
+            let presence = speech_presence(xi, gamma);
+            let n_new = (presence * n_prev + (1.0 - presence) * pw).max(TINY);
+            self.track[k] = if n_new.is_finite() { n_new } else { n_prev };
+            let smooth = self.track_smooth[k];
+            self.track_smooth[k] = f.smooth_coef * smooth + (1.0 - f.smooth_coef) * self.track[k];
+            if self.finalized as usize == TRACK_SLOTS {
+                self.min_cache[k] * TRACK_BIAS
+            } else {
+                self.track_smooth[k]
+            }
+        };
+        self.sub_sum[k] += self.track_smooth[k];
+        n
+    }
+}
+
+/// The a-posteriori SNR, the a-priori SNR, the spectral floor and the ratio
+/// `xi / (1 + xi)` of every bin: the arithmetic of the plain loop, bin by
+/// bin. Nothing in the loop calls or branches, and each slice is an argument
+/// of its own so that the compiler knows none overlaps another: it may then
+/// do several bins at once, each with the same operations.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn lsa_ratios(
+    p: &RepairParams,
+    xi_min: f32,
+    pw: &[f32],
+    n: &[f32],
+    prev_clean: &[f32],
+    gamma: &mut [f32],
+    xi: &mut [f32],
+    floor: &mut [f32],
+    ratio: &mut [f32],
+) {
+    let (alpha, beta, dd_alpha) = (p.over_subtraction, p.spectral_floor, p.dd_alpha);
+    let nb = pw.len();
+    let (n, prev_clean) = (&n[..nb], &prev_clean[..nb]);
+    let (gamma, xi, floor, ratio) = (&mut gamma[..nb], &mut xi[..nb], &mut floor[..nb], &mut ratio[..nb]);
+    for k in 0..nb {
+        let an = alpha * n[k];
+        let g = pw[k] / an;
+        let ml = (g - 1.0).max(0.0);
+        let x = if p.decision_directed {
+            dd_alpha * prev_clean[k] / an + (1.0 - dd_alpha) * ml
+        } else {
+            ml
+        }
+        .clamp(xi_min, XI_MAX);
+        gamma[k] = g;
+        xi[k] = x;
+        floor[k] = (beta * n[k] / pw[k]).sqrt();
+        ratio[k] = x / (1.0 + x);
+    }
+}
+
+/// The two LSA rules, with the bits of the plain loop: the bins the
+/// spectral floor decides are skipped, the others take a close value where
+/// the rounding to f32 hides it, and the continued fractions run side by side
+/// after the loop. A bin's values depend on no other bin, so the order of
+/// evaluation is free. (For a bin without power the plain loop computes no
+/// SNR; here it is computed and not used.)
+fn lsa_gains(
+    s: &mut ChannelState,
+    raw: &mut [f32],
+    parked: &mut [Parked],
+    w: &mut LsaScratch,
+    bins: &[Complex<f32>],
+    f: &Frame,
+) {
+    let p = &f.p;
+    let g_floor = f.g_floor;
+    let nb = bins.len();
+    let om = p.rule == GainRule::OmLsa;
+    // OM-LSA is a weighted geometric mean of the LSA gain and this floor, so
+    // it is below the spectral floor only when both are.
+    let om_bound = if om { (g_floor as f64).clamp(1e-12, 1.0) } else { 0.0 };
+    let fault = fault_bits();
+    let skip_margin = if fault & FAULT_UNSOUND_SKIP != 0 { SKIP_MARGIN / 16.0 } else { SKIP_MARGIN };
+    for k in 0..nb {
+        let x = bins[k];
+        let pw = x.re * x.re + x.im * x.im;
+        w.pw[k] = pw;
+        w.n[k] = s.noise(k, pw, f);
+    }
+    lsa_ratios(p, f.xi_min, &w.pw[..nb], &w.n, &s.prev_clean, &mut w.gamma, &mut w.xi, &mut w.floor, &mut w.ratio);
+    lsa_keep(&w.pw[..nb], &w.gamma, &w.ratio, &w.floor, om_bound, skip_margin, &mut w.v, &mut w.keep);
+    // The bins that need a gain, sorted by the way E1 is computed. Every bin
+    // is written to both lists; a list grows only when the bin belongs to it.
+    let (mut n_series, mut n_parked) = (0, 0);
+    for k in 0..nb {
+        let v = w.v[k];
+        let keep = w.keep[k] != 0;
+        let above = v >= 1.0;
+        w.series[n_series] = k as u32;
+        n_series += (keep & !above) as usize;
+        parked[n_parked] = Parked { v, k: k as u32, ratio: w.ratio[k], lsa: 0.0 };
+        n_parked += (keep & above) as usize;
+    }
+    // Any gain below the floor gives the same maximum: zero stands for it.
+    w.gain[..nb].fill(0.0);
+    // `om_lsa_from` takes this logarithm per bin, of the same number.
+    let ln_floor = if om { om_bound.ln() } else { 0.0 };
+    for &k in &w.series[..n_series] {
+        let k = k as usize;
+        let lsa = lsa_below_one(w.ratio[k], w.v[k], fault);
+        w.gain[k] = if om { om_lsa_with(lsa, speech_presence(w.xi[k], w.gamma[k]), ln_floor) } else { lsa };
+    }
+    fractions(&mut parked[..n_parked], fault);
+    for q in &parked[..n_parked] {
+        let k = q.k as usize;
+        w.gain[k] = if om { om_lsa_with(q.lsa, speech_presence(w.xi[k], w.gamma[k]), ln_floor) } else { q.lsa };
+    }
+    #[cfg(test)]
+    {
+        let with_power = w.pw[..nb].iter().filter(|&&pw| has_power(pw)).count();
+        exact_tests::count((with_power - n_series - n_parked) as u64, n_series as u64, n_parked as u64);
+    }
+    let (pw, floor, gain) = (&w.pw[..nb], &w.floor[..nb], &w.gain[..nb]);
+    let (prev_clean, raw) = (&mut s.prev_clean[..nb], &mut raw[..nb]);
+    for k in 0..nb {
+        let g = if pw[k] <= TINY { 1.0 } else { gain[k].max(floor[k]).min(1.0) };
+        prev_clean[k] = g * g * pw[k];
+        raw[k] = if g.is_finite() { g.clamp(g_floor, 1.0) } else { 1.0 };
+    }
+}
+
+/// Not `pw <= TINY`, the plain loop's test for a bin without power: true
+/// for a NaN as well.
+#[inline(always)]
+fn has_power(pw: f32) -> bool {
+    (pw > TINY) | pw.is_nan()
+}
+
+/// `v` of every bin, and whether the bin needs the rule's gain: it has power
+/// and [`lsa_below_floor`] does not settle it. No call and no branch per bin.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn lsa_keep(
+    pw: &[f32],
+    gamma: &[f32],
+    ratio: &[f32],
+    floor: &[f32],
+    om_bound: f64,
+    margin: f64,
+    v: &mut [f64],
+    keep: &mut [u8],
+) {
+    let nb = pw.len();
+    let (gamma, ratio, floor) = (&gamma[..nb], &ratio[..nb], &floor[..nb]);
+    let (v, keep) = (&mut v[..nb], &mut keep[..nb]);
+    for k in 0..nb {
+        let x = (ratio[k] as f64 * gamma[k] as f64).max(1e-300);
+        v[k] = x;
+        keep[k] = (has_power(pw[k]) & !lsa_below_floor(ratio[k], x, om_bound, floor[k], margin)) as u8;
+    }
+}
+
+
+impl Core {
+    fn legacy_lsa_frame(&mut self, channel: usize, bins: &[Complex<f32>], use_ms: bool) -> bool {
+            let nb = self.bins;
+            if bins.len() != nb || channel >= self.ch.len() {
+                return false;
+            }
+            let warm = self.ch[channel].warm;
+            if warm < self.warm_frames {
+                self.ch[channel].warm = warm + 1;
+            }
+            if self.learning {
+                let s = &mut self.ch[channel];
+                // Frames that still hold the zeros of start-up are not noise.
+                if warm >= self.warm_frames {
+                    for (a, x) in s.sum.iter_mut().zip(bins.iter()) {
+                        *a += (x.re * x.re + x.im * x.im) as f64;
+                    }
+                    s.sum_frames = s.sum_frames.saturating_add(1);
+                }
+                self.bypass_frame(channel, bins);
+                return false;
+            }
+            let tracked = self.params.noise_source == NoiseSource::Tracked;
+            if !self.active() || (!tracked && self.ch[channel].profile_frames == 0) {
+                self.bypass_frame(channel, bins);
+                return false;
+            }
+
+            let p = self.params;
+            let g_floor = self.g_floor;
+            let s = &mut self.ch[channel];
+            let fresh = tracked && !s.track_ready;
+
+            // One ring of completed sub-block means over the long minimum window.
+            let sub_len = ((p.track_window_ms * 1e-3 * self.sample_rate / self.hop as f32).round()
+                as usize
+                / TRACK_SLOTS)
+                .max(1);
+            if tracked {
+                if fresh {
+                    s.min_hist.fill(f32::INFINITY);
+                    s.sub_sum.fill(0.0);
+                    s.sub_count = 0;
+                    s.finalized = 0;
+                    s.min_phase = 0;
+                    s.min_slot = 0;
+                }
+                if s.min_phase == 0 {
+                    if s.sub_count > 0 {
+                        let inv = 1.0 / s.sub_count as f32;
+                        for k in 0..nb {
+                            s.min_hist[k * TRACK_SLOTS + s.min_slot] = s.sub_sum[k] * inv;
+                            s.sub_sum[k] = 0.0;
+                        }
+                        s.finalized = (s.finalized + 1).min(TRACK_SLOTS as u8);
+                        if s.finalized as usize == TRACK_SLOTS {
+                            // The slots change only here, so the minimum the bin
+                            // loop reads is folded here, in the same order. Every
+                            // place that clears the slots also zeroes `finalized`.
+                            for k in 0..nb {
+                                let hist = &s.min_hist[k * TRACK_SLOTS..(k + 1) * TRACK_SLOTS];
+                                s.min_cache[k] = hist.iter().copied().fold(f32::INFINITY, f32::min);
+                            }
+                        }
+                    }
+                    s.sub_count = 0;
+                    s.min_slot = (s.min_slot + 1) % TRACK_SLOTS;
+                }
+            }
+            let frame = Frame {
+                p,
+                g_floor,
+                tracked,
+                fresh,
+                smooth_coef: self.track_smoothing,
+                xi_min: self.xi_min,
+                use_ms,
+            };
+            lsa_gains(s, &mut self.raw, &mut self.parked, &mut self.lsa, bins, &frame);
+            if fault_bits() & FAULT_GAIN_BIT != 0 {
+                self.raw[nb / 2] = f32::from_bits(self.raw[nb / 2].to_bits() ^ 1);
+            }
+            if tracked {
+                s.sub_count += 1;
+                s.track_ready = true;
+                s.min_phase = (s.min_phase + 1) % sub_len as u32;
+            }
+            // Frequency smoothing.
+            let r = p.freq_smooth_bins;
+            if r == 0 {
+                self.sm[..nb].copy_from_slice(&self.raw[..nb]);
+            } else {
+                for k in 0..nb {
+                    let lo = k.saturating_sub(r);
+                    let hi = (k + r).min(nb - 1);
+                    let mut acc = 0.0f32;
+                    for v in &self.raw[lo..=hi] {
+                        acc += *v;
+                    }
+                    self.sm[k] = acc / (hi - lo + 1) as f32;
+                }
+            }
+            // Time smoothing and application.
+            for k in 0..nb {
+                let target = self.sm[k];
+                let cur = s.gain[k];
+                let c = if target > cur { self.att } else { self.rel };
+                let g = (c * cur + (1.0 - c) * target).clamp(g_floor, 1.0);
+                s.gain[k] = g;
+                self.out_gain[k] = g;
+            }
+            true
+        }
+}
+
 /// Settings for [`SpectralRepair::new`].
 /// # Example
 ///
@@ -1174,6 +1914,7 @@ impl SpectralRepair {
                     track: vec![0.0; bins],
                     track_smooth: vec![0.0; bins],
                     min_hist: vec![f32::INFINITY; bins * TRACK_SLOTS],
+                    min_cache: vec![0.0; bins],
                     sub_sum: vec![0.0; bins],
                     sub_count: 0,
                     finalized: 0,
@@ -1184,6 +1925,8 @@ impl SpectralRepair {
                 .collect(),
             raw: vec![1.0; bins],
             sm: vec![1.0; bins],
+            parked: vec![Parked::default(); bins],
+            lsa: LsaScratch::new(bins),
             out_gain: vec![1.0; bins],
             link_gain: vec![1.0; bins],
             pw_buf: vec![0.0; bins],
