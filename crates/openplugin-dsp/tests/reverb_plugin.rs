@@ -20,7 +20,7 @@ static INFO: PluginInfo = PluginInfo::new(
     "com.opengrid.test.reverb",
     "Test Reverb",
     "OpenGrid",
-    "1.0.0-beta",
+    "1.0.0-beta.2",
     Category::Reverb,
     &PARAMS,
 )
