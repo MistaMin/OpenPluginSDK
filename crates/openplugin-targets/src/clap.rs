@@ -193,6 +193,13 @@ impl Sched {
     }
 }
 
+/// Latest value of one parameter whose event did not fit in `sched`.
+#[derive(Clone, Copy)]
+struct OverflowSlot {
+    epoch: u32,
+    value: f32,
+}
+
 /// A CLAP note id: 0 or more, else -1 (none).
 fn note_id(id: i32) -> i32 {
     if id < 0 { -1 } else { id }
@@ -244,6 +251,11 @@ struct Instance {
     /// How many entries at the head of `sched` wait from blocks a state call made
     /// the audio thread skip; the next block delivers them first.
     carried: usize,
+    /// Latest value per parameter for events that overflowed `sched` this block.
+    overflow: Vec<OverflowSlot>,
+    /// The parameters touched in `overflow` this block (preallocated for every parameter).
+    overflow_touched: Vec<u32>,
+    overflow_epoch: u32,
     /// [`Plugin::note_expressions`], read once at creation.
     expressions: ExpressionSet,
     /// The MPE receiver for a plugin that asked for MPE ([`Plugin::mpe_input`]).
@@ -390,6 +402,9 @@ struct Events<'a> {
     sched: &'a mut [Sched; MAX_SCHED],
     sched_count: &'a mut usize,
     carried: &'a mut usize,
+    overflow: &'a mut [OverflowSlot],
+    overflow_touched: &'a mut Vec<u32>,
+    overflow_epoch: &'a mut u32,
     ids: &'a ParamIdMap,
     expressions: ExpressionSet,
     info: &'static PluginInfo,
@@ -407,6 +422,9 @@ unsafe fn events_of<'a>(raw: *mut Instance, live: bool) -> Events<'a> {
             sched: &mut *std::ptr::addr_of_mut!((*raw).sched),
             sched_count: &mut *std::ptr::addr_of_mut!((*raw).sched_count),
             carried: &mut *std::ptr::addr_of_mut!((*raw).carried),
+            overflow: &mut *std::ptr::addr_of_mut!((*raw).overflow),
+            overflow_touched: &mut *std::ptr::addr_of_mut!((*raw).overflow_touched),
+            overflow_epoch: &mut *std::ptr::addr_of_mut!((*raw).overflow_epoch),
             ids: &*std::ptr::addr_of!((*raw).ids),
             expressions: (*raw).expressions,
             info: (*raw).info,
@@ -416,17 +434,34 @@ unsafe fn events_of<'a>(raw: *mut Instance, live: bool) -> Events<'a> {
     }
 }
 
+/// Records a parameter value that overflowed `sched`. Overflowed events all follow the
+/// queued events in the block, so they are applied after them; `overwrite` is false
+/// for a value evicted from the queue by a note end, which is older than any overflow
+/// already recorded for that parameter.
+fn set_overflow_param(instance: &mut Events, param: u32, value: f32, overwrite: bool) {
+    let Some(slot) = instance.overflow.get_mut(param as usize) else { return };
+    let epoch = *instance.overflow_epoch;
+    if slot.epoch != epoch {
+        slot.epoch = epoch;
+        slot.value = value;
+        instance.overflow_touched.push(param);
+    } else if overwrite {
+        slot.value = value;
+    }
+}
+
 fn push_sched(instance: &mut Events, event: Sched) {
     if *instance.sched_count < MAX_SCHED {
         instance.sched[*instance.sched_count] = event;
         *instance.sched_count += 1;
         return;
     }
-    // The queue is full. A parameter keeps its value for the next pull; a note-off
-    // or MIDI event applies now, out of order, so nothing that ends a note is dropped.
+    // The queue is full. A parameter stays in the overflow table for the end of the
+    // block; a note-off or MIDI event applies now, out of order, so nothing that ends
+    // a note is dropped.
     let cancelled = match event.kind {
         KIND_PARAM => {
-            instance.plane.store(event.param as usize, event.value);
+            set_overflow_param(instance, event.param, event.value, true);
             return;
         }
         KIND_NOTE_OFF => cancel_queued_start(instance, |queued| queued.kind == KIND_NOTE_ON && queued.target == event.target, |queued| {
@@ -446,11 +481,16 @@ fn push_sched(instance: &mut Events, event: Sched) {
         // A skipped block must not touch the plugin: unless the end withdrew its own
         // start, it takes the place of the last queued event that ends nothing.
         None if !cancelled => {
-            if let Some(slot) = instance.sched.iter_mut().rev().find(|queued| !matches!(queued.kind, KIND_NOTE_OFF | KIND_MIDI)) {
-                if slot.kind == KIND_PARAM {
-                    instance.plane.store(slot.param as usize, slot.value);
+            let evicted = match instance.sched.iter_mut().rev().find(|queued| !matches!(queued.kind, KIND_NOTE_OFF | KIND_MIDI)) {
+                Some(slot) => {
+                    let evicted = (slot.kind == KIND_PARAM).then_some((slot.param, slot.value));
+                    *slot = event;
+                    evicted
                 }
-                *slot = event;
+                None => None,
+            };
+            if let Some((param, value)) = evicted {
+                set_overflow_param(instance, param, value, false);
             }
         }
         None => {}
@@ -490,6 +530,14 @@ fn collect_events(instance: &mut Instance, events: *const clap_input_events) {
 
 fn collect_into(instance: &mut Events, events: *const clap_input_events) {
     *instance.sched_count = std::mem::take(instance.carried);
+    *instance.overflow_epoch = instance.overflow_epoch.wrapping_add(1);
+    if *instance.overflow_epoch == 0 {
+        for slot in instance.overflow.iter_mut() {
+            slot.epoch = 0;
+        }
+        *instance.overflow_epoch = 1;
+    }
+    instance.overflow_touched.clear();
     if events.is_null() {
         return;
     }
@@ -787,6 +835,7 @@ fn render_block(
         }
         done = chunk_end;
     }
+    apply_overflow_params(instance);
     instance.meters.publish(instance.inner.meters());
     instance.bus_meters.publish(instance.inner.bus_meters());
     watch_latency(instance);
@@ -937,6 +986,39 @@ fn pull_params(instance: &mut Instance) {
     instance.cursor.mark_pulled(revision);
 }
 
+/// Applies the parameters whose events overflowed `sched`: after the queued events (the
+/// last write in the block wins), to the plane and, through the cursor, to the plugin.
+fn apply_overflow_params(instance: &mut Instance) {
+    if instance.overflow_touched.is_empty() {
+        return;
+    }
+    let epoch = instance.overflow_epoch;
+    for &param in &instance.overflow_touched {
+        let index = param as usize;
+        if let Some(slot) = instance.overflow.get(index) {
+            if slot.epoch == epoch {
+                instance.plane.store(index, slot.value);
+            }
+        }
+    }
+    let before = instance.plane_epoch.load(Ordering::Acquire);
+    if before & 1 == 0 {
+        for &param in &instance.overflow_touched {
+            let index = param as usize;
+            instance.snapshot.store(index, instance.plane.load(index).unwrap_or(0.0));
+        }
+        fence(Ordering::Acquire);
+        if instance.plane_epoch.load(Ordering::Relaxed) == before {
+            for &param in &instance.overflow_touched {
+                let index = param as usize;
+                instance.cursor.pull_index(&instance.snapshot, index, instance.inner.as_mut());
+            }
+        }
+    }
+    instance.overflow_touched.clear();
+    sync_bypass(instance);
+}
+
 /// The block a state call made the audio thread skip: parameter events still reach
 /// the plane, notes and the other events wait for the start of the next block, the
 /// input passes through (silence where it has no channel), and nothing touches the
@@ -955,6 +1037,17 @@ unsafe fn skipped_block(raw: *mut Instance, process: &clap_process) -> i32 {
         events.sched[kept] = event;
         kept += 1;
     }
+    // Overflowed and evicted parameter values come last: the block's last write wins.
+    let epoch = *events.overflow_epoch;
+    for &param in events.overflow_touched.iter() {
+        let index = param as usize;
+        if let Some(slot) = events.overflow.get(index) {
+            if slot.epoch == epoch {
+                events.plane.store(index, slot.value);
+            }
+        }
+    }
+    events.overflow_touched.clear();
     *events.carried = kept;
     if process.frames_count == 0 || process.audio_outputs_count == 0 || process.audio_outputs.is_null() {
         return PROCESS_CONTINUE;
@@ -1027,6 +1120,7 @@ fn process_block(instance: &mut Instance, process: *const clap_process) -> i32 {
             let count = instance.sched_count;
             apply_group(instance, 0, count);
         }
+        apply_overflow_params(instance);
         drain_note_ends(instance, process.out_events, 0);
         watch_latency(instance);
         watch_tail(instance);
@@ -1370,6 +1464,8 @@ unsafe extern "C" fn params_flush(plugin: *const clap_plugin, input: *const clap
                 let count = instance.sched_count;
                 apply_group(instance, 0, count);
             }
+            apply_overflow_params(instance);
+            watch_latency(instance);
         }
     })
 }
@@ -2364,7 +2460,8 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
     }
     let plane = Arc::new(ParamPlane::new(info));
     plane.seed_from(inner.as_ref());
-    let cursor = ParamCursor::new(plane.len());
+    let param_count = plane.len();
+    let cursor = ParamCursor::new(param_count);
     let has_chunk = has_state_chunk(inner.as_mut());
     // Session data: the plugin's own `set`, from any thread, asks for a main-thread callback,
     // which tells the host its state changed (`mark_dirty` is main-thread only).
@@ -2437,6 +2534,9 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
         sched: [Sched::empty(); MAX_SCHED],
         sched_count: 0,
         carried: 0,
+        overflow: vec![OverflowSlot { epoch: 0, value: 0.0 }; param_count],
+        overflow_touched: Vec::with_capacity(param_count),
+        overflow_epoch: 0,
         expressions,
         mpe,
         buffers: Vec::new(),
@@ -4228,6 +4328,441 @@ mod tests {
         assert_eq!(std::mem::offset_of!(clap_audio_ports_config, has_main_output), 288);
         assert_eq!(std::mem::offset_of!(clap_audio_ports_config, main_output_channel_count), 292);
         assert_eq!(std::mem::offset_of!(clap_audio_ports_config, main_output_port_type), 296);
+    }
+
+    macro_rules! overflow_param {
+        ($id:literal) => {
+            ParamInfo::new($id, $id, 0.0, 1.0, 0.0, Unit::None)
+        };
+    }
+
+    static OVERFLOW_PARAMS: [ParamInfo; 32] = [
+        overflow_param!("p0"),
+        overflow_param!("p1"),
+        overflow_param!("p2"),
+        overflow_param!("p3"),
+        overflow_param!("p4"),
+        overflow_param!("p5"),
+        overflow_param!("p6"),
+        overflow_param!("p7"),
+        overflow_param!("p8"),
+        overflow_param!("p9"),
+        overflow_param!("p10"),
+        overflow_param!("p11"),
+        overflow_param!("p12"),
+        overflow_param!("p13"),
+        overflow_param!("p14"),
+        overflow_param!("p15"),
+        overflow_param!("p16"),
+        overflow_param!("p17"),
+        overflow_param!("p18"),
+        overflow_param!("p19"),
+        overflow_param!("p20"),
+        overflow_param!("p21"),
+        overflow_param!("p22"),
+        overflow_param!("p23"),
+        overflow_param!("p24"),
+        overflow_param!("p25"),
+        overflow_param!("p26"),
+        overflow_param!("p27"),
+        overflow_param!("p28"),
+        ParamInfo::new("p29", "p29", 0.0, 1.0, 0.0, Unit::None).with_flag(ParamFlags::BYPASS),
+        ParamInfo::new("p30", "p30", 0.0, 256.0, 0.0, Unit::None).with_steps(257),
+        overflow_param!("p31"),
+    ];
+
+    static OVERFLOW_INFO: PluginInfo = PluginInfo::new(
+        "com.opengrid.test.clap-overflow-params",
+        "CLAP Overflow Params",
+        "OpenGrid",
+        "0.1.0",
+        Category::Utility,
+        &OVERFLOW_PARAMS,
+    );
+
+    #[derive(Default)]
+    struct OverflowLog {
+        bypass: AtomicBool,
+        bypass_calls: AtomicU32,
+    }
+
+    struct OverflowPlugin {
+        values: [f32; 32],
+        log: Arc<OverflowLog>,
+    }
+
+    impl OverflowPlugin {
+        fn new(log: Arc<OverflowLog>) -> Self {
+            Self { values: [0.0; 32], log }
+        }
+
+        fn index(id: &str) -> Option<usize> {
+            OVERFLOW_PARAMS.iter().position(|param| param.id == id)
+        }
+    }
+
+    impl Plugin for OverflowPlugin {
+        fn info(&self) -> &'static PluginInfo {
+            &OVERFLOW_INFO
+        }
+        fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+        fn reset(&mut self) {
+            self.values.fill(0.0);
+        }
+        fn set_param(&mut self, id: &str, value: f32) -> bool {
+            let Some(index) = Self::index(id) else { return false };
+            self.values[index] = OVERFLOW_PARAMS[index].clamp(value);
+            true
+        }
+        fn param(&self, id: &str) -> Option<f32> {
+            Self::index(id).map(|index| self.values[index])
+        }
+        fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
+        fn latency(&self) -> usize {
+            self.values[30].round() as usize
+        }
+        fn set_host_bypass(&mut self, bypassed: bool) {
+            self.log.bypass.store(bypassed, Ordering::SeqCst);
+            self.log.bypass_calls.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[repr(C, align(8))]
+    struct RawEvent([u8; 64]);
+
+    impl RawEvent {
+        fn from<T>(event: &T) -> Self {
+            let mut bytes = [0u8; 64];
+            assert!(std::mem::size_of::<T>() <= bytes.len());
+            unsafe {
+                std::ptr::copy_nonoverlapping(event as *const T as *const u8, bytes.as_mut_ptr(), std::mem::size_of::<T>());
+            }
+            Self(bytes)
+        }
+
+        fn param(time: u32, param_id: u32, value: f64) -> Self {
+            Self::from(&clap_event_param_value {
+                header: clap_event_header {
+                    size: std::mem::size_of::<clap_event_param_value>() as u32,
+                    time,
+                    space_id: 0,
+                    type_: EVENT_PARAM_VALUE,
+                    flags: 0,
+                },
+                param_id,
+                cookie: std::ptr::null_mut(),
+                note_id: -1,
+                port_index: -1,
+                channel: -1,
+                key: -1,
+                value,
+            })
+        }
+
+        fn note_off(time: u32, channel: i16, key: i16) -> Self {
+            Self::from(&clap_event_note {
+                header: clap_event_header {
+                    size: std::mem::size_of::<clap_event_note>() as u32,
+                    time,
+                    space_id: 0,
+                    type_: EVENT_NOTE_OFF,
+                    flags: 0,
+                },
+                note_id: -1,
+                port_index: 0,
+                channel,
+                key,
+                velocity: 0.0,
+            })
+        }
+    }
+
+    struct OverflowEvents {
+        events: Vec<RawEvent>,
+    }
+
+    unsafe extern "C" fn overflow_event_size(list: *const clap_input_events) -> u32 {
+        unsafe { &*((*list).ctx as *const OverflowEvents) }.events.len() as u32
+    }
+
+    unsafe extern "C" fn overflow_event_get(list: *const clap_input_events, index: u32) -> *const clap_event_header {
+        let events = unsafe { &*((*list).ctx as *const OverflowEvents) };
+        events
+            .events
+            .get(index as usize)
+            .map(|event| event.0.as_ptr() as *const clap_event_header)
+            .unwrap_or(std::ptr::null())
+    }
+
+    unsafe fn overflow_process(plugin: *const clap_plugin, events: &OverflowEvents, frames: u32, outputs: u32) -> i32 {
+        let input = clap_input_events {
+            ctx: events as *const OverflowEvents as *mut c_void,
+            size: Some(overflow_event_size),
+            get: Some(overflow_event_get),
+        };
+        let mut out = [0.0f32; 64];
+        let mut out_ptr = out.as_mut_ptr();
+        let mut buffer = clap_audio_buffer {
+            data32: &mut out_ptr,
+            data64: std::ptr::null_mut(),
+            channel_count: 1,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let process = clap_process {
+            steady_time: 0,
+            frames_count: frames,
+            transport: std::ptr::null(),
+            audio_inputs: std::ptr::null(),
+            audio_outputs: &mut buffer,
+            audio_inputs_count: 0,
+            audio_outputs_count: outputs,
+            in_events: &input,
+            out_events: std::ptr::null(),
+        };
+        unsafe { (*plugin).process.unwrap()(plugin, &process) }
+    }
+
+    unsafe fn overflow_flush(plugin: *const clap_plugin, events: &OverflowEvents) {
+        let input = clap_input_events {
+            ctx: events as *const OverflowEvents as *mut c_void,
+            size: Some(overflow_event_size),
+            get: Some(overflow_event_get),
+        };
+        let params = unsafe { plugin_extension(plugin, EXT_PARAMS.as_ptr() as *const c_char) } as *const clap_plugin_params;
+        assert!(!params.is_null());
+        unsafe { (*params).flush.unwrap()(plugin, &input, std::ptr::null()) };
+    }
+
+    unsafe fn overflow_host_value(plugin: *const clap_plugin, index: u32) -> f64 {
+        let params = unsafe { plugin_extension(plugin, EXT_PARAMS.as_ptr() as *const c_char) } as *const clap_plugin_params;
+        assert!(!params.is_null());
+        let mut value = 0.0;
+        assert!(unsafe { (*params).get_value.unwrap()(plugin, index, &mut value) });
+        value
+    }
+
+    unsafe fn overflow_inner_param(plugin: *const clap_plugin, index: usize) -> f32 {
+        let raw = unsafe { (*plugin).plugin_data as *const Instance };
+        let value = unsafe { (*raw).inner.param(OVERFLOW_PARAMS[index].id) };
+        value.unwrap_or_else(|| panic!("the plugin has no value for p{index}"))
+    }
+
+    fn assert_overflow_value(actual: f32, expected: f32, what: &str) {
+        assert!((actual - expected).abs() < 1e-5, "{what}: {actual} != {expected}");
+    }
+
+    fn duplicate_overflow_events(count: usize, late: usize) -> Vec<RawEvent> {
+        (0..count)
+            .map(|index| match index {
+                23 => RawEvent::param(0, 23, 0.0),
+                index if index == late => RawEvent::param(0, 23, 1.0),
+                _ => RawEvent::param(0, 0, 0.25),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn overflow_parameter_same_timestamp_last_write_wins_in_process() {
+        for (count, late) in [(300usize, 260usize), (2500usize, 2400usize)] {
+            let mut adapter = ClapAdapter::new(OverflowPlugin::new(Arc::new(OverflowLog::default())));
+            let plugin = adapter.as_plugin();
+            assert!(adapter.activate(48_000.0, 1, 64));
+            let events = OverflowEvents { events: duplicate_overflow_events(count, late) };
+            assert_eq!(unsafe { overflow_process(plugin, &events, 64, 1) }, PROCESS_CONTINUE);
+            assert_overflow_value(unsafe { overflow_host_value(plugin, 23) } as f32, 1.0, "get_value p23");
+            assert_overflow_value(unsafe { overflow_inner_param(plugin, 23) }, 1.0, "inner p23");
+            assert_eq!(adapter.plane().unwrap().load(23), Some(1.0));
+        }
+    }
+
+    #[test]
+    fn overflow_parameter_increasing_timestamp_last_write_wins_in_process() {
+        let mut adapter = ClapAdapter::new(OverflowPlugin::new(Arc::new(OverflowLog::default())));
+        let plugin = adapter.as_plugin();
+        assert!(adapter.activate(48_000.0, 1, 64));
+        let events = OverflowEvents {
+            events: (0..300)
+                .map(|index| match index {
+                    23 => RawEvent::param(16, 23, 0.0),
+                    260 => RawEvent::param(32, 23, 1.0),
+                    index if index < 23 => RawEvent::param(0, 0, 0.25),
+                    index if index < 260 => RawEvent::param(16, 0, 0.25),
+                    _ => RawEvent::param(32, 0, 0.25),
+                })
+                .collect(),
+        };
+        assert_eq!(unsafe { overflow_process(plugin, &events, 64, 1) }, PROCESS_CONTINUE);
+        assert_overflow_value(unsafe { overflow_host_value(plugin, 23) } as f32, 1.0, "get_value p23");
+        assert_overflow_value(unsafe { overflow_inner_param(plugin, 23) }, 1.0, "inner p23");
+        assert_eq!(adapter.plane().unwrap().load(23), Some(1.0));
+    }
+
+    #[test]
+    fn overflow_parameter_reaches_plane_and_plugin_in_params_flush() {
+        let mut adapter = ClapAdapter::new(OverflowPlugin::new(Arc::new(OverflowLog::default())));
+        let plugin = adapter.as_plugin();
+        assert!(adapter.activate(48_000.0, 1, 64));
+        let events = OverflowEvents { events: duplicate_overflow_events(300, 260) };
+        unsafe { overflow_flush(plugin, &events) };
+        assert_overflow_value(unsafe { overflow_host_value(plugin, 23) } as f32, 1.0, "get_value p23");
+        assert_overflow_value(unsafe { overflow_inner_param(plugin, 23) }, 1.0, "inner p23");
+        assert_eq!(adapter.plane().unwrap().load(23), Some(1.0));
+
+        let mut unique = ClapAdapter::new(OverflowPlugin::new(Arc::new(OverflowLog::default())));
+        let plugin = unique.as_plugin();
+        assert!(unique.activate(48_000.0, 1, 64));
+        let events = OverflowEvents {
+            events: (0..300)
+                .map(|index| if index == 299 { RawEvent::param(0, 31, 0.75) } else { RawEvent::param(0, 0, 0.25) })
+                .collect(),
+        };
+        unsafe { overflow_flush(plugin, &events) };
+        assert_overflow_value(unsafe { overflow_host_value(plugin, 31) } as f32, 0.75, "get_value p31");
+        assert_overflow_value(unsafe { overflow_inner_param(plugin, 31) }, 0.75, "inner p31");
+        assert_eq!(unique.plane().unwrap().load(31), Some(0.75));
+    }
+
+    #[test]
+    fn overflow_parameter_reaches_plane_and_plugin_in_zero_frame_block() {
+        let mut adapter = ClapAdapter::new(OverflowPlugin::new(Arc::new(OverflowLog::default())));
+        let plugin = adapter.as_plugin();
+        assert!(adapter.activate(48_000.0, 1, 64));
+        let events = OverflowEvents { events: duplicate_overflow_events(300, 260) };
+        assert_eq!(unsafe { overflow_process(plugin, &events, 0, 1) }, PROCESS_CONTINUE);
+        assert_overflow_value(unsafe { overflow_host_value(plugin, 23) } as f32, 1.0, "get_value p23");
+        assert_overflow_value(unsafe { overflow_inner_param(plugin, 23) }, 1.0, "inner p23");
+        assert_eq!(adapter.plane().unwrap().load(23), Some(1.0));
+
+        let mut unique = ClapAdapter::new(OverflowPlugin::new(Arc::new(OverflowLog::default())));
+        let plugin = unique.as_plugin();
+        assert!(unique.activate(48_000.0, 1, 64));
+        let events = OverflowEvents {
+            events: (0..300)
+                .map(|index| if index == 299 { RawEvent::param(0, 31, 0.75) } else { RawEvent::param(0, 0, 0.25) })
+                .collect(),
+        };
+        assert_eq!(unsafe { overflow_process(plugin, &events, 0, 1) }, PROCESS_CONTINUE);
+        assert_overflow_value(unsafe { overflow_host_value(plugin, 31) } as f32, 0.75, "get_value p31");
+        assert_overflow_value(unsafe { overflow_inner_param(plugin, 31) }, 0.75, "inner p31");
+        assert_eq!(unique.plane().unwrap().load(31), Some(0.75));
+    }
+
+    #[test]
+    fn overflow_parameter_survives_a_skipped_block() {
+        let mut adapter = ClapAdapter::new(OverflowPlugin::new(Arc::new(OverflowLog::default())));
+        let plugin = adapter.as_plugin();
+        assert!(adapter.activate(48_000.0, 1, 64));
+        let raw = unsafe { (*plugin).plugin_data as *mut Instance };
+        let held = unsafe { (&*std::ptr::addr_of!((*raw).gate)).enter_state(Duration::from_secs(1)) }
+            .expect("the idle gate is free");
+        let events = OverflowEvents { events: duplicate_overflow_events(300, 260) };
+        assert_eq!(unsafe { overflow_process(plugin, &events, 64, 1) }, PROCESS_CONTINUE);
+        assert!(adapter.dry_blocks() >= 1, "the block must be skipped, not processed");
+        drop(held);
+        let none = OverflowEvents { events: Vec::new() };
+        assert_eq!(unsafe { overflow_process(plugin, &none, 64, 1) }, PROCESS_CONTINUE);
+        assert_eq!(adapter.plane().unwrap().load(23), Some(1.0));
+        assert_overflow_value(unsafe { overflow_host_value(plugin, 23) } as f32, 1.0, "get_value p23");
+        assert_overflow_value(unsafe { overflow_inner_param(plugin, 23) }, 1.0, "inner p23");
+    }
+
+    #[test]
+    fn skipped_block_note_off_eviction_keeps_queued_and_overflowed_parameters() {
+        let mut adapter = ClapAdapter::new(OverflowPlugin::new(Arc::new(OverflowLog::default())));
+        let plugin = adapter.as_plugin();
+        assert!(adapter.activate(48_000.0, 1, 64));
+        let raw = unsafe { (*plugin).plugin_data as *mut Instance };
+        let held = unsafe { (&*std::ptr::addr_of!((*raw).gate)).enter_state(Duration::from_secs(1)) }
+            .expect("the idle gate is free");
+        // 254 note-offs, then two parameters fill the queue. The first overflowing
+        // note-off evicts the p23 slot; the second evicts the p31 slot.
+        let mut events: Vec<RawEvent> = (0..254).map(|index| RawEvent::note_off(0, 0, (index % 128) as i16)).collect();
+        events.push(RawEvent::param(0, 31, 0.75));
+        events.push(RawEvent::param(0, 23, 0.0));
+        events.push(RawEvent::param(0, 23, 1.0));
+        events.push(RawEvent::note_off(0, 1, 0));
+        events.push(RawEvent::note_off(0, 1, 1));
+        let events = OverflowEvents { events };
+        assert_eq!(unsafe { overflow_process(plugin, &events, 64, 1) }, PROCESS_CONTINUE);
+        assert!(adapter.dry_blocks() >= 1, "the block must be skipped, not processed");
+        assert_eq!(adapter.plane().unwrap().load(23), Some(1.0));
+        assert_eq!(adapter.plane().unwrap().load(31), Some(0.75));
+        drop(held);
+        let none = OverflowEvents { events: Vec::new() };
+        assert_eq!(unsafe { overflow_process(plugin, &none, 64, 1) }, PROCESS_CONTINUE);
+        assert_overflow_value(unsafe { overflow_inner_param(plugin, 23) }, 1.0, "inner p23");
+        assert_overflow_value(unsafe { overflow_inner_param(plugin, 31) }, 0.75, "inner p31");
+    }
+
+    struct OverflowHost {
+        restarts: AtomicU32,
+    }
+
+    unsafe extern "C" fn overflow_request_restart(host: *const clap_host) {
+        let host = unsafe { &*((*host).host_data as *const OverflowHost) };
+        host.restarts.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn overflow_host(host: &OverflowHost) -> clap_host {
+        clap_host {
+            clap_version: CLAP_VERSION,
+            host_data: host as *const OverflowHost as *mut c_void,
+            name: c"overflow host".as_ptr(),
+            vendor: c"test".as_ptr(),
+            url: c"".as_ptr(),
+            version: c"1".as_ptr(),
+            get_extension: None,
+            request_restart: Some(overflow_request_restart),
+            request_process: None,
+            request_callback: None,
+        }
+    }
+
+    fn control_overflow_events() -> Vec<RawEvent> {
+        (0..300)
+            .map(|index| match index {
+                23 => RawEvent::param(0, 29, 0.0),
+                24 => RawEvent::param(0, 30, 0.0),
+                260 => RawEvent::param(0, 29, 1.0),
+                261 => RawEvent::param(0, 30, 64.0),
+                _ => RawEvent::param(0, 0, 0.25),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn overflow_bypass_and_latency_are_seen_in_process_and_params_flush() {
+        // process
+        let host = OverflowHost { restarts: AtomicU32::new(0) };
+        let log = Arc::new(OverflowLog::default());
+        let clap_host = overflow_host(&host);
+        let mut adapter = unsafe { ClapAdapter::with_host(OverflowPlugin::new(log.clone()), &clap_host) };
+        let plugin = adapter.as_plugin();
+        assert!(adapter.activate(48_000.0, 1, 64));
+        let events = OverflowEvents { events: control_overflow_events() };
+        assert_eq!(unsafe { overflow_process(plugin, &events, 64, 1) }, PROCESS_CONTINUE);
+        assert_overflow_value(unsafe { overflow_host_value(plugin, 29) } as f32, 1.0, "get_value p29");
+        assert_overflow_value(unsafe { overflow_inner_param(plugin, 29) }, 1.0, "inner p29");
+        assert!(log.bypass.load(Ordering::SeqCst), "sync_bypass did not see the overflowed bypass value");
+        assert!(log.bypass_calls.load(Ordering::SeqCst) > 0);
+        assert_overflow_value(unsafe { overflow_inner_param(plugin, 30) }, 64.0, "inner p30");
+        assert_eq!(host.restarts.load(Ordering::SeqCst), 1, "watch_latency did not see the overflowed latency");
+
+        // params.flush
+        let host = OverflowHost { restarts: AtomicU32::new(0) };
+        let log = Arc::new(OverflowLog::default());
+        let clap_host = overflow_host(&host);
+        let mut adapter = unsafe { ClapAdapter::with_host(OverflowPlugin::new(log.clone()), &clap_host) };
+        let plugin = adapter.as_plugin();
+        assert!(adapter.activate(48_000.0, 1, 64));
+        let events = OverflowEvents { events: control_overflow_events() };
+        unsafe { overflow_flush(plugin, &events) };
+        assert_overflow_value(unsafe { overflow_host_value(plugin, 29) } as f32, 1.0, "get_value p29");
+        assert_overflow_value(unsafe { overflow_inner_param(plugin, 29) }, 1.0, "inner p29");
+        assert!(log.bypass.load(Ordering::SeqCst), "sync_bypass did not see the overflowed bypass value in flush");
+        assert_overflow_value(unsafe { overflow_inner_param(plugin, 30) }, 64.0, "inner p30");
+        assert_eq!(host.restarts.load(Ordering::SeqCst), 1, "watch_latency did not see the overflowed latency in flush");
     }
 }
 
