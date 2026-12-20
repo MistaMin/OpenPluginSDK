@@ -248,7 +248,15 @@ impl Framebuffer {
                         .collect();
                     let hw = (width * s).max(1.0) * 0.5;
                     let bb = bounds(&pts);
-                    self.draw(&clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| poly_dist(&pts, false, px, py) - hw, &Fill::Solid(*color));
+                    // Every chord lies between r - sag and r from the centre, so a pixel further out than
+                    // the half width plus 0.5 coverage and 1 px of float slack is unpainted: skip its segment loop.
+                    let sag = r * (1.0 - ((to - from).abs() / steps as f32 * 0.5).cos());
+                    let reach = hw + 1.5;
+                    self.draw(&clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| {
+                        let dc = (px - c.x).hypot(py - c.y);
+                        if dc - r > reach || r - sag - dc > reach { return f32::MAX; }
+                        poly_dist(&pts, false, px, py) - hw
+                    }, &Fill::Solid(*color));
                 }
                 Cmd::Text { at, text, color, size, center } => {
                     let px = text::quantise(size * s);
@@ -685,6 +693,31 @@ mod tests {
             fb.clear(Color(0xff202020));
             fb.replay(&sc, 1.0);
             assert!(fb.pixels.iter().any(|p| *p != 0x00202020));
+        }
+    }
+
+    #[test]
+    fn arc_band_skip_keeps_the_polyline_pixels() {
+        use std::f32::consts::PI;
+        let draw = |arc: bool, (r, from, to, width): (f32, f32, f32, f32)| {
+            let c = Point::new(64.0, 70.0);
+            let mut sc = Scene::new();
+            if arc {
+                sc.stroke_arc(c, r, from, to, Color(0xffe0a040), width);
+            } else {
+                let steps = (((to - from).abs() * r / 2.0).ceil() as usize).clamp(4, 512);
+                let pts = (0..=steps)
+                    .map(|i| { let a = from + (to - from) * i as f32 / steps as f32; Point::new(c.x + r * a.cos(), c.y + r * a.sin()) })
+                    .collect();
+                sc.stroke_poly(pts, Color(0xffe0a040), width, false);
+            }
+            let mut fb = Framebuffer::new(128, 140);
+            fb.clear(Color(0xff101010));
+            fb.replay(&sc, 1.0);
+            fb.pixels
+        };
+        for case in [(60.0, -PI, 0.0, 1.0), (3.0, 0.0, PI, 1.0), (40.0, 0.3, 2.0 * PI + 0.3, 6.0), (25.0, 1.0, -2.0, 0.5)] {
+            assert_eq!(draw(true, case), draw(false, case), "{case:?}");
         }
     }
 }

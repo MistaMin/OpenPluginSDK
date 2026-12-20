@@ -8,6 +8,10 @@ Before 1.0 the SDK does not promise compatibility between releases: any release 
 
 ## [Unreleased]
 
+### Changed
+
+- **`stroke_arc` replays faster with the same pixels** (`goodlookindri-shell`): the software rasteriser skips the per-segment distance loop for pixels outside the band the arc's chords can reach, which were never painted. Four half rings up to 150 px radius at 2x took about 400 ms in a debug build and now take about 25 ms. Output is unchanged bit for bit; a test compares every arc with the same polyline drawn by `stroke_poly`.
+
 ## [1.0.0-beta.2] - 2026-12-15
 
 Commits `v1.0.0-beta` to the commit that sets the version to 1.0.0-beta.2. The 1.0 API review is applied: sixteen breaking changes, each with the change a plugin makes (The 1.0 API freeze, below); the surface is frozen when 1.0 is tagged. The porting toolkit lands: identity pins, foreign state through the shells (shell ABI 8 and 10), `openplugin-port capture` and the porting guides. VST3 builds and is proven on Linux, Windows gains LV2 and ARM64, and CLAP gains voice info (0.7 task 4). The conformance kit's output bound becomes a warning (**Breaking**). The fixes cover VST3 edits lost around saves and processing, CLAP and LV2 state, bad input in `openplugin-dsp`, and the editor views. Then `openplugin-dsp` grows a repair toolkit: `Dehum` for mains and buzz, `Dereverb` with offline WPE and a suggested reverb time, `Declick`, `Depop`, and music denoising in `Stft` and `SpectralRepair` (stereo link and Mid/Side, noise tracking, the LSA and OM-LSA rules), with block paths that cost less for the same bits. ARA reaches the host's document and archive (shell ABI 11); a parameters-only plugin keeps session data beside its parameters (shell ABI 12); `Plugin` gains a 64-bit processing path; editors open a folder dialog, on Linux through `zenity` or `kdialog`; and a state call that lands between blocks no longer lets one pass through dry. The conformance kit gains an allowance on the clock for a latency change that follows work off the audio thread.
