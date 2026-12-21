@@ -163,6 +163,66 @@ fn bounds(pts: &[Point]) -> [f32; 4] {
     b
 }
 
+// Coverage is rounded to 1 or 0 once distance passes 0.5; this margin keeps fast paths away from that edge.
+const AA_GUARD: f64 = 0.05;
+
+fn int_x_range(lo_px: f64, hi_px: f64, x0: usize, x1: usize) -> Option<(usize, usize)> {
+    if hi_px < lo_px || x1 <= x0 { return None; }
+    let lo = ((lo_px - 0.5).ceil() as i64).max(x0 as i64);
+    let hi = ((hi_px - 0.5).floor() as i64).min(x1 as i64 - 1);
+    (lo <= hi).then_some((lo as usize, hi as usize))
+}
+
+fn capsule_row_span(ax: f64, ay: f64, bx: f64, by: f64, r: f64, py: f64) -> Option<(f64, f64)> {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (cx, cy) in [(ax, ay), (bx, by)] {
+        let dy = py - cy;
+        if dy.abs() <= r {
+            let dx = (r * r - dy * dy).max(0.0).sqrt();
+            lo = lo.min(cx - dx);
+            hi = hi.max(cx + dx);
+        }
+    }
+    let (vx, vy) = (bx - ax, by - ay);
+    let l = (vx * vx + vy * vy).sqrt();
+    if l > 0.0 && vy != 0.0 {
+        let (nx, ny) = (-vy / l, vx / l);
+        for sign in [1.0f64, -1.0] {
+            let t = (py - ay - sign * r * ny) / vy;
+            if (0.0..=1.0).contains(&t) {
+                let x = ax + t * vx + sign * r * nx;
+                lo = lo.min(x);
+                hi = hi.max(x);
+            }
+        }
+    }
+    (lo <= hi).then_some((lo, hi))
+}
+
+fn clips_cover(clips: &[Clip], x0: usize, y0: usize, x1: usize, y1: usize) -> bool {
+    if clips.is_empty() || x0 >= x1 || y0 >= y1 { return true; }
+    let (l, t, r, b) = (x0 as f32 + 0.5, y0 as f32 + 0.5, x1 as f32 - 0.5, y1 as f32 - 0.5);
+    clips.iter().all(|c| {
+        let ok = |px, py| sd_round(px, py, c.cx, c.cy, c.hx, c.hy, c.r) <= -0.5 - AA_GUARD as f32;
+        ok(l, t) && ok(r, t) && ok(l, b) && ok(r, b)
+    })
+}
+
+#[inline]
+fn clip_factor(clips: &[Clip], no_clip: bool, px: f32, py: f32) -> f32 {
+    if no_clip { return 1.0; }
+    let margin = 0.5 + AA_GUARD as f32;
+    let mut inside = true;
+    for c in clips {
+        let (dx, dy) = ((px - c.cx).abs(), (py - c.cy).abs());
+        if dx >= c.hx + margin || dy >= c.hy + margin { return 0.0; }
+        let r = c.r.min(c.hx).min(c.hy).max(0.0);
+        if dx > c.hx - r - margin || dy > c.hy - r - margin { inside = false; }
+    }
+    if inside { 1.0 } else { clip_coverage(clips, px, py) }
+}
+
+
 impl Framebuffer {
     pub fn new(width: usize, height: usize) -> Self {
         Self { width, height, pixels: vec![0; width * height], glyphs: GlyphCache::default() }
@@ -190,14 +250,12 @@ impl Framebuffer {
                 Cmd::FillEllipse { rect, top, bottom, diagonal } => {
                     let (x, y, w, h) = (rect.x * s, rect.y * s, rect.w * s, rect.h * s);
                     let fill = Fill::grad(*top, *bottom, !*diagonal, x, y, w, h);
-                    let (cx, cy, a, b) = (x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5);
-                    self.draw(&clips, [x, y, x + w, y + h], |px, py| sd_ellipse(px, py, cx, cy, a, b), &fill);
+                    self.paint_fill_ellipse(&clips, Rect::new(x, y, w, h), &fill);
                 }
                 Cmd::StrokeEllipse { rect, color, width } => {
                     let (x, y, w, h) = (rect.x * s, rect.y * s, rect.w * s, rect.h * s);
                     let hw = (width * s).max(1.0) * 0.5;
-                    let (cx, cy, a, b) = (x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5);
-                    self.draw(&clips, [x - hw, y - hw, x + w + hw, y + h + hw], |px, py| sd_ellipse(px, py, cx, cy, a, b).abs() - hw, &Fill::Solid(*color));
+                    self.paint_stroke_ellipse(&clips, Rect::new(x, y, w, h), hw, *color);
                 }
                 Cmd::FillRoundRect { rect, radius, top, bottom, vertical } => {
                     let (x, y, w, h) = (rect.x * s, rect.y * s, rect.w * s, rect.h * s);
@@ -220,8 +278,7 @@ impl Framebuffer {
                 Cmd::Line { a, b, color, width } => {
                     let (a, b) = (a.mul(s), b.mul(s));
                     let hw = (width * s).max(1.0) * 0.5;
-                    let bb = bounds(&[a, b]);
-                    self.draw(&clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| seg_dist(px, py, a, b) - hw, &Fill::Solid(*color));
+                    self.paint_line(&clips, a, b, hw, *color);
                 }
                 Cmd::FillPoly { pts, top, bottom, diagonal } => {
                     if pts.len() < 3 { continue; }
@@ -349,6 +406,176 @@ impl Framebuffer {
             let k = (0.5 - sd_round(px, py, cx, cy, hx, hy, 0.0)).clamp(0.0, 1.0) * cc * op;
             if k > 0.0 { over_pre(dst, bilinear(img, (px - x) * su - 0.5, (py - y) * sv - 0.5), k); }
         });
+    }
+
+    #[inline]
+    fn paint_fill(&mut self, clips: &[Clip], no_clip: bool, x: usize, y: usize, cov: f32, fill: &Fill) {
+        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        let cc = clip_factor(clips, no_clip, px, py);
+        let cov = cov * cc;
+        if cov <= 0.0 { return; }
+        let col = fill.at(px, py);
+        let dst = &mut self.pixels[y * self.width + x];
+        if cov == 1.0 && col.a() == 255 { *dst = col.0 & 0x00ff_ffff; } else { blend(dst, col, cov); }
+    }
+
+    #[inline]
+    fn paint_solid(&mut self, clips: &[Clip], no_clip: bool, x: usize, y: usize, cov: f32, col: Color) {
+        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        let cc = clip_factor(clips, no_clip, px, py);
+        let cov = cov * cc;
+        if cov <= 0.0 { return; }
+        let dst = &mut self.pixels[y * self.width + x];
+        if cov == 1.0 && col.a() == 255 { *dst = col.0 & 0x00ff_ffff; } else { blend(dst, col, cov); }
+    }
+
+    fn paint_fill_ellipse(&mut self, clips: &[Clip], r: Rect, fill: &Fill) {
+        let (x, y, w, h) = (r.x, r.y, r.w, r.h);
+        let (a, b) = (w * 0.5, h * 0.5);
+        let (cx, cy) = (x + a, y + b);
+        let bb = [x, y, x + w, y + h];
+        if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() && x.is_finite() && y.is_finite()) {
+            self.draw(clips, bb, |px, py| sd_ellipse(px, py, cx, cy, a, b), fill);
+            return;
+        }
+        let x0 = ((bb[0].floor() as i64) - 1).max(0) as usize;
+        let y0 = ((bb[1].floor() as i64) - 1).max(0) as usize;
+        let x1 = (((bb[2].ceil() as i64) + 1).max(0) as usize).min(self.width);
+        let y1 = (((bb[3].ceil() as i64) + 1).max(0) as usize).min(self.height);
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let (ea, eb) = (a.max(1e-3) as f64, b.max(1e-3) as f64);
+        let m = ea.min(eb);
+        let r_out = 1.0 + (0.5 + AA_GUARD) / m;
+        let r_in = 1.0 - (0.5 + AA_GUARD) / m;
+        let (r_out2, r_in2) = (r_out * r_out, if r_in > 0.0 { r_in * r_in } else { -1.0 });
+        let (cx_f, cy_f) = (cx as f64, cy as f64);
+        for yy in y0..y1 {
+            let py = yy as f32 + 0.5;
+            let ny = (py as f64 - cy_f) / eb;
+            let ny2 = ny * ny;
+            if ny2 >= r_out2 { continue; }
+            let half_out = ea * (r_out2 - ny2).sqrt() + 1e-3;
+            let Some((xl, xh)) = int_x_range(cx_f - half_out, cx_f + half_out, x0, x1) else { continue; };
+            let inner = if r_in > 0.0 && ny2 < r_in2 {
+                let half = ea * (r_in2 - ny2).sqrt() - 1e-3;
+                if half > 0.0 { int_x_range(cx_f - half, cx_f + half, xl, xh + 1) } else { None }
+            } else { None };
+            let (il, ih) = inner.unwrap_or((usize::MAX, 0));
+            for xx in xl..=xh {
+                let px = xx as f32 + 0.5;
+                let cov = if xx >= il && xx <= ih {
+                    1.0
+                } else {
+                    (0.5 - sd_ellipse(px, py, cx, cy, a, b)).clamp(0.0, 1.0)
+                };
+                if cov > 0.0 { self.paint_fill(clips, no_clip, xx, yy, cov, fill); }
+            }
+        }
+    }
+
+    fn paint_stroke_ellipse(&mut self, clips: &[Clip], r: Rect, hw: f32, color: Color) {
+        let (x, y, w, h) = (r.x, r.y, r.w, r.h);
+        let (a, b) = (w * 0.5, h * 0.5);
+        let (cx, cy) = (x + a, y + b);
+        let bb = [x - hw, y - hw, x + w + hw, y + h + hw];
+        if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() && x.is_finite() && y.is_finite() && hw.is_finite()) {
+            self.draw(clips, bb, |px, py| sd_ellipse(px, py, cx, cy, a, b).abs() - hw, &Fill::Solid(color));
+            return;
+        }
+        let x0 = ((bb[0].floor() as i64) - 1).max(0) as usize;
+        let y0 = ((bb[1].floor() as i64) - 1).max(0) as usize;
+        let x1 = (((bb[2].ceil() as i64) + 1).max(0) as usize).min(self.width);
+        let y1 = (((bb[3].ceil() as i64) + 1).max(0) as usize).min(self.height);
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let (ea, eb) = (a.max(1e-3) as f64, b.max(1e-3) as f64);
+        let m = ea.min(eb);
+        let outer_d = hw as f64 + 0.5 + AA_GUARD;
+        let inner_d = hw as f64 - 0.5 - AA_GUARD;
+        let r_out = 1.0 + outer_d / m;
+        let r_skip = 1.0 - outer_d / m;
+        let full = inner_d > 0.0;
+        let r_full_hi = 1.0 + inner_d / m;
+        let r_full_lo = 1.0 - inner_d / m;
+        let r_out2 = r_out * r_out;
+        let r_skip2 = if r_skip > 0.0 { r_skip * r_skip } else { -1.0 };
+        let r_full_hi2 = if full { r_full_hi * r_full_hi } else { -1.0 };
+        let r_full_lo2 = if full && r_full_lo > 0.0 { r_full_lo * r_full_lo } else { -1.0 };
+        let (cx_f, cy_f) = (cx as f64, cy as f64);
+        for yy in y0..y1 {
+            let py = yy as f32 + 0.5;
+            let ny = (py as f64 - cy_f) / eb;
+            let ny2 = ny * ny;
+            if ny2 >= r_out2 { continue; }
+            let half_out = ea * (r_out2 - ny2).sqrt() + 1e-3;
+            let Some((xl, xh)) = int_x_range(cx_f - half_out, cx_f + half_out, x0, x1) else { continue; };
+            let hole = if r_skip > 0.0 && ny2 < r_skip2 {
+                let half = ea * (r_skip2 - ny2).sqrt() - 1e-3;
+                if half > 0.0 { int_x_range(cx_f - half, cx_f + half, xl, xh + 1) } else { None }
+            } else { None };
+            let (full_out, full_in) = if full && ny2 < r_full_hi2 {
+                let out = ea * (r_full_hi2 - ny2).sqrt() - 1e-3;
+                let inn = if r_full_lo > 0.0 && ny2 < r_full_lo2 { ea * (r_full_lo2 - ny2).sqrt() + 1e-3 } else { 0.0 };
+                (out, inn)
+            } else { (-1.0, 0.0) };
+            let mut spans = [(0usize, 0usize); 2];
+            let mut ns = 0;
+            match hole {
+                Some((hl, hh)) => {
+                    if xl < hl { spans[ns] = (xl, hl - 1); ns += 1; }
+                    if hh < xh { spans[ns] = (hh + 1, xh); ns += 1; }
+                }
+                None => { spans[0] = (xl, xh); ns = 1; }
+            }
+            for &(from, to) in &spans[..ns] {
+                for xx in from..=to {
+                    let px = xx as f32 + 0.5;
+                    let dx = (px as f64 - cx_f).abs();
+                    let cov = if full && dx <= full_out && dx >= full_in {
+                        1.0
+                    } else {
+                        (0.5 - (sd_ellipse(px, py, cx, cy, a, b).abs() - hw)).clamp(0.0, 1.0)
+                    };
+                    if cov > 0.0 { self.paint_solid(clips, no_clip, xx, yy, cov, color); }
+                }
+            }
+        }
+    }
+
+    fn paint_line(&mut self, clips: &[Clip], a: Point, b: Point, hw: f32, color: Color) {
+        let bb = bounds(&[a, b]);
+        let bx = [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw];
+        if !(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite() && hw.is_finite()) {
+            self.draw(clips, bx, |px, py| seg_dist(px, py, a, b) - hw, &Fill::Solid(color));
+            return;
+        }
+        let x0 = ((bx[0].floor() as i64) - 1).max(0) as usize;
+        let y0 = ((bx[1].floor() as i64) - 1).max(0) as usize;
+        let x1 = (((bx[2].ceil() as i64) + 1).max(0) as usize).min(self.width);
+        let y1 = (((bx[3].ceil() as i64) + 1).max(0) as usize).min(self.height);
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let (ax, ay, ex, ey) = (a.x as f64, a.y as f64, b.x as f64, b.y as f64);
+        let r_out = hw as f64 + 0.5 + AA_GUARD;
+        let r_full = hw as f64 - 0.5 - AA_GUARD;
+        for yy in y0..y1 {
+            let py = yy as f32 + 0.5;
+            let pyf = py as f64;
+            let Some((olo, ohi)) = capsule_row_span(ax, ay, ex, ey, r_out, pyf) else { continue; };
+            let Some((xl, xh)) = int_x_range(olo - 0.01, ohi + 0.01, x0, x1) else { continue; };
+            let full = if r_full > 0.0 {
+                capsule_row_span(ax, ay, ex, ey, r_full, pyf)
+                    .and_then(|(flo, fhi)| int_x_range(flo + 0.01, fhi - 0.01, xl, xh + 1))
+            } else { None };
+            let (il, ih) = full.unwrap_or((usize::MAX, 0));
+            for xx in xl..=xh {
+                let px = xx as f32 + 0.5;
+                if xx >= il && xx <= ih {
+                    self.paint_solid(clips, no_clip, xx, yy, 1.0, color);
+                } else {
+                    let cov = (0.5 - (seg_dist(px, py, a, b) - hw)).clamp(0.0, 1.0);
+                    if cov > 0.0 { self.paint_solid(clips, no_clip, xx, yy, cov, color); }
+                }
+            }
+        }
     }
 
     fn draw<D: Fn(f32, f32) -> f32>(&mut self, clips: &[Clip], bb: [f32; 4], dist: D, fill: &Fill) {
