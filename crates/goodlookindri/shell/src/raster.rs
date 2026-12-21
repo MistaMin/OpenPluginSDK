@@ -266,8 +266,10 @@ impl Framebuffer {
                 Cmd::FillRect { rect, top, bottom, vertical } => {
                     let (x, y, w, h) = (rect.x * s, rect.y * s, rect.w * s, rect.h * s);
                     let fill = Fill::grad(*top, *bottom, *vertical, x, y, w, h);
-                    let (cx, cy, hx, hy) = (x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5);
-                    self.draw(&clips, [x, y, x + w, y + h], |px, py| sd_round(px, py, cx, cy, hx, hy, 0.0), &fill);
+                    if !self.fill_rect_aligned(&clips, x, y, w, h, &fill) {
+                        let (cx, cy, hx, hy) = (x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5);
+                        self.draw(&clips, [x, y, x + w, y + h], |px, py| sd_round(px, py, cx, cy, hx, hy, 0.0), &fill);
+                    }
                 }
                 Cmd::StrokeRoundRect { rect, radius, color, width } => {
                     let (x, y, w, h) = (rect.x * s, rect.y * s, rect.w * s, rect.h * s);
@@ -576,6 +578,27 @@ impl Framebuffer {
                 }
             }
         }
+
+    fn fill_rect_aligned(&mut self, clips: &[Clip], x: f32, y: f32, w: f32, h: f32, fill: &Fill) -> bool {
+        // Integer edges have full coverage at covered centres; the bound keeps f32 centres and edges exact.
+        let whole = |v: f32| v.is_finite() && v.fract() == 0.0 && v.abs() <= 4_194_304.0;
+        if !whole(x) || !whole(y) || !whole(w) || !whole(h) || !whole(x + w) || !whole(y + h) || w <= 0.0 || h <= 0.0 {
+            return false;
+        }
+        let x0 = ((x as i64).max(0) as usize).min(self.width);
+        let y0 = ((y as i64).max(0) as usize).min(self.height);
+        let x1 = (((x + w) as i64).max(0) as usize).min(self.width);
+        let y1 = (((y + h) as i64).max(0) as usize).min(self.height);
+        for yi in y0..y1 {
+            let py = yi as f32 + 0.5;
+            for xi in x0..x1 {
+                let px = xi as f32 + 0.5;
+                let cov = clip_coverage(clips, px, py);
+                if cov <= 0.0 { continue; }
+                blend(&mut self.pixels[yi * self.width + xi], fill.at(px, py), cov);
+            }
+        }
+        true
     }
 
     fn draw<D: Fn(f32, f32) -> f32>(&mut self, clips: &[Clip], bb: [f32; 4], dist: D, fill: &Fill) {
