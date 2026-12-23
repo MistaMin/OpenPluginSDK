@@ -16,6 +16,7 @@ Before 1.0 the SDK does not promise compatibility between releases: any release 
 
 - **VST3: an edit made before a stream's first block is in place when that block resets the plugin.** The shell reset the plugin first and gave it the new values after, so a plugin that smooths its parameters, or whose latency follows them, began the stream on the old values and moved to the new ones during the first milliseconds. The values now go in before the reset, as they do at activation.
 - **`simd::BiquadBank4` no longer panics on uneven lengths** (`openplugin-dsp`): `process_interleaved` leaves an incomplete last frame as it is, and `process` stops at the end of the shortest channel. Both used to panic on the audio thread.
+- **CLAP: the last value of a parameter wins when a block carries more events than the queue holds** (256). A parameter event past the limit was stored at once, and an older event of the same parameter still in the queue then overwrote it, so the plugin kept the old value. Values past the limit now apply at the end of the block, after the queued events, also in blocks without audio, in `params.flush` and in blocks skipped for a state call.
 
 ## [1.0.0-beta.2] - 2026-12-15
 
