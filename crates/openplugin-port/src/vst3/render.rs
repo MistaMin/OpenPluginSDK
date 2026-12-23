@@ -311,17 +311,17 @@ pub fn render(job: &crate::render::Job, feed: &crate::render::Feed) -> Result<cr
 /// as points at offset 0, so the component sees them as a host would send them.
 pub(super) fn process_changes(proc_: *mut c_void, n_in: usize, n_out: usize, changes: &[(u32, f64)]) -> TResult {
     const FRAMES: usize = 64;
-    let mut queued = Changes { vtbl: &CHANGES_VTBL, queues: Vec::new() };
+    let mut queued = Changes { vtbl: &CHANGES_VTBL, queues: Vec::new() }; // rt-lint: allow(RT-1) offline tool acting as the host, not an audio thread
     for (id, value) in changes {
         let mut index = 0i32;
         let q = unsafe { ch_add((&mut queued as *mut Changes).cast(), id, &mut index) };
         let mut point = 0i32;
         unsafe { q_add(q, 0, *value, &mut point) };
     }
-    let mut in_bufs = vec![vec![0f32; FRAMES]; n_in];
-    let mut out_bufs = vec![vec![0f32; FRAMES]; n_out];
-    let mut in_ptrs: Vec<*mut f32> = in_bufs.iter_mut().map(|b| b.as_mut_ptr()).collect();
-    let mut out_ptrs: Vec<*mut f32> = out_bufs.iter_mut().map(|b| b.as_mut_ptr()).collect();
+    let mut in_bufs = vec![vec![0f32; FRAMES]; n_in]; // rt-lint: allow(RT-1) offline tool acting as the host, not an audio thread
+    let mut out_bufs = vec![vec![0f32; FRAMES]; n_out]; // rt-lint: allow(RT-1) offline tool acting as the host, not an audio thread
+    let mut in_ptrs: Vec<*mut f32> = in_bufs.iter_mut().map(|b| b.as_mut_ptr()).collect(); // rt-lint: allow(RT-1) offline tool acting as the host, not an audio thread
+    let mut out_ptrs: Vec<*mut f32> = out_bufs.iter_mut().map(|b| b.as_mut_ptr()).collect(); // rt-lint: allow(RT-1) offline tool acting as the host, not an audio thread
     let mut input = AudioBusBuffers { num_channels: n_in as i32, silence_flags: 0, channel_buffers32: in_ptrs.as_mut_ptr() };
     let mut output = AudioBusBuffers { num_channels: n_out as i32, silence_flags: 0, channel_buffers32: out_ptrs.as_mut_ptr() };
     let mut data = ProcessData {

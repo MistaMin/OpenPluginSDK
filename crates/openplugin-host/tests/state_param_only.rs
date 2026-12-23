@@ -138,6 +138,7 @@ fn saves_and_loads_during_playback_never_skip_a_block() {
     for (name, plugin) in [("declared", Tone::params_only()), ("undeclared", Tone::undeclared())] {
         let instance = fresh(plugin);
         let stop = AtomicBool::new(false);
+        let saving = AtomicBool::new(false);
         let (rendered, saves) = thread::scope(|scope| {
             let worker = scope.spawn(|| {
                 let mut count = 0u64;
@@ -145,9 +146,14 @@ fn saves_and_loads_during_playback_never_skip_a_block() {
                     let bytes = instance.save_bytes().unwrap();
                     assert!(instance.load_bytes(&bytes));
                     count += 1;
+                    saving.store(true, Ordering::Release);
                 }
                 count
             });
+            // On a busy machine the whole render can end before the other thread's first save.
+            while !saving.load(Ordering::Acquire) && !worker.is_finished() {
+                thread::yield_now();
+            }
             let rendered = render(&instance);
             stop.store(true, Ordering::Release);
             (rendered, worker.join().unwrap())

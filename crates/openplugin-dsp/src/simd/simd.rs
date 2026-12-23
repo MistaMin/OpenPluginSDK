@@ -381,20 +381,18 @@ impl BiquadBank4 {
         self.state.fill(0.0);
     }
 
-    /// Process frames of four interleaved channels in place. `io.len()` must
-    /// be a multiple of 4.
+    /// Process frames of four interleaved channels in place. An incomplete
+    /// frame at the end is left as it is.
     pub fn process_interleaved(&mut self, io: &mut [f32]) {
-        assert!(io.len() % 4 == 0);
         (self.kernels.biquad4)(&self.coeffs, &mut self.state, io);
     }
 
-    /// Process four planar channels in place (all the same length). Transposes
-    /// through a small stack buffer, so it costs a little more than
+    /// Process four planar channels in place, up to the end of the shortest.
+    /// Transposes through a small stack buffer, so it costs a little more than
     /// [`BiquadBank4::process_interleaved`].
     pub fn process(&mut self, io: [&mut [f32]; 4]) {
         let [c0, c1, c2, c3] = io;
-        let n = c0.len();
-        assert!(c1.len() == n && c2.len() == n && c3.len() == n);
+        let n = c0.len().min(c1.len()).min(c2.len()).min(c3.len());
         let mut buf = [0.0_f32; 256];
         let mut start = 0;
         while start < n {
@@ -1566,6 +1564,24 @@ mod tests {
         let mut io = [1.0f32; 4];
         bank.process_interleaved(&mut io);
         assert_eq!(io, [0.5; 4]);
+    }
+
+    #[test]
+    fn uneven_lengths_process_the_complete_frames_only() {
+        for k in Kernels::available() {
+            for sections in [1, 5] {
+                let halve = [[0.5, 0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0, 0.0]];
+                let coeffs: Vec<_> = (0..sections).map(|s| halve[s.min(1)]).collect();
+                let mut bank = BiquadBank4::with_kernels(&coeffs, k);
+                let mut io = [1.0f32; 7];
+                bank.process_interleaved(&mut io);
+                assert_eq!(io, [0.5, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0]);
+                let (mut a, mut b, mut c, mut d) = ([1.0f32; 3], [1.0f32; 2], [1.0f32; 4], [1.0f32; 2]);
+                bank.process([&mut a, &mut b, &mut c, &mut d]);
+                assert_eq!((a, b), ([0.5, 0.5, 1.0], [0.5; 2]));
+                assert_eq!((c, d), ([0.5, 0.5, 1.0, 1.0], [0.5; 2]));
+            }
+        }
     }
 
     fn sections_n(n: usize) -> Vec<[f32; 5]> {
