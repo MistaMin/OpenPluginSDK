@@ -94,6 +94,7 @@ const PAGES: &[PageSpec] = &[
         modules: &[
             "rate",
             "utility",
+            "bass_mono",
             "musical",
             "pitch",
             "pcm",
@@ -124,6 +125,7 @@ const PAGES: &[PageSpec] = &[
             "filters",
             "crossover",
             "linear_phase",
+            "iir_halfband",
             "resample",
             "fir_design",
             "fir_phase",
@@ -221,6 +223,7 @@ const PAGES: &[PageSpec] = &[
         include_root: false,
         modules: &[
             "adaa",
+            "harmonics",
             "saturation",
             "ladder",
             "korg35",

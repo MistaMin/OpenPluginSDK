@@ -44,6 +44,7 @@ impl FilterPair {
 - **Oversampler latency:** `LinearPhaseOversampler` reports **64 host samples** of latency at 2x and 4x (0 at 1x). Delay dry/bypass paths by `latency_samples()` or the mix will comb-filter.
 - **Allocation / RT rules:** `design_kaiser`, `design_least_squares`, `linear_phase_eq`, and `minimum_phase_eq` allocate—run them on a worker thread or during `prepare`, never in the audio callback. `LinearPhaseOversampler::prepare`, `MinPhaseHalfband::design`, and `SincKernel::new` also allocate; their `process` / `upsample_2x` / `downsample_2x` / read methods do not.
 - **Non-finite parameters:** `Biquad::configure` (as well as `Svf::configure`, `MatchedBiquad::configure`, and the `filters` module setters) ignores NaN/infinite parameters and keeps the previous coefficients.
+- **`IirHalfband` is not linear-phase:** a 2x round trip costs about 3.6 samples at low frequencies, but up to 20 near the pass-band edge. A dry path delayed by a whole number of samples will not cancel against it.
 - **Deprecated API:** Avoid `oversampling::Oversampler2x` (deprecated, kept for 1.x). Use `MinPhaseHalfband` (minimum-phase 2x) or `LinearPhaseOversampler` (linear-phase 1x/2x/4x).
 
 ## API

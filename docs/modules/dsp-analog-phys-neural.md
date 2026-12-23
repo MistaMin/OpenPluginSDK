@@ -6,7 +6,7 @@ Antiderivative antialiasing (ADAA), waveshaping/saturation, ZDF transistor/diode
 
 **Cargo features** (in `openplugin-dsp`, all included in `default` / `full`):
 
-- `analog` — enables `adaa`, `saturation`, `ladder`, `korg35`, `wdf`, and `tape` (pulls `filters`).
+- `analog` — enables `adaa`, `harmonics`, `saturation`, `ladder`, `korg35`, `wdf`, and `tape` (pulls `filters`).
 - `physical` — enables `pluck`, `waveguide`, `modal`, and `phys_common` helpers (no extra deps).
 - `neural` — enables `neural` (pulls `serde_json`).
 

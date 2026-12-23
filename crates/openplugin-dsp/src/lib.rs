@@ -56,6 +56,8 @@
 #![deny(missing_docs)]
 
 // Always compiled (base).
+#[path = "base/bass_mono.rs"]
+pub mod bass_mono;
 #[path = "base/bypass.rs"]
 pub mod bypass;
 #[path = "base/delay.rs"]
@@ -106,6 +108,9 @@ pub mod matched;
 pub mod svf;
 
 // Feature: oversampling
+#[cfg(feature = "oversampling")]
+#[path = "oversampling/iir_halfband.rs"]
+pub mod iir_halfband;
 #[cfg(feature = "oversampling")]
 #[path = "oversampling/linear_phase.rs"]
 pub mod linear_phase;
@@ -297,6 +302,9 @@ pub mod wavetable;
 #[path = "analog/adaa.rs"]
 pub mod adaa;
 #[cfg(feature = "analog")]
+#[path = "analog/harmonics.rs"]
+pub mod harmonics;
+#[cfg(feature = "analog")]
 #[path = "analog/korg35.rs"]
 pub mod korg35;
 #[cfg(feature = "analog")]
@@ -332,6 +340,7 @@ pub mod waveguide;
 pub mod neural;
 
 // Always compiled (base) re-exports.
+pub use bass_mono::BassMono;
 pub use bypass::SoftBypass;
 pub use delay::DelayLine;
 pub use delta::Delta;
@@ -368,6 +377,8 @@ pub use matched::{MatchedBiquad, MatchedKind};
 pub use svf::{Svf, SvfMode};
 
 // Feature: oversampling
+#[cfg(feature = "oversampling")]
+pub use iir_halfband::{IirHalfband, IirHalfbandError};
 #[cfg(feature = "oversampling")]
 pub use linear_phase::{LinearPhaseOversampler, OversampleError};
 #[cfg(feature = "oversampling")]
@@ -533,6 +544,8 @@ pub use wavetable::{WavetableError, WavetableOsc, WavetableSet};
 // Feature: analog
 #[cfg(feature = "analog")]
 pub use adaa::{Adaa2Taylor, ResidualAdaa1};
+#[cfg(feature = "analog")]
+pub use harmonics::curve_harmonics;
 #[cfg(feature = "analog")]
 pub use korg35::{Korg35, Korg35Mode};
 #[cfg(feature = "analog")]

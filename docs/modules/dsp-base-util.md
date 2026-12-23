@@ -5,7 +5,7 @@
 Core sample-rate planning (`effective_rate`, `plan_rate`), gain/pan/mid-side math, musical timing, pitch conversion, PCM conversion, dither and noise shaping, latency-aligned soft bypass and delta listening, slow RMS gain compensation, fixed integer delay lines, spectral windows, white/pink noise, runtime-dispatched SIMD kernels, and surround downmix/upmix/adapter utilities.
 
 **Cargo features** (`openplugin-dsp` / via `openplugin`):
-- `base` (always on): `rate`, `utility`, `musical`, `pitch`, `pcm`, `dither`, `bypass`, `delta`, `gain_comp`, `delay`, `windows`, `window`, `noise`.
+- `base` (always on): `rate`, `utility`, `bass_mono`, `musical`, `pitch`, `pcm`, `dither`, `bypass`, `delta`, `gain_comp`, `delay`, `windows`, `window`, `noise`.
 - `simd` (`openplugin`: `dsp-simd`): `simd` (`Isa`, `Kernels`, `BiquadBank4`, `scalar`, `neon`/`sse2`/`avx`).
 - `surround` (`openplugin`: `dsp-surround`): `downmix` and `surround_adapter`.
 - `fft`: enables `Kernels::cmac_complex` taking `rustfft::num_complex::Complex<f32>` slices.
