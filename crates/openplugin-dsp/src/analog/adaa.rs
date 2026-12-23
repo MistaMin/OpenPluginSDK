@@ -60,6 +60,9 @@ impl ResidualAdaa1 {
     /// - `f(x) = tanh(k*x)`
     /// - Antiderivative `F(x) = ln(cosh(k*x)) / k`
     ///
+    /// The output is not limited to ±1 for high tones at high drive: a sine of
+    /// 0.8 at 48 kHz with `k` = 10 peaks at 1.17 for 5 kHz and 2.40 for 10 kHz.
+    ///
     /// A non-finite `x` or `k` is treated as 0.
     #[inline]
     pub fn process_tanh(&mut self, x: f32, k: f32) -> f32 {
@@ -93,6 +96,7 @@ impl ResidualAdaa1 {
             calculated.clamp(lo, hi)
         };
 
+        let avg_lin = 0.5 * slope * (x + self.x_prev);
         self.x_prev = x;
 
         // Compression blending weight: w = c^8 / (c^8 + 0.3^8)
@@ -105,7 +109,6 @@ impl ResidualAdaa1 {
         let c8 = c.powi(8);
         let w = c8 / (c8 + 0.3_f32.powi(8));
 
-        let avg_lin = 0.5 * slope * (x + self.x_prev);
         lin + mean_r + w * (avg_lin - lin)
     }
 
@@ -205,9 +208,10 @@ impl Adaa2Taylor {
 
     /// Evaluates ADAA2 for the cubic soft clipper `1.5u - 0.5u^3` for
     /// `|u| <= 1`, `±1` outside (the name is historical: it is not a hard
-    /// clip). The output stays within ±1.
+    /// clip). The output stays within ±1. A non-finite `x` is treated as 0.
     #[inline]
     pub fn process_hard_clip(&mut self, x: f32) -> f32 {
+        let x = if x.is_finite() { x } else { 0.0 };
         let a = f64::from(x);
         let b = f64::from(self.x1);
         let c = f64::from(self.x2);
@@ -304,6 +308,69 @@ mod tests {
         a.process_soft_clip(f32::NAN);
         a.process_soft_clip(f32::INFINITY);
         assert_eq!(a.process_soft_clip(0.1), fresh);
+    }
+
+    /// Peak output of `process_tanh` for one second of a 0.8 sine.
+    fn tanh_peak(rate: f64, freq: f64, drive: f32) -> f32 {
+        let mut adaa = ResidualAdaa1::new();
+        (0..rate as usize).fold(0.0, |peak: f32, n| {
+            let x = 0.8 * (std::f64::consts::TAU * freq * n as f64 / rate).sin();
+            peak.max(adaa.process_tanh(x as f32, drive).abs())
+        })
+    }
+
+    #[test]
+    fn adaa1_tanh_does_not_overshoot_when_driven() {
+        // (rate, tone, drive, limit)
+        let cases = [
+            (48_000.0, 1_000.0, 5.0, 1.001),
+            (48_000.0, 1_000.0, 10.0, 1.001),
+            (48_000.0, 5_000.0, 10.0, 1.2),
+            (44_100.0, 1_000.0, 10.0, 1.002),
+            (44_100.0, 5_000.0, 10.0, 1.3),
+        ];
+        let peaks = cases.map(|(rate, freq, drive, _)| tanh_peak(rate, freq, drive));
+        assert!(peaks.iter().zip(cases).all(|(peak, case)| *peak <= case.3), "{peaks:?}");
+        let quiet = tanh_peak(48_000.0, 100.0, 2.0);
+        assert!((quiet - 0.922).abs() <= 0.001, "{quiet}");
+    }
+
+    #[test]
+    fn adaa2_counts_non_finite_input_as_zero() {
+        let run = |bad: f32| {
+            let mut adaa2 = Adaa2Taylor::new();
+            [0.1, bad, 0.1, 0.2, 0.3].map(|x| adaa2.process_hard_clip(x))
+        };
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(run(bad).map(f32::to_bits), run(0.0).map(f32::to_bits), "{bad}: {:?}", run(bad));
+        }
+    }
+
+    #[test]
+    fn adaa2_integrals_match_their_curve() {
+        let curve = |u: f64| if u.abs() <= 1.0 { 1.5 * u - 0.5 * u.powi(3) } else { u.signum() };
+        let slope = |f: fn(f64) -> f64, u: f64| (f(u + 1e-5) - f(u - 1e-5)) / 2e-5;
+        for i in -300..=300 {
+            let u = f64::from(i) / 100.0;
+            assert!((slope(q2_clip, u) - q1_clip(u)).abs() < 1e-8, "q2 at {u}");
+            assert!((slope(q1_clip, u) - curve(u)).abs() < 1e-8, "q1 at {u}");
+        }
+        for edge in [-1.0, 1.0] {
+            for f in [q1_clip, q2_clip] {
+                assert!((f(edge * (1.0 + 1e-12)) - f(edge)).abs() < 1e-11, "step at {edge}");
+            }
+        }
+        // Both sides of the switch between the series and the divided difference.
+        for i in -30..=30 {
+            let b = f64::from(i) / 10.0;
+            for d in [-1e-4, 1e-4] {
+                let (series, divided) = (evaluate_j(b + 0.99999 * d, b), evaluate_j(b + 1.00001 * d, b));
+                assert!((series - divided).abs() < 1e-7, "{series} and {divided} at {b}");
+            }
+        }
+        let mut adaa2 = Adaa2Taylor::new();
+        let held = [1.5, 3.0, 2.0].map(|x| adaa2.process_hard_clip(x));
+        assert!((held[2] - 1.0).abs() < 1e-6, "{held:?}");
     }
 
     #[test]
