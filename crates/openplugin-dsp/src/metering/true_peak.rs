@@ -24,7 +24,7 @@
 //! Both are accurate for sines up to 0.4 fs and read low above that: with 12
 //! or 16 taps per phase the transition band is wide, so on full-band white
 //! noise [`TruePeak::precise`] reads up to 2.6 dB below a 96-tap interpolator.
-//! The [`crate::Limiter`] therefore no longer uses it; its detector
+//! The `Limiter` therefore no longer uses it; its detector
 //! (`intersample.rs`) evaluates a 96-tap filter together with the filter of
 //! [`crate::TruePeakMeter`] and the taps of [`TruePeak::new`].
 
@@ -66,7 +66,7 @@ fn design(phases: usize, taps: usize, beta: f64) -> [[f32; MAX_TAPS]; MAX_PHASES
 }
 
 /// The taps of [`TruePeak::new`], for the limiter's detector
-/// ([`crate::intersample`]): `[p][k]` multiplies `x[n - k]`, 12 taps a phase.
+/// (`intersample`): `[p][k]` multiplies `x[n - k]`, 12 taps a phase.
 pub(crate) fn standard_taps() -> [[f32; MAX_TAPS]; MAX_PHASES] {
     design(4, STANDARD_TAPS, STANDARD_BETA)
 }

@@ -144,10 +144,13 @@ use crate::stft::{Complex, SpectralProcessor, StereoSpectralProcessor, Stft, Stf
 use crate::windows::WindowKind;
 
 #[cfg(test)]
+#[path = "spectral_repair/exact_tests.rs"]
 mod exact_tests;
 #[cfg(test)]
+#[path = "spectral_repair/reference.rs"]
 mod reference;
 #[cfg(test)]
+#[path = "spectral_repair/reference_stft.rs"]
 mod reference_stft;
 
 const MAGIC: [u8; 4] = *b"OPNP";

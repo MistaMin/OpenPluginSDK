@@ -13,13 +13,307 @@ authors.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+default = ["full"]
+full = ["simd", "filters", "oversampling", "fir", "surround", "metering", "dynamics", "modulation", "reverb", "convolution", "spectral", "repair", "synth", "analog", "physical", "neural"]
+fft = ["dep:rustfft"]
+simd = []
+filters = []
+oversampling = []
+fir = ["fft"]
+surround = []
+metering = ["surround"]
+dynamics = ["filters", "metering", "oversampling"]
+modulation = []
+reverb = []
+convolution = ["simd", "fft"]
+spectral = ["fft"]
+repair = ["simd"]
+synth = ["fft"]
+analog = ["filters"]
+physical = []
+neural = ["dep:serde_json"]
+
 [dependencies]
 openplugin-core = { workspace = true }
-rustfft = { workspace = true }
-serde_json = "1"
+rustfft = { workspace = true, optional = true }
+serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
 openplugin-testing = { workspace = true }
+rustfft = { workspace = true }
+
+[[test]]
+name = "chorus_conformance"
+required-features = ["modulation"]
+
+[[test]]
+name = "convolve_ir_swap"
+required-features = ["convolution"]
+
+[[test]]
+name = "declick_conformance"
+required-features = ["repair"]
+
+[[test]]
+name = "declick_proof"
+required-features = ["repair"]
+
+[[test]]
+name = "dehum_conformance"
+required-features = ["repair"]
+
+[[test]]
+name = "dehum_proof"
+required-features = ["repair"]
+
+[[test]]
+name = "delay_pitch_detected"
+required-features = ["modulation", "spectral"]
+
+[[test]]
+name = "depop_conformance"
+required-features = ["repair"]
+
+[[test]]
+name = "depop_proof"
+required-features = ["repair"]
+
+[[test]]
+name = "depop_review"
+required-features = ["repair"]
+
+[[test]]
+name = "dereverb_conformance"
+required-features = ["spectral"]
+
+[[test]]
+name = "dereverb_proof"
+required-features = ["spectral"]
+
+[[test]]
+name = "dither_no_alloc"
+required-features = []
+
+[[test]]
+name = "downmix_no_alloc"
+required-features = ["surround"]
+
+[[test]]
+name = "dsp_speed_bench"
+required-features = ["convolution", "dynamics"]
+
+[[test]]
+name = "dynamics"
+required-features = ["dynamics"]
+
+[[test]]
+name = "dynamics_no_alloc"
+required-features = ["dynamics"]
+
+[[test]]
+name = "ebu_conformance"
+required-features = ["metering"]
+
+[[test]]
+name = "filters"
+required-features = ["filters"]
+
+[[test]]
+name = "filters_no_alloc"
+required-features = ["filters"]
+
+[[test]]
+name = "fir_design_proof"
+required-features = ["fir"]
+
+[[test]]
+name = "fir_halfband_proof"
+required-features = ["fir"]
+
+[[test]]
+name = "fir_swap_no_alloc"
+required-features = ["convolution", "fir"]
+
+[[test]]
+name = "limiter_bench"
+required-features = ["dynamics"]
+
+[[test]]
+name = "long_convolution"
+required-features = ["convolution"]
+
+[[test]]
+name = "long_convolution_bench"
+required-features = ["convolution"]
+
+[[test]]
+name = "long_convolution_no_alloc"
+required-features = ["convolution"]
+
+[[test]]
+name = "low_rates"
+required-features = ["metering"]
+
+[[test]]
+name = "metering_no_alloc"
+required-features = ["metering"]
+
+[[test]]
+name = "modulation"
+required-features = ["modulation"]
+
+[[test]]
+name = "modulation_no_alloc"
+required-features = ["modulation"]
+
+[[test]]
+name = "multiband"
+required-features = ["dynamics"]
+
+[[test]]
+name = "multiband_conformance"
+required-features = ["dynamics"]
+
+[[test]]
+name = "multiband_no_alloc"
+required-features = ["dynamics"]
+
+[[test]]
+name = "neural"
+required-features = ["neural"]
+
+[[test]]
+name = "neural_conformance"
+required-features = ["neural"]
+
+[[test]]
+name = "neural_load_memory"
+required-features = ["neural"]
+
+[[test]]
+name = "neural_no_alloc"
+required-features = ["neural"]
+
+[[test]]
+name = "physical_conformance"
+required-features = ["physical"]
+
+[[test]]
+name = "physical_no_alloc"
+required-features = ["physical"]
+
+[[test]]
+name = "physical_proof"
+required-features = ["physical"]
+
+[[test]]
+name = "pitch_detect_proof"
+required-features = ["spectral"]
+
+[[test]]
+name = "pitch_shift_conformance"
+required-features = ["spectral"]
+
+[[test]]
+name = "pitch_shift_latency"
+required-features = ["modulation", "spectral"]
+
+[[test]]
+name = "plate_paper"
+required-features = ["reverb"]
+
+[[test]]
+name = "reverb_no_alloc"
+required-features = ["reverb"]
+
+[[test]]
+name = "reverb_plugin"
+required-features = ["reverb"]
+
+[[test]]
+name = "reverb_proof"
+required-features = ["reverb"]
+
+[[test]]
+name = "simd_no_alloc"
+required-features = ["simd"]
+
+[[test]]
+name = "spectral_no_alloc"
+required-features = ["spectral"]
+
+[[test]]
+name = "spectral_repair_compat"
+required-features = ["spectral"]
+
+[[test]]
+name = "spectral_repair_conformance"
+required-features = ["spectral"]
+
+[[test]]
+name = "spectral_repair_no_alloc"
+required-features = ["spectral"]
+
+[[test]]
+name = "spectral_repair_proof"
+required-features = ["spectral"]
+
+[[test]]
+name = "spectral_repair_stereo"
+required-features = ["spectral"]
+
+[[test]]
+name = "spectral_repair_tracking"
+required-features = ["spectral"]
+
+[[test]]
+name = "stft_identity"
+required-features = ["spectral"]
+
+[[test]]
+name = "surround_adapter"
+required-features = ["surround"]
+
+[[test]]
+name = "synth_conformance"
+required-features = ["synth"]
+
+[[test]]
+name = "synth_no_alloc"
+required-features = ["oversampling", "synth"]
+
+[[test]]
+name = "synth_proof"
+required-features = ["oversampling", "synth"]
+
+[[test]]
+name = "time_pitch_no_alloc"
+required-features = ["modulation", "spectral"]
+
+[[test]]
+name = "time_pitch_proof"
+required-features = ["spectral"]
+
+[[test]]
+name = "time_pitch_quality"
+required-features = ["spectral"]
+
+[[test]]
+name = "true_peak_ceiling"
+required-features = ["dynamics"]
+
+[[test]]
+name = "va_conformance"
+required-features = ["analog"]
+
+[[test]]
+name = "va_no_alloc"
+required-features = ["analog"]
+
+[[test]]
+name = "va_proof"
+required-features = ["analog", "oversampling"]
 
 [package.metadata.docs.rs]
 # No cargo features. The SIMD paths differ by architecture, so docs.rs builds each target.

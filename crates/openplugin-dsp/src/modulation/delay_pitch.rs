@@ -111,7 +111,7 @@ impl DelayPitchShifter {
     }
 
     /// Pitch-synchronous mode. With the fundamental of a monophonic input in
-    /// Hz (from [`crate::MpmDetector`] or [`crate::YinDetector`]), the
+    /// Hz (from `MpmDetector` or `YinDetector`), the
     /// distance between the taps is rounded to a whole number of periods, so
     /// the copies being crossfaded are in phase: the amplitude ripple goes
     /// away and the pitch is exact for that tone, for any `W` and ratio. The

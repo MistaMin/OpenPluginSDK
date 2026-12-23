@@ -80,9 +80,12 @@
 use std::f64::consts::TAU;
 
 #[cfg(test)]
+#[path = "dehum/exact.rs"]
 mod exact;
+#[path = "dehum/pair.rs"]
 mod pair;
 #[cfg(test)]
+#[path = "dehum/reference.rs"]
 mod reference;
 
 /// Greatest number of notch sections per channel, including the fundamental.

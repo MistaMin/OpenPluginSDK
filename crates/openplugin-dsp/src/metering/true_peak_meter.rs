@@ -57,7 +57,7 @@ impl Interpolator {
 }
 
 /// The 4x interpolator's phases, for the limiter's detector
-/// ([`crate::intersample`]): `[p][k]` multiplies `x[n - k]` and gives the
+/// (`intersample`): `[p][k]` multiplies `x[n - k]` and gives the
 /// point `n - 12 + p/4`.
 pub(crate) fn interpolator_4x() -> [[f32; TAPS_PER_PHASE]; MAX_FACTOR] {
     Interpolator::new(4).phases

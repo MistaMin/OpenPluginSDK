@@ -6,7 +6,7 @@
 //! (below 1e-6 dB of ripple). It was two RBJ low-passes before, which lost
 //! 8.8 dB at 20 kHz in a 48 kHz round trip and left a 20 kHz image only 16 dB
 //! down. Delay is low and frequency dependent, as with any minimum-phase filter;
-//! use [`crate::LinearPhaseOversampler`] where the phase must stay linear.
+//! use `LinearPhaseOversampler` where the phase must stay linear.
 //!
 //! `new` and `set_sample_rate` allocate (they design the filter). The two
 //! process calls do not, and process the frames both buffers can hold.

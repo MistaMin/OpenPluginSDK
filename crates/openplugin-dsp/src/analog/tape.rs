@@ -33,7 +33,7 @@
 //! classical fourth-order Runge-Kutta method in the variable `h` with
 //! `ceil(|dh| / 0.25)` substeps (1 to 32). There is no latency. Because the
 //! shape of the curve is sharp, the loop is better resolved at a higher rate:
-//! run the whole model at 2x or 4x with [`crate::LinearPhaseOversampler`]
+//! run the whole model at 2x or 4x with `LinearPhaseOversampler`
 //! (see `docs/DSP_COOKBOOK.md`) to cut aliasing.
 //!
 //! # Parameters

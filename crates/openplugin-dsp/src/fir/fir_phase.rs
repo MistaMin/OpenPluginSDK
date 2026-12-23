@@ -1,7 +1,7 @@
 //! Linear-phase and minimum-phase FIR from a magnitude curve.
 //!
 //! Design only: these functions allocate and belong on a worker thread. Play
-//! the taps through [`crate::LongConvolver`] (see the cookbook).
+//! the taps through `LongConvolver` (see the cookbook).
 //!
 //! # Linear phase (frequency sampling with a window)
 //!

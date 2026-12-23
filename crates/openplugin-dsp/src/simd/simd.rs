@@ -33,7 +33,7 @@
 //!   With FMA an overflow in `a * b` that the scalar code would round to
 //!   infinity and then cancel can differ; that needs values above 1e19.
 //! - Denormals: the kernels do nothing special (no flush); [`BiquadBank4`] does
-//!   not flush its state like [`crate::Biquad`] does.
+//!   not flush its state like `Biquad` does.
 //!
 //! Lengths: kernels that take several slices assert they match (or, for
 //! [`Kernels::fir`] and [`Kernels::matvec`], are large enough) and panic
@@ -44,7 +44,7 @@
 //!
 //! - Complex data is interleaved `[re0, im0, re1, im1, ..]` (the memory layout
 //!   of `rustfft`'s `Complex<f32>`, which `partitioned.rs` uses) or split
-//!   (separate `re` and `im` slices). [`Kernels::cmac_complex`] takes
+//!   (separate `re` and `im` slices). `Kernels::cmac_complex` takes
 //!   `Complex<f32>` slices directly.
 //! - FIR: the taps are stored **reversed** (`taps_rev[k] = h[T - 1 - k]`) so that
 //!   output `n` is the dot product of `taps_rev` with `x[n .. n + T]`. `x` is
@@ -68,6 +68,7 @@
 //! assert_eq!(y, [1.5, 3.0, 4.5]);
 //! ```
 
+#[cfg(feature = "fft")]
 use rustfft::num_complex::Complex;
 use std::sync::OnceLock;
 
@@ -274,6 +275,7 @@ impl Kernels {
 
     /// [`Kernels::cmac_interleaved`] on `Complex<f32>` slices, the type
     /// `partitioned.rs` uses.
+    #[cfg(feature = "fft")]
     pub fn cmac_complex(&self, acc: &mut [Complex<f32>], x: &[Complex<f32>], h: &[Complex<f32>]) {
         assert_eq!(acc.len(), x.len());
         assert_eq!(acc.len(), h.len());
@@ -1385,6 +1387,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "fft")]
     #[test]
     fn complex_mac_on_complex_slices() {
         let k = Kernels::detect();

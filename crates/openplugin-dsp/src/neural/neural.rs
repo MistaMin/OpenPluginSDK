@@ -78,8 +78,8 @@
 //! it sounds different at another rate. [`Model::rate_ratio`] gives
 //! `host / trained`. If it is not 1, run the model at its own rate: resample
 //! the input to [`Model::sample_rate`] (for integer ratios use
-//! [`crate::LinearPhaseOversampler`]; otherwise a windowed-sinc resampler such
-//! as [`crate::SincKernel`]), run the model, and resample back. The model
+//! `LinearPhaseOversampler`; otherwise a windowed-sinc resampler such
+//! as `SincKernel`), run the model, and resample back. The model
 //! itself never resamples, so the latency of that resampling is the caller's
 //! to report.
 //!
