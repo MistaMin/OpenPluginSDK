@@ -61,3 +61,38 @@ impl Default for MeterFrame {
         Self::SILENT
     }
 }
+
+/// Levels for [`crate::Plugin::meters`], filled in `process`. Never allocates.
+///
+/// It holds the highest level since the last [`Levels::frame`], so a block
+/// that the host cut into pieces loses no peak.
+#[derive(Debug, Default)]
+pub struct Levels {
+    // filled by package C
+    _private: (),
+}
+
+impl Levels {
+    /// The level going in. Call it first in `process`, before the audio changes.
+    pub fn input(&mut self, _io: &[&mut [f32]], _frames: usize) {
+        // filled by package C
+    }
+
+    /// The level going out. Call it last in `process`.
+    pub fn output(&mut self, _io: &[&mut [f32]], _frames: usize) {
+        // filled by package C
+    }
+
+    /// The gain reduction of this block in dB, 0 or more. Kept like the levels:
+    /// the largest since the last [`Self::frame`]. A plugin without gain
+    /// reduction never calls it.
+    pub fn reduction(&mut self, _db: f32) {
+        // filled by package C
+    }
+
+    /// What [`crate::Plugin::meters`] returns.
+    pub fn frame(&self) -> MeterFrame {
+        // filled by package C
+        MeterFrame::SILENT
+    }
+}

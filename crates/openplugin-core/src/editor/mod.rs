@@ -130,6 +130,10 @@ pub trait Editor {
     /// A parameter value from the host, plain. Only called when it changed.
     fn param_changed(&mut self, index: usize, plain: f32);
 
+    /// The newest levels, before a tick, when audio ran since the last call.
+    /// Peaks are the highest since then. The default ignores them.
+    fn meters_changed(&mut self, _frame: &crate::MeterFrame) {}
+
     /// Animation step, about 30 times a second. `dt` is in seconds.
     fn tick(&mut self, _dt: f32) {}
 
