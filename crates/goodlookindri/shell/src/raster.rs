@@ -222,7 +222,6 @@ fn clip_factor(clips: &[Clip], no_clip: bool, px: f32, py: f32) -> f32 {
     if inside { 1.0 } else { clip_coverage(clips, px, py) }
 }
 
-
 impl Framebuffer {
     pub fn new(width: usize, height: usize) -> Self {
         Self { width, height, pixels: vec![0; width * height], glyphs: GlyphCache::default() }
@@ -578,6 +577,7 @@ impl Framebuffer {
                 }
             }
         }
+    }
 
     fn fill_rect_aligned(&mut self, clips: &[Clip], x: f32, y: f32, w: f32, h: f32, fill: &Fill) -> bool {
         // Integer edges have full coverage at covered centres; the bound keeps f32 centres and edges exact.
@@ -968,6 +968,63 @@ mod tests {
         };
         for case in [(60.0, -PI, 0.0, 1.0), (3.0, 0.0, PI, 1.0), (40.0, 0.3, 2.0 * PI + 0.3, 6.0), (25.0, 1.0, -2.0, 0.5)] {
             assert_eq!(draw(true, case), draw(false, case), "{case:?}");
+        }
+    }
+
+    /// The interior paths against the plain per-pixel `draw` they stand in for.
+    #[test]
+    fn interior_paths_keep_the_per_pixel_pixels() {
+        let (solid, clear, blue) = (Color(0xff204060), Color(0x80204060), Color(0x40c08040));
+        let rects = [
+            Rect::new(12.0, 10.0, 130.0, 105.0), Rect::new(10.25, 12.5, 133.0, 91.0), Rect::new(30.0, 15.0, 45.0, 120.0),
+            Rect::new(20.0, 20.0, 7.0, 7.0), Rect::new(20.0, 20.0, 0.001, 90.0), Rect::new(20.0, 20.0, 0.0, 80.0),
+            Rect::new(-25.0, -30.0, 130.0, 120.0), Rect::new(150.0, 120.0, 90.0, 90.0),
+        ];
+        let lines = [
+            (Point::new(12.0, 20.0), Point::new(155.0, 110.0)), (Point::new(10.0, 70.0), Point::new(165.0, 70.0)),
+            (Point::new(80.0, 5.0), Point::new(80.0, 140.0)), (Point::new(80.0, 70.0), Point::new(80.0, 70.0)),
+            (Point::new(-20.0, 130.25), Point::new(190.0, 11.5)),
+        ];
+        let check = |what: String, add: &dyn Fn(&mut Scene), plain: &dyn Fn(&mut Framebuffer, &[Clip], f32)| {
+            for (s, clip) in [(1.0, false), (1.0, true), (2.0, false), (2.0, true), (1.5, true)] {
+                let new = || { let mut fb = Framebuffer::new(180, 150); fb.clear(Color(0xff374b5a)); fb };
+                let (mut fast, mut slow, mut sc) = (new(), new(), Scene::new());
+                if clip { sc.clip_round(Rect::new(7.0, 6.0, 101.0, 85.0), 5.0); }
+                add(&mut sc);
+                fast.replay(&sc, s);
+                let clips = [Clip { cx: 57.5 * s, cy: 48.5 * s, hx: 50.5 * s, hy: 42.5 * s, r: 5.0 * s }];
+                plain(&mut slow, if clip { &clips } else { &[] }, s);
+                assert!(fast.pixels == slow.pixels, "{what} scale {s} clip {clip}");
+            }
+        };
+        for r in rects {
+            let scaled = |s: f32| (r.x * s, r.y * s, r.w * s, r.h * s, r.w * s * 0.5, r.h * s * 0.5);
+            for (top, bottom) in [(solid, solid), (clear, clear), (solid, Color(0xffc08040)), (clear, blue)] {
+                check(format!("ellipse {r:?} {top:?} {bottom:?}"), &|sc| sc.fill_ellipse(r, top, bottom), &|fb, clips, s| {
+                    let (x, y, w, h, a, b) = scaled(s);
+                    fb.draw(clips, [x, y, x + w, y + h], |px, py| sd_ellipse(px, py, x + a, y + b, a, b), &Fill::grad(top, bottom, false, x, y, w, h));
+                });
+                check(format!("rect {r:?} {top:?} {bottom:?}"), &|sc| sc.fill_rect(r, top, bottom, true), &|fb, clips, s| {
+                    let (x, y, w, h, a, b) = scaled(s);
+                    fb.draw(clips, [x, y, x + w, y + h], |px, py| sd_round(px, py, x + a, y + b, a, b, 0.0), &Fill::grad(top, bottom, true, x, y, w, h));
+                });
+            }
+            for width in [0.0f32, 1.0, 2.5, 20.0, 100.0] {
+                check(format!("ring {r:?} {width}"), &|sc| sc.stroke_ellipse(r, clear, width), &|fb, clips, s| {
+                    let (x, y, w, h, a, b) = scaled(s);
+                    let hw = (width * s).max(1.0) * 0.5;
+                    fb.draw(clips, [x - hw, y - hw, x + w + hw, y + h + hw], |px, py| sd_ellipse(px, py, x + a, y + b, a, b).abs() - hw, &Fill::Solid(clear));
+                });
+            }
+        }
+        for (a, b) in lines {
+            for width in [0.0f32, 1.0, 2.5, 20.0, 100.0] {
+                check(format!("line {a:?} {b:?} {width}"), &|sc| sc.line(a, b, clear, width), &|fb, clips, s| {
+                    let (a, b, hw) = (a.mul(s), b.mul(s), (width * s).max(1.0) * 0.5);
+                    let bb = bounds(&[a, b]);
+                    fb.draw(clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| seg_dist(px, py, a, b) - hw, &Fill::Solid(clear));
+                });
+            }
         }
     }
 }
