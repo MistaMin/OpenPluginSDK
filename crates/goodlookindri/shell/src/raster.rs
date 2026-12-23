@@ -291,9 +291,7 @@ impl Framebuffer {
                 Cmd::StrokePoly { pts, color, width, closed } => {
                     if pts.len() < 2 { continue; }
                     let pts: Vec<Point> = pts.iter().map(|p| p.mul(s)).collect();
-                    let hw = (width * s).max(1.0) * 0.5;
-                    let bb = bounds(&pts);
-                    self.draw(&clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| poly_dist(&pts, *closed, px, py) - hw, &Fill::Solid(*color));
+                    self.paint_polyline(&clips, &pts, *closed, (width * s).max(1.0) * 0.5, *color);
                 }
                 Cmd::StrokeArc { center, radius, from, to, color, width } => {
                     let (c, r) = (center.mul(s), radius * s);
@@ -304,17 +302,7 @@ impl Framebuffer {
                             Point::new(c.x + r * a.cos(), c.y + r * a.sin())
                         })
                         .collect();
-                    let hw = (width * s).max(1.0) * 0.5;
-                    let bb = bounds(&pts);
-                    // Every chord lies between r - sag and r from the centre, so a pixel further out than
-                    // the half width plus 0.5 coverage and 1 px of float slack is unpainted: skip its segment loop.
-                    let sag = r * (1.0 - ((to - from).abs() / steps as f32 * 0.5).cos());
-                    let reach = hw + 1.5;
-                    self.draw(&clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| {
-                        let dc = (px - c.x).hypot(py - c.y);
-                        if dc - r > reach || r - sag - dc > reach { return f32::MAX; }
-                        poly_dist(&pts, false, px, py) - hw
-                    }, &Fill::Solid(*color));
+                    self.paint_polyline(&clips, &pts, false, (width * s).max(1.0) * 0.5, *color);
                 }
                 Cmd::Text { at, text, color, size, center } => {
                     let px = text::quantise(size * s);
@@ -575,6 +563,41 @@ impl Framebuffer {
                     let cov = (0.5 - (seg_dist(px, py, a, b) - hw)).clamp(0.0, 1.0);
                     if cov > 0.0 { self.paint_solid(clips, no_clip, xx, yy, cov, color); }
                 }
+            }
+        }
+    }
+
+    /// Each segment is measured only at the pixels it can reach, a subset of what `poly_dist` measures.
+    fn paint_polyline(&mut self, clips: &[Clip], pts: &[Point], closed: bool, hw: f32, color: Color) {
+        let bb = bounds(pts);
+        let bx = [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw];
+        if !(hw.is_finite() && pts.iter().all(|p| p.x.is_finite() && p.y.is_finite())) {
+            self.draw(clips, bx, |px, py| poly_dist(pts, closed, px, py) - hw, &Fill::Solid(color));
+            return;
+        }
+        let x0 = (((bx[0].floor() as i64) - 1).max(0) as usize).min(self.width);
+        let y0 = ((bx[1].floor() as i64) - 1).max(0) as usize;
+        let x1 = (((bx[2].ceil() as i64) + 1).max(0) as usize).min(self.width);
+        let y1 = (((bx[3].ceil() as i64) + 1).max(0) as usize).min(self.height);
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let reach = hw as f64 + 0.5 + AA_GUARD;
+        let last = if closed { pts.len() } else { pts.len() - 1 };
+        let mut near = vec![f32::MAX; x1.saturating_sub(x0)];
+        for yy in y0..y1 {
+            let py = yy as f32 + 0.5;
+            let pyf = py as f64;
+            let (mut lo, mut hi) = (x1, x0);
+            for i in 0..last {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                if pyf < a.y.min(b.y) as f64 - reach || pyf > a.y.max(b.y) as f64 + reach { continue; }
+                let Some((l, h)) = capsule_row_span(a.x as f64, a.y as f64, b.x as f64, b.y as f64, reach, pyf) else { continue; };
+                let Some((l, h)) = int_x_range(l - 0.01, h + 0.01, x0, x1) else { continue; };
+                for xx in l..=h { near[xx - x0] = near[xx - x0].min(seg_dist(xx as f32 + 0.5, py, a, b)); }
+                (lo, hi) = (lo.min(l), hi.max(h + 1));
+            }
+            for xx in lo..hi {
+                let cov = (0.5 - (std::mem::replace(&mut near[xx - x0], f32::MAX) - hw)).clamp(0.0, 1.0);
+                if cov > 0.0 { self.paint_solid(clips, no_clip, xx, yy, cov, color); }
             }
         }
     }
@@ -946,34 +969,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn arc_band_skip_keeps_the_polyline_pixels() {
-        use std::f32::consts::PI;
-        let draw = |arc: bool, (r, from, to, width): (f32, f32, f32, f32)| {
-            let c = Point::new(64.0, 70.0);
-            let mut sc = Scene::new();
-            if arc {
-                sc.stroke_arc(c, r, from, to, Color(0xffe0a040), width);
-            } else {
-                let steps = (((to - from).abs() * r / 2.0).ceil() as usize).clamp(4, 512);
-                let pts = (0..=steps)
-                    .map(|i| { let a = from + (to - from) * i as f32 / steps as f32; Point::new(c.x + r * a.cos(), c.y + r * a.sin()) })
-                    .collect();
-                sc.stroke_poly(pts, Color(0xffe0a040), width, false);
-            }
-            let mut fb = Framebuffer::new(128, 140);
-            fb.clear(Color(0xff101010));
-            fb.replay(&sc, 1.0);
-            fb.pixels
-        };
-        for case in [(60.0, -PI, 0.0, 1.0), (3.0, 0.0, PI, 1.0), (40.0, 0.3, 2.0 * PI + 0.3, 6.0), (25.0, 1.0, -2.0, 0.5)] {
-            assert_eq!(draw(true, case), draw(false, case), "{case:?}");
-        }
-    }
-
     /// The interior paths against the plain per-pixel `draw` they stand in for.
     #[test]
     fn interior_paths_keep_the_per_pixel_pixels() {
+        use std::f32::consts::PI;
         let (solid, clear, blue) = (Color(0xff204060), Color(0x80204060), Color(0x40c08040));
         let rects = [
             Rect::new(12.0, 10.0, 130.0, 105.0), Rect::new(10.25, 12.5, 133.0, 91.0), Rect::new(30.0, 15.0, 45.0, 120.0),
@@ -983,8 +982,16 @@ mod tests {
         let lines = [
             (Point::new(12.0, 20.0), Point::new(155.0, 110.0)), (Point::new(10.0, 70.0), Point::new(165.0, 70.0)),
             (Point::new(80.0, 5.0), Point::new(80.0, 140.0)), (Point::new(80.0, 70.0), Point::new(80.0, 70.0)),
-            (Point::new(-20.0, 130.25), Point::new(190.0, 11.5)),
+            (Point::new(-20.0, 130.25), Point::new(190.0, 11.5)), (Point::new(-4000.0, 900.0), Point::new(5000.0, -700.0)),
         ];
+        let trace = |n: usize, amp: f32, f: f32| (0..n).map(|i| Point::new(8.0 + i as f32 * 150.0 / n as f32, 70.0 + amp * (i as f32 * f).sin())).collect::<Vec<_>>();
+        let polys = [
+            trace(2, 30.0, 1.0), trace(40, 6.0, 0.7), trace(60, 90.0, 2.3), vec![Point::new(40.0, 40.0); 3],
+            vec![Point::new(20.0, 20.0), Point::new(120.5, 20.0), Point::new(120.5, 90.25), Point::new(20.0, 90.25)],
+            vec![Point::new(-3000.0, 60.0), Point::new(90.0, 75.5), Point::new(3000.0, -2000.0)],
+            vec![Point::new(20.0, 20.0), Point::new(f32::NAN, 60.0), Point::new(90.0, 75.5), Point::new(120.0, 30.0)],
+        ];
+        let arcs = [(60.0f32, -PI, 0.0, 1.0f32), (3.0, 0.0, PI, 1.0), (40.0, 0.3, 2.0 * PI + 0.3, 6.0), (25.0, 1.0, -2.0, 0.5), (30.0, 2.3, 7.1, 30.0)];
         let check = |what: String, add: &dyn Fn(&mut Scene), plain: &dyn Fn(&mut Framebuffer, &[Clip], f32)| {
             for (s, clip) in [(1.0, false), (1.0, true), (2.0, false), (2.0, true), (1.5, true)] {
                 let new = || { let mut fb = Framebuffer::new(180, 150); fb.clear(Color(0xff374b5a)); fb };
@@ -1025,6 +1032,27 @@ mod tests {
                     fb.draw(clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| seg_dist(px, py, a, b) - hw, &Fill::Solid(clear));
                 });
             }
+        }
+        for pts in &polys {
+            for (width, closed) in [(0.0f32, false), (2.5, true), (20.0, false)] {
+                check(format!("poly {pts:?} {width} {closed}"), &|sc| sc.stroke_poly(pts.clone(), clear, width, closed), &|fb, clips, s| {
+                    let pts: Vec<Point> = pts.iter().map(|p| p.mul(s)).collect();
+                    let (bb, hw) = (bounds(&pts), (width * s).max(1.0) * 0.5);
+                    fb.draw(clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| poly_dist(&pts, closed, px, py) - hw, &Fill::Solid(clear));
+                });
+            }
+        }
+        for (r, from, to, width) in arcs {
+            let c = Point::new(64.0, 70.0);
+            check(format!("arc {r} {from} {to} {width}"), &|sc| sc.stroke_arc(c, r, from, to, clear, width), &|fb, clips, s| {
+                let (c, r) = (c.mul(s), r * s);
+                let steps = (((to - from).abs() * r / 2.0).ceil() as usize).clamp(4, 512);
+                let pts: Vec<Point> = (0..=steps)
+                    .map(|i| { let a = from + (to - from) * i as f32 / steps as f32; Point::new(c.x + r * a.cos(), c.y + r * a.sin()) })
+                    .collect();
+                let (bb, hw) = (bounds(&pts), (width * s).max(1.0) * 0.5);
+                fb.draw(clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| poly_dist(&pts, false, px, py) - hw, &Fill::Solid(clear));
+            });
         }
     }
 }
