@@ -7,7 +7,7 @@ use openplugin_testing::{conformance, Options};
 openplugin_testing::install_allocator!();
 
 // The example binaries have no library target, so their source is included.
-#[path = "../../../examples/gain/src/main.rs"]
+#[path = "../../../examples/gain/src/lib.rs"]
 mod gain;
 #[path = "../../../examples/console_eq/src/main.rs"]
 mod console_eq;

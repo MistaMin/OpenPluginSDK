@@ -15,13 +15,35 @@ categories.workspace = true
 
 [dependencies]
 openplugin-core = { workspace = true }
-openplugin-dsp = { workspace = true }
-openplugin-dri = { workspace = true }
-openplugin-targets = { workspace = true }
-openplugin-host = { workspace = true }
+openplugin-dsp = { path = "../openplugin-dsp", version = "1.0.0-beta.2", default-features = false, optional = true }
+openplugin-dri = { workspace = true, optional = true }
+openplugin-targets = { path = "../openplugin-targets", version = "1.0.0-beta.2", default-features = false, optional = true }
+openplugin-host = { workspace = true, optional = true }
 openplugin-testing = { workspace = true, optional = true }
 
 [features]
+default = ["dsp-full", "dri", "targets", "host"]
+dsp = ["dep:openplugin-dsp"]
+dsp-full = ["dsp", "openplugin-dsp/full"]
+dsp-simd = ["dsp", "openplugin-dsp/simd"]
+dsp-filters = ["dsp", "openplugin-dsp/filters"]
+dsp-oversampling = ["dsp", "openplugin-dsp/oversampling"]
+dsp-fir = ["dsp", "openplugin-dsp/fir"]
+dsp-surround = ["dsp", "openplugin-dsp/surround"]
+dsp-metering = ["dsp", "openplugin-dsp/metering"]
+dsp-dynamics = ["dsp", "openplugin-dsp/dynamics"]
+dsp-modulation = ["dsp", "openplugin-dsp/modulation"]
+dsp-reverb = ["dsp", "openplugin-dsp/reverb"]
+dsp-convolution = ["dsp", "openplugin-dsp/convolution"]
+dsp-spectral = ["dsp", "openplugin-dsp/spectral"]
+dsp-synth = ["dsp", "openplugin-dsp/synth"]
+dsp-analog = ["dsp", "openplugin-dsp/analog"]
+dsp-physical = ["dsp", "openplugin-dsp/physical"]
+dsp-neural = ["dsp", "openplugin-dsp/neural"]
+dsp-repair = ["dsp", "openplugin-dsp/repair"]
+dri = ["dep:openplugin-dri", "openplugin-targets?/editor"]
+targets = ["dep:openplugin-targets"]
+host = ["dep:openplugin-host"]
 # Re-exports the conformance kit and benchmark harness as `openplugin::testing`.
 testing = ["dep:openplugin-testing"]
 

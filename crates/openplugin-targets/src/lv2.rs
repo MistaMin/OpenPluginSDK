@@ -83,6 +83,7 @@ use crate::clap::STATE_WAIT;
 type CreateFn = fn() -> Box<dyn Plugin>;
 
 static CREATOR: Mutex<Option<CreateFn>> = Mutex::new(None);
+#[cfg(feature = "editor")]
 static EDITOR: Mutex<Option<EditorFactory>> = Mutex::new(None);
 
 /// Audio ports in front of the control ports of an effect (in L, in R, out L, out R).
@@ -748,6 +749,7 @@ fn creator() -> Option<CreateFn> {
 }
 
 /// Install the editor `lv2ui_descriptor` will open.
+#[cfg(feature = "editor")]
 #[doc(hidden)]
 pub fn set_editor(factory: EditorFactory) {
     if let Ok(mut slot) = EDITOR.lock() {
@@ -755,7 +757,7 @@ pub fn set_editor(factory: EditorFactory) {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(all(feature = "editor", any(target_os = "macos", target_os = "linux", windows)))]
 fn editor_factory() -> Option<EditorFactory> {
     EDITOR.lock().ok().and_then(|slot| *slot)
 }
@@ -853,14 +855,14 @@ fn uri() -> &'static CStr {
 }
 
 /// Parameters of the installed plugin, read once.
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(all(feature = "editor", any(target_os = "macos", target_os = "linux", windows)))]
 fn param_count() -> usize {
     static COUNT: OnceLock<usize> = OnceLock::new();
     *COUNT.get_or_init(|| creator().map(|create| create().info().params.len()).unwrap_or(0))
 }
 
 /// Index of the first parameter port of the installed plugin, read once.
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(all(feature = "editor", any(target_os = "macos", target_os = "linux", windows)))]
 fn first_param() -> u32 {
     static FIRST: OnceLock<u32> = OnceLock::new();
     *FIRST.get_or_init(|| creator().map(|create| PortMap::of(create().as_ref()).first_param()).unwrap_or(AUDIO_PORTS))
@@ -1540,27 +1542,27 @@ pub unsafe fn instance_state(handle: *const c_void) -> Option<EditorState> {
     instance.editor_state.clone()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "editor", target_os = "macos"))]
 #[doc(hidden)]
 pub use ui::{lv2ui_descriptor, Lv2UiDescriptor};
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "editor", target_os = "linux"))]
 #[doc(hidden)]
 pub use ui_x11::{lv2ui_descriptor, Lv2UiDescriptor};
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "editor", target_os = "linux"))]
 #[path = "lv2_ui_x11.rs"]
 mod ui_x11;
 
-#[cfg(windows)]
+#[cfg(all(feature = "editor", windows))]
 #[doc(hidden)]
 pub use ui_win32::{lv2ui_descriptor, Lv2UiDescriptor};
 
-#[cfg(windows)]
+#[cfg(all(feature = "editor", windows))]
 #[path = "lv2_ui_win32.rs"]
 mod ui_win32;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "editor", target_os = "macos"))]
 mod ui {
     //! `ui:CocoaUI`: the editor in an `NSView`, handed to the host as the widget.
     use super::*;
@@ -1923,6 +1925,7 @@ fn lv2_version(version: &str) -> (u32, u32) {
 /// ([`binary_file`] adds it). With `with_ui` the editor is listed as the
 /// system's UI class (`ui:CocoaUI`, `ui:X11UI` or `ui:WindowsUI`). Build-time
 /// call: allocates, never fails, and does not check `binary_stem`.
+#[cfg_attr(not(feature = "editor"), allow(unused_variables))]
 pub fn manifest_ttl(plugin: &dyn Plugin, binary_stem: &str, with_ui: bool) -> String {
     let uri = plugin_uri(plugin);
     let binary = binary_file(binary_stem);
@@ -1931,16 +1934,17 @@ pub fn manifest_ttl(plugin: &dyn Plugin, binary_stem: &str, with_ui: bool) -> St
     out.push_str("@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n");
     out.push_str("@prefix ui:   <http://lv2plug.in/ns/extensions/ui#> .\n\n");
     let _ = writeln!(out, "<{uri}>\n    a lv2:Plugin ;\n    lv2:binary <{binary}> ;\n    rdfs:seeAlso <{binary_stem}.ttl> .");
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "editor", target_os = "linux"))]
     if with_ui {
         out.push_str(&ui_x11::manifest_entry(uri, &binary, binary_stem));
         return out;
     }
-    #[cfg(windows)]
+    #[cfg(all(feature = "editor", windows))]
     if with_ui {
         out.push_str(&ui_win32::manifest_entry(uri, &binary, binary_stem));
         return out;
     }
+    #[cfg(all(feature = "editor", not(any(target_os = "linux", windows))))]
     if with_ui {
         let _ = writeln!(out, "\n<{uri}#ui>\n    a ui:CocoaUI ;\n    ui:binary <{binary}> ;\n    rdfs:seeAlso <{binary_stem}.ttl> .");
     }
@@ -1960,6 +1964,7 @@ pub fn plugin_ttl(plugin: &dyn Plugin, with_ui: bool) -> String {
 /// Build-time call: allocates and never fails.
 pub fn plugin_ttl_sized(plugin: &dyn Plugin, ui: Option<bool>) -> String {
     let with_ui = ui.is_some();
+    #[cfg_attr(not(feature = "editor"), allow(unused_variables))]
     let resizable = ui == Some(true);
     let info = plugin.info();
     let uri = plugin_uri(plugin);
@@ -2102,16 +2107,17 @@ pub fn plugin_ttl_sized(plugin: &dyn Plugin, ui: Option<bool>) -> String {
         }
         out.push_str(" .\n");
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "editor", target_os = "linux"))]
     if with_ui {
         out.push_str(&ui_x11::ui_ttl(uri, resizable));
         return out;
     }
-    #[cfg(windows)]
+    #[cfg(all(feature = "editor", windows))]
     if with_ui {
         out.push_str(&ui_win32::ui_ttl(uri, resizable));
         return out;
     }
+    #[cfg(all(feature = "editor", not(any(target_os = "linux", windows))))]
     if with_ui {
         let _ = writeln!(out, "\n<{uri}#ui>");
         out.push_str("    a ui:CocoaUI ;\n");
@@ -2235,6 +2241,34 @@ impl<P: Plugin> Lv2Harness<P> {
     }
 }
 
+#[cfg(feature = "editor")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __export_lv2_editor {
+    ($plugin:ty, $editor:path) => {
+        $crate::export_lv2!($plugin);
+
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn lv2ui_descriptor(index: u32) -> *const $crate::lv2::Lv2UiDescriptor {
+            $crate::lv2::set_creator(__openplugin_lv2_create);
+            $crate::lv2::set_editor($editor);
+            $crate::lv2::lv2ui_descriptor(index)
+        }
+    };
+}
+
+#[cfg(not(feature = "editor"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __export_lv2_editor {
+    ($plugin:ty, $editor:path) => {
+        ::core::compile_error!(
+            "enable the `editor` feature on openplugin-targets (or `dri` on openplugin) to export an editor"
+        );
+    };
+}
+
 /// Export `lv2_descriptor` from a cdylib. `$plugin` implements [`Plugin`] and [`Default`].
 ///
 /// `export_lv2!(P, editor = make_editor)` also exports `lv2ui_descriptor`
@@ -2246,15 +2280,7 @@ impl<P: Plugin> Lv2Harness<P> {
 #[macro_export]
 macro_rules! export_lv2 {
     ($plugin:ty, editor = $editor:path) => {
-        $crate::export_lv2!($plugin);
-
-        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        #[unsafe(no_mangle)]
-        pub extern "C" fn lv2ui_descriptor(index: u32) -> *const $crate::lv2::Lv2UiDescriptor {
-            $crate::lv2::set_creator(__openplugin_lv2_create);
-            $crate::lv2::set_editor($editor);
-            $crate::lv2::lv2ui_descriptor(index)
-        }
+        $crate::__export_lv2_editor!($plugin, $editor);
     };
     ($plugin:ty) => {
         fn __openplugin_lv2_create() -> ::std::boxed::Box<dyn $crate::__core::Plugin> {
@@ -2409,17 +2435,23 @@ mod tests {
         assert!(ttl.contains("lv2:toggled"));
         assert!(ttl.contains(r#"rdfs:label "Hard" ; rdf:value 1.0"#));
         assert!(ttl.contains("units:unit units:db"));
-        #[cfg(not(any(target_os = "linux", windows)))]
-        assert!(ttl.contains("a ui:CocoaUI"));
-        #[cfg(windows)]
-        assert!(ttl.contains("a ui:WindowsUI") && ttl.contains("lv2:requiredFeature ui:parent") && !ttl.contains("CocoaUI"));
-        #[cfg(target_os = "linux")]
-        assert!(ttl.contains("a ui:X11UI") && !ttl.contains("CocoaUI"));
+        #[cfg(feature = "editor")]
+        {
+            #[cfg(not(any(target_os = "linux", windows)))]
+            assert!(ttl.contains("a ui:CocoaUI"));
+            #[cfg(windows)]
+            assert!(ttl.contains("a ui:WindowsUI") && ttl.contains("lv2:requiredFeature ui:parent") && !ttl.contains("CocoaUI"));
+            #[cfg(target_os = "linux")]
+            assert!(ttl.contains("a ui:X11UI") && !ttl.contains("CocoaUI"));
+        }
         assert!(ttl.trim_end().ends_with('.'));
         // A fixed editor lists ui:noUserResize; a resizable one offers ui:resize instead.
-        assert!(ttl.contains("ui:noUserResize") && !ttl.contains("lv2:extensionData ui:resize"));
-        let sized = plugin_ttl_sized(&Wide, Some(true));
-        assert!(!sized.contains("noUserResize") && sized.contains("lv2:extensionData ui:resize .") && sized.trim_end().ends_with('.'));
+        #[cfg(feature = "editor")]
+        {
+            assert!(ttl.contains("ui:noUserResize") && !ttl.contains("lv2:extensionData ui:resize"));
+            let sized = plugin_ttl_sized(&Wide, Some(true));
+            assert!(!sized.contains("noUserResize") && sized.contains("lv2:extensionData ui:resize .") && sized.trim_end().ends_with('.'));
+        }
         assert!(!plugin_ttl_sized(&Wide, None).contains("a ui:CocoaUI"));
         // Every port block is closed and separated.
         assert_eq!(ttl.matches("lv2:index").count(), 11);

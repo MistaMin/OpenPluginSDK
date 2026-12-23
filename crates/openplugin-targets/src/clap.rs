@@ -25,9 +25,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use openplugin_core::DenormalGuard;
+#[cfg(feature = "editor")]
+use openplugin_core::EditorFactory;
 use openplugin_core::{
     Channels, ChannelsMut,
-    decode_session, encode_params, encode_session, has_state_chunk, identity::clap_id_valid, mpe, release_momentary, sample_rate_supported, BusMeters, EditorFactory, EditorState, Expression,
+    decode_session, encode_params, encode_session, has_state_chunk, identity::clap_id_valid, mpe, release_momentary, sample_rate_supported, BusMeters, EditorState, Expression,
     ExpressionSet, Gesture, GestureQueue, HostNotifier, HostSpace, IoConfig, MpeReceiver, NoteRef, MeterFrame, ParamCursor, ParamFlags, ParamIdMap, ParamInfo, ParamPlane, PinFormat, Plugin, PluginGate, PluginInfo, PortKind,
     Seqlock, SessionData, SpeakerLayout, Tail, TrackInfo, Transport, MAX_AUDIO_CHANNELS,
 };
@@ -61,17 +63,19 @@ fn creator() -> Option<CreateFn> {
     *CREATOR.lock().expect("clap creator lock")
 }
 
+#[cfg(feature = "editor")]
 static EDITOR: Mutex<Option<EditorFactory>> = Mutex::new(None);
 
 /// Install the editor `clap.gui` will open. `export_clap!(P, editor = f)`
 /// does this from `clap_entry.init`.
+#[cfg(feature = "editor")]
 pub fn set_editor(factory: EditorFactory) {
     if let Ok(mut slot) = EDITOR.lock() {
         *slot = Some(factory);
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(all(feature = "editor", any(target_os = "macos", target_os = "linux", windows)))]
 fn editor_factory() -> Option<EditorFactory> {
     EDITOR.lock().ok().and_then(|slot| *slot)
 }
@@ -231,7 +235,7 @@ struct Instance {
     host_params: *const clap_host_params,
     /// What the host last said about the track (main thread), kept for an editor made later.
     track_info: Option<TrackInfo>,
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[cfg(all(feature = "editor", any(target_os = "macos", target_os = "linux", windows)))]
     gui: Option<gui::Gui>,
     meters: Seqlock<MeterFrame>,
     bus_meters: Seqlock<BusMeters>,
@@ -806,12 +810,10 @@ unsafe extern "C" fn plugin_destroy(plugin: *const clap_plugin) {
         }
         let data = unsafe { (*plugin).plugin_data };
         if !data.is_null() {
-            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            #[cfg_attr(not(any(feature = "editor", target_os = "macos")), allow(unused_mut))]
             let mut instance = unsafe { Box::from_raw(data as *mut Instance) };
-            #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-            let instance = unsafe { Box::from_raw(data as *mut Instance) };
             // The view goes before the engine whose state it shows.
-            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            #[cfg(all(feature = "editor", any(target_os = "macos", target_os = "linux", windows)))]
             {
                 instance.gui = None;
             }
@@ -2177,12 +2179,12 @@ unsafe extern "C" fn plugin_extension(plugin: *const clap_plugin, id: *const c_c
         if id == EXT_AMBISONIC || id == EXT_AMBISONIC_COMPAT {
             return &AMBISONIC as *const clap_plugin_ambisonic as *const c_void;
         }
-        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        #[cfg(all(feature = "editor", any(target_os = "macos", target_os = "linux", windows)))]
         if id == EXT_GUI && editor_factory().is_some() {
             return &gui::GUI as *const clap_plugin_gui as *const c_void;
         }
         // The host's timer and descriptor calls that drive the X11 view.
-        #[cfg(target_os = "linux")]
+        #[cfg(all(feature = "editor", target_os = "linux"))]
         if let Some(ext) = gui::driver_extension(id) {
             return ext;
         }
@@ -2254,7 +2256,7 @@ fn track_info_changed(plugin: *const clap_plugin) {
             unsafe { &mut *std::ptr::addr_of_mut!((*raw).inner) }.track_info_changed(&info);
         }
     }
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[cfg(all(feature = "editor", any(target_os = "macos", target_os = "linux", windows)))]
     if let Some(editor) = unsafe { &mut *std::ptr::addr_of_mut!((*raw).gui) }.as_mut().and_then(|gui| gui.view.editor()) {
         editor.track_info(&info);
     }
@@ -2428,7 +2430,7 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
         editor_state,
         host_params: std::ptr::null(),
         track_info: None,
-        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        #[cfg(all(feature = "editor", any(target_os = "macos", target_os = "linux", windows)))]
         gui: None,
         meters: Seqlock::new(MeterFrame::SILENT),
         bus_meters: Seqlock::new(BusMeters::SILENT),
@@ -2976,11 +2978,11 @@ fn editor_host_for(instance: &Instance) -> openplugin_core::EditorHost {
     .with_context_menu(menu)
 }
 
-#[cfg(windows)]
+#[cfg(all(feature = "editor", windows))]
 #[path = "clap_gui_win32.rs"]
 mod gui;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "editor", target_os = "macos"))]
 mod gui {
     //! `clap.gui` on macOS: the editor in an `NSView`, embedded. The window
     //! is as resizable as the editor says: `can_resize`, `get_resize_hints`,
@@ -3209,24 +3211,15 @@ mod gui {
     };
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "editor", target_os = "linux"))]
 #[path = "clap_gui_x11.rs"]
 mod gui;
 
-/// Export `clap_entry` from a cdylib. `$plugin` must implement [`Plugin`] and [`Default`].
-///
-/// The host calls `clap_entry.init`, which registers the plugin, then `get_factory`.
-/// `export_clap!(P, editor = make_editor)` also offers `clap.gui` (Cocoa on macOS,
-/// X11 on Linux, Win32 on Windows), with the editor `make_editor`
-/// ([`openplugin_core::EditorFactory`]) returns.
-///
-/// Use it once per cdylib; a second use is a duplicate-symbol error. The host
-/// picks the threads: `process` is the audio thread and does not allocate or
-/// lock, and a panic in the plugin there gives a silent block. Every other call
-/// is the main thread's. See the [crate example](crate#example).
+#[cfg(feature = "editor")]
+#[doc(hidden)]
 #[macro_export]
-macro_rules! export_clap {
-    ($plugin:ty, editor = $editor:path) => {
+macro_rules! __export_clap_editor {
+    ($plugin:ty, $editor:path) => {
         fn __openplugin_clap_create() -> ::std::boxed::Box<dyn $crate::__core::Plugin> {
             ::std::boxed::Box::new(<$plugin as ::std::default::Default>::default())
         }
@@ -3247,6 +3240,35 @@ macro_rules! export_clap {
             deinit: Some($crate::clap::entry_deinit),
             get_factory: Some($crate::clap::entry_get_factory),
         };
+    };
+}
+
+#[cfg(not(feature = "editor"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __export_clap_editor {
+    ($plugin:ty, $editor:path) => {
+        ::core::compile_error!(
+            "enable the `editor` feature on openplugin-targets (or `dri` on openplugin) to export an editor"
+        );
+    };
+}
+
+/// Export `clap_entry` from a cdylib. `$plugin` must implement [`Plugin`] and [`Default`].
+///
+/// The host calls `clap_entry.init`, which registers the plugin, then `get_factory`.
+/// `export_clap!(P, editor = make_editor)` also offers `clap.gui` (Cocoa on macOS,
+/// X11 on Linux, Win32 on Windows), with the editor `make_editor`
+/// ([`openplugin_core::EditorFactory`]) returns.
+///
+/// Use it once per cdylib; a second use is a duplicate-symbol error. The host
+/// picks the threads: `process` is the audio thread and does not allocate or
+/// lock, and a panic in the plugin there gives a silent block. Every other call
+/// is the main thread's. See the [crate example](crate#example).
+#[macro_export]
+macro_rules! export_clap {
+    ($plugin:ty, editor = $editor:path) => {
+        $crate::__export_clap_editor!($plugin, $editor);
     };
     ($plugin:ty) => {
         fn __openplugin_clap_create() -> ::std::boxed::Box<dyn $crate::__core::Plugin> {

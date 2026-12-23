@@ -40,13 +40,13 @@ pub use openplugin_host::shell::{
 /// ABI 11: the ARA calls `export_shell!` exports as `op_ara_*`.
 pub use openplugin_host::ara;
 
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[cfg(all(feature = "editor", any(target_os = "macos", windows, target_os = "linux")))]
 pub use editor::OpEditorHost;
 
 /// The editor ABI (`op_editor.h`). The functions take the plugin's
 /// [`EditorFactory`](openplugin_core::EditorFactory); `export_shell!` wraps
 /// them in the `#[unsafe(no_mangle)]` symbols the shells link.
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[cfg(all(feature = "editor", any(target_os = "macos", windows, target_os = "linux")))]
 pub mod editor {
     use super::ShellInstance;
     use openplugin_core::{EditorFactory, EditorHost, Gesture, HostSpace, ParamInfo};
@@ -466,16 +466,11 @@ pub mod editor {
     }
 }
 
-/// Export `op_shell_*` from the plugin crate. `$plugin` implements [`Plugin`](openplugin_core::Plugin)
-/// and [`Default`]. Link the staticlib into `native/`.
-///
-/// `export_shell!(P, editor = make_editor)` adds `op_editor_*` on macOS, Linux
-/// and Windows. The C contract (threads, return values, null handles) is the one
-/// in `native/include`; `op_shell_process` is the audio thread and does not
-/// allocate or lock. Use it once per staticlib. See the [crate example](crate#example).
+#[cfg(feature = "editor")]
+#[doc(hidden)]
 #[macro_export]
-macro_rules! export_shell {
-    ($plugin:ty, editor = $editor:path) => {
+macro_rules! __export_shell_editor {
+    ($plugin:ty, $editor:path) => {
         $crate::export_shell!($plugin);
 
         #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
@@ -619,6 +614,31 @@ macro_rules! export_shell {
         pub unsafe extern "C" fn op_editor_destroy(editor: *mut ::std::ffi::c_void) {
             $crate::shell::editor::destroy(editor)
         }
+    };
+}
+
+#[cfg(not(feature = "editor"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __export_shell_editor {
+    ($plugin:ty, $editor:path) => {
+        ::core::compile_error!(
+            "enable the `editor` feature on openplugin-targets (or `dri` on openplugin) to export an editor"
+        );
+    };
+}
+
+/// Export `op_shell_*` from the plugin crate. `$plugin` implements [`Plugin`](openplugin_core::Plugin)
+/// and [`Default`]. Link the staticlib into `native/`.
+///
+/// `export_shell!(P, editor = make_editor)` adds `op_editor_*` on macOS, Linux
+/// and Windows. The C contract (threads, return values, null handles) is the one
+/// in `native/include`; `op_shell_process` is the audio thread and does not
+/// allocate or lock. Use it once per staticlib. See the [crate example](crate#example).
+#[macro_export]
+macro_rules! export_shell {
+    ($plugin:ty, editor = $editor:path) => {
+        $crate::__export_shell_editor!($plugin, $editor);
     };
     ($plugin:ty) => {
         #[unsafe(no_mangle)]
