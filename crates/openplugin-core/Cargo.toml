@@ -22,9 +22,14 @@ serde_json = "1"
 openplugin-core = { path = ".", features = ["automation"] }
 
 [features]
+default = ["foreign-state"]
 # Host-side automation lanes (the `automation` module). Not used by any bridge
 # or plugin, and outside the API promise of 1.0.
 automation = []
+# Container parsers for importing state saved by other SDKs (`bytes`, `kv`,
+# `chunk`, `xml`, `plist`, `import`). Core types (`ForeignStateKind`, `Limits`,
+# `ErrorKind`, `ForeignError`, `Result`) stay available without it.
+foreign-state = []
 
 [package.metadata.docs.rs]
 # Document the optional automation lanes too. The crate has no platform code,
