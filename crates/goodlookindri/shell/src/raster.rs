@@ -163,6 +163,65 @@ fn bounds(pts: &[Point]) -> [f32; 4] {
     b
 }
 
+// Coverage is rounded to 1 or 0 once distance passes 0.5; this margin keeps fast paths away from that edge.
+const AA_GUARD: f64 = 0.05;
+
+fn int_x_range(lo_px: f64, hi_px: f64, x0: usize, x1: usize) -> Option<(usize, usize)> {
+    if hi_px < lo_px || x1 <= x0 { return None; }
+    let lo = ((lo_px - 0.5).ceil() as i64).max(x0 as i64);
+    let hi = ((hi_px - 0.5).floor() as i64).min(x1 as i64 - 1);
+    (lo <= hi).then_some((lo as usize, hi as usize))
+}
+
+fn capsule_row_span(ax: f64, ay: f64, bx: f64, by: f64, r: f64, py: f64) -> Option<(f64, f64)> {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (cx, cy) in [(ax, ay), (bx, by)] {
+        let dy = py - cy;
+        if dy.abs() <= r {
+            let dx = (r * r - dy * dy).max(0.0).sqrt();
+            lo = lo.min(cx - dx);
+            hi = hi.max(cx + dx);
+        }
+    }
+    let (vx, vy) = (bx - ax, by - ay);
+    let l = (vx * vx + vy * vy).sqrt();
+    if l > 0.0 && vy != 0.0 {
+        let (nx, ny) = (-vy / l, vx / l);
+        for sign in [1.0f64, -1.0] {
+            let t = (py - ay - sign * r * ny) / vy;
+            if (0.0..=1.0).contains(&t) {
+                let x = ax + t * vx + sign * r * nx;
+                lo = lo.min(x);
+                hi = hi.max(x);
+            }
+        }
+    }
+    (lo <= hi).then_some((lo, hi))
+}
+
+fn clips_cover(clips: &[Clip], x0: usize, y0: usize, x1: usize, y1: usize) -> bool {
+    if clips.is_empty() || x0 >= x1 || y0 >= y1 { return true; }
+    let (l, t, r, b) = (x0 as f32 + 0.5, y0 as f32 + 0.5, x1 as f32 - 0.5, y1 as f32 - 0.5);
+    clips.iter().all(|c| {
+        let ok = |px, py| sd_round(px, py, c.cx, c.cy, c.hx, c.hy, c.r) <= -0.5 - AA_GUARD as f32;
+        ok(l, t) && ok(r, t) && ok(l, b) && ok(r, b)
+    })
+}
+
+#[inline]
+fn clip_factor(clips: &[Clip], no_clip: bool, px: f32, py: f32) -> f32 {
+    if no_clip { return 1.0; }
+    let margin = 0.5 + AA_GUARD as f32;
+    let mut inside = true;
+    for c in clips {
+        let (dx, dy) = ((px - c.cx).abs(), (py - c.cy).abs());
+        if dx >= c.hx + margin || dy >= c.hy + margin { return 0.0; }
+        let r = c.r.min(c.hx).min(c.hy).max(0.0);
+        if dx > c.hx - r - margin || dy > c.hy - r - margin { inside = false; }
+    }
+    if inside { 1.0 } else { clip_coverage(clips, px, py) }
+}
+
 impl Framebuffer {
     pub fn new(width: usize, height: usize) -> Self {
         Self { width, height, pixels: vec![0; width * height], glyphs: GlyphCache::default() }
@@ -190,14 +249,12 @@ impl Framebuffer {
                 Cmd::FillEllipse { rect, top, bottom, diagonal } => {
                     let (x, y, w, h) = (rect.x * s, rect.y * s, rect.w * s, rect.h * s);
                     let fill = Fill::grad(*top, *bottom, !*diagonal, x, y, w, h);
-                    let (cx, cy, a, b) = (x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5);
-                    self.draw(&clips, [x, y, x + w, y + h], |px, py| sd_ellipse(px, py, cx, cy, a, b), &fill);
+                    self.paint_fill_ellipse(&clips, Rect::new(x, y, w, h), &fill);
                 }
                 Cmd::StrokeEllipse { rect, color, width } => {
                     let (x, y, w, h) = (rect.x * s, rect.y * s, rect.w * s, rect.h * s);
                     let hw = (width * s).max(1.0) * 0.5;
-                    let (cx, cy, a, b) = (x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5);
-                    self.draw(&clips, [x - hw, y - hw, x + w + hw, y + h + hw], |px, py| sd_ellipse(px, py, cx, cy, a, b).abs() - hw, &Fill::Solid(*color));
+                    self.paint_stroke_ellipse(&clips, Rect::new(x, y, w, h), hw, *color);
                 }
                 Cmd::FillRoundRect { rect, radius, top, bottom, vertical } => {
                     let (x, y, w, h) = (rect.x * s, rect.y * s, rect.w * s, rect.h * s);
@@ -208,8 +265,10 @@ impl Framebuffer {
                 Cmd::FillRect { rect, top, bottom, vertical } => {
                     let (x, y, w, h) = (rect.x * s, rect.y * s, rect.w * s, rect.h * s);
                     let fill = Fill::grad(*top, *bottom, *vertical, x, y, w, h);
-                    let (cx, cy, hx, hy) = (x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5);
-                    self.draw(&clips, [x, y, x + w, y + h], |px, py| sd_round(px, py, cx, cy, hx, hy, 0.0), &fill);
+                    if !self.fill_rect_aligned(&clips, x, y, w, h, &fill) {
+                        let (cx, cy, hx, hy) = (x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5);
+                        self.draw(&clips, [x, y, x + w, y + h], |px, py| sd_round(px, py, cx, cy, hx, hy, 0.0), &fill);
+                    }
                 }
                 Cmd::StrokeRoundRect { rect, radius, color, width } => {
                     let (x, y, w, h) = (rect.x * s, rect.y * s, rect.w * s, rect.h * s);
@@ -220,8 +279,7 @@ impl Framebuffer {
                 Cmd::Line { a, b, color, width } => {
                     let (a, b) = (a.mul(s), b.mul(s));
                     let hw = (width * s).max(1.0) * 0.5;
-                    let bb = bounds(&[a, b]);
-                    self.draw(&clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| seg_dist(px, py, a, b) - hw, &Fill::Solid(*color));
+                    self.paint_line(&clips, a, b, hw, *color);
                 }
                 Cmd::FillPoly { pts, top, bottom, diagonal } => {
                     if pts.len() < 3 { continue; }
@@ -233,9 +291,7 @@ impl Framebuffer {
                 Cmd::StrokePoly { pts, color, width, closed } => {
                     if pts.len() < 2 { continue; }
                     let pts: Vec<Point> = pts.iter().map(|p| p.mul(s)).collect();
-                    let hw = (width * s).max(1.0) * 0.5;
-                    let bb = bounds(&pts);
-                    self.draw(&clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| poly_dist(&pts, *closed, px, py) - hw, &Fill::Solid(*color));
+                    self.paint_polyline(&clips, &pts, *closed, (width * s).max(1.0) * 0.5, *color);
                 }
                 Cmd::StrokeArc { center, radius, from, to, color, width } => {
                     let (c, r) = (center.mul(s), radius * s);
@@ -246,17 +302,7 @@ impl Framebuffer {
                             Point::new(c.x + r * a.cos(), c.y + r * a.sin())
                         })
                         .collect();
-                    let hw = (width * s).max(1.0) * 0.5;
-                    let bb = bounds(&pts);
-                    // Every chord lies between r - sag and r from the centre, so a pixel further out than
-                    // the half width plus 0.5 coverage and 1 px of float slack is unpainted: skip its segment loop.
-                    let sag = r * (1.0 - ((to - from).abs() / steps as f32 * 0.5).cos());
-                    let reach = hw + 1.5;
-                    self.draw(&clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| {
-                        let dc = (px - c.x).hypot(py - c.y);
-                        if dc - r > reach || r - sag - dc > reach { return f32::MAX; }
-                        poly_dist(&pts, false, px, py) - hw
-                    }, &Fill::Solid(*color));
+                    self.paint_polyline(&clips, &pts, false, (width * s).max(1.0) * 0.5, *color);
                 }
                 Cmd::Text { at, text, color, size, center } => {
                     let px = text::quantise(size * s);
@@ -349,6 +395,233 @@ impl Framebuffer {
             let k = (0.5 - sd_round(px, py, cx, cy, hx, hy, 0.0)).clamp(0.0, 1.0) * cc * op;
             if k > 0.0 { over_pre(dst, bilinear(img, (px - x) * su - 0.5, (py - y) * sv - 0.5), k); }
         });
+    }
+
+    #[inline]
+    fn paint_fill(&mut self, clips: &[Clip], no_clip: bool, x: usize, y: usize, cov: f32, fill: &Fill) {
+        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        let cc = clip_factor(clips, no_clip, px, py);
+        let cov = cov * cc;
+        if cov <= 0.0 { return; }
+        let col = fill.at(px, py);
+        let dst = &mut self.pixels[y * self.width + x];
+        if cov == 1.0 && col.a() == 255 { *dst = col.0 & 0x00ff_ffff; } else { blend(dst, col, cov); }
+    }
+
+    #[inline]
+    fn paint_solid(&mut self, clips: &[Clip], no_clip: bool, x: usize, y: usize, cov: f32, col: Color) {
+        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        let cc = clip_factor(clips, no_clip, px, py);
+        let cov = cov * cc;
+        if cov <= 0.0 { return; }
+        let dst = &mut self.pixels[y * self.width + x];
+        if cov == 1.0 && col.a() == 255 { *dst = col.0 & 0x00ff_ffff; } else { blend(dst, col, cov); }
+    }
+
+    fn paint_fill_ellipse(&mut self, clips: &[Clip], r: Rect, fill: &Fill) {
+        let (x, y, w, h) = (r.x, r.y, r.w, r.h);
+        let (a, b) = (w * 0.5, h * 0.5);
+        let (cx, cy) = (x + a, y + b);
+        let bb = [x, y, x + w, y + h];
+        if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() && x.is_finite() && y.is_finite()) {
+            self.draw(clips, bb, |px, py| sd_ellipse(px, py, cx, cy, a, b), fill);
+            return;
+        }
+        let x0 = ((bb[0].floor() as i64) - 1).max(0) as usize;
+        let y0 = ((bb[1].floor() as i64) - 1).max(0) as usize;
+        let x1 = (((bb[2].ceil() as i64) + 1).max(0) as usize).min(self.width);
+        let y1 = (((bb[3].ceil() as i64) + 1).max(0) as usize).min(self.height);
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let (ea, eb) = (a.max(1e-3) as f64, b.max(1e-3) as f64);
+        let m = ea.min(eb);
+        let r_out = 1.0 + (0.5 + AA_GUARD) / m;
+        let r_in = 1.0 - (0.5 + AA_GUARD) / m;
+        let (r_out2, r_in2) = (r_out * r_out, if r_in > 0.0 { r_in * r_in } else { -1.0 });
+        let (cx_f, cy_f) = (cx as f64, cy as f64);
+        for yy in y0..y1 {
+            let py = yy as f32 + 0.5;
+            let ny = (py as f64 - cy_f) / eb;
+            let ny2 = ny * ny;
+            if ny2 >= r_out2 { continue; }
+            let half_out = ea * (r_out2 - ny2).sqrt() + 1e-3;
+            let Some((xl, xh)) = int_x_range(cx_f - half_out, cx_f + half_out, x0, x1) else { continue; };
+            let inner = if r_in > 0.0 && ny2 < r_in2 {
+                let half = ea * (r_in2 - ny2).sqrt() - 1e-3;
+                if half > 0.0 { int_x_range(cx_f - half, cx_f + half, xl, xh + 1) } else { None }
+            } else { None };
+            let (il, ih) = inner.unwrap_or((usize::MAX, 0));
+            for xx in xl..=xh {
+                let px = xx as f32 + 0.5;
+                let cov = if xx >= il && xx <= ih {
+                    1.0
+                } else {
+                    (0.5 - sd_ellipse(px, py, cx, cy, a, b)).clamp(0.0, 1.0)
+                };
+                if cov > 0.0 { self.paint_fill(clips, no_clip, xx, yy, cov, fill); }
+            }
+        }
+    }
+
+    fn paint_stroke_ellipse(&mut self, clips: &[Clip], r: Rect, hw: f32, color: Color) {
+        let (x, y, w, h) = (r.x, r.y, r.w, r.h);
+        let (a, b) = (w * 0.5, h * 0.5);
+        let (cx, cy) = (x + a, y + b);
+        let bb = [x - hw, y - hw, x + w + hw, y + h + hw];
+        if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() && x.is_finite() && y.is_finite() && hw.is_finite()) {
+            self.draw(clips, bb, |px, py| sd_ellipse(px, py, cx, cy, a, b).abs() - hw, &Fill::Solid(color));
+            return;
+        }
+        let x0 = ((bb[0].floor() as i64) - 1).max(0) as usize;
+        let y0 = ((bb[1].floor() as i64) - 1).max(0) as usize;
+        let x1 = (((bb[2].ceil() as i64) + 1).max(0) as usize).min(self.width);
+        let y1 = (((bb[3].ceil() as i64) + 1).max(0) as usize).min(self.height);
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let (ea, eb) = (a.max(1e-3) as f64, b.max(1e-3) as f64);
+        let m = ea.min(eb);
+        let outer_d = hw as f64 + 0.5 + AA_GUARD;
+        let inner_d = hw as f64 - 0.5 - AA_GUARD;
+        let r_out = 1.0 + outer_d / m;
+        let r_skip = 1.0 - outer_d / m;
+        let full = inner_d > 0.0;
+        let r_full_hi = 1.0 + inner_d / m;
+        let r_full_lo = 1.0 - inner_d / m;
+        let r_out2 = r_out * r_out;
+        let r_skip2 = if r_skip > 0.0 { r_skip * r_skip } else { -1.0 };
+        let r_full_hi2 = if full { r_full_hi * r_full_hi } else { -1.0 };
+        let r_full_lo2 = if full && r_full_lo > 0.0 { r_full_lo * r_full_lo } else { -1.0 };
+        let (cx_f, cy_f) = (cx as f64, cy as f64);
+        for yy in y0..y1 {
+            let py = yy as f32 + 0.5;
+            let ny = (py as f64 - cy_f) / eb;
+            let ny2 = ny * ny;
+            if ny2 >= r_out2 { continue; }
+            let half_out = ea * (r_out2 - ny2).sqrt() + 1e-3;
+            let Some((xl, xh)) = int_x_range(cx_f - half_out, cx_f + half_out, x0, x1) else { continue; };
+            let hole = if r_skip > 0.0 && ny2 < r_skip2 {
+                let half = ea * (r_skip2 - ny2).sqrt() - 1e-3;
+                if half > 0.0 { int_x_range(cx_f - half, cx_f + half, xl, xh + 1) } else { None }
+            } else { None };
+            let (full_out, full_in) = if full && ny2 < r_full_hi2 {
+                let out = ea * (r_full_hi2 - ny2).sqrt() - 1e-3;
+                let inn = if r_full_lo > 0.0 && ny2 < r_full_lo2 { ea * (r_full_lo2 - ny2).sqrt() + 1e-3 } else { 0.0 };
+                (out, inn)
+            } else { (-1.0, 0.0) };
+            let mut spans = [(0usize, 0usize); 2];
+            let mut ns = 0;
+            match hole {
+                Some((hl, hh)) => {
+                    if xl < hl { spans[ns] = (xl, hl - 1); ns += 1; }
+                    if hh < xh { spans[ns] = (hh + 1, xh); ns += 1; }
+                }
+                None => { spans[0] = (xl, xh); ns = 1; }
+            }
+            for &(from, to) in &spans[..ns] {
+                for xx in from..=to {
+                    let px = xx as f32 + 0.5;
+                    let dx = (px as f64 - cx_f).abs();
+                    let cov = if full && dx <= full_out && dx >= full_in {
+                        1.0
+                    } else {
+                        (0.5 - (sd_ellipse(px, py, cx, cy, a, b).abs() - hw)).clamp(0.0, 1.0)
+                    };
+                    if cov > 0.0 { self.paint_solid(clips, no_clip, xx, yy, cov, color); }
+                }
+            }
+        }
+    }
+
+    fn paint_line(&mut self, clips: &[Clip], a: Point, b: Point, hw: f32, color: Color) {
+        let bb = bounds(&[a, b]);
+        let bx = [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw];
+        if !(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite() && hw.is_finite()) {
+            self.draw(clips, bx, |px, py| seg_dist(px, py, a, b) - hw, &Fill::Solid(color));
+            return;
+        }
+        let x0 = ((bx[0].floor() as i64) - 1).max(0) as usize;
+        let y0 = ((bx[1].floor() as i64) - 1).max(0) as usize;
+        let x1 = (((bx[2].ceil() as i64) + 1).max(0) as usize).min(self.width);
+        let y1 = (((bx[3].ceil() as i64) + 1).max(0) as usize).min(self.height);
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let (ax, ay, ex, ey) = (a.x as f64, a.y as f64, b.x as f64, b.y as f64);
+        let r_out = hw as f64 + 0.5 + AA_GUARD;
+        let r_full = hw as f64 - 0.5 - AA_GUARD;
+        for yy in y0..y1 {
+            let py = yy as f32 + 0.5;
+            let pyf = py as f64;
+            let Some((olo, ohi)) = capsule_row_span(ax, ay, ex, ey, r_out, pyf) else { continue; };
+            let Some((xl, xh)) = int_x_range(olo - 0.01, ohi + 0.01, x0, x1) else { continue; };
+            let full = if r_full > 0.0 {
+                capsule_row_span(ax, ay, ex, ey, r_full, pyf)
+                    .and_then(|(flo, fhi)| int_x_range(flo + 0.01, fhi - 0.01, xl, xh + 1))
+            } else { None };
+            let (il, ih) = full.unwrap_or((usize::MAX, 0));
+            for xx in xl..=xh {
+                let px = xx as f32 + 0.5;
+                if xx >= il && xx <= ih {
+                    self.paint_solid(clips, no_clip, xx, yy, 1.0, color);
+                } else {
+                    let cov = (0.5 - (seg_dist(px, py, a, b) - hw)).clamp(0.0, 1.0);
+                    if cov > 0.0 { self.paint_solid(clips, no_clip, xx, yy, cov, color); }
+                }
+            }
+        }
+    }
+
+    /// Each segment is measured only at the pixels it can reach, a subset of what `poly_dist` measures.
+    fn paint_polyline(&mut self, clips: &[Clip], pts: &[Point], closed: bool, hw: f32, color: Color) {
+        let bb = bounds(pts);
+        let bx = [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw];
+        if !(hw.is_finite() && pts.iter().all(|p| p.x.is_finite() && p.y.is_finite())) {
+            self.draw(clips, bx, |px, py| poly_dist(pts, closed, px, py) - hw, &Fill::Solid(color));
+            return;
+        }
+        let x0 = (((bx[0].floor() as i64) - 1).max(0) as usize).min(self.width);
+        let y0 = ((bx[1].floor() as i64) - 1).max(0) as usize;
+        let x1 = (((bx[2].ceil() as i64) + 1).max(0) as usize).min(self.width);
+        let y1 = (((bx[3].ceil() as i64) + 1).max(0) as usize).min(self.height);
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let reach = hw as f64 + 0.5 + AA_GUARD;
+        let last = if closed { pts.len() } else { pts.len() - 1 };
+        let mut near = vec![f32::MAX; x1.saturating_sub(x0)];
+        for yy in y0..y1 {
+            let py = yy as f32 + 0.5;
+            let pyf = py as f64;
+            let (mut lo, mut hi) = (x1, x0);
+            for i in 0..last {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                if pyf < a.y.min(b.y) as f64 - reach || pyf > a.y.max(b.y) as f64 + reach { continue; }
+                let Some((l, h)) = capsule_row_span(a.x as f64, a.y as f64, b.x as f64, b.y as f64, reach, pyf) else { continue; };
+                let Some((l, h)) = int_x_range(l - 0.01, h + 0.01, x0, x1) else { continue; };
+                for xx in l..=h { near[xx - x0] = near[xx - x0].min(seg_dist(xx as f32 + 0.5, py, a, b)); }
+                (lo, hi) = (lo.min(l), hi.max(h + 1));
+            }
+            for xx in lo..hi {
+                let cov = (0.5 - (std::mem::replace(&mut near[xx - x0], f32::MAX) - hw)).clamp(0.0, 1.0);
+                if cov > 0.0 { self.paint_solid(clips, no_clip, xx, yy, cov, color); }
+            }
+        }
+    }
+
+    fn fill_rect_aligned(&mut self, clips: &[Clip], x: f32, y: f32, w: f32, h: f32, fill: &Fill) -> bool {
+        // Integer edges have full coverage at covered centres; the bound keeps f32 centres and edges exact.
+        let whole = |v: f32| v.is_finite() && v.fract() == 0.0 && v.abs() <= 4_194_304.0;
+        if !whole(x) || !whole(y) || !whole(w) || !whole(h) || !whole(x + w) || !whole(y + h) || w <= 0.0 || h <= 0.0 {
+            return false;
+        }
+        let x0 = ((x as i64).max(0) as usize).min(self.width);
+        let y0 = ((y as i64).max(0) as usize).min(self.height);
+        let x1 = (((x + w) as i64).max(0) as usize).min(self.width);
+        let y1 = (((y + h) as i64).max(0) as usize).min(self.height);
+        for yi in y0..y1 {
+            let py = yi as f32 + 0.5;
+            for xi in x0..x1 {
+                let px = xi as f32 + 0.5;
+                let cov = clip_coverage(clips, px, py);
+                if cov <= 0.0 { continue; }
+                blend(&mut self.pixels[yi * self.width + xi], fill.at(px, py), cov);
+            }
+        }
+        true
     }
 
     fn draw<D: Fn(f32, f32) -> f32>(&mut self, clips: &[Clip], bb: [f32; 4], dist: D, fill: &Fill) {
@@ -696,28 +969,90 @@ mod tests {
         }
     }
 
+    /// The interior paths against the plain per-pixel `draw` they stand in for.
     #[test]
-    fn arc_band_skip_keeps_the_polyline_pixels() {
+    fn interior_paths_keep_the_per_pixel_pixels() {
         use std::f32::consts::PI;
-        let draw = |arc: bool, (r, from, to, width): (f32, f32, f32, f32)| {
+        let (solid, clear, blue) = (Color(0xff204060), Color(0x80204060), Color(0x40c08040));
+        let rects = [
+            Rect::new(12.0, 10.0, 130.0, 105.0), Rect::new(10.25, 12.5, 133.0, 91.0), Rect::new(30.0, 15.0, 45.0, 120.0),
+            Rect::new(20.0, 20.0, 7.0, 7.0), Rect::new(20.0, 20.0, 0.001, 90.0), Rect::new(20.0, 20.0, 0.0, 80.0),
+            Rect::new(-25.0, -30.0, 130.0, 120.0), Rect::new(150.0, 120.0, 90.0, 90.0),
+        ];
+        let lines = [
+            (Point::new(12.0, 20.0), Point::new(155.0, 110.0)), (Point::new(10.0, 70.0), Point::new(165.0, 70.0)),
+            (Point::new(80.0, 5.0), Point::new(80.0, 140.0)), (Point::new(80.0, 70.0), Point::new(80.0, 70.0)),
+            (Point::new(-20.0, 130.25), Point::new(190.0, 11.5)), (Point::new(-4000.0, 900.0), Point::new(5000.0, -700.0)),
+        ];
+        let trace = |n: usize, amp: f32, f: f32| (0..n).map(|i| Point::new(8.0 + i as f32 * 150.0 / n as f32, 70.0 + amp * (i as f32 * f).sin())).collect::<Vec<_>>();
+        let polys = [
+            trace(2, 30.0, 1.0), trace(40, 6.0, 0.7), trace(60, 90.0, 2.3), vec![Point::new(40.0, 40.0); 3],
+            vec![Point::new(20.0, 20.0), Point::new(120.5, 20.0), Point::new(120.5, 90.25), Point::new(20.0, 90.25)],
+            vec![Point::new(-3000.0, 60.0), Point::new(90.0, 75.5), Point::new(3000.0, -2000.0)],
+            vec![Point::new(20.0, 20.0), Point::new(f32::NAN, 60.0), Point::new(90.0, 75.5), Point::new(120.0, 30.0)],
+        ];
+        let arcs = [(60.0f32, -PI, 0.0, 1.0f32), (3.0, 0.0, PI, 1.0), (40.0, 0.3, 2.0 * PI + 0.3, 6.0), (25.0, 1.0, -2.0, 0.5), (30.0, 2.3, 7.1, 30.0)];
+        let check = |what: String, add: &dyn Fn(&mut Scene), plain: &dyn Fn(&mut Framebuffer, &[Clip], f32)| {
+            for (s, clip) in [(1.0, false), (1.0, true), (2.0, false), (2.0, true), (1.5, true)] {
+                let new = || { let mut fb = Framebuffer::new(180, 150); fb.clear(Color(0xff374b5a)); fb };
+                let (mut fast, mut slow, mut sc) = (new(), new(), Scene::new());
+                if clip { sc.clip_round(Rect::new(7.0, 6.0, 101.0, 85.0), 5.0); }
+                add(&mut sc);
+                fast.replay(&sc, s);
+                let clips = [Clip { cx: 57.5 * s, cy: 48.5 * s, hx: 50.5 * s, hy: 42.5 * s, r: 5.0 * s }];
+                plain(&mut slow, if clip { &clips } else { &[] }, s);
+                assert!(fast.pixels == slow.pixels, "{what} scale {s} clip {clip}");
+            }
+        };
+        for r in rects {
+            let scaled = |s: f32| (r.x * s, r.y * s, r.w * s, r.h * s, r.w * s * 0.5, r.h * s * 0.5);
+            for (top, bottom) in [(solid, solid), (clear, clear), (solid, Color(0xffc08040)), (clear, blue)] {
+                check(format!("ellipse {r:?} {top:?} {bottom:?}"), &|sc| sc.fill_ellipse(r, top, bottom), &|fb, clips, s| {
+                    let (x, y, w, h, a, b) = scaled(s);
+                    fb.draw(clips, [x, y, x + w, y + h], |px, py| sd_ellipse(px, py, x + a, y + b, a, b), &Fill::grad(top, bottom, false, x, y, w, h));
+                });
+                check(format!("rect {r:?} {top:?} {bottom:?}"), &|sc| sc.fill_rect(r, top, bottom, true), &|fb, clips, s| {
+                    let (x, y, w, h, a, b) = scaled(s);
+                    fb.draw(clips, [x, y, x + w, y + h], |px, py| sd_round(px, py, x + a, y + b, a, b, 0.0), &Fill::grad(top, bottom, true, x, y, w, h));
+                });
+            }
+            for width in [0.0f32, 1.0, 2.5, 20.0, 100.0] {
+                check(format!("ring {r:?} {width}"), &|sc| sc.stroke_ellipse(r, clear, width), &|fb, clips, s| {
+                    let (x, y, w, h, a, b) = scaled(s);
+                    let hw = (width * s).max(1.0) * 0.5;
+                    fb.draw(clips, [x - hw, y - hw, x + w + hw, y + h + hw], |px, py| sd_ellipse(px, py, x + a, y + b, a, b).abs() - hw, &Fill::Solid(clear));
+                });
+            }
+        }
+        for (a, b) in lines {
+            for width in [0.0f32, 1.0, 2.5, 20.0, 100.0] {
+                check(format!("line {a:?} {b:?} {width}"), &|sc| sc.line(a, b, clear, width), &|fb, clips, s| {
+                    let (a, b, hw) = (a.mul(s), b.mul(s), (width * s).max(1.0) * 0.5);
+                    let bb = bounds(&[a, b]);
+                    fb.draw(clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| seg_dist(px, py, a, b) - hw, &Fill::Solid(clear));
+                });
+            }
+        }
+        for pts in &polys {
+            for (width, closed) in [(0.0f32, false), (2.5, true), (20.0, false)] {
+                check(format!("poly {pts:?} {width} {closed}"), &|sc| sc.stroke_poly(pts.clone(), clear, width, closed), &|fb, clips, s| {
+                    let pts: Vec<Point> = pts.iter().map(|p| p.mul(s)).collect();
+                    let (bb, hw) = (bounds(&pts), (width * s).max(1.0) * 0.5);
+                    fb.draw(clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| poly_dist(&pts, closed, px, py) - hw, &Fill::Solid(clear));
+                });
+            }
+        }
+        for (r, from, to, width) in arcs {
             let c = Point::new(64.0, 70.0);
-            let mut sc = Scene::new();
-            if arc {
-                sc.stroke_arc(c, r, from, to, Color(0xffe0a040), width);
-            } else {
+            check(format!("arc {r} {from} {to} {width}"), &|sc| sc.stroke_arc(c, r, from, to, clear, width), &|fb, clips, s| {
+                let (c, r) = (c.mul(s), r * s);
                 let steps = (((to - from).abs() * r / 2.0).ceil() as usize).clamp(4, 512);
-                let pts = (0..=steps)
+                let pts: Vec<Point> = (0..=steps)
                     .map(|i| { let a = from + (to - from) * i as f32 / steps as f32; Point::new(c.x + r * a.cos(), c.y + r * a.sin()) })
                     .collect();
-                sc.stroke_poly(pts, Color(0xffe0a040), width, false);
-            }
-            let mut fb = Framebuffer::new(128, 140);
-            fb.clear(Color(0xff101010));
-            fb.replay(&sc, 1.0);
-            fb.pixels
-        };
-        for case in [(60.0, -PI, 0.0, 1.0), (3.0, 0.0, PI, 1.0), (40.0, 0.3, 2.0 * PI + 0.3, 6.0), (25.0, 1.0, -2.0, 0.5)] {
-            assert_eq!(draw(true, case), draw(false, case), "{case:?}");
+                let (bb, hw) = (bounds(&pts), (width * s).max(1.0) * 0.5);
+                fb.draw(clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| poly_dist(&pts, false, px, py) - hw, &Fill::Solid(clear));
+            });
         }
     }
 }

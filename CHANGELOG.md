@@ -10,7 +10,8 @@ Before 1.0 the SDK does not promise compatibility between releases: any release 
 
 ### Changed
 
-- **`stroke_arc` replays faster with the same pixels** (`goodlookindri-shell`): the software rasteriser skips the per-segment distance loop for pixels outside the band the arc's chords can reach, which were never painted. Four half rings up to 150 px radius at 2x took about 400 ms in a debug build and now take about 25 ms. Output is unchanged bit for bit; a test compares every arc with the same polyline drawn by `stroke_poly`.
+- **Curves and arcs replay faster with the same pixels** (`goodlookindri-shell`): `stroke_poly` and `stroke_arc` measure each segment only at the pixels it can reach, where every pixel in the bounding box was measured against every segment. In a release build at 1x a 256-point trace 700 px wide went from 5.96 ms to 0.09 ms, a 1200-point spectrum from 1.8 s to 2.9 ms and a small knob ring from 0.90 ms to 0.04 ms; no measured shape became slower. Output is unchanged bit for bit; a test compares curves and arcs with the per-pixel drawing.
+- **Ellipses, rings, lines and whole-pixel rectangles replay faster with the same pixels** (`goodlookindri-shell`): the software rasteriser fills the fully covered inside of these shapes without a distance per pixel, and skips pixels a line or ring cannot reach. Output is unchanged bit for bit; the same test covers them, with and without a rounded clip, at three scales.
 
 ### Fixed
 
