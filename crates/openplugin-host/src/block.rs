@@ -468,6 +468,7 @@ impl HostSession {
         // stably sorted by offset, in the list made at creation.
         audio.events.clear();
         let carry = unsafe { &mut *self.carry.get() };
+        // rt-lint: allow(RT-1) created with room for 2 * MAX_EVENTS; `carry` holds at most MAX_EVENTS.
         audio.events.extend_from_slice(carry);
         carry.clear();
         for i in 0..args.event_count as usize {
