@@ -15,6 +15,7 @@ Before 1.0 the SDK does not promise compatibility between releases: any release 
 ### Fixed
 
 - **VST3: an edit made before a stream's first block is in place when that block resets the plugin.** The shell reset the plugin first and gave it the new values after, so a plugin that smooths its parameters, or whose latency follows them, began the stream on the old values and moved to the new ones during the first milliseconds. The values now go in before the reset, as they do at activation.
+- **`simd::BiquadBank4` no longer panics on uneven lengths** (`openplugin-dsp`): `process_interleaved` leaves an incomplete last frame as it is, and `process` stops at the end of the shortest channel. Both used to panic on the audio thread.
 
 ## [1.0.0-beta.2] - 2026-12-15
 
