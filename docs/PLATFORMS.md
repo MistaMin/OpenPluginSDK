@@ -1,6 +1,6 @@
 # Platform code: who edits what
 
-The SDK is built on macOS first and is being brought to Linux and Windows ([ROADMAP_WINDOWS_LINUX.md](ROADMAP_WINDOWS_LINUX.md)). The rule that keeps one platform's work from breaking another's: **platform code lives in files of its own, and work for one platform edits only that platform's files.** The same pattern runs through Rust's standard library (`std::sys`) and `libloading`: one set of function names, one file per platform behind them, and a single switch that picks the file.
+The SDK is built on macOS first and is being brought to Linux and Windows ([archive/ROADMAP_WINDOWS_LINUX.md](archive/ROADMAP_WINDOWS_LINUX.md)). The rule that keeps one platform's work from breaking another's: **platform code lives in files of its own, and work for one platform edits only that platform's files.** The same pattern runs through Rust's standard library (`std::sys`) and `libloading`: one set of function names, one file per platform behind them, and a single switch that picks the file.
 
 ## The pattern
 

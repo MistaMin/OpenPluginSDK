@@ -24,6 +24,8 @@ members = [
     "examples/pinned/builds/b",
     "examples/pinned/builds/plain_a",
     "examples/pinned/builds/plain_b",
+    "examples/recipes",
+    "tools/docgen",
 ]
 exclude = ["crates/goodlookindri"]
 resolver = "2"

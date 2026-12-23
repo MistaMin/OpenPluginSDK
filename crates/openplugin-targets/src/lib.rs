@@ -1,3 +1,9 @@
+//! Module: openplugin-targets
+//! Purpose: Format entry macros for CLAP, LV2, and the native VST3/AU/AAX C ABI shell, plus LV2 `.ttl` generation.
+//! Dependencies: openplugin-core, openplugin-host; platform-gated: openplugin-dri.
+//! Entry: `export_clap!`, `export_lv2!`, `export_shell!`, `lv2`.
+//! Audio thread: Format block callbacks (`process`, `run`, `op_shell_process`) are allocation-free and lock-free; `lv2` writers are offline.
+//!
 //! OpenPluginSDK format entries.
 //!
 //! A plugin crate calls one macro per format:

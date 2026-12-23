@@ -6,15 +6,15 @@
 //! own choice, but it is nearly always one of a few containers. This module
 //! reads those containers, from the data formats alone:
 //!
-//! * [`bytes`]: a bounds-checked cursor over little- or big-endian binary data,
+//! * `bytes`: a bounds-checked cursor over little- or big-endian binary data,
 //!   with length-prefixed strings and blobs.
-//! * [`kv`]: a sequence of length-prefixed key/value records.
-//! * [`chunk`]: a block with a magic, an optional version and a size header,
+//! * `kv`: a sequence of length-prefixed key/value records.
+//! * `chunk`: a block with a magic, an optional version and a size header,
 //!   and the 4-character-tag-plus-size chunk sequence.
-//! * [`xml`]: a small, strict XML reader (elements, attributes, text, the five
+//! * `xml`: a small, strict XML reader (elements, attributes, text, the five
 //!   entities and character references, CDATA; no DTD).
-//! * [`plist`]: Apple property lists, both the XML form and `bplist00`.
-//! * [`import`]: the pattern that ties these together, a list of recognised
+//! * `plist`: Apple property lists, both the XML form and `bplist00`.
+//! * `import`: the pattern that ties these together, a list of recognised
 //!   formats tried in order, and the map from the old parameter ids and values
 //!   to the port's own.
 //!
@@ -35,15 +35,15 @@
 //!    look at the blobs. Find what tells the old format apart: a magic, a
 //!    version number, a root element name, a plist key.
 //! 2. Write one function per old format version that returns `Some(version)`
-//!    when the bytes are that format ([`import::StateFormat::detect`]) and one
-//!    that decodes them into an [`import::ImportedState`]
-//!    ([`import::StateFormat::decode`]), using the readers here. Decode into
+//!    when the bytes are that format (`import::StateFormat::detect`) and one
+//!    that decodes them into an `import::ImportedState`
+//!    (`import::StateFormat::decode`), using the readers here. Decode into
 //!    the old plugin's parameter ids and its values as stored (plain or
 //!    normalised); do not convert yet.
-//! 3. Build an [`import::ParamMap`] from the old ids (the scanner manifest's
+//! 3. Build an `import::ParamMap` from the old ids (the scanner manifest's
 //!    `params[].id` and `name`) to your [`crate::ParamInfo::id`]s, with a
 //!    conversion function where the units differ.
-//! 4. In `load_state`, try [`import::import`] first. If a format is recognised,
+//! 4. In `load_state`, try `import::import` first. If a format is recognised,
 //!    decode, map, validate, and only then change the plugin (a refused state
 //!    must change nothing). If none is, fall back to your own format.
 //!
@@ -53,11 +53,17 @@
 //! The readers allocate what they build (strings, trees, vectors): call them
 //! from `load_state` on the main thread, never from the audio thread.
 
+#[cfg(feature = "foreign-state")]
 pub mod bytes;
+#[cfg(feature = "foreign-state")]
 pub mod chunk;
+#[cfg(feature = "foreign-state")]
 pub mod import;
+#[cfg(feature = "foreign-state")]
 pub mod kv;
+#[cfg(feature = "foreign-state")]
 pub mod plist;
+#[cfg(feature = "foreign-state")]
 pub mod xml;
 
 use std::fmt;
@@ -91,6 +97,7 @@ impl Default for Limits {
 }
 
 impl Limits {
+    #[cfg(feature = "foreign-state")]
     pub(crate) fn depth(&self) -> usize {
         self.max_depth.min(512)
     }
@@ -126,6 +133,7 @@ pub struct ForeignError {
 }
 
 impl ForeignError {
+    #[cfg(feature = "foreign-state")]
     pub(crate) fn new(kind: ErrorKind, offset: usize, what: &'static str) -> Self {
         Self { kind, offset, what }
     }

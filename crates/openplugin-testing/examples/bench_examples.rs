@@ -15,7 +15,7 @@ use std::process::ExitCode;
 
 #[path = "../../../examples/console_eq/src/main.rs"]
 mod console_eq;
-#[path = "../../../examples/gain/src/main.rs"]
+#[path = "../../../examples/gain/src/lib.rs"]
 mod gain;
 
 fn main() -> ExitCode {

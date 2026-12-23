@@ -1,0 +1,17 @@
+[package]
+name = "op-docgen"
+description = "Generates and checks OpenPluginSDK module API maps, docs/INDEX.md table, token budgets, links, and crate headers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "op-docgen"
+path = "src/main.rs"
+
+[dependencies]
+syn = { version = "2", features = ["full"] }
+quote = "1"
+proc-macro2 = "1"

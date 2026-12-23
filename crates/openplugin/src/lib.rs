@@ -1,3 +1,9 @@
+//! Module: openplugin
+//! Purpose: Umbrella facade re-exporting all SDK crates and the `prelude` module.
+//! Dependencies: openplugin-core, openplugin-dsp, openplugin-dri, openplugin-targets, openplugin-host; optional openplugin-testing.
+//! Entry: `prelude::*`, `core`, `dsp`, `dri`, `targets`, `host`, `testing` (feature `testing`).
+//! Audio thread: Delegates to re-exported crates; see each crate's contract.
+//!
 //! # OpenPluginSDK
 //!
 //! A zero-allocation, panic-free digital audio plugin development framework with GoodLookin DRI
@@ -13,9 +19,13 @@
 #![deny(missing_docs)]
 
 pub use openplugin_core as core;
+#[cfg(feature = "dri")]
 pub use openplugin_dri as dri;
+#[cfg(feature = "dsp")]
 pub use openplugin_dsp as dsp;
+#[cfg(feature = "host")]
 pub use openplugin_host as host;
+#[cfg(feature = "targets")]
 pub use openplugin_targets as targets;
 #[cfg(feature = "testing")]
 pub use openplugin_testing as testing;
@@ -48,5 +58,6 @@ pub mod prelude {
         MeterFrame, NotePorts, ParamFlags, ParamInfo, Plugin, PluginInfo, SessionData, SpeakerLayout, Skew, Tail,
         Taper, Transport, Unit,
     };
+    #[cfg(feature = "targets")]
     pub use openplugin_targets::{export_clap, export_lv2, export_shell};
 }

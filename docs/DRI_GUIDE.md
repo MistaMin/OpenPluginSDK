@@ -179,7 +179,7 @@ Behaviour, in gestures:
 
 - Drag: `Begin`, one `Perform` per change of value, `End`. A click without movement sends `Begin`, `End` and no value. The drag is relative, so a grab never jumps, and the travel is clamped to the range so reversing at an end responds at once.
 - Fine: while `Modifiers::fine()` (Shift or Command) is held, drags and wheel steps count a tenth. Changing the modifier mid-drag does not jump the value.
-- Double-click on a knob or fader: one `Begin`, `Perform(default)`, `End`.
+- Double-click on a knob or fader: defaults to `DoubleClick::EditText` (opens the text field to type a value); Option/Alt-double-click resets to default. With `DoubleClick::Reset`, double-click sends one `Begin`, `Perform(default)`, `End` and Option/Alt-double-click opens the text field.
 - Wheel: a continuous control moves 2% of its range per unit, as one `Begin`, `Perform`, `End`. A stepped, toggle or choice parameter moves one position per whole unit of accumulated scroll, so a trackpad does not run away. Nothing is sent at an end of the range.
 - Every value sent is `ParamInfo::clamp`ed, so it is in range and snapped for `with_steps`, `Toggle` and `Choice`; a repeated value is not sent again. NaN and infinite coordinates, wheel deltas and host values are dropped.
 - `param_changed` stores the host's value (clamped) and sends nothing. While the user holds a control on that parameter it is ignored, so a late echo cannot make the control jump; the host's value arrives again after the release.

@@ -1,0 +1,15 @@
+[package]
+name = "example-recipes"
+description = "Task recipes of docs/recipes, compiled as doc tests of this crate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "recipes"
+
+[dev-dependencies]
+openplugin = { workspace = true }
+openplugin-testing = { workspace = true }

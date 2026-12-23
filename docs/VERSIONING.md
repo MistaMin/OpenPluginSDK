@@ -1,6 +1,6 @@
 # Versioning and breaking changes
 
-This is the policy for what a version number of OpenPluginSDK promises. It covers the seven publishable crates (`openplugin`, `openplugin-core`, `openplugin-dsp`, `openplugin-dri`, `openplugin-targets`, `openplugin-host`, `openplugin-testing`), which share one version. Releases are recorded in [../CHANGELOG.md](../CHANGELOG.md). What the 1.0 freeze covers is in [The frozen surface](#the-frozen-surface) below; the review that led to it, item by item, is [API_REVIEW.md](API_REVIEW.md).
+This is the policy for what a version number of OpenPluginSDK promises. It covers the seven publishable crates (`openplugin`, `openplugin-core`, `openplugin-dsp`, `openplugin-dri`, `openplugin-targets`, `openplugin-host`, `openplugin-testing`), which share one version. Releases are recorded in [../CHANGELOG.md](../CHANGELOG.md). What the 1.0 freeze covers is in [The frozen surface](#the-frozen-surface) below; the review that led to it, item by item, is [archive/API_REVIEW.md](archive/API_REVIEW.md).
 
 ## Semantic versioning
 
@@ -66,7 +66,7 @@ Anything a host stores for a plugin and hands back later, possibly years later, 
 | OPCH session chunk | `encode_session` / `decode_session`, `op_shell_save_state`, `HostSession::save_bytes`, CLAP state of a plugin with a chunk or with session data | magic `OPCH`, version 1 (`SESSION_VERSION`) |
 | OPSD session data record | a parameters-only plugin's session data (`session_data::encode_record` / `decode_record`): in the chunk field of its OPCH session (`op_shell_save_state`, so VST3, the Audio Unit and AAX, and CLAP), and in LV2 as the property `urn:openplugin:state#session` | magic `OPSD`, version 1 (`RECORD_VERSION`), at most 64 KiB (`MAX_SESSION_DATA`). Empty data writes no record, so a plugin that never sets data writes the bytes it wrote before |
 | ARA archive container | the plugin's data in a host's ARA archive (`Link::set_document_data`, `set_source_data`; `op_ara_archive_store` / `_restore`, [ARA.md](ARA.md#the-archive)), under the document archive ID `<plugin id>.ara.archive.1` | magic `OPAR`, version 1; an empty archive (what every plugin wrote before shell ABI 11) holds no data |
-| AAX state chunk | `native/aax` | version 1 (version 2 is planned in [ROADMAP.md](ROADMAP.md)) |
+| AAX state chunk | `native/aax` | version 1 (version 2 is planned in [archive/ROADMAP.md](archive/ROADMAP.md)) |
 | Preset text | `key = value` files read by `PresetBank` and `preset::parse` | the format of the `openplugin_core::preset` module. It has no version line and is frozen as it is: a new key or value form may be accepted, and every file that parses today keeps parsing to the same values |
 
 Rules:
@@ -100,13 +100,13 @@ A change to any derivation above is breaking, and in practice is not allowed aft
 
 ## The frozen surface
 
-This is what the public Rust API of section 1 is, from 1.0. It was fixed by applying [API_REVIEW.md](API_REVIEW.md), which lists every item.
+This is what the public Rust API of section 1 is, from 1.0. It was fixed by applying [archive/API_REVIEW.md](archive/API_REVIEW.md), which lists every item.
 
 **In the surface:**
 
 - Every public item of the seven crates that rustdoc shows: an item that is not `#[doc(hidden)]`, in a module that is not `#[doc(hidden)]`, with the crate's default features.
 - Both paths to an item that has two: its module (`openplugin_core::layout::IoConfig`) and the crate root (`openplugin_core::IoConfig`). The root path is the documented one. Items do not move.
-- The facade: `openplugin::core`, `dsp`, `dri`, `targets`, `host`, with the feature `testing` also `testing`, and `openplugin::prelude`, which holds twenty names (`Category`, `Channels`, `ChannelsMut`, `Editor`, `EditorFactory`, `EditorHost`, `EditorState`, `Frame`, `IoConfig`, `MeterFrame`, `NotePorts`, `ParamFlags`, `ParamInfo`, `Plugin`, `PluginInfo`, `SpeakerLayout`, `Tail`, `Taper`, `Transport`, `Unit`) and the macros `export_clap!`, `export_lv2!` and `export_shell!`. A name may be added to the prelude in a minor release; none is removed.
+- The facade: `openplugin::core`, `dsp`, `dri`, `targets`, `host`, with the feature `testing` also `testing`, and `openplugin::prelude`, which holds twenty-three names (`Category`, `Channels`, `ChannelsMut`, `Editor`, `EditorFactory`, `EditorHost`, `EditorState`, `Frame`, `HostSpace`, `IoConfig`, `MeterFrame`, `NotePorts`, `ParamFlags`, `ParamInfo`, `Plugin`, `PluginInfo`, `SessionData`, `Skew`, `SpeakerLayout`, `Tail`, `Taper`, `Transport`, `Unit`) and the macros `export_clap!`, `export_lv2!` and `export_shell!`. A name may be added to the prelude in a minor release; none is removed.
 - The three export macros and their two argument forms (`export_clap!(P)` and `export_clap!(P, editor = make_editor)`, the same for the other two).
 - The traits a plugin implements: `Plugin` (six required methods: `info`, `prepare`, `reset`, `set_param`, `param`, `process`) and `Editor` (three: `size`, `param_changed`, `render`). Every other method has a default, and every method added from now on will have one that behaves as the SDK did before it.
 - `Plugin::process(&mut self, io: &mut [&mut [f32]], frames: usize)`: one slice per channel, each at least `frames` long, and no allocation, lock or panic inside it.
@@ -152,7 +152,7 @@ Other rules:
 
 ## Minimum supported Rust version
 
-The minimum Rust version, why it is what it is, and when it may rise, are written down in the section "Minimum Rust version" of [ROADMAP.md](ROADMAP.md#minimum-rust-version). This policy adds only the versioning consequences:
+The minimum Rust version, why it is what it is, and when it may rise, are written down in the section "Minimum Rust version" of [archive/ROADMAP.md](archive/ROADMAP.md#minimum-rust-version). This policy adds only the versioning consequences:
 
 - The minimum is `rust-version` in the workspace `Cargo.toml` (1.85 in 0.3.1), and CI checks the workspace on exactly that version.
 - Raising it is allowed only in a **minor** release, never in a patch release, and is not treated as a breaking change that needs a major release. The changelog states the new minimum and the reason under Changed, marked **Breaking** before 1.0.

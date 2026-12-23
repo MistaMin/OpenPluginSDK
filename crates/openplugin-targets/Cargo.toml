@@ -13,28 +13,35 @@ authors.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+default = ["editor"]
+editor = ["dep:openplugin-dri"]
+
 [dependencies]
 openplugin-core = { workspace = true }
 openplugin-host = { workspace = true }
 
 # The Cocoa editor view is the only user of the DRI shell.
 [target.'cfg(target_os = "macos")'.dependencies]
-openplugin-dri = { workspace = true }
+openplugin-dri = { workspace = true, optional = true }
 
 # The X11 editor view.
 [target.'cfg(target_os = "linux")'.dependencies]
-openplugin-dri = { workspace = true }
+openplugin-dri = { workspace = true, optional = true }
 
 # The Win32 editor view.
 [target.'cfg(windows)'.dependencies]
-openplugin-dri = { workspace = true }
+openplugin-dri = { workspace = true, optional = true }
 
 [dev-dependencies]
 openplugin-dsp = { workspace = true }
 openplugin-testing = { workspace = true }
 
-# The crate has no features. The editor entries differ per system, so docs.rs
-# builds one page set for each.
+[[test]]
+name = "lv2_ui_x11"
+required-features = ["editor"]
+
+# The editor entries differ per system, so docs.rs builds one page set for each.
 [package.metadata.docs.rs]
 all-features = true
 default-target = "x86_64-unknown-linux-gnu"
