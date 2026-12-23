@@ -496,10 +496,11 @@ fn fit_at_zero(powers: &[f64; 7], mut right: [f64; 4]) -> f64 {
         if m[pivot][pivot] <= 1e-12 {
             continue;
         }
+        let pivot_row = m[pivot];
         for row in 0..pivot {
-            let factor = m[row][pivot] / m[pivot][pivot];
-            for col in 0..pivot {
-                m[row][col] -= factor * m[pivot][col];
+            let factor = m[row][pivot] / pivot_row[pivot];
+            for (value, p) in m[row].iter_mut().zip(pivot_row).take(pivot) {
+                *value -= factor * p;
             }
             right[row] -= factor * right[pivot];
         }
