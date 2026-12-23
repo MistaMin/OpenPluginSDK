@@ -22,6 +22,8 @@
 //!   parts clipped to it, and leaves every other pixel as it was. The pixels
 //!   equal a full [`SceneCanvas::frame_layered`] frame, provided the rectangles
 //!   cover everything that differs from the last frame.
+//! - [`SceneCanvas::frame_parts`] is the same for an editor that leaves out the parts
+//!   outside the damage: it tells `paint` what is really repainted ([`Repaint`]).
 //!
 //! ```ignore
 //! fn render(&mut self, scale: f32) -> Frame<'_> {
@@ -95,6 +97,38 @@ pub struct SceneCanvas {
 /// A rectangle in device pixels, `x0..x1` by `y0..y1`.
 type PixelRect = (usize, usize, usize, usize);
 
+/// What a frame repaints. [`SceneCanvas::frame_parts`] hands it to its `paint` closure, which
+/// draws the parts that it [touches](Repaint::touches).
+///
+/// This is often more than the damage the editor reported: rectangles grow to whole pixels, near
+/// ones are repainted as one, and a new size or scale repaints everything.
+pub struct Repaint {
+    /// What is restored and repainted, after rounding, merging and joining. `None`: the whole frame.
+    rects: Option<Vec<PixelRect>>,
+    /// The scale `begin` returned.
+    scale: f32,
+}
+
+impl Repaint {
+    /// Whether the whole frame is repainted: draw every part.
+    pub fn is_full(&self) -> bool {
+        self.rects.is_none()
+    }
+
+    /// Whether a part with this reach, in points, has to be drawn. The reach is everything the
+    /// part paints, shadows and glows included.
+    pub fn touches(&self, part: &DamageRect) -> bool {
+        let Some(rects) = &self.rects else { return true };
+        if !part.is_finite() {
+            return true;
+        }
+        let s = self.scale;
+        let (x0, y0) = ((part.x * s).floor(), (part.y * s).floor());
+        let (x1, y1) = (((part.x + part.w) * s).ceil(), ((part.y + part.h) * s).ceil());
+        rects.iter().any(|r| x0 <= r.2 as f32 && r.0 as f32 <= x1 && y0 <= r.3 as f32 && r.1 as f32 <= y1)
+    }
+}
+
 /// More disjoint rectangles than this are repainted as one frame.
 const MAX_PIXEL_RECTS: usize = 6;
 /// Past this share of the frame, a full repaint is cheaper than clipped ones.
@@ -158,6 +192,7 @@ impl SceneCanvas {
         self.framebuffer.clear(self.background);
         self.list.clear();
         paint(&mut self.list);
+        crate::record::parts(&self.list.scene);
         self.framebuffer.replay(&self.list.scene, scale);
         Frame::new(&self.framebuffer.pixels, w, h)
     }
@@ -193,12 +228,51 @@ impl SceneCanvas {
     /// edges, shadows and glows included). Whatever makes this impossible (a
     /// new size, scale, `key`, an invalidated layer, a [`Self::frame`] in
     /// between, many or large rectangles) falls back to a full frame.
+    ///
+    /// `paint` must draw every part; an editor that leaves parts out uses
+    /// [`Self::frame_parts`].
     pub fn frame_damaged(
         &mut self,
         scale: f32,
         key: u64,
         layer: impl FnOnce(&mut DrawList),
         paint: impl FnOnce(&mut DrawList),
+        damage: Option<&[DamageRect]>,
+    ) -> Frame<'_> {
+        self.frame_parts(scale, key, layer, |dl, _| paint(dl), damage)
+    }
+
+    /// [`Self::frame_damaged`] for an editor that skips parts: `paint` is told what is really
+    /// repainted. Give every part a reach, draw the parts whose reach [`Repaint::touches`], and
+    /// leave out the others. Ask the [`Repaint`], not your own damage list: the frame may repaint
+    /// more than you reported, and a part you leave out there is gone from the picture.
+    ///
+    /// ```
+    /// use openplugin_dri::{draw_faceplate, draw_knob, Color, DamageRect, SceneCanvas};
+    ///
+    /// let knobs = [(60.0, 0.2, DamageRect::new(10.0, 0.0, 100.0, 120.0)),
+    ///              (180.0, 0.8, DamageRect::new(130.0, 0.0, 100.0, 120.0))];
+    /// let mut canvas = SceneCanvas::new(240.0, 120.0);
+    /// let mut draw = |scale: f32, damage: Option<&[DamageRect]>| {
+    ///     let mut drawn = 0;
+    ///     canvas.frame_parts(scale, 0, |dl| draw_faceplate(dl, 240.0, 120.0, "Navy"), |dl, repaint| {
+    ///         for (x, value, _) in knobs.iter().filter(|k| repaint.touches(&k.2)) {
+    ///             draw_knob(dl, *x, 50.0, 28.0, *value, "GAIN", "", "Brit", Color::RED);
+    ///             drawn += 1;
+    ///         }
+    ///     }, damage);
+    ///     drawn
+    /// };
+    /// assert_eq!(draw(1.0, None), 2);
+    /// assert_eq!(draw(1.0, Some(&[knobs[0].2])), 1);
+    /// assert_eq!(draw(2.0, Some(&[knobs[0].2])), 2, "a new scale repaints everything");
+    /// ```
+    pub fn frame_parts(
+        &mut self,
+        scale: f32,
+        key: u64,
+        layer: impl FnOnce(&mut DrawList),
+        paint: impl FnOnce(&mut DrawList, &Repaint),
         damage: Option<&[DamageRect]>,
     ) -> Frame<'_> {
         let _paint = paint_lock();
@@ -218,6 +292,7 @@ impl SceneCanvas {
             self.framebuffer.clear(self.background);
             self.list.clear();
             layer(&mut self.list);
+            crate::record::layer(&self.list.scene);
             self.framebuffer.replay(&self.list.scene, scale);
             self.layer.clear();
             self.layer.extend_from_slice(&self.framebuffer.pixels);
@@ -227,10 +302,14 @@ impl SceneCanvas {
         }
         // The floor colour a plate recorded stays on the list for the knobs.
         self.list.clear();
-        paint(&mut self.list);
-        match partial {
-            None => self.framebuffer.replay(&self.list.scene, scale),
-            Some(rects) => self.replay_in(&rects, scale),
+        let repaint = Repaint { rects: partial, scale };
+        paint(&mut self.list, &repaint);
+        match &repaint.rects {
+            None => {
+                crate::record::parts(&self.list.scene);
+                self.framebuffer.replay(&self.list.scene, scale);
+            }
+            Some(rects) => self.replay_in(rects, scale),
         }
         self.layered = true;
         Frame::new(&self.framebuffer.pixels, w, h)
