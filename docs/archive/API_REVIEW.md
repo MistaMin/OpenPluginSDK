@@ -2,7 +2,7 @@
 
 This document lists the public items of every publishable crate and what was recommended for each before the API is frozen at 1.0.
 
-**Status: applied.** The owner decided to apply every recommendation and, for each "decide" row, to take the way the recommendation points. The last column of each table says what was done, or why a row was not applied as written. The review was first checked against the tree as it is now; what was added since it was written is in [Items added since the review](#items-added-since-the-review). Every breaking change is in [../CHANGELOG.md](../CHANGELOG.md) with its migration, and the frozen surface is stated in [VERSIONING.md](VERSIONING.md#the-frozen-surface).
+**Status: applied.** The owner decided to apply every recommendation and, for each "decide" row, to take the way the recommendation points. The last column of each table says what was done, or why a row was not applied as written. The review was first checked against the tree as it is now; what was added since it was written is in [Items added since the review](#items-added-since-the-review). Every breaking change is in [../../CHANGELOG.md](../../CHANGELOG.md) with its migration, and the frozen surface is stated in [../VERSIONING.md](../VERSIONING.md#the-frozen-surface).
 
 The text below the status is the review as it was written, at 0.3.1-beta: names such as `openplugin-ffi` and `FfiInstance` are the names of that time.
 

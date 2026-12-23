@@ -1,3 +1,9 @@
+//! Module: openplugin-host
+//! Purpose: In-process Rust host session managing parameter plane, scratch buffers, state gating, and audio rendering.
+//! Dependencies: openplugin-core.
+//! Entry: `HostSession`, `UnsupportedRate`, `STATE_WAIT`, `Plugin`.
+//! Audio thread: `process_*`, `store_param`, `load_param`, `apply_preset`, and `meters` are allocation-free and wait-free; `prepare`/state calls are main-thread.
+//!
 //! Rust host session for one [`Plugin`].
 //!
 //! A host builds its parameter list from [`HostSession::param_info`], writes the plane with

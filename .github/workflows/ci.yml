@@ -21,6 +21,30 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  docs:
+    name: Docs, API map, recipes, and rustdoc
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out OpenPluginSDK
+        uses: actions/checkout@v4
+        with:
+          path: OpenPluginSDK
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Check generated docs, budgets, links, and crate headers
+        working-directory: OpenPluginSDK
+        run: cargo run --locked -p op-docgen -- check
+      - name: Run recipe crate unit tests
+        working-directory: OpenPluginSDK
+        run: cargo test --locked -p example-recipes
+      - name: Run recipe doc tests
+        working-directory: OpenPluginSDK
+        run: cargo test --doc --locked -p example-recipes
+      - name: Build workspace rustdoc
+        working-directory: OpenPluginSDK
+        run: cargo doc --workspace --lib --no-deps --locked
+
   test:
     name: Workspace tests (stable)
     runs-on: macos-latest

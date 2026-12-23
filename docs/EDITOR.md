@@ -2,7 +2,7 @@
 
 ## Summary
 
-A plugin writes one editor and the SDK hosts it in every format: CLAP (`clap.gui`), LV2 (`ui:CocoaUI`), and the VST3, Audio Unit and AAX shells (`op_editor_*`). The editor and its hosting are Rust. The view is an `NSView` made through the Objective-C runtime (`openplugin_dri::cocoa`), so the editor is macOS only in this release. No JUCE code or JUCE dependency is involved.
+A plugin writes one editor and the SDK hosts it in every format: CLAP (`clap.gui`), LV2 (`ui:CocoaUI`), and the VST3, Audio Unit and AAX shells (`op_editor_*`). The editor and its hosting are Rust. The view is an `NSView` on macOS (`openplugin_dri::cocoa`), an `HWND` on Windows (`openplugin_dri::win32`), and an X11 window on Linux (`openplugin_dri::x11`), so the editor runs on macOS, Windows, and Linux. No JUCE code or JUCE dependency is involved.
 
 The working example is [`examples/editor`](../examples/editor): a Navy plate, a lit Brit knob, a bat toggle, an LED ladder, two text presets, and every format exported. It resizes from 180 x 120 to 480 x 320 points, keeping its 3:2 shape. It is drawn with GoodLookin DRI 0.2 and rasterised by `openplugin_dri::SceneCanvas` ([DRI_GUIDE.md](DRI_GUIDE.md)). An editor may also fill its pixels any other way.
 

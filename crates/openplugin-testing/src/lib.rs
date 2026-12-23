@@ -1,3 +1,9 @@
+//! Module: openplugin-testing
+//! Purpose: Host-behaviour conformance suite, allocation detector, deterministic RNG, and benchmark harness for plugins.
+//! Dependencies: openplugin-core.
+//! Entry: `conformance`, `Options`, `Report`, `install_allocator!`, `alloc`, `bench`, `rng`.
+//! Audio thread: Test and benchmark tooling only; not shipped in plugin audio paths.
+//!
 //! Conformance kit and benchmark harness for OpenPluginSDK plugins.
 //!
 //! Use it as a dev-dependency. In a test file of your plugin crate:
