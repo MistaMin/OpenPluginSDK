@@ -1,3 +1,9 @@
+//! Module: openplugin-dri
+//! Purpose: Procedural hardware GUI engine, hit-testing, scene rasterizer, and platform editor views (macOS, Windows, Linux).
+//! Dependencies: openplugin-core, goodlookindri, goodlookindri-shell, log; Linux: x11rb, rustix.
+//! Entry: `DrawList`, `SceneCanvas`, `ControlSet`, `DesignEditor`, `cocoa::EditorView`, `win32::EditorView`, `x11::EditorView`.
+//! Audio thread: Main/UI thread only; never call from the audio thread.
+//!
 #![deny(missing_docs)]
 //! GoodLookin Design Rust Interface (DRI).
 //!
