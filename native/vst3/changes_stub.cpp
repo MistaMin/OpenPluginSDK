@@ -55,6 +55,7 @@ struct Stub {
 std::atomic<Stub*> gLast{nullptr};
 std::atomic<uint32_t> gTakesMain{0}, gTakesOther{0}, gCreated{0};
 std::atomic<bool> gDeclareMax{true};
+std::atomic<float> gResetValue{-1.0f};
 // Engines alive now: an ABI 9 call reads an instance's table only when it is one of them.
 std::mutex gLiveLock;
 std::vector<const void*> gLive;
@@ -106,6 +107,9 @@ OP_STUB_EXPORT void op_stub_changes_takes(uint32_t* main_thread, uint32_t* other
 }
 // Engines made so far (a VST3 restart makes a new one).
 OP_STUB_EXPORT uint32_t op_stub_changes_engines(void) { return gCreated.load(); }
+
+// The parameter's value at the last op_shell_reset of any engine.
+OP_STUB_EXPORT float op_stub_changes_reset_value(void) { return gResetValue.load(); }
 
 uint32_t op_shell_take_changes(void* instance) {
     if (!instance) return 0;
@@ -168,7 +172,9 @@ void op_shell_destroy(void* instance) {
     delete stub;
 }
 void op_shell_reset(void* instance) {
-    if (instance) static_cast<Stub*>(instance)->apply();
+    if (!instance) return;
+    static_cast<Stub*>(instance)->apply();
+    gResetValue.store(static_cast<Stub*>(instance)->value.load());
 }
 uint32_t op_shell_latency(void* instance) {
     if (!instance) return 0;

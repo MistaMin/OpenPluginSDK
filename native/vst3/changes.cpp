@@ -21,7 +21,9 @@
 //    the rename, and on a controller whose halves were never connected (no
 //    engine to read), the first table stays (the negative controls);
 //  - a component that is never connected to its controller, or a controller
-//    with no handler, takes the change without harm.
+//    with no handler, takes the change without harm;
+//  - an edit between setProcessing(true) and the stream's first block is in the engine when
+//    that block resets it, so a plugin that smooths its parameters starts on the new value.
 //
 //   ctest --test-dir build-shell -R vst3_changes_proof --output-on-failure
 #include "op_shell.h"
@@ -332,6 +334,23 @@ int main(int argc, char** argv) {
             CHECK(handler.restarts.empty() && title0(c.controller) == "Lookahead" && text0(c.controller, 0.5).rfind("0.50 ", 0) == 0);
             CHECK(c.controller->setComponentHandler(nullptr) == kResultOk);
             std::printf("VST3 changes: no handler, or unconnected halves, take the change without harm\n");
+        }
+        // 5. An edit before a stream's first block: the block's reset already sees it.
+        {
+            using ValueFn = float (*)(void);
+            auto resetValue = reinterpret_cast<ValueFn>(CFBundleGetFunctionPointerForName(gBundle, CFSTR("op_stub_changes_reset_value")));
+            CHECK(resetValue);
+            Instance d(factory, effectId, host);
+            d.connect();
+            d.activate();
+            d.block();
+            CHECK(resetValue() == 0.0f);
+            CHECK(d.processor->setProcessing(false) == kResultOk);
+            CHECK(d.processor->setProcessing(true) == kResultOk);
+            CHECK(d.controller->setParamNormalized(0, 0.5) == kResultOk);
+            d.block();
+            CHECK(resetValue() == 0.5f);
+            std::printf("VST3 changes: an edit before a stream's first block is applied by that block's reset\n");
         }
     }
     CHECK(exitFn());

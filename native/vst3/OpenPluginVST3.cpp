@@ -1113,6 +1113,20 @@ public:
             return kResultOk;
         }
         if (data.symbolicSampleSize != kSample32 || data.numSamples < 0) return kResultFalse;
+        // Start from the values held at the end of the previous block, then
+        // record the values this block's points leave behind. The engine already
+        // holds a value unless the main thread wrote the values or the engine
+        // (generation_), or the previous block carried a point for it, which the
+        // engine may not have applied (a block during a state call is skipped).
+        // Before the reset below, so a plugin that smooths its parameters starts on them.
+        const uint32_t generation = generation_.load(std::memory_order_acquire);
+        const bool all = generation != pushed_;
+        for (uint32_t i = 0; i < count_; ++i) {
+            if (!all && !repush_[i]) continue;
+            if (!op_shell_set_normalized(engine, i, static_cast<float>(values_[i].load()))) return kResultFalse;
+            repush_[i] = 0;
+        }
+        pushed_ = generation;
         // The first block of a stream that setProcessing(true) started: reset here, on the
         // audio thread, before any of it runs (see setProcessing).
         if (stream_.exchange(kStreamRunning, std::memory_order_acq_rel) == kStreamResetWanted) {
@@ -1167,19 +1181,6 @@ public:
             op_shell_set_offline(engine, offline ? 1 : 0);
             offline_ = offline;
         }
-        // Start from the values held at the end of the previous block, then
-        // record the values this block's points leave behind. The engine already
-        // holds a value unless the main thread wrote the values or the engine
-        // (generation_), or the previous block carried a point for it, which the
-        // engine may not have applied (a block during a state call is skipped).
-        const uint32_t generation = generation_.load(std::memory_order_acquire);
-        const bool all = generation != pushed_;
-        for (uint32_t i = 0; i < count_; ++i) {
-            if (!all && !repush_[i]) continue;
-            if (!op_shell_set_normalized(engine, i, static_cast<float>(values_[i].load()))) return kResultFalse;
-            repush_[i] = 0;
-        }
-        pushed_ = generation;
         for (uint32_t i = 0; i < nTagged_; ++i) {
             const OpEvent& ev = tagged_[i].ev;
             if (ev.kind != OP_EVENT_PARAM_NORMALIZED) continue;
