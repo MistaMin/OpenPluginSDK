@@ -13,6 +13,15 @@ pub(crate) struct Signal {
     side: Vec<Vec<f32>>,
 }
 
+impl Signal {
+    /// Silence every channel from frame `from` on.
+    pub fn mute(&mut self, from: usize) {
+        for channel in self.main.iter_mut().chain(&mut self.side) {
+            channel[from..].fill(0.0);
+        }
+    }
+}
+
 /// An instance in its default layout.
 pub(crate) struct Rig<P: Plugin> {
     pub plugin: P,
@@ -49,7 +58,7 @@ impl<P: Plugin> Rig<P> {
         self.plugin.prepare_layout(sample_rate, self.max_block, self.layout);
     }
 
-    fn inputs(&self) -> usize {
+    pub fn inputs(&self) -> usize {
         self.layout.input_channels()
     }
 
@@ -61,14 +70,28 @@ impl<P: Plugin> Rig<P> {
     }
 
     /// An empty output for [`Rig::block`].
-    fn output(&self) -> Vec<Vec<f32>> {
+    pub fn output(&self) -> Vec<Vec<f32>> {
         vec![Vec::new(); self.layout.output_channels()]
     }
 
     /// Play a held note if the plugin has a note input. Effects ignore it.
-    fn note_on(&mut self) {
+    pub fn note_on(&mut self) {
         if self.plugin.note_ports().input {
             self.plugin.note_on_ref(0, NOTE, 100);
+        }
+    }
+
+    /// Release the note of [`Rig::note_on`].
+    pub fn note_off(&mut self) {
+        if self.plugin.note_ports().input {
+            self.plugin.note_off_ref(0, NOTE, 64);
+        }
+    }
+
+    /// Process `frames` of `input` in blocks of `max_block` and append the output to `out`.
+    pub fn play(&mut self, input: &Signal, frames: std::ops::Range<usize>, out: &mut [Vec<f32>]) {
+        for from in frames.clone().step_by(self.max_block) {
+            self.block(input, from, self.max_block.min(frames.end - from), out);
         }
     }
 
@@ -118,4 +141,14 @@ impl<P: Plugin> Rig<P> {
         }
         out
     }
+}
+
+/// The first sample that is not finite, as an error that names `what` was going on.
+pub(crate) fn all_finite(what: &str, out: &[Vec<f32>]) -> Result<(), String> {
+    for (c, channel) in out.iter().enumerate() {
+        if let Some(i) = channel.iter().position(|s| !s.is_finite()) {
+            return Err(format!("{what}, the output is {} at channel {c}, sample {i}", channel[i]));
+        }
+    }
+    Ok(())
 }
