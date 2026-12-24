@@ -78,6 +78,7 @@ pub mod preset;
 pub mod ramp;
 pub mod seqlock;
 pub mod session_data;
+mod shared_cache;
 pub mod smooth;
 pub mod spsc;
 pub mod state;
@@ -118,6 +119,7 @@ pub use preset::{Preset, PresetBank, PresetError};
 pub use ramp::SampleRamp;
 pub use seqlock::Seqlock;
 pub use session_data::{OnLoad, SessionData};
+pub use shared_cache::SharedCache;
 pub use smooth::OnePole;
 pub use state::{
     decode_params, decode_session, encode_params, encode_session, join_session, restore_params,
