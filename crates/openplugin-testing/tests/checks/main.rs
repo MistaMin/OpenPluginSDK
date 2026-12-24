@@ -1,6 +1,7 @@
 //! The opt-in checks, each on a correct plugin and on one that breaks its rule.
 
 mod determinism;
+mod param_rewrite;
 mod param_table;
 mod param_text;
 mod presets;
