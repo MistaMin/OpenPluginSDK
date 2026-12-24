@@ -12,7 +12,7 @@
 //! - `Dynamics`, `GainComputer`, `EnvelopeFollower`, `Ballistics`: linked compressor / expander / gate with soft knee, hysteresis, range, hold, a sidechain hook (Giannoulis, Massberg, Reiss 2012).
 //! - `Limiter`, `TruePeak`: lookahead brickwall limiter with a true-peak ceiling (ITU-R BS.1770-4 Annex 2) held for full-band material too, and a reported latency; a 4x/8x true-peak detector.
 //! - `MeterBank`: stereo peak, RMS, PPM, and VU, plus envelope gain reduction.
-//! - `LinearPhaseOversampler`: 1x/2x/4x linear-phase resampling, 64 host samples at 2x and 4x.
+//! - `LinearPhaseOversampler`: 1x/2x/4x/8x linear-phase resampling, 64 host samples at 2x, 4x and 8x.
 //! - `BlockConvolver`: overlap-save playback of a real impulse of at most 1024 taps.
 //! - `LongConvolver`: partitioned convolution of impulses of seconds, zero latency, mono, stereo and true stereo (`ConvolverConfig`, `ConvolutionIr`).
 //! - [`GainComp`]: slow stereo RMS loudness match. The default cap is ±12 dB. `with_limit` opens it to ±60 dB.

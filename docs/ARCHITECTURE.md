@@ -21,7 +21,7 @@ L1: Algorithms & DSP (openplugin-dsp)
     - BlockConvolver: overlap-save of a real impulse, at most 1024 taps, 2048-point rustfft, no allocation in process
     - Antiderivative Anti-Aliasing (ADAA1 Residual, ADAA2 Taylor)
     - Polyphase Half-Band Resamplers (2x, 4x Oversampling)
-    - Linear-phase 1x/2x/4x oversampler (64-sample latency at 2x and 4x), dry delay, slow RMS gain comp
+    - Linear-phase 1x/2x/4x/8x oversampler (64-sample latency at 2x, 4x and 8x), dry delay, slow RMS gain comp
     - Note-to-Hz, samples-per-beat
     - Voice allocator that routes per-note expression and polyphonic modulation to the matching voice, with ramps
 L2: Design Rust Interface (openplugin-dri)

@@ -46,7 +46,7 @@ impl Stage {
 
 ## Pitfalls
 
-- **Sample-rate clamping**: always pass host rates through `effective_rate` (clamps finite values to `MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE`, maps NaN/infinity to `48_000.0`) so coefficients match what the format bridges accept. Use `plan_rate` when validating oversampling factors (`1`, `2`, or `4`).
+- **Sample-rate clamping**: always pass host rates through `effective_rate` (clamps finite values to `MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE`, maps NaN/infinity to `48_000.0`) so coefficients match what the format bridges accept. Use `plan_rate` when validating oversampling factors (`1`, `2`, `4`, or `8`).
 - **`SoftBypass` and `Delta` alignment & RT rules**: allocate only in `prepare`; pass the dry input every block (even when disabled) so the delay ring stays filled. Call `set_latency` with the plugin's reported latency (clamped to `max_latency`) to avoid comb filtering, and call `snap()` only on tests or transport stops where a 10 ms crossfade should be skipped.
 - **`Dither` placement and auto-blank**: run `Dither` strictly last, after all gain stages (including `Gain` / `GainComp` / bypass crossfade). After `blank_after` consecutive exact `0.0` samples on a channel, output auto-blanks to exact `0.0` and clears the error-feedback state, resuming on the next non-zero sample. Non-finite inputs are treated as `0.0`.
 - **Surround channel order**: `Downmix`, `Upmix`, and `SurroundAdapter` operate on `openplugin_core::layout` `SURROUND_*` roles in the SDK's channel order (CLAP surround ids, `ROLE_MONO` for mono), never hardcoded indices. `SurroundAdapter` creates engines from the factory in `prepare_layout`, never in `process`.

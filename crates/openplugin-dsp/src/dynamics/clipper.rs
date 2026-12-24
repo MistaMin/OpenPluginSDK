@@ -79,7 +79,7 @@ pub struct TruePeakClipper {
 }
 
 impl TruePeakClipper {
-    /// `factor` is 1, 2 or 4; `channels` 1..=8; `max_block` the largest slice
+    /// `factor` is 1, 2, 4 or 8; `channels` 1..=8; `max_block` the largest slice
     /// handed to [`process`](Self::process) at once (longer ones are chunked).
     pub fn prepare(sample_rate: f32, factor: usize, channels: usize, max_block: usize) -> Result<Self, OversampleError> {
         let os = LinearPhaseOversampler::prepare(factor, channels, max_block)?;
