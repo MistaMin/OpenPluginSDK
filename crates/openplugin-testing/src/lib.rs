@@ -47,13 +47,34 @@
 #![deny(missing_docs)]
 
 pub mod alloc;
+mod audio_calls;
 pub mod bench;
 mod conformance;
+mod counters;
+mod determinism;
+mod digest;
 mod json;
+mod latency_bound;
+mod measure;
+mod param_rewrite;
+mod param_table;
+mod param_text;
+mod presets;
 mod report;
+mod rig;
 pub mod rng;
 
+pub use audio_calls::check_audio_calls;
 pub use conformance::{Options, HOST_BLOCK_SIZES, HOST_SAMPLE_RATES, LATENCY_SETTLE_MS};
+pub use counters::{process_counters, thread_cpu_time, CpuCounters};
+pub use determinism::{check_block_invariance, check_reset_is_fresh, DeterminismOptions, Mismatch};
+pub use digest::Digest;
+pub use latency_bound::check_latency_bound;
+pub use measure::{thd_n_db, tone_amplitude};
+pub use param_rewrite::check_param_rewrite;
+pub use param_table::{check_param_ids, check_param_table, write_param_table};
+pub use param_text::check_param_text;
+pub use presets::{check_presets, PresetOptions};
 pub use report::{Check, CheckResult, Failure, Report, Status};
 
 use openplugin_core::Plugin;

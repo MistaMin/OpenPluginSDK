@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Host-behaviour conformance suite (`conformance`), allocation detector (`install_allocator!`, `alloc`), deterministic PRNG (`rng`), and CPU benchmark harness (`bench`).
+Host-behaviour conformance suite (`conformance`), single checks for stricter promises (`check_*`), measurements (`thd_n_db`, `tone_amplitude`, `Digest`, `process_counters`, `thread_cpu_time`), allocation detector (`install_allocator!`, `alloc`), deterministic PRNG (`rng`), and CPU benchmark harness (`bench`).
 
 **Cargo feature:** depend on `openplugin-testing` in `[dev-dependencies]`, or enable `features = ["testing"]` on `openplugin`. This is test and benchmark tooling only and does not belong in shipped plugin audio paths.
 
@@ -23,9 +23,13 @@ fn conforms() {
 
 Use `Options::quick()` in debug builds; pass `Default::default()` in release builds for the full sample-rate and block-size sweep.
 
+The `check_*` functions are separate calls, and `conformance` does not run them. [TESTING_PLUGINS.md](../TESTING_PLUGINS.md#more-checks) says what each one asks for.
+
 ## Pitfalls
 
 - **Allocator macro required for `Check::NoAlloc`:** Rust allows one `#[global_allocator]` per binary, so the kit cannot install it automatically. Without `openplugin_testing::install_allocator!()` in the test binary, `conformance` still runs but reports `Check::NoAlloc` as skipped.
+- **`Check::NoAlloc` does not cover every audio-thread call:** `meters`, `tail`, `latency`, expressions, modulation and the 64-bit calls are guarded by `check_audio_calls` only.
+- **Exact comparison by default:** `check_block_invariance`, `check_reset_is_fresh` and `check_param_rewrite` compare bit-exact values. A plugin that updates its controls once per block needs `DeterminismOptions::tolerance`.
 - **Debug vs. release options:** A full `Options::default()` run is tuned for release builds (taking seconds). Use `Options::quick()` for debug builds.
 - **Locks check is always skipped:** Locks on the audio path cannot be detected reliably in user space, so `Check::Locks` is always reported as skipped rather than faked.
 - **Comparing benchmarks across commits:** Save a baseline with `BenchReport::to_json()`, reload it with `BenchReport::from_json()`, and pass both reports to `bench::compare` to classify regressions across commits.
