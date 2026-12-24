@@ -649,3 +649,309 @@ fn save(id: &str, picture: &Shot) -> std::io::Result<PathBuf> {
     std::fs::write(&path, crate::png::encode(&picture.pixels, picture.width, picture.height))?;
     Ok(path)
 }
+
+#[cfg(test)]
+mod tests {
+    use openplugin_core::{Category, Frame, NotePorts, PluginInfo, Unit};
+
+    use super::*;
+    use crate::hit::{Area, Control, ControlKind, ControlSet};
+    use crate::{SceneCanvas, theme::State};
+    use goodlookindri::scene::Point;
+
+    // The plugins: a good one, one with a wrong range, one that sends no levels.
+    const GOOD: u8 = 0;
+    const RANGE: u8 = 1;
+    const SILENT: u8 = 2;
+
+    const GAIN: ParamInfo = ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db);
+    const MIX: ParamInfo = ParamInfo::new("mix", "Mix", 0.0, 100.0, 50.0, Unit::Percent);
+    static PARAMS: [ParamInfo; 3] = [
+        GAIN,
+        MIX,
+        ParamInfo::new("mode", "Mode", 0.0, 2.0, 0.0, Unit::Choice).with_choices(&["A", "B", "C"]),
+    ];
+    static WRONG: [ParamInfo; 3] = [
+        GAIN,
+        MIX,
+        ParamInfo::new("mode", "Mode", 0.0, 1.0, 0.0, Unit::Choice).with_choices(&["A", "B", "C"]),
+    ];
+    static INFO: PluginInfo = PluginInfo::new("test.check.toy", "Toy", "Test", "1", Category::Utility, &PARAMS);
+    static WRONG_INFO: PluginInfo =
+        PluginInfo::new("test.check.wrong", "Toy", "Test", "1", Category::Utility, &WRONG);
+
+    struct Toy<const KIND: u8> {
+        values: [f32; 3],
+        level: f32,
+    }
+
+    impl<const KIND: u8> Default for Toy<KIND> {
+        fn default() -> Self {
+            Self { values: [0.0, 50.0, 0.0], level: -100.0 }
+        }
+    }
+
+    impl<const KIND: u8> Plugin for Toy<KIND> {
+        fn info(&self) -> &'static PluginInfo {
+            if KIND == RANGE { &WRONG_INFO } else { &INFO }
+        }
+        fn note_ports(&self) -> NotePorts {
+            NotePorts { input: false, output: false }
+        }
+        fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+        fn reset(&mut self) {}
+        fn param(&self, id: &str) -> Option<f32> {
+            PARAMS.iter().position(|p| p.id == id).map(|i| self.values[i])
+        }
+        fn set_param(&mut self, id: &str, value: f32) -> bool {
+            let Some(i) = PARAMS.iter().position(|p| p.id == id) else { return false };
+            self.values[i] = value;
+            true
+        }
+        fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
+            let peak = io.iter().flat_map(|c| &c[..frames]).fold(0.0f32, |m, s| m.max(s.abs()));
+            self.level = 20.0 * peak.max(1e-5).log10();
+        }
+        fn meters(&self) -> MeterFrame {
+            let mut frame = MeterFrame::SILENT;
+            if KIND != SILENT {
+                frame.output_db = [self.level; 2];
+            }
+            frame
+        }
+    }
+
+    // What is wrong with the editor.
+    const NOTHING: u8 = 0;
+    const NOTE: u8 = 1;
+    const MISSING: u8 = 2;
+    const DEAF: u8 = 3;
+    const OVERLAP: u8 = 4;
+    const OUTSIDE: u8 = 5;
+    const SMALL: u8 = 6;
+    const CUT: u8 = 7;
+    const TWO_TEXTS: u8 = 8;
+    const TINY_TEXT: u8 = 9;
+    const PALE: u8 = 10;
+    const STALE: u8 = 11;
+    const HIDDEN: u8 = 12;
+    const ENGRAVED: u8 = 13;
+
+    const SIZE: (f32, f32) = (320.0, 160.0);
+    const METER: Rect = Rect { x: 296.0, y: 12.0, w: 12.0, h: 120.0 };
+
+    /// Two knobs, a key bank and a meter, drawn by hand.
+    struct Hand<const FAULT: u8> {
+        canvas: SceneCanvas,
+        controls: ControlSet,
+        level: f32,
+        damage: Vec<DamageRect>,
+    }
+
+    fn make<const FAULT: u8>(host: EditorHost) -> Option<Box<dyn Editor>> {
+        let mix = match FAULT {
+            OVERLAP => Area::rect(76.0, 40.0, 72.0, 92.0),
+            OUTSIDE => Area::rect(256.0, 40.0, 72.0, 92.0),
+            _ => Area::rect(96.0, 40.0, 72.0, 92.0),
+        };
+        let keys = if FAULT == SMALL { 20.0 } else { 24.0 };
+        let mut controls = ControlSet::new(host)
+            .with(Control::knob(Area::rect(16.0, 40.0, 72.0, 92.0), 0, &PARAMS[0]))
+            .with(Control::key_bank(Area::rect(176.0, 12.0, 108.0, keys), 2, &PARAMS[2], false));
+        match FAULT {
+            MISSING => {}
+            HIDDEN => record::hidden("mix"),
+            _ => {
+                controls.add(Control::knob(mix, 1, &PARAMS[1]));
+            }
+        }
+        if FAULT == NOTE {
+            for _ in 0..3 {
+                record::note(Finding { kind: FindingKind::BadId, text: "no \"mxi\"".into(), at: None });
+            }
+        }
+        let canvas = SceneCanvas::new(SIZE.0, SIZE.1);
+        Some(Box::new(Hand::<FAULT> { canvas, controls, level: -100.0, damage: Vec::new() }))
+    }
+
+    impl<const FAULT: u8> Editor for Hand<FAULT> {
+        fn size(&self) -> (u32, u32) {
+            (SIZE.0 as u32, SIZE.1 as u32)
+        }
+        fn param_changed(&mut self, index: usize, plain: f32) {
+            if FAULT != DEAF || index != 1 {
+                self.controls.param_changed(index, plain);
+            }
+        }
+        fn meters_changed(&mut self, frame: &MeterFrame) {
+            self.level = frame.output_db[0];
+            self.damage.push(DamageRect::new(METER.x, METER.y, METER.w, METER.h).expanded(2.0));
+        }
+        fn damage(&mut self) -> Option<Vec<DamageRect>> {
+            for id in self.controls.take_changed() {
+                let (x, y, w, h) = self.controls.get(id).expect("listed").area.bounds();
+                let reach = if FAULT == STALE && id == 0 { h * 0.5 } else { h };
+                self.damage.push(DamageRect::new(x, y, w, reach).expanded(12.0));
+            }
+            Some(self.damage.clone())
+        }
+        fn render(&mut self, scale: f32) -> Frame<'_> {
+            let look = theme::Theme::dark();
+            let damage = std::mem::take(&mut self.damage);
+            let (controls, level) = (&self.controls, self.level);
+            let layer = |dl: &mut crate::DrawList| {
+                let mut s = Scene::new();
+                look.background(&mut s, SIZE.0, SIZE.1);
+                let at = Point::new(16.0, 20.0);
+                match FAULT {
+                    CUT => {
+                        s.clip_round(Rect::new(16.0, 0.0, 40.0, 40.0), 0.0);
+                        s.text(at, "Sidechain low cut", look.text, 11.0, false);
+                        s.pop_clip();
+                    }
+                    TWO_TEXTS => {
+                        s.text(at, "Make-up", look.text, 11.0, false);
+                        s.text(Point::new(30.0, 20.0), "Release", look.text, 11.0, false);
+                    }
+                    TINY_TEXT => s.text(at, "ATTACK", look.text, 8.0, false),
+                    PALE => s.text(at, "ATTACK", look.line, 11.0, false),
+                    ENGRAVED => {
+                        s.text(Point::new(at.x, at.y + 1.0), "ATTACK", look.text.with_alpha(0.16), 11.0, false);
+                        s.text(at, "ATTACK", look.text, 11.0, false);
+                    }
+                    _ => {}
+                }
+                dl.append(s);
+            };
+            let paint = |dl: &mut crate::DrawList, repaint: &crate::Repaint| {
+                let mut s = Scene::new();
+                for c in controls.iter() {
+                    let (x, y, w, h) = c.area.bounds();
+                    if !repaint.touches(&DamageRect::new(x, y, w, h).expanded(12.0)) {
+                        continue;
+                    }
+                    let state = State::of(c.hover(), c.pressed(), false);
+                    if let ControlKind::KeyBank { .. } = c.kind {
+                        let r = Rect::new(x, y, w, 24.0);
+                        look.segments(&mut s, r, c.info.choices, c.selected_key(), state);
+                    } else {
+                        let value = c.info.format(c.value());
+                        look.knob(&mut s, Rect::new(x, y, w, h), c.info.name, &value, c.normalized(), 0.0, state);
+                    }
+                }
+                look.meter(&mut s, METER, level, level);
+                dl.append(s);
+            };
+            self.canvas.frame_parts(scale, 0, layer, paint, Some(&damage))
+        }
+        fn mouse_down(&mut self, x: f32, y: f32, clicks: u32) {
+            self.controls.mouse_down(x, y, clicks);
+        }
+        fn mouse_move(&mut self, x: f32, y: f32) {
+            self.controls.mouse_move(x, y);
+        }
+        fn mouse_up(&mut self, x: f32, y: f32) {
+            self.controls.mouse_up(x, y);
+        }
+        fn accessibility_nodes(&self) -> Vec<AccessNode> {
+            self.controls.accessibility_nodes()
+        }
+    }
+
+    /// The editor gives findings of this kind and of no other, and the first sentence is this one.
+    fn only(kind: FindingKind, sentence: &str, report: GuiReport) {
+        let kinds: Vec<FindingKind> = report.findings.iter().map(|f| f.kind).collect();
+        assert!(!kinds.is_empty() && kinds.iter().all(|k| *k == kind), "wanted {kind:?}: {:#?}", report.findings);
+        assert!(report.findings[0].text.starts_with(sentence), "{:#?}", report.findings);
+    }
+
+    #[test]
+    fn a_good_editor_has_no_findings_and_a_picture() {
+        let report = check_gui::<Toy<GOOD>>(make::<NOTHING>);
+        assert!(report.findings.is_empty(), "{:#?}", report.findings);
+        let path = report.png.expect("a picture");
+        assert!(path.ends_with("gui/test.check.toy.png") && path.is_absolute(), "{}", path.display());
+        assert!(path.is_file());
+        assert_gui::<Toy<GOOD>>(make::<NOTHING>);
+    }
+
+    #[test]
+    fn no_editor() {
+        let report = check_gui::<Toy<GOOD>>(|_| None);
+        assert!(report.png.is_none());
+        only(FindingKind::NoEditor, "The editor function returned None. End it with Panel::new", report);
+    }
+
+    #[test]
+    fn a_bad_id_is_told_once() {
+        let report = check_gui::<Toy<GOOD>>(make::<NOTE>);
+        assert_eq!(report.findings.len(), 1);
+        only(FindingKind::BadId, "no \"mxi\"", report);
+    }
+
+    #[test]
+    fn bad_choices() {
+        let sentence = "Parameter \"mode\" has 3 names but its range is 0 to 1, so 1 name can never be chosen. \
+                        Give it the range 0 to 2.";
+        only(FindingKind::BadChoices, sentence, check_gui::<Toy<RANGE>>(make::<NOTHING>));
+    }
+
+    #[test]
+    fn no_control_unless_it_was_left_out_on_purpose() {
+        only(FindingKind::NoControl, "Parameter \"mix\" has no control.", check_gui::<Toy<GOOD>>(make::<MISSING>));
+        let report = check_gui::<Toy<GOOD>>(make::<HIDDEN>);
+        assert!(report.findings.is_empty(), "{:#?}", report.findings);
+    }
+
+    #[test]
+    fn frozen() {
+        let sentence = "Parameter \"mix\" changes nothing you can see: the picture is the same at ";
+        only(FindingKind::Frozen, sentence, check_gui::<Toy<GOOD>>(make::<DEAF>));
+    }
+
+    #[test]
+    fn dead_meter() {
+        let sentence = "The output level shows nothing while audio plays. In process, call self.levels.input";
+        only(FindingKind::DeadMeter, sentence, check_gui::<Toy<SILENT>>(make::<NOTHING>));
+    }
+
+    #[test]
+    fn overlap_outside_and_small_target() {
+        let sentence = "The controls for \"gain\" and \"mix\" overlap by 12 x 92 points at x 76, y 40.";
+        only(FindingKind::Overlap, sentence, check_gui::<Toy<GOOD>>(make::<OVERLAP>));
+        let sentence = "The control for \"mix\" reaches 8 points past the right edge of the 320 x 160 window.";
+        only(FindingKind::Outside, sentence, check_gui::<Toy<GOOD>>(make::<OUTSIDE>));
+        let sentence = "The control for \"mode\" is 108 x 20 points.";
+        only(FindingKind::SmallTarget, sentence, check_gui::<Toy<GOOD>>(make::<SMALL>));
+    }
+
+    #[test]
+    fn text_cut_and_text_overlap() {
+        only(FindingKind::TextCut, "\"Sidechain low cut\" is cut off: it needs ", check_gui::<Toy<GOOD>>(make::<CUT>));
+        let sentence = "The texts \"Make-up\" and \"Release\" overlap at x 30, y 16.";
+        only(FindingKind::TextOverlap, sentence, check_gui::<Toy<GOOD>>(make::<TWO_TEXTS>));
+    }
+
+    #[test]
+    fn small_and_pale_text_but_not_an_engraved_copy() {
+        only(FindingKind::TextSmall, "\"ATTACK\" is written at 8 points.", check_gui::<Toy<GOOD>>(make::<TINY_TEXT>));
+        only(FindingKind::LowContrast, "\"ATTACK\" is hard to read: contrast 1.", check_gui::<Toy<GOOD>>(make::<PALE>));
+        let report = check_gui::<Toy<GOOD>>(make::<ENGRAVED>);
+        assert!(report.findings.is_empty(), "{:#?}", report.findings);
+    }
+
+    #[test]
+    fn stale_pixels() {
+        only(FindingKind::StalePixels, "After a click on \"gain\", ", check_gui::<Toy<GOOD>>(make::<STALE>));
+    }
+
+    #[test]
+    fn the_message_counts_and_numbers_the_problems() {
+        let finding = |text: &str| Finding { kind: FindingKind::BadId, text: text.into(), at: None };
+        let mut report = GuiReport { findings: vec![finding("One.")], png: Some("/t/gui/a.png".into()) };
+        assert_eq!(message("a", &report), "GUI of a: 1 problem\npicture: /t/gui/a.png\n 1. One.\n");
+        report.findings.push(finding("Two."));
+        assert!(message("a", &report).starts_with("GUI of a: 2 problems\n"));
+        assert_eq!((thousands(6021), thousands(21), thousands(1_234_567)), ("6,021".into(), "21".into(), "1,234,567".into()));
+    }
+}
