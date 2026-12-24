@@ -789,7 +789,7 @@ impl Theme {
     /// Level bar, -60 to 0 dB, with a held peak line: `ok`, `warm` above -12 dB, `hot` above -3 dB.
     pub fn meter(&self, s: &mut Scene, r: Rect, db: f32, peak: f32) {
         if !self.plate.is_empty() {
-            return meters::draw_led_ladder(s, r, false, db, peak, 20);
+            return meters::led_ladder(s, r, false, db, peak, 20, -60.0);
         }
         let q = self.bar(s, r);
         let y = |d: f32| q.bottom() - q.h * ((d + 60.0) / 60.0).clamp(0.0, 1.0);
@@ -1001,6 +1001,20 @@ mod tests {
             for (rect, _) in at(90.0, f32::INFINITY).into_iter().chain(at(0.01, 0.01)) {
                 assert!(rect.y >= 22.0 && rect.bottom() <= 118.0, "{rect:?}");
             }
+        }
+    }
+
+    #[test]
+    fn the_leds_of_a_plate_follow_the_60_db_scale() {
+        let t = Theme::silver();
+        let count = |db: f32| {
+            let mut s = Scene::new();
+            t.meter(&mut s, Rect::new(0.0, 0.0, 10.0, 290.0), db, -60.0);
+            s.cmds.len()
+        };
+        let one = (count(0.0) - count(-60.0)) / 19; // the lowest LED is always lit
+        for (db, lit) in [(-48.0, 4), (-36.0, 8), (-24.0, 12), (-12.0, 16), (0.0, 20)] {
+            assert_eq!((count(db) - count(-60.0)) / one + 1, lit, "{db} dB");
         }
     }
 
