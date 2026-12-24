@@ -35,6 +35,7 @@
 //! }
 //! ```
 
+use std::cell::Cell;
 use std::sync::{Mutex, MutexGuard};
 
 use goodlookindri::color::Color as GlColor;
@@ -52,8 +53,37 @@ use crate::canvas::DrawList;
 /// other's scale. Editors paint on the main thread, where it is never contended.
 static PAINT: Mutex<()> = Mutex::new(());
 
-pub(crate) fn paint_lock() -> MutexGuard<'static, ()> {
-    PAINT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+thread_local! {
+    /// This thread holds [`PAINT`]. The mutex would wait for ever on a second lock.
+    static PAINTING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Holds [`PAINT`] until it is dropped.
+pub(crate) struct PaintLock(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+impl Drop for PaintLock {
+    fn drop(&mut self) {
+        PAINTING.set(false);
+    }
+}
+
+pub(crate) fn paint_lock() -> PaintLock {
+    assert!(
+        !PAINTING.replace(true),
+        "paint lock taken twice on one thread: with_paint inside a frame closure, or a canvas call inside with_paint"
+    );
+    PaintLock(PAINT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+}
+
+/// Runs `f` under the paint lock, with GoodLookin DRI set to `scale` as a frame would set it.
+/// For building scenes between frames. `f` must not call a canvas, and no frame closure may call this.
+#[allow(dead_code)] // called by `Panel`: package B
+pub(crate) fn with_paint<R>(scale: f32, f: impl FnOnce() -> R) -> R {
+    let _paint = paint_lock();
+    let scale = if scale.is_finite() { scale.clamp(0.25, 4.0) } else { 2.0 };
+    draw::set_knob_scale(scale);
+    hardware::set_device_scale(scale);
+    f()
 }
 
 /// A reusable drawing surface of a size in points ([`Self::resize`] changes it).
@@ -129,7 +159,7 @@ impl Repaint {
     }
 }
 
-/// More disjoint rectangles than this are repainted as one frame.
+/// More disjoint rectangles than this are joined, the nearest first.
 const MAX_PIXEL_RECTS: usize = 6;
 /// Past this share of the frame, a full repaint is cheaper than clipped ones.
 const FULL_SHARE: f64 = 0.6;
@@ -227,7 +257,7 @@ impl SceneCanvas {
     /// cover every pixel that differs from the previous frame (anti-aliased
     /// edges, shadows and glows included). Whatever makes this impossible (a
     /// new size, scale, `key`, an invalidated layer, a [`Self::frame`] in
-    /// between, many or large rectangles) falls back to a full frame.
+    /// between, large rectangles) falls back to a full frame.
     ///
     /// `paint` must draw every part; an editor that leaves parts out uses
     /// [`Self::frame_parts`].
@@ -390,10 +420,20 @@ fn capped_scale(scale: f32, width: f32, height: f32) -> f32 {
 }
 
 /// `damage` in device pixels: rounded outwards, cut to the frame, merged where
-/// they touch. `None` when a full repaint is the better choice (a rectangle is
-/// not finite, there are many, or together they cover most of the frame).
+/// they touch, and joined until no more than [`MAX_PIXEL_RECTS`] remain. `None`
+/// when a full repaint is the better choice (a rectangle is not finite, or
+/// together they cover most of the frame).
 fn pixel_rects(damage: &[DamageRect], scale: f32, width: usize, height: usize) -> Option<Vec<PixelRect>> {
     let mut out: Vec<PixelRect> = Vec::new();
+    let area = |r: &PixelRect| (r.2 - r.0) * (r.3 - r.1);
+    let join = |a: PixelRect, b: PixelRect| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3));
+    // Adds a rectangle, as one with every rectangle it touches.
+    let add = |out: &mut Vec<PixelRect>, mut r: PixelRect| {
+        while let Some(i) = out.iter().position(|o| r.0 <= o.2 && o.0 <= r.2 && r.1 <= o.3 && o.1 <= r.3) {
+            r = join(r, out.swap_remove(i));
+        }
+        out.push(r);
+    };
     for d in damage {
         if !d.is_finite() {
             return None;
@@ -405,15 +445,24 @@ fn pixel_rects(damage: &[DamageRect], scale: f32, width: usize, height: usize) -
         if x1 <= x0 || y1 <= y0 {
             continue;
         }
-        let mut r = (x0, y0, x1, y1);
-        while let Some(i) = out.iter().position(|o| r.0 <= o.2 && o.0 <= r.2 && r.1 <= o.3 && o.1 <= r.3) {
-            let o = out.swap_remove(i);
-            r = (r.0.min(o.0), r.1.min(o.1), r.2.max(o.2), r.3.max(o.3));
-        }
-        out.push(r);
+        add(&mut out, (x0, y0, x1, y1));
     }
-    let area: usize = out.iter().map(|r| (r.2 - r.0) * (r.3 - r.1)).sum();
-    if out.len() > MAX_PIXEL_RECTS || area as f64 > FULL_SHARE * (width * height) as f64 {
+    while out.len() > MAX_PIXEL_RECTS {
+        // The pair whose bounding box wastes the fewest pixels.
+        let (mut i, mut j, mut least) = (0, 1, usize::MAX);
+        for a in 0..out.len() {
+            for b in a + 1..out.len() {
+                let extra = area(&join(out[a], out[b])).saturating_sub(area(&out[a]) + area(&out[b]));
+                if extra < least {
+                    (i, j, least) = (a, b, extra);
+                }
+            }
+        }
+        let b = out.swap_remove(j); // j > i, so `i` still names the same rectangle
+        let a = out.swap_remove(i);
+        add(&mut out, join(a, b));
+    }
+    if out.iter().map(area).sum::<usize>() as f64 > FULL_SHARE * (width * height) as f64 {
         return None;
     }
     // A stable order, so the same damage always paints the same way.
@@ -548,6 +597,119 @@ mod tests {
             }
             assert_eq!(painted, steps.len() - 2, "an empty damage list paints nothing");
         }
+    }
+
+    /// Small coloured parts, each drawn only when `touches` says so. Box and colour of each.
+    fn draw_boxes(dl: &mut DrawList, boxes: &[(DamageRect, u32)], touches: impl Fn(&DamageRect) -> bool) {
+        let mut s = goodlookindri::scene::Scene::new();
+        for (b, rgb) in boxes.iter().filter(|(b, _)| touches(b)) {
+            let ink = GlColor(0xff00_0000 | rgb);
+            s.fill_round(Rect::new(b.x, b.y, b.w, b.h).reduced(1.0, 1.0), 3.0, ink, ink, true);
+        }
+        dl.append(s);
+    }
+
+    /// Changes the parts `changed`, repaints only them through `frame_parts`, and compares with a
+    /// full frame. Returns how many parts were drawn, and whether the whole frame was repainted.
+    fn parts_equal_a_full_frame(size: (f32, f32), scale: f32, boxes: &[DamageRect], changed: &[usize]) -> (usize, bool) {
+        let plate = |dl: &mut DrawList| draw_faceplate(dl, size.0, size.1, "Navy");
+        let mut now: Vec<(DamageRect, u32)> = boxes.iter().map(|b| (*b, 0x40a0e0)).collect();
+        let mut canvas = SceneCanvas::new(size.0, size.1);
+        canvas.frame_parts(scale, 1, plate, |dl, repaint| draw_boxes(dl, &now, |b| repaint.touches(b)), None);
+        for &i in changed {
+            now[i].1 = 0xe08040;
+        }
+        let damage: Vec<DamageRect> = changed.iter().map(|&i| boxes[i]).collect();
+        let (mut drawn, mut full) = (0, false);
+        let paint = |dl: &mut DrawList, repaint: &Repaint| {
+            drawn = now.iter().filter(|(b, _)| repaint.touches(b)).count();
+            full = repaint.is_full();
+            draw_boxes(dl, &now, |b| repaint.touches(b));
+        };
+        let got = canvas.frame_parts(scale, 1, plate, paint, Some(&damage)).pixels.to_vec();
+        let mut fresh = SceneCanvas::new(size.0, size.1);
+        let want = fresh.frame_layered(scale, 1, plate, |dl| draw_boxes(dl, &now, |_| true));
+        let wrong = got.iter().zip(want.pixels).filter(|(a, b)| a != b).count();
+        assert_eq!(wrong, 0, "scale {scale}, {} parts changed: wrong pixels", changed.len());
+        (drawn, full)
+    }
+
+    #[test]
+    fn any_number_of_rectangles_gives_the_pixels_of_a_full_frame() {
+        // A grid of 12 by 5 parts, 8 points apart.
+        let boxes: Vec<DamageRect> =
+            (0..60).map(|i| DamageRect::new((i % 12) as f32 * 20.0 + 4.0, (i / 12) as f32 * 20.0 + 4.0, 12.0, 12.0)).collect();
+        for scale in [1.0, 1.5, 2.37] {
+            for count in [1usize, 6, 7, 40] {
+                // Spread over the grid: 7 and 60 have no common factor, so no part comes twice.
+                let changed: Vec<usize> = (0..count).map(|i| i * 7 % 60).collect();
+                let (drawn, full) = parts_equal_a_full_frame((240.0, 104.0), scale, &boxes, &changed);
+                assert!(drawn >= count);
+                if count <= 6 {
+                    assert!(!full && drawn == count, "{count} rectangles are repainted as they are, {drawn} parts drawn");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_seventh_rectangle_does_not_repaint_the_whole_frame() {
+        // Two far groups of four. The last part lies between two of the first group and touches
+        // no damage, but the joined box covers it: `touches` must know the box.
+        let mut boxes: Vec<DamageRect> = [(4.0, 4.0), (40.0, 4.0), (4.0, 40.0), (40.0, 40.0), (304.0, 104.0), (340.0, 104.0), (304.0, 140.0), (340.0, 140.0)]
+            .iter()
+            .map(|&(x, y)| DamageRect::new(x, y, 10.0, 10.0))
+            .collect();
+        boxes.push(DamageRect::new(22.0, 4.0, 10.0, 10.0));
+        boxes.push(DamageRect::new(150.0, 80.0, 10.0, 10.0));
+        for scale in [1.0, 2.0] {
+            let (drawn, full) = parts_equal_a_full_frame((360.0, 160.0), scale, &boxes, &[0, 1, 2, 3, 4, 5, 6, 7]);
+            assert!(!full, "eight small rectangles are cheaper than a whole frame");
+            assert_eq!(drawn, 9, "the eight that changed and the one inside a joined box, not the far one");
+        }
+    }
+
+    #[test]
+    fn a_part_in_the_empty_corner_of_merged_rectangles_is_drawn() {
+        // The first two meet at one corner and become their bounding box, which holds the third.
+        let boxes = [
+            DamageRect::new(20.0, 20.0, 30.0, 30.0),
+            DamageRect::new(50.0, 50.0, 30.0, 30.0),
+            DamageRect::new(58.0, 26.0, 16.0, 16.0),
+            DamageRect::new(150.0, 26.0, 16.0, 16.0),
+        ];
+        for scale in [1.0, 2.0] {
+            assert_eq!(parts_equal_a_full_frame((200.0, 120.0), scale, &boxes, &[0, 1]), (3, false));
+        }
+    }
+
+    #[test]
+    fn with_paint_bakes_knobs_as_a_frame_at_that_scale_does() {
+        use goodlookindri::scene::Cmd;
+        let knob = |dl: &mut DrawList| draw_knob(dl, 40.0, 40.0, 20.0, 0.3, "A", "1", "Mtl", Color::WHITE);
+        let image = |cmds: &[Cmd]| {
+            cmds.iter().find_map(|c| match c {
+                Cmd::Image { img, .. } => Some((img.w, img.h)),
+                _ => None,
+            })
+        };
+        // 9 is more than a canvas draws at: both stop at 4.
+        for scale in [1.0, 2.5, 9.0, f32::NAN] {
+            let mut canvas = SceneCanvas::new(80.0, 80.0);
+            canvas.frame(scale, knob);
+            let between = with_paint(scale, || {
+                let mut dl = DrawList::new();
+                knob(&mut dl);
+                image(&dl.scene().cmds)
+            });
+            assert!(between.is_some() && between == image(&canvas.last_scene().cmds), "scale {scale}: {between:?}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "paint lock taken twice")]
+    fn a_second_paint_lock_on_one_thread_panics_instead_of_waiting_for_ever() {
+        with_paint(1.0, || with_paint(1.0, || ()));
     }
 
     #[test]
