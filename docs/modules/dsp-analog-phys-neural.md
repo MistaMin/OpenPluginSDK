@@ -31,6 +31,7 @@ For neural models, load JSON off the audio thread and hand ownership to `process
 
 - **`DiodeClipper` needs oversampling below 96 kHz.** The WDF diode clipper is memoryless in its nonlinear root and aliases heavily at 44.1/48 kHz; wrap it in an oversampler when running below 96 kHz.
 - **`saturate_sample` is not band-limited.** It aliases at high drive; prefer `ResidualAdaa1`, `Adaa2Taylor`, or oversampling for driven waveshaping.
+- **ADAA loses treble.** For quiet signals at 20 kHz `process_hard_clip` is 8.5 dB down at 48 kHz and `process_soft_clip` 2.0 dB at 96 kHz. Run `AdaaDroop` on the input of the stage (never after it) to get it back, at the price of some of the gain in aliasing.
 - **Load neural models off the audio thread.** `Model::from_json` allocates and enforces hard limits (`MAX_LAYERS = 256`, `MAX_SIZE = 512`, `MAX_WEIGHTS = 4_000_000`, `MAX_KERNEL = 64`, `MAX_DILATION = 4096`, `MAX_JSON_BYTES = 64 MiB`). Inference (`process_sample` / `process_block`) is allocation-free.
 - **Resample mismatched neural rates.** `Model` never resamples; if `Model::rate_ratio()` is not `1.0`, resample the input to `Model::sample_rate()` and back, and report the resampler's latency.
 - **Reset nonlinear state on NaN or sample-rate changes.** `TapeHysteresis` and ZDF filters (`TransistorLadder`, `DiodeLadder`, `Korg35`) maintain feedback state; call `reset()` after non-finite faults, transport restarts, or rate changes. `TapeHysteresis` also benefits from 2x–4x oversampling at sharp saturation curves.
