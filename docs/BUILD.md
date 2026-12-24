@@ -58,10 +58,28 @@ Each option has an environment variable (shown in `--help`), so a plugin can kee
 | `--archs` | `arm64`, `x86_64` or `universal`. Default: the host's |
 | `--deployment-target` | Minimum macOS version. Default 11.0. The checks fail when a binary needs a newer one |
 | `--allow-lib` | A library the bundles may link besides the system's, as `otool -L` prints it. Repeatable; `OP_ALLOW_LIBS` takes a comma list |
+| `--licenses` | A file to copy into every bundle before it is signed: the [licence texts](#licences) of the plugin's crates. `OP_LICENSES` |
 | `--vst3-sdk`, `--au-sdk`, `--aax-sdk` | SDK checkouts, or `VST3_SDK`, `AU_SDK`, `AAX_SDK`. Each is needed only for its own format. They are never copied into the output |
 | `--ara-sdk` | An ARA SDK checkout (`OP_ARA_SDK`): the VST3, the Audio Unit and the CLAP are ARA 2 plug-ins. The plugin exports `op_ara_url`, `op_ara_analyze` and `op_ara_select`, its own or through `export_ara!` ([ARA.md](ARA.md)) |
 | `--out`, `--work-dir`, `--jobs` | Output folder, build folder, parallel jobs |
 | `--dry-run`, `--no-verify` | Print without running; skip the final checks |
+
+## Licences
+
+A plugin contains several dozen crates, and MIT, BSD and Apache ask that their text goes along with the program. Before a release, collect the texts, then give the file to the build:
+
+```bash
+cargo run -p openplugin-port -- licenses --manifest-path plugin/Cargo.toml --out THIRD_PARTY_LICENSES.txt
+scripts/build_plugin.sh --licenses THIRD_PARTY_LICENSES.txt ...
+```
+
+Give it the same `--features` as the build. It reads the plugin's `Cargo.lock` and never changes it. It follows the normal dependencies on macOS, Windows and Linux, so one file does for all three.
+
+It fails, with one line for each fault, when a crate has a licence outside of MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, Unlicense, CC0-1.0 and 0BSD, or no licence text. `--allow MPL-2.0` adds a licence. `--allow crate:NAME` lets one crate through as it is: a crate of your own, or one whose licence you have read.
+
+The build puts the file into `Contents/Resources` of each bundle, and into the LV2 folder. A plugin that is a single file, such as a CLAP on Linux or Windows, gets it beside the plugin in the download or the installer.
+
+Not in the file, because they are not crates: the fonts of GoodLookin DRI (`crates/goodlookindri/shell/fonts/*/OFL.txt`), the Rust standard library, CLAP and LV2. Add their texts by hand. Those of the VST3, Audio Unit, AAX and ARA SDKs are copied into the bundles by the build. This is a tool, not legal advice.
 
 ## Signing, notarisation and PACE
 

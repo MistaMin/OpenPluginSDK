@@ -61,6 +61,9 @@ jobs:
       - name: Run the workspace tests
         working-directory: OpenPluginSDK
         run: cargo test --workspace
+      - name: Licence texts of an example's crates
+        working-directory: OpenPluginSDK
+        run: cargo run --locked -p openplugin-port -- licenses --manifest-path examples/editor/Cargo.toml --out target/THIRD_PARTY_LICENSES.txt
       # GoodLookin DRI (crates/goodlookindri, a git subtree) keeps its own
       # workspace, so the workspace run above does not include its tests.
       - name: GoodLookin DRI tests

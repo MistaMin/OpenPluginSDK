@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use openplugin_port::capture::{self, CaptureOptions};
+use openplugin_port::licenses;
 use openplugin_port::null::{self, NullOptions};
 use openplugin_port::scaffold::{self, NewOptions, SdkSource};
 use openplugin_port::{ScanOptions, probe, render, scan, write_outputs};
@@ -73,6 +74,17 @@ Usage:
   --sdk PATH  depend on an OpenPluginSDK checkout by path; --sdk-version on a
               crates.io release (default: this tool's version)
 
+  openplugin-port licenses --manifest-path plugin/Cargo.toml [--features a,b]
+                           [--allow NAME]... --out THIRD_PARTY_LICENSES.txt
+
+  licenses    collect the licence texts of all crates in a plugin into one file for
+              its release, by the versions of its Cargo.lock. Exit 1, with one line
+              per fault and no file, when a crate has a licence that is not on the
+              list (MIT, Apache-2.0, BSD, ISC, Zlib, ...) or no licence text.
+  --features  the cargo features the release is built with
+  --allow     one more licence, by its SPDX name, or crate:NAME to let a crate
+              through as it is, such as one of your own
+
 Each plugin is loaded in a child process, so a crash or a hang in the plugin
 fails that one scan and nothing else. The exit code is 0 when every plugin scanned.
 ";
@@ -88,6 +100,7 @@ fn main() -> ExitCode {
         Some("null") => run_null(&args[1..]),
         Some("param-map") => run_param_map(&args[1..]),
         Some("new") => run_new(&args[1..]),
+        Some("licenses") => run_licenses(&args[1..]),
         Some("-h") | Some("--help") | Some("help") | None => {
             print!("{HELP}");
             ExitCode::SUCCESS
@@ -390,6 +403,44 @@ fn run_new(args: &[String]) -> ExitCode {
         }
         Err(e) => {
             println!("FAIL  {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_licenses(args: &[String]) -> ExitCode {
+    let mut manifest: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let (mut features, mut allow) = (Vec::new(), Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let r: Result<(), String> = (|| {
+            let mut value = |what: &str| it.next().cloned().ok_or_else(|| format!("{a} needs {what}"));
+            match a.as_str() {
+                "--manifest-path" => manifest = Some(PathBuf::from(value("a Cargo.toml")?)),
+                "--out" => out = Some(PathBuf::from(value("a file")?)),
+                "--features" => features.push(value("a list of features")?),
+                "--allow" => allow.push(value("a licence or crate:NAME")?),
+                other => return Err(format!("unknown option {other}")),
+            }
+            Ok(())
+        })();
+        if let Err(e) = r {
+            return usage(&e);
+        }
+    }
+    let (Some(manifest), Some(out)) = (manifest, out) else {
+        return usage("licenses needs --manifest-path <Cargo.toml> and --out <file>");
+    };
+    let written = licenses::collect(&manifest, &features, &allow)
+        .and_then(|text| std::fs::write(&out, text).map_err(|e| format!("cannot write {}: {e}", out.display())));
+    match written {
+        Ok(()) => {
+            print!("wrote {}\n{}", out.display(), licenses::NOT_COVERED);
+            ExitCode::SUCCESS
+        }
+        Err(faults) => {
+            eprintln!("{faults}");
             ExitCode::FAILURE
         }
     }
