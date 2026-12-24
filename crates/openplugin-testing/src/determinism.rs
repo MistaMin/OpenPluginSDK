@@ -79,7 +79,7 @@ pub struct Mismatch {
 
 /// The earliest frame at which two renders differ. NaN and infinity never count as equal.
 pub(crate) fn compare(case: &str, expected: &[Vec<f32>], got: &[Vec<f32>], tolerance: f32) -> Result<(), Mismatch> {
-    let differs = |a: f32, b: f32| !((a - b).abs() <= tolerance);
+    let differs = |a: f32, b: f32| (a - b).is_nan() || tolerance.is_nan() || (a - b).abs() > tolerance;
     let first = expected
         .iter()
         .zip(got)
@@ -139,4 +139,16 @@ pub fn check_reset_is_fresh<P: Plugin>(make: impl Fn() -> P, options: &Determini
     let got = used.render(&signal, options.frames, whole, |_, _| {});
     let expected = options.rig(make()).render(&signal, options.frames, whole, |_, _| {});
     compare("after reset", &expected, &got, options.tolerance)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compare;
+
+    #[test]
+    fn nan_never_counts_as_equal() {
+        assert!(compare("same", &[vec![0.5]], &[vec![0.5]], 0.0).is_ok());
+        assert!(compare("nan sample", &[vec![f32::NAN]], &[vec![f32::NAN]], 1.0).is_err());
+        assert!(compare("nan tolerance", &[vec![0.0]], &[vec![1.0]], f32::NAN).is_err());
+    }
 }

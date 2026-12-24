@@ -42,7 +42,9 @@ fn the_counters_grow_where_there_are_any() {
 #[test]
 fn a_sleeping_thread_uses_no_cpu_time() {
     let Some(before) = thread_cpu_time() else {
-        assert!(!cfg!(all(any(target_os = "macos", target_os = "linux"), target_pointer_width = "64")));
+        if cfg!(all(any(target_os = "macos", target_os = "linux"), target_pointer_width = "64")) {
+            panic!("no CPU time on a system that has it");
+        }
         return;
     };
     std::thread::sleep(Duration::from_millis(100));
