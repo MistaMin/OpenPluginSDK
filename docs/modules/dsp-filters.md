@@ -89,10 +89,16 @@ Linkwitz-Riley crossovers for 2, 3 or 4 bands with flat summed magnitude
 - Constants: `MAX_BANDS`
 
 ### `linear_phase` [feature: oversampling]
-Linear-phase 1x / 2x / 4x oversampling
+Linear-phase 1x / 2x / 4x / 8x oversampling
 
 - `OversampleError` (enum) — Why `LinearPhaseOversampler::prepare` or `process` refused
-- `LinearPhaseOversampler` (struct) — Linear-phase 1x, 2x or 4x oversampling around a per-sample closure; see the module documentation
+- `LinearPhaseOversampler` (struct) — Linear-phase 1x, 2x, 4x or 8x oversampling around a per-sample closure; see the module documentation
+
+### `iir_halfband` [feature: oversampling]
+Recursive half-band filter for 2x oversampling with very little delay
+
+- `IirHalfbandError` (enum) — Why `IirHalfband::design` refused
+- `IirHalfband` (struct) — 2x oversampling with a recursive half-band filter; see the module documentation
 
 ### `resample` [feature: oversampling]
 Windowed-sinc resampler for sample playback at any pitch ratio

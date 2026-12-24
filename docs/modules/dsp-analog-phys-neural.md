@@ -45,6 +45,12 @@ Antiderivative Anti-Aliasing (ADAA) algorithms
 
 - `ResidualAdaa1` (struct) — First-order Residual ADAA processor
 - `Adaa2Taylor` (struct) — Second-order Antiderivative Anti-Aliasing (ADAA2) with Taylor series fallback
+- `AdaaDroop` (struct) — Gives back the treble an ADAA stage loses; see the module documentation
+
+### `harmonics` [feature: analog]
+Harmonic content of a static curve, for the saturation display of an editor
+
+- Functions: `curve_harmonics`
 
 ### `saturation` [feature: analog]
 Non-linear tape/tube saturation and harmonic drive curves

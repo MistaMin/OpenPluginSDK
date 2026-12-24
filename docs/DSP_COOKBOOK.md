@@ -361,9 +361,11 @@ is above -12 dB; the RBJ figure is the same measurement on `Biquad`):
 | Notch | 0.1 fs | under 1.2 dB, exact null at `f0` | similar |
 
 Limits, stated plainly: the band-pass is zero at DC and Nyquist like any
-`[b0, 0, -b0]` form, high-Q high-passes and shelves with `f0` near 0.4 fs
-are no better than RBJ, and the filter is a direct-form biquad, so it is
-not the one to modulate every sample (a runaway beyond +-1e6 resets it). The
+`[b0, 0, -b0]` form, high-Q high-passes with `f0` near 0.4 fs are no better
+than RBJ, bells and shelves with `f0` at 0.45 fs or above can be several dB
+off (the module documentation has the numbers), and the filter is a
+direct-form biquad, so it is not the one to modulate every sample (a runaway
+beyond +-1e6 resets it). The
 curve depends only on `f0 / fs`, so the same figures hold at every rate.
 `magnitude_at(rate, hz)` evaluates the curve from the coefficients, handy for
 an on-screen response plot.

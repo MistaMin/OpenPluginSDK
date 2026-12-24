@@ -82,6 +82,17 @@ K-system metering after Bob Katz
 - `KZone` (enum) — The colour band of a K reading
 - `KMeter` (struct) — Per-channel K-system RMS and peak meter
 
+### `overs` [feature: metering]
+Overs counter with a clip latch
+
+- `OverCounter` (struct) — Counts overs in one channel and remembers that there was one
+
+### `weighting` [feature: metering]
+A and C frequency weighting for level measurements
+
+- `Weighting` (enum) — Which weighting curve
+- `WeightingFilter` (struct) — A or C weighting of one channel
+
 ### `scope` [feature: metering]
 Correlation and goniometer (vectorscope) feeds for editors
 

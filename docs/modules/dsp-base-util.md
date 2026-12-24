@@ -72,6 +72,11 @@ Utility blocks: mid/side, stereo width, pan laws, balance, polarity, smoothed dB
 - `Panner` (struct) — Smoothed pan or balance for a stereo bus
 - Functions: `ms_encode`, `ms_decode`, `ms_encode_in_place`, `ms_decode_in_place`, `stereo_width`, `stereo_width_in_place`, `balance_gains`, `polarity`, `db_to_gain`, `gain_to_db`, `lerp`
 
+### `bass_mono`
+Bass mono: takes the stereo difference out of the low end
+
+- `BassMono` (struct) — Narrows a stereo pair to mono below a frequency; see the module documentation
+
 ### `musical`
 Tempo, milliseconds, and sample counts
 

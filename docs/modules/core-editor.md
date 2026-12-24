@@ -69,7 +69,7 @@ The format-neutral editor contract
 - `Frame` (struct) — A rendered editor frame
 - `Editor` (trait) — The plugin's editor
   - Required: `size`, `param_changed`, `render`
-  - Provided: `size_range`, `resize`, `bind`, `tick`, `damage`, `modifiers_changed`, `wants_keys`, `key_down`, `key_up`, `focus_changed`, `mouse_down`, `mouse_move`, `mouse_up`, `wheel`, `accessibility_nodes`, `accessibility_action`, `accessibility_range`, `accessibility_set_value`, `accessibility_focus`, `right_mouse_down`, `take_param_menu`, `param_menu_action`, `track_info`, `take_text_edit`, `text_edit_commit`, `text_edit_cancel`, `tooltips`, `wants_drops`, `accepts_drop`, `files_dropped`, `take_file_dialog`, `file_dialog_done`, `take_folder_dialog`, `folder_dialog_done`
+  - Provided: `size_range`, `resize`, `bind`, `meters_changed`, `tick`, `damage`, `modifiers_changed`, `wants_keys`, `key_down`, `key_up`, `focus_changed`, `mouse_down`, `mouse_move`, `mouse_up`, `wheel`, `accessibility_nodes`, `accessibility_action`, `accessibility_range`, `accessibility_set_value`, `accessibility_focus`, `right_mouse_down`, `take_param_menu`, `param_menu_action`, `track_info`, `take_text_edit`, `text_edit_commit`, `text_edit_cancel`, `tooltips`, `wants_drops`, `accepts_drop`, `files_dropped`, `take_file_dialog`, `file_dialog_done`, `take_folder_dialog`, `folder_dialog_done`
 - `EditorFactory` (type) — Makes the plugin's editor
 - `AccessAction` (enum) — What a screen reader asks a node to do
 - `AccessNode` (struct) — One thing a screen reader can find in an editor: a control with a name, a value as text, a role…
@@ -88,4 +88,6 @@ The format-neutral editor contract
 - `ParamMenuAction` (enum) — What the user chose in the SDK's own parameter menu (see `super::Editor::take_param_menu`)
 - `TextEdit` (struct) — A small native text field the editor asks the view to open over a control (see…
 - `Tooltip` (struct) — A tooltip for a place in the editor (see `super::Editor::tooltips`)
+- `ParamEdit` (struct) — A value to give a parameter, from `UndoHistory::undo` or `UndoHistory::redo`
+- `UndoHistory` (struct) — The edits a user made in the editor, as steps to undo and redo
 <!-- END:GENERATED -->

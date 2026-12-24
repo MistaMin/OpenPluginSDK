@@ -54,6 +54,7 @@ impl Plugin for Gain {
 <!-- BEGIN:GENERATED api -->
 ### Crate root (`openplugin_core`)
 
+- `ControlGrid` (struct) — Cuts blocks into pieces that end on every `period`-th sample since `ControlGrid::reset`, so that…
 - `check_group` (fn) — Checks a group path: `""` (the top level), or names separated by `/`, none empty, none starting or…
 - `group_name` (fn) — The last name of a group path (`"Envelope"` for `"Filter/Envelope"`)
 - `group_parent` (fn) — The parent of a group path (`"Filter"` for `"Filter/Envelope"`), and `""` for a top-level group
@@ -63,6 +64,7 @@ impl Plugin for Gain {
 - `AaxIds` (struct) — The four AAX codes: manufacturer, product, and the mono and stereo plug-in types
 - `Category` (enum) — Plugin category for host menus and classification
 - `PluginInfo` (struct) — Static descriptor of a plugin
+- `Levels` (struct) — Levels for `crate::Plugin::meters`, filled in `process`
 - `MeterFrame` (struct) — Levels the audio thread publishes for an editor
 - `HostSpace` (struct) — The formats in which a parameter shows hosts its normalized 0..1 travel instead of plain units…
 - `ParamInfo` (struct) — Static description of a single plugin parameter
@@ -75,6 +77,7 @@ impl Plugin for Gain {
 - `Plugin` (trait) — Core Plugin Trait
   - Required: `info`, `prepare`, `reset`, `set_param`, `param`, `process`
   - Provided: `set_offline`, `set_param_index`, `meters`, `supports_f64`, `process_f64`, `process_buses_f64`, `latency`, `max_latency`, `tail_samples`, `tail`, `supported_layouts`, `set_layout`, `prepare_layout`, `process_buses`, `note_ports`, `note_on_channel`, `pull_midi`, `set_host_bypass`, `keeps_latency_when_bypassed`, `bus_meters`, `accepts_sample_rate`, `set_transport`, `note_on`, `note_off`, `midi`, `all_notes_off`, `note_expressions`, `mpe_input`, `note_on_ref`, `note_off_ref`, `note_expression`, `param_modulation`, `voice_info`, `pull_note_end`, `flush_denormals`, `preset_count`, `preset_name`, `preset_values`, `track_info_changed`, `set_host_notifier`, `set_ara`, `set_session_data`, `editor_state`, `clap_id`, `vst3_ids`, `au_ids`, `aax_ids`, `lv2_uri`, `state_is_parameters_only`, `save_state`, `load_state`, `foreign_state_kinds`, `load_foreign_state`
+- `SharedCache` (struct) — Tables built once and shared by every instance in the process, for as long as one of them holds…
 - `TrackInfo` (struct) — What the host says about the track the plugin sits on
 - `Transport` (struct) — Host transport state for synchronization
 - Constants: `GROUP_MAX_BYTES`, `GROUP_SEPARATOR`, `MAX_SAMPLE_RATE`, `MIN_SAMPLE_RATE`

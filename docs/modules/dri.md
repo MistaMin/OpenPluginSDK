@@ -51,6 +51,14 @@ The complete editor is [../recipes/custom-editor.md](../recipes/custom-editor.md
 - `DrawCmd` (enum) — One shape of the flattened list (`DrawList::commands`)
 - `DrawList` (struct) — What one frame draws: a GoodLookin DRI `Scene` (`Self::scene`) and its flattened copy…
 
+### `check`
+One test that looks at a finished editor: it works every control, checks the page, saves a picture…
+
+- `GuiReport` (struct) — What `check_gui` found
+- `Finding` (struct) — One problem of a page
+- `FindingKind` (enum) — The rules of the checker
+- Functions: `assert_gui`, `check_gui`
+
 ### `controls`
 Hardware controls
 
@@ -78,10 +86,19 @@ Controls with hit areas: a registry an `openplugin_core::Editor` uses instead of
 - `ControlSet` (struct) — The registry
 - Constants: `DEFAULT_DRAG_RANGE`, `KEY_STEP`, `PAGE_STEP`, `WHEEL_STEP`, `FINE_FACTOR`, `ACCESS_STEP`
 
+### `panel`
+A whole plugin page from a list of parameters: name them under a few titles and the SDK places and…
+
+- `Panel` (struct) — A plugin page described by its content
+- `Meter` (struct) — A level meter beside the page
+- `Graph` (struct) — A curve made from the parameter values
+- `Values` (struct) — The current parameter values in plain units
+
 ### `render`
 Paint a GoodLookin DRI `Scene` into the pixels an `openplugin_core::Editor` returns from `render`
 
 - `SceneCanvas` (struct) — A reusable drawing surface of a size in points (`Self::resize` changes it)
+- `Repaint` (struct) — What a frame repaints
 
 ### `styles`
 Meter styles and colours
