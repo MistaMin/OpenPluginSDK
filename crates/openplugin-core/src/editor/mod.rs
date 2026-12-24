@@ -36,6 +36,7 @@ mod damage;
 mod host;
 mod input;
 mod requests;
+mod undo;
 
 pub use a11y::{AccessAction, AccessNode, AccessRange, AccessRole};
 #[doc(hidden)]
@@ -44,6 +45,7 @@ pub use damage::{DamageRect, DamageTracker, SizeRange};
 pub use host::{EditorHost, Gesture};
 pub use input::{Key, Modifiers};
 pub use requests::{FileDialog, FolderDialog, ParamMenu, ParamMenuAction, TextEdit, Tooltip};
+pub use undo::{ParamEdit, UndoHistory};
 
 /// What an engine shares with its editor: meters, an analyser ring, display
 /// choices that survive a reopen. The plugin defines the type and the editor
@@ -129,6 +131,10 @@ pub trait Editor {
 
     /// A parameter value from the host, plain. Only called when it changed.
     fn param_changed(&mut self, index: usize, plain: f32);
+
+    /// The newest levels, before a tick, when audio ran since the last call.
+    /// Peaks are the highest since then. The default ignores them.
+    fn meters_changed(&mut self, _frame: &crate::MeterFrame) {}
 
     /// Animation step, about 30 times a second. `dt` is in seconds.
     fn tick(&mut self, _dt: f32) {}

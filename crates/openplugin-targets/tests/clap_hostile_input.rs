@@ -14,8 +14,8 @@
 //! test process crashing or aborting is itself a failure: a panic in one of the
 //! `extern "C"` callbacks aborts the binary.
 //!
-//! Deliberately not asserted: output finiteness when the input is NaN or
-//! infinite (the gain path propagates non-finite samples by design), the exact
+//! Deliberately not asserted: the output for a NaN or infinite input sample
+//! (`clap_non_finite.rs` checks that the plugin reads it as 0), the exact
 //! value a plugin sees for a junk note key or MIDI byte after the bridge has
 //! narrowed it to `u8`/`[u8; 3]`, and what happens when a host genuinely hands
 //! over a buffer shorter than the event struct named by `header.type_` (that is

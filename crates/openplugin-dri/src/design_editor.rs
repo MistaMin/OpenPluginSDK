@@ -60,12 +60,13 @@ use goodlookindri::color::Color as GlColor;
 use goodlookindri::design::{self, Item};
 use goodlookindri::host::map_rect;
 use goodlookindri::scene::{Point, Rect, Scene};
+use goodlookindri::theme::{self, State, Theme};
 use goodlookindri::{meters, switches};
 use openplugin_core::editor::{DamageRect, DamageTracker, Key, Modifiers, TextEdit, Tooltip};
 use openplugin_core::{Editor, EditorHost, Frame, PluginInfo, Unit};
 
 use crate::canvas::DrawList;
-use crate::controls::{draw_faceplate, draw_knob};
+use crate::controls::{draw_faceplate, draw_knob, plate_floor};
 use crate::hit::{Area, Control, ControlId, ControlKind, ControlSet};
 use crate::render::SceneCanvas;
 use crate::styles::Color;
@@ -279,6 +280,8 @@ pub struct DesignEditor {
     bindings: Vec<Binding>,
     issues: Vec<RowIssue>,
     plate: &'static design::Faceplate,
+    /// The plate's colours, moved where they do not read on the middle of the plate.
+    theme: Theme,
     size: (u32, u32),
     canvas: SceneCanvas,
     layer_key: u64,
@@ -364,6 +367,11 @@ impl DesignEditor {
     ) -> Result<Self, DesignEditorError> {
         let plate = design::find_faceplate(&options.plate)
             .ok_or_else(|| DesignEditorError::UnknownPlate(options.plate.clone()))?;
+        let mut theme = Theme::from_plate(plate.code, "").expect("a plate that was just found");
+        let on = [plate_floor(plate)];
+        theme.text = theme::readable(GlColor(plate.text), &on, 4.5);
+        theme.dim = theme::readable(GlColor(plate.text_mid), &on, 4.5);
+        theme.accent = theme::readable(theme.accent, &on, 3.0);
         if !(options.scale.is_finite() && options.scale > 0.0) {
             return Err(DesignEditorError::Options("scale must be positive and finite"));
         }
@@ -450,6 +458,7 @@ impl DesignEditor {
             bindings,
             issues,
             plate,
+            theme,
             size,
             canvas: SceneCanvas::new(size.0 as f32, size.1 as f32),
             layer_key: hasher.finish(),
@@ -509,7 +518,13 @@ impl Part {
     /// and the light and shadow a lit knob or a fader cap puts past it.
     fn reach(&self) -> DamageRect {
         let side = self.body.w.min(self.body.h);
-        let m = (RING_OUT + RING_WIDTH + 2.0).max(side * 0.3);
+        let light = match self.look {
+            // The soft shadow round a lit key: the key grown by up to 3 points and 0.22 of its
+            // short side, blurred by 0.242 of it, which the raster paints out to 3.5 sigma.
+            Look::Keys { .. } => 1.07 * side + 10.0,
+            _ => side * 0.3,
+        };
+        let m = (RING_OUT + RING_WIDTH + 2.0).max(light);
         let r = self.bounds;
         DamageRect::new(r.x, r.y, r.w, r.h).union(&DamageRect::new(self.body.x, self.body.y, self.body.w, self.body.h)).expanded(m)
     }
@@ -518,12 +533,12 @@ impl Part {
         self.bounds.y + self.body.h + self.font * LINE * line
     }
 
-    fn paint_static(&self, scene: &mut Scene, plate: &design::Faceplate) {
+    fn paint_static(&self, scene: &mut Scene, theme: &Theme) {
         let x = self.bounds.x + self.bounds.w * 0.5;
-        scene.text(Point::new(x, self.text_y(0.85)), self.label.clone(), GlColor(plate.text), self.font, true);
+        scene.text(Point::new(x, self.text_y(0.85)), self.label.clone(), theme.text, self.font, true);
     }
 
-    fn paint(&self, dl: &mut DrawList, controls: &ControlSet, plate: &design::Faceplate) {
+    fn paint(&self, dl: &mut DrawList, controls: &ControlSet, theme: &Theme) {
         let Some(c) = controls.get(self.control) else { return };
         let code = style_code(&self.item);
         let mut scene = Scene::new();
@@ -533,7 +548,7 @@ impl Part {
                 draw_knob(dl, m.x, m.y, self.body.w * 0.5, c.normalized(), "", "", &self.item.style, sdk_colour(self.colour));
             }
             Look::FaderV | Look::FaderH => {
-                let panel = GlColor(dl.floor.unwrap_or(plate.bg_top));
+                let panel = GlColor(dl.floor.unwrap_or(theme.panel.0));
                 let vertical = self.look == Look::FaderV;
                 meters::draw_fader_on(&mut scene, self.body, c.normalized(), fader_cap(code), self.colour, vertical, true, panel);
             }
@@ -569,11 +584,14 @@ impl Part {
             scene.text(
                 Point::new(x, self.text_y(1.85)),
                 c.info.format(c.value()),
-                GlColor(plate.text_mid),
+                theme.dim,
                 self.font * 0.9,
                 true,
             );
         }
+        // The focus ring is drawn once for the whole editor, so `focused` stays false here.
+        let radius = if self.look == Look::Knob { self.body.w.min(self.body.h) * 0.5 } else { 4.0 };
+        theme.over(&mut scene, self.body, radius, State::of(c.hover(), c.pressed(), false));
         dl.append(scene);
     }
 }
@@ -595,21 +613,21 @@ impl Editor for DesignEditor {
     fn render(&mut self, scale: f32) -> Frame<'_> {
         self.collect_damage();
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
-        let (parts, controls, plate) = (&self.parts, &self.controls, self.plate);
+        let (parts, controls, plate, theme) = (&self.parts, &self.controls, self.plate, &self.theme);
         let ring = self.keys_active;
         // The plate and the printed labels never move: one layer, rasterised once per scale.
         let layer = |dl: &mut DrawList| {
             draw_faceplate(dl, w, h, plate.code);
             let mut legend = Scene::new();
             for p in parts {
-                p.paint_static(&mut legend, plate);
+                p.paint_static(&mut legend, theme);
             }
             dl.append(legend);
         };
         let damage = self.damage.pending();
         let frame = self.canvas.frame_damaged(scale, self.layer_key, layer, |dl| {
             for p in parts {
-                p.paint(dl, controls, plate);
+                p.paint(dl, controls, theme);
             }
             if let Some(c) = controls.focused().and_then(|id| controls.get(id)).filter(|_| ring) {
                 let (x, y, w, h) = c.area.bounds();
@@ -721,6 +739,7 @@ impl Editor for DesignEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use goodlookindri::scene::Cmd;
     use openplugin_core::{Category, ParamInfo};
 
     static PARAMS: [ParamInfo; 4] = [
@@ -761,7 +780,11 @@ mod tests {
     }
 
     fn rig(text: &str) -> DesignEditor {
-        DesignEditor::try_new(text, &INFO, EditorHost::detached(), &DesignOptions::default()).unwrap()
+        rig_with(text, &DesignOptions::default())
+    }
+
+    fn rig_with(text: &str, options: &DesignOptions) -> DesignEditor {
+        DesignEditor::try_new(text, &INFO, EditorHost::detached(), options).unwrap()
     }
 
     fn centre(e: &DesignEditor, id: &str) -> (f32, f32) {
@@ -772,9 +795,9 @@ mod tests {
     type Step = Box<dyn Fn(&mut DesignEditor)>;
 
     /// Two editors fed the same events: `part` repaints what it reports, `whole` everything.
-    fn same_frames(scale: f32, steps: &[(&str, Step)]) -> (usize, usize) {
-        let mut part = rig(&full());
-        let mut whole = rig(&full());
+    fn same_frames(rig: impl Fn() -> DesignEditor, scale: f32, steps: &[(&str, Step)]) -> (usize, usize) {
+        let mut part = rig();
+        let mut whole = rig();
         let (mut partial, mut idle) = (0, 0);
         part.render(scale);
         whole.render(scale);
@@ -845,8 +868,88 @@ mod tests {
             ("idle again", Box::new(|_| {})),
         ];
         for scale in [2.0, 1.0, 1.5] {
-            let (partial, idle) = same_frames(scale, &steps);
+            let (partial, idle) = same_frames(|| rig(&full()), scale, &steps);
             assert!(partial >= 12 && idle >= 2, "scale {scale}: {partial} partial, {idle} idle frames");
+        }
+    }
+
+    /// A lit key throws light and shadow far past itself: none of it may stay behind.
+    #[test]
+    fn a_key_bank_leaves_no_light_behind() {
+        let steps: Vec<(&str, Step)> = vec![
+            ("the last key", Box::new(|e| e.param_changed(2, 2.0))),
+            ("the middle key", Box::new(|e| e.param_changed(2, 1.0))),
+            ("the first key", Box::new(|e| e.param_changed(2, 0.0))),
+        ];
+        let across = "mode,mode,Mode,Sq,#4A90D0,84,82,96,34,10";
+        for (plate, row) in [
+            ("Navy", across),
+            ("Silver", across),
+            ("Black", across),
+            ("Cream", across),
+            ("Cream", "mode,mode,Mode,Sq,#4A90D0,84,62,40,90,10"), // top to bottom
+            ("Cream", "mode,mode,Mode,Rd,#4A90D0,84,82,96,34,10"), // round keys
+        ] {
+            let options = DesignOptions::default().plate(plate).size(264, 214);
+            let (partial, _) = same_frames(|| rig_with(&csv(&[row]), &options), 2.0, &steps);
+            assert_eq!(partial, 3, "{plate}: {row}");
+        }
+    }
+
+    #[test]
+    fn hover_and_press_show_and_go_away() {
+        let mut e = rig(&full());
+        let shot = |e: &mut DesignEditor| e.render(1.0).pixels.to_vec();
+        let differ = |a: &[u32], b: &[u32]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+        let idle = shot(&mut e);
+        for id in ["gain", "warm", "mode", "drive"] {
+            let (x, y) = centre(&e, id);
+            e.mouse_move(x, y);
+            assert!(differ(&shot(&mut e), &idle) > 40, "{id} shows no hover");
+            e.mouse_move(-1.0, -1.0);
+            assert_eq!(differ(&shot(&mut e), &idle), 0, "{id} still shows it after the mouse left");
+        }
+        // Held: more than hover and the focus ring that a press brings.
+        let (x, y) = centre(&e, "gain");
+        e.mouse_down(x, y, 1);
+        let held = shot(&mut e);
+        e.mouse_up(x, y);
+        assert!(differ(&shot(&mut e), &held) > 40, "a held knob looks like one under the mouse");
+        e.mouse_move(-1.0, -1.0);
+        e.key_down(Key::Escape, Modifiers::NONE);
+        assert_eq!(differ(&shot(&mut e), &idle), 0);
+    }
+
+    #[test]
+    fn texts_and_the_hover_ring_read_on_every_plate() {
+        for plate in design::FACEPLATES {
+            let e = rig_with(&full(), &DesignOptions::default().plate(plate.code));
+            let mut dl = DrawList::new();
+            draw_faceplate(&mut dl, 4.0, 4.0, plate.code);
+            let floor = GlColor(dl.floor.unwrap());
+            let mut scene = Scene::new();
+            for p in &e.parts {
+                p.paint_static(&mut scene, &e.theme);
+                // Names on keys stand on the keys.
+                if !matches!(p.look, Look::Keys { .. }) {
+                    let mut dl = DrawList::new();
+                    dl.floor = Some(floor.0);
+                    p.paint(&mut dl, &e.controls, &e.theme);
+                    let own = |c: &&Cmd| matches!(c, Cmd::Text { at, .. } if at.y > p.body.bottom());
+                    scene.cmds.extend(dl.scene().cmds.iter().filter(own).cloned());
+                }
+            }
+            let inks: Vec<GlColor> = scene.cmds.iter().filter_map(|c| match c {
+                Cmd::Text { color, text, .. } if !text.is_empty() => Some(*color),
+                _ => None,
+            }).collect();
+            assert_eq!(inks.len(), 6, "four names and two values");
+            let ring = theme::contrast(e.theme.accent, floor);
+            assert!(ring >= 3.0, "{}: the hover ring has {ring:.2}", plate.code);
+            for ink in inks {
+                let is = theme::contrast(ink, floor);
+                assert!(is >= 4.5, "{}: {ink:?} has {is:.2}", plate.code);
+            }
         }
     }
 }

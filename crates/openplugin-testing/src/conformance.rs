@@ -293,13 +293,13 @@ impl Gen {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Plan {
+pub(crate) enum Plan {
     Fixed(usize),
     Random,
 }
 
 impl Plan {
-    fn next(self, rng: &mut Rng, max_block: usize) -> usize {
+    pub(crate) fn next(self, rng: &mut Rng, max_block: usize) -> usize {
         match self {
             Plan::Fixed(n) => n.min(max_block).max(1),
             Plan::Random => {
@@ -377,7 +377,7 @@ fn fuzz_value(rng: &mut Rng, p: &ParamInfo) -> f32 {
     }
 }
 
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(s) = payload.downcast_ref::<&str>() {
         (*s).to_string()
     } else if let Some(s) = payload.downcast_ref::<String>() {

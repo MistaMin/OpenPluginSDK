@@ -2,6 +2,15 @@
 //!
 //! Provides first-order Residual ADAA (ADAA1) and second-order ADAA (ADAA2)
 //! to suppress non-linear harmonic foldover without requiring extreme oversampling.
+//!
+//! Both average neighbouring samples, which costs treble. For quiet signals at
+//! 20 kHz [`Adaa2Taylor::process_hard_clip`] loses 8.5 dB at 48 kHz and 9.2 dB
+//! at 44.1 kHz, and [`ResidualAdaa1::process_soft_clip`] loses 2.0 dB at 96 kHz
+//! (2x) and 0.5 dB at 192 kHz (4x). [`AdaaDroop`] in front gives it back.
+//! [`ResidualAdaa1::process_tanh`] loses none: its linear path is an all-pass.
+//!
+//! For drive and bias pass `drive * x + bias` to `process_hard_clip`, and take
+//! the constant the bias adds out of the output with a DC blocker.
 
 use std::f32::consts::LN_2;
 
@@ -60,6 +69,9 @@ impl ResidualAdaa1 {
     /// - `f(x) = tanh(k*x)`
     /// - Antiderivative `F(x) = ln(cosh(k*x)) / k`
     ///
+    /// The output is not limited to ±1 for high tones at high drive: a sine of
+    /// 0.8 at 48 kHz with `k` = 10 peaks at 1.17 for 5 kHz and 2.40 for 10 kHz.
+    ///
     /// A non-finite `x` or `k` is treated as 0.
     #[inline]
     pub fn process_tanh(&mut self, x: f32, k: f32) -> f32 {
@@ -93,6 +105,7 @@ impl ResidualAdaa1 {
             calculated.clamp(lo, hi)
         };
 
+        let avg_lin = 0.5 * slope * (x + self.x_prev);
         self.x_prev = x;
 
         // Compression blending weight: w = c^8 / (c^8 + 0.3^8)
@@ -105,7 +118,6 @@ impl ResidualAdaa1 {
         let c8 = c.powi(8);
         let w = c8 / (c8 + 0.3_f32.powi(8));
 
-        let avg_lin = 0.5 * slope * (x + self.x_prev);
         lin + mean_r + w * (avg_lin - lin)
     }
 
@@ -205,9 +217,10 @@ impl Adaa2Taylor {
 
     /// Evaluates ADAA2 for the cubic soft clipper `1.5u - 0.5u^3` for
     /// `|u| <= 1`, `±1` outside (the name is historical: it is not a hard
-    /// clip). The output stays within ±1.
+    /// clip). The output stays within ±1. A non-finite `x` is treated as 0.
     #[inline]
     pub fn process_hard_clip(&mut self, x: f32) -> f32 {
+        let x = if x.is_finite() { x } else { 0.0 };
         let a = f64::from(x);
         let b = f64::from(self.x1);
         let c = f64::from(self.x2);
@@ -261,6 +274,79 @@ fn evaluate_j(a: f64, b: f64) -> f64 {
     }
 }
 
+/// Gives back the treble an ADAA stage loses; see the module documentation.
+/// Run it on the input of the stage. After the stage it could lift the output
+/// above the clip level.
+///
+/// Together with its stage the level is flat for quiet signals, within 0.01 dB
+/// up to 20 kHz. The phase is not: [`Self::second_order`] with
+/// `process_hard_clip` is an all-pass that delays by 0.58 samples at low
+/// frequencies and 1.73 near Nyquist. The lift comes before the curve, 9.5 dB
+/// at Nyquist for the second order, so loud treble clips earlier and part of
+/// the gain in aliasing goes. For `process_hard_clip` at 48 kHz, by calculation:
+///
+/// | Sine | No ADAA | ADAA | With this in front |
+/// |---|---|---|---|
+/// | amplitude 2, 5 kHz | -19.6 dB | -28.4 dB | -27.4 dB |
+/// | amplitude 0.5, 10 kHz | -33.1 dB | -43.4 dB | -38.1 dB |
+///
+/// One instance per channel; plain state, no allocation.
+///
+/// # Example
+///
+/// ```
+/// use openplugin_dsp::{Adaa2Taylor, AdaaDroop};
+///
+/// let (mut droop, mut adaa) = (AdaaDroop::second_order(), Adaa2Taylor::new());
+/// let mut block = [0.0f32, 0.5, 2.0, -2.0, 0.5];
+/// for sample in &mut block {
+///     *sample = adaa.process_hard_clip(droop.process(*sample));
+/// }
+/// assert!(block.iter().all(|y| y.abs() <= 1.0));
+/// ```
+#[derive(Debug, Clone)]
+pub struct AdaaDroop {
+    poles: [f64; 2],
+    last: [f64; 2],
+}
+
+impl AdaaDroop {
+    /// For [`ResidualAdaa1::process_soft_clip`] run at `oversampling` times 44.1
+    /// or 48 kHz. Meant for 2 and above. At 0 or 1 it changes nothing: there it
+    /// would have to lift the top by up to 25 dB.
+    pub fn first_order(oversampling: usize) -> Self {
+        let pole = match oversampling {
+            0 | 1 => 0.0,
+            2 | 3 => 0.9,
+            _ => 0.8,
+        };
+        Self { poles: [pole, 0.0], last: [0.0; 2] }
+    }
+
+    /// For [`Adaa2Taylor::process_hard_clip`] at any rate: the exact inverse of
+    /// its loss.
+    pub fn second_order() -> Self {
+        // The stage weighs three samples 1, 4, 1; this is the root of that.
+        Self { poles: [2.0 - 3f64.sqrt(); 2], last: [0.0; 2] }
+    }
+
+    /// Clears the filter state, as after silence.
+    pub fn reset(&mut self) {
+        self.last = [0.0; 2];
+    }
+
+    /// One sample. A non-finite `x` is treated as 0.
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        let mut y = if x.is_finite() { f64::from(x) } else { 0.0 };
+        for (pole, last) in self.poles.iter().zip(&mut self.last) {
+            y += pole * (y - *last);
+            *last = if y.abs() < 1e-12 { 0.0 } else { y };
+        }
+        crate::finite_f32(y)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,6 +392,142 @@ mod tests {
         assert_eq!(a.process_soft_clip(0.1), fresh);
     }
 
+    /// Peak output of `process_tanh` for one second of a 0.8 sine.
+    fn tanh_peak(rate: f64, freq: f64, drive: f32) -> f32 {
+        let mut adaa = ResidualAdaa1::new();
+        (0..rate as usize).fold(0.0, |peak: f32, n| {
+            let x = 0.8 * (std::f64::consts::TAU * freq * n as f64 / rate).sin();
+            peak.max(adaa.process_tanh(x as f32, drive).abs())
+        })
+    }
+
+    #[test]
+    fn adaa1_tanh_does_not_overshoot_when_driven() {
+        // (rate, tone, drive, limit)
+        let cases = [
+            (48_000.0, 1_000.0, 5.0, 1.001),
+            (48_000.0, 1_000.0, 10.0, 1.001),
+            (48_000.0, 5_000.0, 10.0, 1.2),
+            (44_100.0, 1_000.0, 10.0, 1.002),
+            (44_100.0, 5_000.0, 10.0, 1.3),
+        ];
+        let peaks = cases.map(|(rate, freq, drive, _)| tanh_peak(rate, freq, drive));
+        assert!(peaks.iter().zip(cases).all(|(peak, case)| *peak <= case.3), "{peaks:?}");
+        let quiet = tanh_peak(48_000.0, 100.0, 2.0);
+        assert!((quiet - 0.922).abs() <= 0.001, "{quiet}");
+    }
+
+    #[test]
+    fn adaa2_counts_non_finite_input_as_zero() {
+        let run = |bad: f32| {
+            let mut adaa2 = Adaa2Taylor::new();
+            [0.1, bad, 0.1, 0.2, 0.3].map(|x| adaa2.process_hard_clip(x))
+        };
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(run(bad).map(f32::to_bits), run(0.0).map(f32::to_bits), "{bad}: {:?}", run(bad));
+        }
+    }
+
+    #[test]
+    fn adaa2_integrals_match_their_curve() {
+        let curve = |u: f64| if u.abs() <= 1.0 { 1.5 * u - 0.5 * u.powi(3) } else { u.signum() };
+        let slope = |f: fn(f64) -> f64, u: f64| (f(u + 1e-5) - f(u - 1e-5)) / 2e-5;
+        for i in -300..=300 {
+            let u = f64::from(i) / 100.0;
+            assert!((slope(q2_clip, u) - q1_clip(u)).abs() < 1e-8, "q2 at {u}");
+            assert!((slope(q1_clip, u) - curve(u)).abs() < 1e-8, "q1 at {u}");
+        }
+        for edge in [-1.0, 1.0] {
+            for f in [q1_clip, q2_clip] {
+                assert!((f(edge * (1.0 + 1e-12)) - f(edge)).abs() < 1e-11, "step at {edge}");
+            }
+        }
+        // Both sides of the switch between the series and the divided difference.
+        for i in -30..=30 {
+            let b = f64::from(i) / 10.0;
+            for d in [-1e-4, 1e-4] {
+                let (series, divided) = (evaluate_j(b + 0.99999 * d, b), evaluate_j(b + 1.00001 * d, b));
+                assert!((series - divided).abs() < 1e-7, "{series} and {divided} at {b}");
+            }
+        }
+        let mut adaa2 = Adaa2Taylor::new();
+        let held = [1.5, 3.0, 2.0].map(|x| adaa2.process_hard_clip(x));
+        assert!((held[2] - 1.0).abs() < 1e-6, "{held:?}");
+    }
+
+    /// Level in dB of a quiet sine after `stage`, for a small-signal gain of 1.
+    fn quiet_level(rate: f64, hz: f64, gain: f64, mut stage: impl FnMut(f32) -> f32) -> f64 {
+        let step = std::f64::consts::TAU * hz / rate;
+        // A tenth of a second holds whole cycles of every tone used here.
+        let len = (rate / 10.0) as usize;
+        let (mut re, mut im) = (0.0, 0.0);
+        for n in 0..2 * len {
+            let (sin, cos) = (step * n as f64).sin_cos();
+            let y = f64::from(stage((0.01 * sin) as f32));
+            if n >= len {
+                re += y * sin;
+                im += y * cos;
+            }
+        }
+        20.0 * (re.hypot(im) * 2.0 / len as f64 / (0.01 * gain)).log10()
+    }
+
+    #[test]
+    fn droop_gives_the_treble_back() {
+        let second = |rate, hz, droop: bool| {
+            let (mut pre, mut adaa) = (AdaaDroop::second_order(), Adaa2Taylor::new());
+            quiet_level(rate, hz, 1.5, |x| adaa.process_hard_clip(if droop { pre.process(x) } else { x }))
+        };
+        let first = |rate, hz, factor| {
+            let (mut pre, mut adaa) = (AdaaDroop::first_order(factor), ResidualAdaa1::new());
+            quiet_level(rate, hz, 1.0, |x| adaa.process_soft_clip(pre.process(x)))
+        };
+        // The loss the module documentation gives.
+        for (got, want) in [
+            (second(48_000.0, 20_000.0, false), -8.45),
+            (second(44_100.0, 20_000.0, false), -9.18),
+            (first(96_000.0, 20_000.0, 1), -2.01),
+            (first(192_000.0, 20_000.0, 0), -0.47),
+        ] {
+            assert!((got - want).abs() < 0.01, "{got} dB instead of {want}");
+        }
+        for hz in [20.0, 1_000.0, 5_000.0, 10_000.0, 15_000.0, 20_000.0] {
+            for rate in [44_100.0, 48_000.0, 96_000.0] {
+                let level = second(rate, hz, true);
+                assert!(level.abs() < 0.01, "second order: {level} dB, {hz} Hz at {rate}");
+            }
+            for (rate, factor) in [(88_200.0, 2), (96_000.0, 2), (176_400.0, 4), (192_000.0, 4)] {
+                let level = first(rate, hz, factor);
+                assert!(level.abs() < 0.01, "first order: {level} dB, {hz} Hz at {rate}");
+            }
+        }
+    }
+
+    #[test]
+    fn droop_keeps_the_clip_level_and_recovers() {
+        let (mut pre, mut adaa) = (AdaaDroop::second_order(), Adaa2Taylor::new());
+        let mut seed = 1u32;
+        for _ in 0..48_000 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let x = 8.0 * ((seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0);
+            let y = adaa.process_hard_clip(pre.process(x));
+            assert!(y.abs() <= 1.0, "{y}");
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(pre.process(bad).is_finite() && pre.process(0.1).is_finite());
+        }
+        pre.reset();
+        let mut fresh = AdaaDroop::second_order();
+        for x in [0.3, -0.2, 0.7] {
+            assert_eq!(pre.process(x).to_bits(), fresh.process(x).to_bits());
+        }
+        // Silence empties the state.
+        for _ in 0..100 {
+            pre.process(0.0);
+        }
+        assert_eq!(pre.last, [0.0; 2]);
+    }
+
     #[test]
     fn adaa2_stays_inside_the_clip_level_on_slow_sines() {
         for rate in [48_000.0_f64, 96_000.0, 192_000.0] {
@@ -320,5 +542,11 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_droop_filter_stays_finite_for_the_largest_samples() {
+        let mut droop = AdaaDroop::second_order();
+        assert!((0..64).all(|n| droop.process(if n % 2 == 0 { f32::MAX } else { f32::MIN }).is_finite()));
     }
 }

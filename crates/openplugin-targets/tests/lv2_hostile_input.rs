@@ -9,8 +9,8 @@
 //! corrupted by the junk, and a clean run after the junk still has the
 //! expected gain.
 //!
-//! NaN and infinite *audio* samples may propagate to the output; that is IEEE
-//! arithmetic, not a crash, so those samples are not compared.
+//! The output for a NaN or infinite *audio* sample is not compared here:
+//! `lv2_ports.rs` checks that the plugin reads it as 0.
 
 use std::cell::Cell;
 use std::ffi::c_void;

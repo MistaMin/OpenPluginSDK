@@ -45,6 +45,14 @@ Hand-curated reference for `openplugin::dri::goodlookindri` and `openplugin::dri
 - **`KnobMode`**: `Flat` | `Classic` | `Lit` (re-exported as `openplugin::dri::KnobTier`).
 - **`knob_named_mode(scene, style, c: Point, r: f32, angle: f32, accent: Color, dark_marks: bool, mode: KnobMode)`**.
 
+## `theme`
+
+`openplugin::dri::theme::Theme` draws whole controls in one look; `openplugin::dri::panel::Panel` is built on it. Six looks: flat `dark()`, `graphite()`, `light()`; hardware `studio()`, `silver()`, `cream()`. `with_accent(0xRRGGBB)` puts your colour in and keeps text readable.
+
+- **Draw**: `background`, `panel` (returns the space inside), `knob`, `slider`, `button`, `switch`, `segments`, `field`, `meter` (dB), `reduction` (dB, hangs from the top). `over` adds hover, pressed and focus to a part you drew yourself.
+- **`State::of(hover, pressed, focused)`** is the last argument of each control. Repaint a control's box grown by `reach(height)`.
+- Ink on `inset` is `on_inset()`, not `text`. `contrast(a, b)` and `readable(ink, &[floor], 4.5)` check and repair colours of your own.
+
 ## `hardware`
 
 - **`draw_panel(scene, r, top, bottom, finish: i32)`** (`FINISH_FLAT=0`, `FINISH_BRUSHED=1`, `FINISH_WOOD=2`, `FINISH_SCANLINES=3`, `FINISH_HAZARD=4`, `FINISH_GRID=5`, `FINISH_NEON_EDGE=6`, `FINISH_HORIZON=7`, `FINISH_ANODISED=8`, `FINISH_POWDER=9`, `FINISH_HAMMERTONE=10`, `FINISH_SATIN_BLACK=11`).

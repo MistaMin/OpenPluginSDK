@@ -1,8 +1,8 @@
-//! Linear-phase 1x / 2x / 4x oversampling.
+//! Linear-phase 1x / 2x / 4x / 8x oversampling.
 //!
 //! The up/down path is a Blackman-windowed sinc at the original
-//! Nyquist, prepared outside the callback. At 2x and 4x the combined latency
-//! is 64 host samples. At 1x it is 0. A dry or bypass path has to delay by
+//! Nyquist, prepared outside the callback. At 2x, 4x and 8x the combined
+//! latency is 64 host samples. At 1x it is 0. A dry or bypass path has to delay by
 //! [`LinearPhaseOversampler::latency_samples`] or the mix will comb-filter.
 //!
 //! `prepare` allocates. `process` does not, and it checks the buffer shape
@@ -14,7 +14,7 @@ use std::f64::consts::PI;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OversampleError {
-    /// The factor is not 1, 2 or 4.
+    /// The factor is not 1, 2, 4 or 8.
     Factor,
     /// The channel count is not 1 to 8.
     Channels,
@@ -26,7 +26,7 @@ pub enum OversampleError {
     BufferShape,
 }
 
-/// Linear-phase 1x, 2x or 4x oversampling around a per-sample closure; see the
+/// Linear-phase 1x, 2x, 4x or 8x oversampling around a per-sample closure; see the
 /// module documentation. `prepare` allocates; `process` does not.
 ///
 /// # Example
@@ -69,14 +69,14 @@ pub struct LinearPhaseOversampler {
 }
 
 impl LinearPhaseOversampler {
-    /// `factor` is 1, 2, or 4. `channels` is 1 to 8. `max_block` is the largest
+    /// `factor` is 1, 2, 4 or 8. `channels` is 1 to 8. `max_block` is the largest
     /// host block `process` will accept.
     pub fn prepare(
         factor: usize,
         channels: usize,
         max_block: usize,
     ) -> Result<Self, OversampleError> {
-        if ![1, 2, 4].contains(&factor) {
+        if ![1, 2, 4, 8].contains(&factor) {
             return Err(OversampleError::Factor);
         }
         if !(1..=8).contains(&channels) {
@@ -110,12 +110,12 @@ impl LinearPhaseOversampler {
         })
     }
 
-    /// The oversampling factor, 1, 2 or 4.
+    /// The oversampling factor, 1, 2, 4 or 8.
     pub fn factor(&self) -> usize {
         self.factor
     }
 
-    /// Latency at the host rate in samples: 64 at 2x and 4x, 0 at 1x. Report it
+    /// Latency at the host rate in samples: 64 at 2x, 4x and 8x, 0 at 1x. Report it
     /// and delay any dry path by it.
     pub fn latency_samples(&self) -> usize {
         if self.factor == 1 {
@@ -216,7 +216,7 @@ fn convolve(taps: &[f64], history: &[f64]) -> f64 {
 }
 
 fn coefficients(factor: usize) -> Result<Vec<f64>, OversampleError> {
-    if ![1, 2, 4].contains(&factor) {
+    if ![1, 2, 4, 8].contains(&factor) {
         return Err(OversampleError::Factor);
     }
     if factor == 1 {
@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn block_splits_match_and_the_impulse_lands_on_the_latency() {
         let input: Vec<f32> = (0..1000).map(|i| (i as f32 * 0.137).sin()).collect();
-        for factor in [1, 2, 4] {
+        for factor in [1, 2, 4, 8] {
             let whole = run(factor, &input, &[1000]);
             let chunks = run(factor, &input, &[1, 0, 63, 128, 7, 256, 545]);
             for (left, right) in whole.iter().zip(chunks.iter()) {
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn polyphase_matches_the_direct_form() {
         let input: Vec<f32> = (0..3000).map(|i| (i as f32 * 0.0731).sin() * 0.9).collect();
-        for factor in [2, 4] {
+        for factor in [2, 4, 8] {
             let want = reference(factor, &input, 3.0);
             let mut oversampler = LinearPhaseOversampler::prepare(factor, 2, 700).unwrap();
             let mut got = [vec![0.0f32; input.len()], vec![0.0f32; input.len()]];
@@ -360,6 +360,53 @@ mod tests {
             Err(OversampleError::BufferShape)
         );
         assert_eq!(oversampler.position, position);
-        assert!(LinearPhaseOversampler::prepare(3, 1, 8).is_err());
+        for factor in [0, 3, 16] {
+            assert_eq!(LinearPhaseOversampler::prepare(factor, 1, 8).err(), Some(OversampleError::Factor));
+        }
+    }
+
+    #[test]
+    fn tones_pass_and_what_folds_is_removed() {
+        for factor in [2, 4, 8] {
+            for hz in [1_000.0, 10_000.0, 18_000.0, 20_000.0] {
+                // The closure adds 30 kHz, which would fold to 18 kHz. At 18 kHz the
+                // tone hides it, so that one runs clean.
+                let step = std::f64::consts::TAU * hz / 48_000.0;
+                let input: Vec<f32> = (0..2_400).map(|n| (0.5 * (step * n as f64).sin()) as f32).collect();
+                let run = |block: usize| {
+                    let mut os = LinearPhaseOversampler::prepare(factor, 1, 2_400).unwrap();
+                    let mut output = vec![0.0f32; input.len()];
+                    let mut n = 0usize;
+                    for (x, y) in input.chunks(block).zip(output.chunks_mut(block)) {
+                        os.process(&[x], &mut [y], |frame| {
+                            if hz != 18_000.0 {
+                                let turn = 30_000.0 * n as f64 / (48_000 * factor) as f64;
+                                frame[0] += (0.5 * (std::f64::consts::TAU * turn).sin()) as f32;
+                            }
+                            n += 1;
+                        })
+                        .unwrap();
+                    }
+                    output
+                };
+                let output = run(2_400);
+                assert!([1, 7, 512].iter().all(|&block| run(block) == output), "{factor}x, {hz} Hz");
+                // 480 samples hold whole cycles of every tone here.
+                let level = |hz: f64| {
+                    let step = std::f64::consts::TAU * hz / 48_000.0;
+                    let (mut re, mut im) = (0.0, 0.0);
+                    for (n, y) in output[1_920..].iter().enumerate() {
+                        let (s, c) = (step * n as f64).sin_cos();
+                        re += f64::from(*y) * s;
+                        im += f64::from(*y) * c;
+                    }
+                    20.0 * (re.hypot(im) / 240.0 / 0.5).log10()
+                };
+                assert!(level(hz).abs() < 0.02, "{} dB at {hz} Hz, {factor}x", level(hz));
+                if hz != 18_000.0 {
+                    assert!(level(18_000.0) < -80.0, "30 kHz comes out at {} dB, {factor}x", level(18_000.0));
+                }
+            }
+        }
     }
 }

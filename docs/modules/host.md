@@ -43,7 +43,7 @@ assert_eq!(session.load_param(0), -6.0);
   - Parameter-only plugins (`!has_state_chunk`) save/load purely through the plane and never take the gate, so no block is skipped.
 - **Hidden modules:** `shell` and `block` are `#[doc(hidden)]` implementation details for the C shell ABI (`op_shell.h`); do not depend on their Rust APIs.
 - **Sample rate validation:** `new` and `prepare` validate the `f64` rate against `MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE` before narrowing to `f32` and calling `accepts_sample_rate`.
-- **Non-finite audio:** non-finite input samples passed to `process_*` are sanitized to `0.0`.
+- **Non-finite audio:** non-finite input samples passed to `process_*` are sanitized to `0.0`; the CLAP and LV2 entries, which do not use this layer, do the same.
 
 ## API
 

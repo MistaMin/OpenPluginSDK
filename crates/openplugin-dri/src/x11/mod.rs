@@ -1335,6 +1335,12 @@ impl EditorView {
                 if e.event == self.window && e.mode == NotifyMode::NORMAL {
                     self.hide_tip();
                     self.tips.forget();
+                    // A move to a point outside the view, so hover state clears. Not while one of
+                    // the five buttons is held (a drag goes on outside), and not when the pointer
+                    // only went into a child of the view (the text field).
+                    if e.detail != NotifyDetail::INFERIOR && u16::from(e.state) & 0x1f00 == 0 {
+                        self.input(u16::from(e.state), |v| v.editor.mouse_move(-1.0, -1.0));
+                    }
                 }
                 true
             }

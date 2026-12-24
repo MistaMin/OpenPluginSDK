@@ -15,6 +15,7 @@ pub mod looks;
 pub mod scene;
 pub mod settings;
 pub mod spectrum;
+pub mod theme;
 pub mod water;
 
 pub mod hardware;

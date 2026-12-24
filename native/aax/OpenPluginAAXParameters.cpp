@@ -228,25 +228,26 @@ public:
                 if (ids_[earlier] == ids_[i]) return AAX_ERROR_INVALID_PARAMETER_ID;
             }
             const float initial = static_cast<float>(desc.default_plain);
+            const bool automatable = (desc.flags & OP_PARAM_AUTOMATABLE) != 0;
             std::unique_ptr<AAX_IParameter> parameter;
             if (desc.flags & OP_PARAM_LOG) {
                 parameter = std::make_unique<AAX_CParameter<float>>(
                     ids_[i].c_str(), AAX_CString(desc.name), initial,
                     AAX_CLogTaperDelegate<float, 0>(static_cast<float>(desc.min), static_cast<float>(desc.max)),
-                    ShellDisplay(i, &state_), true);
+                    ShellDisplay(i, &state_), automatable);
                 parameter->SetType(AAX_eParameterType_Continuous);
             } else if ((desc.flags & OP_PARAM_DISCRETE) && desc.steps > 1 && desc.steps <= kMaxDiscreteSteps) {
                 parameter = std::make_unique<AAX_CParameter<float>>(
                     ids_[i].c_str(), AAX_CString(desc.name), initial,
                     AAX_CLinearTaperDelegate<float>(static_cast<float>(desc.min), static_cast<float>(desc.max)),
-                    ShellDisplay(i, &state_), true);
+                    ShellDisplay(i, &state_), automatable);
                 parameter->SetNumberOfSteps(static_cast<uint32_t>(desc.steps));
                 parameter->SetType(AAX_eParameterType_Discrete);
             } else {
                 parameter = std::make_unique<AAX_CParameter<float>>(
                     ids_[i].c_str(), AAX_CString(desc.name), initial,
                     AAX_CLinearTaperDelegate<float>(static_cast<float>(desc.min), static_cast<float>(desc.max)),
-                    ShellDisplay(i, &state_), true);
+                    ShellDisplay(i, &state_), automatable);
                 // The step count stays at the AAX default for a continuous parameter.
                 // The AAX Validator rejects 10001 ("Number of parameter steps exceeds limit").
                 // A discrete parameter with more steps than AAX takes (a bit mask of

@@ -13,6 +13,8 @@ const END_MARK: &str = "<!-- END:GENERATED -->";
 
 const INDEX_TOKEN_BUDGET: usize = 1500;
 const MODULE_TOKEN_BUDGET: usize = 3000;
+/// The one page a small model reads to add a GUI.
+const ADD_EDITOR_TOKEN_BUDGET: usize = 1500;
 const MAX_DOC_CHARS: usize = 100;
 
 const ALL_CRATES: &[&str] = &[
@@ -94,6 +96,7 @@ const PAGES: &[PageSpec] = &[
         modules: &[
             "rate",
             "utility",
+            "bass_mono",
             "musical",
             "pitch",
             "pcm",
@@ -124,6 +127,7 @@ const PAGES: &[PageSpec] = &[
             "filters",
             "crossover",
             "linear_phase",
+            "iir_halfband",
             "resample",
             "fir_design",
             "fir_phase",
@@ -158,7 +162,7 @@ const PAGES: &[PageSpec] = &[
         crate_dir: "openplugin-dsp",
         summary: "True-peak, peak/RMS/VU, PPM, K-meter, scope, BS.1770/R128 loudness",
         include_root: false,
-        modules: &["true_peak_meter", "meter", "ppm", "kmeter", "scope", "loudness"],
+        modules: &["true_peak_meter", "meter", "ppm", "kmeter", "overs", "weighting", "scope", "loudness"],
         include_all_pub_mods: false,
         extract_macro_exports: false,
     },
@@ -221,6 +225,7 @@ const PAGES: &[PageSpec] = &[
         include_root: false,
         modules: &[
             "adaa",
+            "harmonics",
             "saturation",
             "ladder",
             "korg35",
@@ -238,13 +243,15 @@ const PAGES: &[PageSpec] = &[
     PageSpec {
         page: "dri",
         crate_dir: "openplugin-dri",
-        summary: "DrawList, SceneCanvas, controls, DesignEditor, Cocoa/Win32/X11 views",
+        summary: "Panel, GUI checker, SceneCanvas, controls, DesignEditor, Cocoa/Win32/X11 views",
         include_root: true,
         modules: &[
             "canvas",
+            "check",
             "controls",
             "design_editor",
             "hit",
+            "panel",
             "render",
             "styles",
             "cocoa",
@@ -563,6 +570,14 @@ fn run_check(root: &Path, only: Option<&str>) -> Result<(), String> {
         if index_tokens > INDEX_TOKEN_BUDGET {
             errors.push(format!(
                 "docs/INDEX.md exceeds budget: ~{index_tokens}t > {INDEX_TOKEN_BUDGET}t"
+            ));
+        }
+
+        let recipe = fs::read_to_string(root.join("docs/recipes/add-editor.md")).unwrap_or_default();
+        let recipe_tokens = token_estimate(&recipe);
+        if recipe_tokens > ADD_EDITOR_TOKEN_BUDGET {
+            errors.push(format!(
+                "docs/recipes/add-editor.md exceeds budget: ~{recipe_tokens}t > {ADD_EDITOR_TOKEN_BUDGET}t"
             ));
         }
 

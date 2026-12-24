@@ -18,8 +18,7 @@ static INFO: PluginInfo = PluginInfo::new(
     &PARAMS,
 )
 .with_url("https://github.com/MistaMin/OpenPluginSDK")
-.with_email("contact@mistamin.com")
-.with_editor(true);
+.with_email("contact@mistamin.com");
 
 pub struct ConsoleEqPlugin {
     low_shelf: [Biquad; 2],

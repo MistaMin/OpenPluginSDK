@@ -279,6 +279,26 @@ impl Host {
         self.conn.send_event(false, window, EventMask::POINTER_MOTION, event).unwrap();
     }
 
+    fn leave(&self, window: u32, detail: xproto::NotifyDetail, state: KeyButMask) {
+        let event = xproto::LeaveNotifyEvent {
+            response_type: xproto::LEAVE_NOTIFY_EVENT,
+            detail,
+            sequence: 0,
+            time: 0,
+            root: self.root,
+            event: window,
+            child: 0,
+            root_x: 0,
+            root_y: 0,
+            event_x: 0,
+            event_y: 0,
+            state,
+            mode: xproto::NotifyMode::NORMAL,
+            same_screen_focus: 1,
+        };
+        self.conn.send_event(false, window, EventMask::LEAVE_WINDOW, event).unwrap();
+    }
+
     fn key(&self, window: u32, press: bool, code: u8, state: KeyButMask, time: u32) {
         let event = xproto::KeyPressEvent {
             response_type: if press { xproto::KEY_PRESS_EVENT } else { xproto::KEY_RELEASE_EVENT },
@@ -488,6 +508,16 @@ fn mouse_reaches_the_editor_in_points() {
     host.sync();
     view.pump();
     assert_eq!(taken(&shared), vec![Call::Move(14.0, 3.0)]);
+
+    // The pointer leaves: one move to a point outside, so hover clears. Not into a child of the
+    // view, and not in the middle of a drag.
+    host.motion(window, 9.0 * s, 3.0 * s, KeyButMask::CONTROL);
+    host.leave(window, xproto::NotifyDetail::INFERIOR, KeyButMask::CONTROL);
+    host.leave(window, xproto::NotifyDetail::ANCESTOR, KeyButMask::CONTROL | KeyButMask::BUTTON1);
+    host.leave(window, xproto::NotifyDetail::ANCESTOR, KeyButMask::CONTROL);
+    host.sync();
+    view.pump();
+    assert_eq!(taken(&shared), vec![Call::Move(9.0, 3.0), Call::Move(-1.0, -1.0)]);
 }
 
 #[test]

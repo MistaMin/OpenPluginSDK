@@ -1,6 +1,6 @@
 //! Host rate and oversampling factor check.
 //!
-//! The rate planner refuses a zero host rate, a factor other than 1, 2, or 4,
+//! The rate planner refuses a zero host rate, a factor other than 1, 2, 4 or 8,
 //! and a product that overflows. This is only the rate arithmetic a plugin
 //! needs before `prepare`.
 
@@ -34,7 +34,7 @@ pub fn effective_rate(sample_rate: f32) -> f32 {
 pub struct RatePlan {
     /// The host's sample rate, Hz.
     pub host_hz: u32,
-    /// The oversampling factor: 1, 2 or 4.
+    /// The oversampling factor: 1, 2, 4 or 8.
     pub factor: u32,
     /// `host_hz * factor`, the rate the oversampled DSP runs at, Hz.
     pub internal_hz: u32,
@@ -46,7 +46,7 @@ pub struct RatePlan {
 pub enum RateError {
     /// The host rate is zero.
     InvalidRate,
-    /// The factor is not 1, 2 or 4.
+    /// The factor is not 1, 2, 4 or 8.
     UnsupportedFactor,
     /// `host_hz * factor` does not fit in a `u32`.
     Overflow,
@@ -62,13 +62,13 @@ pub fn is_studio_rate(host_hz: u32) -> bool {
 }
 
 /// Checks a host rate and an oversampling factor and returns the internal
-/// rate. Fails with [`RateError`] for a zero rate, a factor other than 1, 2 or
-/// 4, or an overflow. Pure arithmetic: no allocation, any thread.
+/// rate. Fails with [`RateError`] for a zero rate, a factor other than 1, 2, 4
+/// or 8, or an overflow. Pure arithmetic: no allocation, any thread.
 pub fn plan_rate(host_hz: u32, factor: u32) -> Result<RatePlan, RateError> {
     if host_hz == 0 {
         return Err(RateError::InvalidRate);
     }
-    if ![1, 2, 4].contains(&factor) {
+    if ![1, 2, 4, 8].contains(&factor) {
         return Err(RateError::UnsupportedFactor);
     }
     let internal_hz = host_hz.checked_mul(factor).ok_or(RateError::Overflow)?;
@@ -90,7 +90,9 @@ mod tests {
         assert!(is_studio_rate(44_100));
         assert!(!is_studio_rate(22_050));
         assert_eq!(plan_rate(0, 2), Err(RateError::InvalidRate));
+        assert_eq!(plan_rate(48_000, 8).unwrap().internal_hz, 384_000);
         assert_eq!(plan_rate(48_000, 3), Err(RateError::UnsupportedFactor));
+        assert_eq!(plan_rate(48_000, 16), Err(RateError::UnsupportedFactor));
         assert_eq!(plan_rate(u32::MAX, 4), Err(RateError::Overflow));
     }
 }

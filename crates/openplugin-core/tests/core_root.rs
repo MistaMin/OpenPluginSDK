@@ -80,6 +80,36 @@ fn parse_reads_what_format_prints() {
 }
 
 #[test]
+fn a_value_that_prints_as_zero_has_no_minus_sign() {
+    let text = |unit, v: f32| ParamInfo::new("p", "P", -100.0, 100.0, 0.0, unit).format(v);
+    let printed = [
+        text(Unit::Db, -0.04), text(Unit::Db, -0.0), text(Unit::Db, -0.06), text(Unit::Percent, -0.4),
+        text(Unit::Semitones, -0.4), text(Unit::Cents, -0.4), text(Unit::None, -0.004), text(Unit::Hz, -0.04),
+        text(Unit::Seconds, -0.004), text(Unit::Ms, -0.004), text(Unit::Semitones, -12.0), text(Unit::None, -0.01),
+    ];
+    assert_eq!(
+        printed,
+        ["0.0 dB", "0.0 dB", "-0.1 dB", "0%", "0 st", "0 ct", "0.00", "0.0 Hz", "0.00 s", "0.00 ms", "-12 st", "-0.01"]
+    );
+}
+
+#[test]
+fn times_below_a_millisecond_print_two_decimals_and_read_back() {
+    let p = ParamInfo::new("offset", "Offset", -100.0, 100.0, 1.0, Unit::Ms);
+    let printed = [0.04, 0.5, -0.25, 1.0, 5.0, -5.0].map(|v| p.format(v));
+    assert_eq!(printed, ["0.04 ms", "0.50 ms", "-0.25 ms", "1.0 ms", "5.0 ms", "-5.0 ms"]);
+    assert_eq!(p.parse("0.04 ms"), Some(0.04));
+}
+
+#[test]
+fn the_documented_skew_puts_a_value_in_the_middle_of_the_travel() {
+    let (min, max, middle) = (20.0f32, 20_000.0f32, 1_000.0f32);
+    let skew = 0.5f32.ln() / ((middle - min) / (max - min)).ln();
+    let p = ParamInfo::new("f", "F", min, max, middle, Unit::Hz).with_taper(Taper::Skew(Skew::new(skew)));
+    assert!((p.to_normalized(middle) - 0.5).abs() < 1e-6, "{skew} {}", p.to_normalized(middle));
+}
+
+#[test]
 fn group_paths_are_checked() {
     assert_eq!(check_group(""), Ok(()));
     assert_eq!(check_group("Filter"), Ok(()));

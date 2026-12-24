@@ -26,11 +26,15 @@
 //! are the same on every platform and run on the editor's (main) thread.
 
 pub mod canvas;
+pub mod check;
 #[cfg(target_os = "macos")]
 pub mod cocoa;
 pub mod controls;
 pub mod design_editor;
 pub mod hit;
+pub mod panel;
+mod png;
+mod record;
 pub mod render;
 pub mod styles;
 #[cfg(windows)]
@@ -46,7 +50,7 @@ pub use canvas::{DrawCmd, DrawList};
 /// GoodLookin DRI's `goodlookindri::draw::KnobMode` under the SDK's name: `Lit`, `Classic`
 /// or `Flat`. A tier GoodLookin adds shows up here.
 pub use goodlookindri::draw::KnobMode as KnobTier;
-pub use render::SceneCanvas;
+pub use render::{Repaint, SceneCanvas};
 pub use controls::{
     draw_faceplate, draw_fader, draw_knob, draw_pan_knob, draw_slider, draw_vu_meter, fader_db_to_pos,
     fader_pos_to_db, knob_angle,
@@ -54,6 +58,8 @@ pub use controls::{
 /// The drawing library, for building scenes of your own. Its version is part of the
 /// SDK's API: a breaking GoodLookin DRI release is a breaking SDK release.
 pub use goodlookindri;
+/// Finished looks for a page: [`theme::Theme`], the text sizes and the control sizes.
+pub use goodlookindri::theme;
 /// Fonts and text measuring: the bundled open-licence faces, fonts installed on the computer
 /// (`text::system`), and the `FontId` a scene draws its text with (`Scene::font`).
 pub use goodlookindri_shell::text;

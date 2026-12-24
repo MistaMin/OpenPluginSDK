@@ -177,6 +177,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-compressor"
+version = "1.0.0-beta.2"
+dependencies = [
+ "openplugin",
+ "openplugin-testing",
+]
+
+[[package]]
 name = "example-console-eq"
 version = "1.0.0-beta.2"
 dependencies = [

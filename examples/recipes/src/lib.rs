@@ -26,6 +26,7 @@ macro_rules! recipes {
 recipes! {
     new_plugin => "new-plugin.md",
     add_editor => "add-editor.md",
+    custom_editor => "custom-editor.md",
     dsp_eq_comp => "dsp-eq-comp.md",
     state_and_presets => "state-and-presets.md",
     midi_and_mpe => "midi-and-mpe.md",

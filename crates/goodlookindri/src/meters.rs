@@ -451,19 +451,25 @@ pub fn draw_led_bloom(scene: &mut Scene, s: Rect, colour: Color, brightness: f32
     scene.glow_round(s.expanded(e), 2.0 + e, colour.with_alpha(0.20 * k), e * 1.6, Blend::Add);
 }
 
+/// A row of LEDs, -48 to 0 dB.
 pub fn draw_led_ladder(scene: &mut Scene, r: Rect, horizontal: bool, level_db: f32, peak_db: f32, segments: i32) {
+    led_ladder(scene, r, horizontal, level_db, peak_db, segments, -48.0);
+}
+
+/// [`draw_led_ladder`] from `low` dB to 0 dB.
+pub(crate) fn led_ladder(scene: &mut Scene, r: Rect, horizontal: bool, level_db: f32, peak_db: f32, segments: i32, low: f32) {
     let segments = segments.max(1);
     let span = if horizontal { r.w } else { r.h };
     let gap = (span / segments as f32 * 0.17).clamp(1.5, 3.0);
     let seg_len = (span - gap * (segments - 1) as f32) / segments as f32;
-    let peak_idx = (db_position(peak_db, -48.0, 0.0) * (segments - 1) as f32 + 0.5).floor();
+    let peak_idx = (db_position(peak_db, low, 0.0) * (segments - 1) as f32 + 0.5).floor();
     // Recessed channel the lenses sit in.
     let ch = Shape::Round(r.expanded(1.0), 2.0);
     scene.fill_shape(ch, Paint::Solid(Color(0xff040505)), 0.0, Blend::Over);
     let mut blooms = Vec::new();
     for i in 0..segments {
-        let db = -48.0 + 48.0 * (i + 1) as f32 / segments as f32;
-        let lit = level_db >= db - 48.0 / segments as f32 * 0.5 || i as f32 == peak_idx;
+        let db = low - low * (i + 1) as f32 / segments as f32;
+        let lit = level_db >= db + low / segments as f32 * 0.5 || i as f32 == peak_idx;
         let c = ladder_colour(db);
         let s = if horizontal {
             Rect::new(r.x + i as f32 * (seg_len + gap), r.y, seg_len, r.h)

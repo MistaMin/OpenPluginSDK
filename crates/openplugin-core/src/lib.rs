@@ -51,6 +51,7 @@ pub mod ara;
 pub mod automation;
 pub mod build;
 pub mod channels;
+mod control_grid;
 pub mod denormal;
 pub mod editor;
 pub mod expression;
@@ -77,6 +78,7 @@ pub mod preset;
 pub mod ramp;
 pub mod seqlock;
 pub mod session_data;
+mod shared_cache;
 pub mod smooth;
 pub mod spsc;
 pub mod state;
@@ -84,6 +86,7 @@ mod transport;
 pub mod worker;
 
 pub use channels::{Channels, ChannelsMut};
+pub use control_grid::ControlGrid;
 pub use denormal::DenormalGuard;
 #[cfg(feature = "automation")]
 pub use automation::{AutomationInterpolation, AutomationLane, AutomationMode};
@@ -104,7 +107,9 @@ pub use groups::{
 };
 pub use identity::{AuIds, ParamIdMap, ParamPins, PinError, PinFormat, Vst3Ids};
 pub use info::{AaxIds, Category, PluginInfo};
-pub use meters::MeterFrame;
+pub use meters::{Levels, MeterFrame};
+#[doc(hidden)]
+pub use meters::MeterRelay;
 pub use mpe::{MpeReceiver, MpeZones};
 pub use notify::HostNotifier;
 pub use param::{HostSpace, ParamInfo, ParamText, Skew, Taper, Unit};
@@ -116,6 +121,7 @@ pub use preset::{Preset, PresetBank, PresetError};
 pub use ramp::SampleRamp;
 pub use seqlock::Seqlock;
 pub use session_data::{OnLoad, SessionData};
+pub use shared_cache::SharedCache;
 pub use smooth::OnePole;
 pub use state::{
     decode_params, decode_session, encode_params, encode_session, join_session, restore_params,

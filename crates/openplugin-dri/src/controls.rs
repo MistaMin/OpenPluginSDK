@@ -9,7 +9,8 @@
 use goodlookindri::color::Color as GlColor;
 use goodlookindri::draw::{self as gl_draw, KnobMode};
 use goodlookindri::scene::{Point, Rect, Scene};
-use goodlookindri::{design, hardware, meters};
+use goodlookindri::{design, hardware, meters, theme};
+use goodlookindri_shell::text;
 
 use crate::canvas::DrawList;
 use crate::styles::{Color, MeterStyle};
@@ -25,6 +26,27 @@ fn gl_color(color: Color) -> GlColor {
 
 fn commit(dl: &mut DrawList, scene: Scene) {
     dl.append(scene);
+}
+
+/// The ink of names, and of values, where it reads.
+const NAME_INK: GlColor = GlColor(0xffffffff);
+const VALUE_INK: GlColor = GlColor(0xffb3cccc);
+
+/// The colour in the middle of a plate: what lit knobs reflect and text has to read on.
+pub(crate) fn plate_floor(plate: &design::Faceplate) -> GlColor {
+    GlColor(plate.bg_top).mix(GlColor(plate.bg_bottom), 0.5)
+}
+
+/// `ink`, moved only when it does not read on the plate in `dl`. With no plate the floor is not
+/// known, and the ink stays.
+fn on_floor(dl: &DrawList, ink: GlColor) -> GlColor {
+    dl.floor.map_or(ink, |floor| theme::readable(ink, &[GlColor(floor)], 4.5))
+}
+
+/// The plate in `dl` is so pale that dark scale marks read better on it than light ones.
+fn wants_dark_marks(dl: &DrawList) -> bool {
+    let (white, black) = (GlColor(0xffffffff), GlColor(0xff000000));
+    dl.floor.is_some_and(|f| theme::contrast(black, GlColor(f)) > theme::contrast(white, GlColor(f)))
 }
 
 /// Pointer angle for a rotary control, in radians from straight up: GoodLookin's sweep of
@@ -51,7 +73,7 @@ pub fn knob_angle(normalized: f32) -> f32 {
 pub fn draw_faceplate(dl: &mut DrawList, w: f32, h: f32, code: &str) {
     let Some(plate) = design::find_faceplate(code) else { return };
     // The lit knobs reflect the plate they sit on: its middle colour.
-    let floor = GlColor(plate.bg_top).mix(GlColor(plate.bg_bottom), 0.5);
+    let floor = plate_floor(plate);
     dl.floor = Some(floor.0);
     gl_draw::set_knob_floor(floor);
     let mut scene = Scene::new();
@@ -71,8 +93,9 @@ pub fn draw_faceplate(dl: &mut DrawList, w: f32, h: f32, code: &str) {
 ///
 /// `cx`, `cy` and `radius` are in points; `normalized` is the value 0..=1 (clamped, NaN
 /// is 0) turned into an angle by [`knob_angle`]. `label` is drawn 14 points below the
-/// knob and `value_text` 12 points under it. `cap_color` is the accent. Editor (main)
-/// thread; allocates the knob's scenes.
+/// knob and `value_text` 12 points under it. `cap_color` is the accent. On a plate from
+/// [`draw_faceplate`] the texts and scale marks turn dark or light where they would not read.
+/// Editor (main) thread; allocates the knob's scenes.
 #[allow(clippy::too_many_arguments)] // public drawing API; grouping would break callers
 pub fn draw_knob(
     dl: &mut DrawList,
@@ -92,17 +115,18 @@ pub fn draw_knob(
     if let Some(floor) = dl.floor {
         gl_draw::set_knob_floor(GlColor(floor));
     }
+    let dark_marks = wants_dark_marks(dl);
     let mut scene = Scene::new();
-    gl_draw::knob_named_mode(&mut scene, style_code, center, radius, angle, accent, false, tier);
+    gl_draw::knob_named_mode(&mut scene, style_code, center, radius, angle, accent, dark_marks, tier);
     let label_y = cy + radius + 14.0;
     let mut legend = Scene::new();
-    legend.text(Point::new(cx, label_y), label, GlColor(0xffffffff), 11.0, true);
-    legend.text(Point::new(cx, label_y + 12.0), value_text, GlColor(0xffb3cccc), 10.0, true);
+    legend.text(Point::new(cx, label_y), label, on_floor(dl, NAME_INK), 11.0, true);
+    legend.text(Point::new(cx, label_y + 12.0), value_text, on_floor(dl, VALUE_INK), 10.0, true);
     // A host without images gets the classic drawing in `commands`.
     let mut basic = Scene::new();
     if tier == KnobMode::Lit || style_code.starts_with("lit_") {
         let code = style_code.trim_start_matches("lit_");
-        gl_draw::knob_named_mode(&mut basic, code, center, radius, angle, accent, false, KnobMode::Classic);
+        gl_draw::knob_named_mode(&mut basic, code, center, radius, angle, accent, dark_marks, KnobMode::Classic);
     } else {
         basic = scene.clone();
     }
@@ -184,22 +208,23 @@ pub fn draw_fader(dl: &mut DrawList, cx: f32, y: f32, height: f32, db: f32, labe
     let r = Rect::new(cx - travel * 0.5, y, travel, 40.0);
     let panel = GlColor(dl.floor.unwrap_or(0xff14181b));
     meters::draw_fader_on(&mut scene, r, fader_db_to_pos(db), meters::FaderCap::Console, GlColor(0xffb8bcc0), r.h > r.w, true, panel);
-    scene.text(Point::new(cx, y + 52.0), label, GlColor(0xffffffff), 10.0, true);
+    scene.text(Point::new(cx, y + 52.0), label, on_floor(dl, NAME_INK), 10.0, true);
     let readout = if db <= -90.0 { "-inf dB".to_string() } else { format!("{db:.1} dB") };
-    scene.text(Point::new(cx, y + 66.0), readout, GlColor(0xffb3cccc), 9.0, true);
+    scene.text(Point::new(cx, y + 66.0), readout, on_floor(dl, VALUE_INK), 10.0, true);
     commit(dl, scene);
 }
 
 /// Draws a horizontal slider at `normalized` (0..=1) in a track `w` points wide and 28
-/// tall from `x, y`, with `label` above its left end and `value_text` starting above its
+/// tall from `x, y`, with `label` above its left end and `value_text` ending above its
 /// right end (both 10 points above `y`). Editor (main) thread; allocates.
 pub fn draw_slider(dl: &mut DrawList, x: f32, y: f32, w: f32, normalized: f32, label: &str, value_text: &str) {
     let mut scene = Scene::new();
     let r = Rect::new(x, y, w, 28.0);
     let panel = GlColor(dl.floor.unwrap_or(0xff14181b));
     meters::draw_fader_on(&mut scene, r, normalized, meters::FaderCap::Oval, GlColor(0xffe6eaee), r.h > r.w, true, panel);
-    scene.text(Point::new(x, y - 10.0), label, GlColor(0xffffffff), 10.0, false);
-    scene.text(Point::new(x + w, y - 10.0), value_text, GlColor(0xffb3cccc), 10.0, false);
+    scene.text(Point::new(x, y - 10.0), label, on_floor(dl, NAME_INK), 10.0, false);
+    let value_x = x + w - text::width(value_text, 10.0);
+    scene.text(Point::new(value_x, y - 10.0), value_text, on_floor(dl, VALUE_INK), 10.0, false);
     commit(dl, scene);
 }
 
@@ -234,6 +259,8 @@ fn format_pan(p: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use goodlookindri::scene::Cmd;
+    use goodlookindri::theme::contrast;
 
     #[test]
     fn test_fader_taper_roundtrip() {
@@ -291,6 +318,91 @@ mod tests {
         assert_eq!(images(&dl), 1);
         assert!((knob_angle(0.5)).abs() < 1e-6);
         assert!((knob_angle(1.0) - 0.8 * std::f32::consts::PI).abs() < 1e-6);
+    }
+
+    /// What `draw` adds after the faceplate `code` (after no plate for `None`).
+    fn on_plate(code: Option<&str>, draw: impl FnOnce(&mut DrawList)) -> (Option<GlColor>, Vec<Cmd>) {
+        let mut dl = DrawList::new();
+        if let Some(code) = code {
+            draw_faceplate(&mut dl, 300.0, 200.0, code);
+        }
+        let plate = dl.scene().cmds.len();
+        draw(&mut dl);
+        (dl.floor.map(GlColor), dl.scene().cmds[plate..].to_vec())
+    }
+
+    fn texts(cmds: &[Cmd]) -> Vec<(String, GlColor, f32, Point)> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Cmd::Text { text, color, size, at, .. } => Some((text.clone(), *color, *size, *at)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn three_controls(dl: &mut DrawList) {
+        dl.set_knob_tier(KnobMode::Flat);
+        draw_knob(dl, 50.0, 60.0, 24.0, 0.3, "GAIN", "1.5 dB", "Brit", Color::WHITE);
+        draw_fader(dl, 170.0, 20.0, 100.0, 0.0, "MASTER");
+        draw_slider(dl, 20.0, 150.0, 100.0, 0.4, "DRIVE", "40 %");
+    }
+
+    #[test]
+    fn names_and_values_read_on_every_plate() {
+        let _paint = crate::render::paint_lock();
+        let written = ["GAIN", "1.5 dB", "MASTER", "0.0 dB", "DRIVE", "40 %"];
+        for plate in design::FACEPLATES {
+            let (floor, cmds) = on_plate(Some(plate.code), three_controls);
+            let inks: Vec<_> = texts(&cmds).into_iter().filter(|t| written.contains(&t.0.as_str())).collect();
+            assert_eq!(inks.len(), written.len());
+            for (text, ink, size, _) in inks {
+                let is = contrast(ink, floor.unwrap());
+                assert!(is >= 4.5, "{}: {text} has {is:.2}", plate.code);
+                assert!(size >= 10.0, "{text} is {size} points");
+            }
+        }
+    }
+
+    #[test]
+    fn inks_stay_where_they_read_and_without_a_plate() {
+        let _paint = crate::render::paint_lock();
+        let inks = |code| texts(&on_plate(code, three_controls).1).into_iter().map(|t| t.1 .0).collect::<Vec<_>>();
+        for code in [Some("Navy"), None] {
+            let got = inks(code);
+            for ink in [0xffffffff, 0xffb3cccc] {
+                assert_eq!(got.iter().filter(|&&i| i == ink).count(), 3, "{code:?}: {got:08x?}");
+            }
+        }
+    }
+
+    #[test]
+    fn scale_marks_are_dark_on_a_pale_plate_only() {
+        let _paint = crate::render::paint_lock();
+        let marks = |code| {
+            let knob = |dl: &mut DrawList| draw_knob(dl, 50.0, 60.0, 24.0, 0.3, "", "", "Chk", Color::WHITE);
+            let (floor, cmds) = on_plate(code, knob);
+            let ink = cmds.iter().find_map(|c| match c {
+                Cmd::Line { color, .. } => Some(*color),
+                Cmd::FillEllipse { top, .. } => Some(*top),
+                _ => None,
+            });
+            (floor, ink.expect("a scale"))
+        };
+        for code in ["Silver", "Cream"] {
+            let (floor, ink) = marks(Some(code));
+            assert!(contrast(ink, floor.unwrap()) >= 4.5, "{code}: {ink:?}");
+        }
+        assert_eq!(marks(Some("Navy")).1, marks(None).1);
+    }
+
+    #[test]
+    fn a_slider_value_ends_where_the_track_ends() {
+        let _paint = crate::render::paint_lock();
+        for value in ["40 %", "-12.5 dB"] {
+            let (_, cmds) = on_plate(None, |dl| draw_slider(dl, 20.0, 50.0, 100.0, 0.4, "DRIVE", value));
+            let (_, _, size, at) = texts(&cmds).into_iter().find(|t| t.0 == value).unwrap();
+            assert!((at.x + text::width(value, size) - 120.0).abs() < 0.01, "{value} starts at {}", at.x);
+        }
     }
 
     #[test]

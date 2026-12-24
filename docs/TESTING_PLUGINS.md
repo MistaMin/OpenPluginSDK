@@ -53,7 +53,7 @@ rest runs.
 
 | Check | Passes when |
 | --- | --- |
-| `no_alloc` | `process`, `process_buses`, `set_param`, `set_transport`, note and MIDI calls, `pull_midi` and `reset` make no allocation and no free. |
+| `no_alloc` | `process`, `process_buses`, `set_param`, `set_transport`, note and MIDI calls, `pull_midi` and `reset` make no allocation and no free. Not covered: `latency`, `tail`, `meters`, `bus_meters`, `set_param_index`, `set_host_bypass`, the `_ref` note calls, expressions, modulation, `pull_note_end` and the 64-bit calls. `check_audio_calls` covers those ([below](#more-checks)). |
 | `no_panic` | No call panics, with hostile parameters, transport, MIDI and state bytes (panics are caught). |
 | `finite_output` | Finite input gives finite output. |
 | `no_denormals` | No subnormal number appears in the output, including while a tail decays. |
@@ -120,6 +120,73 @@ thread sanitizer, or a profiler that shows time in `pthread_mutex_lock`, for tha
 
 Allocation is counted for the calling thread only, so a plugin that hands work to its own thread is not
 seen. A first-block allocation after `prepare` is counted, because it is on the audio path.
+
+## More checks
+
+`conformance` holds every plugin to the same rules. The functions here ask for more than every plugin can
+promise, or need something from you, so each is a call of its own and none of them changes what
+`conformance` reports. Each returns a `Result` whose error says what went wrong and where: the parameter
+or preset, and the first sample that differs.
+
+| Function | Passes when |
+| --- | --- |
+| `check_audio_calls(make)` | The calls that shells make around `process` on the audio thread (see `no_alloc` above) make no allocation, no free and no panic. Needs `install_allocator!()`, and is an error without it. |
+| `check_block_invariance(make, &options)` | The output is the same whatever block sizes the host uses. |
+| `check_reset_is_fresh(make, &options)` | After playing and `reset`, the plugin sounds like a new instance. |
+| `check_param_rewrite(make, except, &options)` | Writing the value a parameter already has changes nothing. List a trigger or a "clear" button in `except`. |
+| `check_param_text(params)` | The text a parameter shows reads back as the same value. |
+| `check_latency_bound(make)` | `latency()` stays within `max_latency()`, or within the latency after `prepare` when that is `None`. |
+| `check_presets(make, &options)` | Every factory preset is complete, and makes a sound that is neither silent nor too loud. |
+| `check_param_table(released, params)` | The parameters still match the table you released ([below](#the-released-parameter-table)). |
+| `check_param_ids(params)` | No id is empty or used twice, and AAX can carry each of them. For use before a first release. |
+
+```rust
+use openplugin_testing::{check_audio_calls, check_block_invariance, check_param_rewrite, DeterminismOptions};
+
+openplugin_testing::install_allocator!();
+
+#[test]
+fn keeps_its_promises() {
+    check_audio_calls(MyPlugin::default).unwrap();
+    check_block_invariance(MyPlugin::default, &DeterminismOptions::default()).unwrap();
+    check_param_rewrite(MyPlugin::default, &["clear"], &DeterminismOptions::default()).unwrap();
+}
+```
+
+The two determinism checks and `check_param_rewrite` compare sample by sample, exactly by default. A
+plugin that updates its controls once per block, not once per sample, differs a little by design: give it
+a `DeterminismOptions::tolerance`. One that is random on purpose, or that follows the clock, cannot pass.
+
+### The released parameter table
+
+Projects and automation find a parameter by its id, and automation is stored as a position in its range.
+So a changed id, range or taper breaks saved projects. `write_param_table` writes one line of text per
+parameter. Keep that file in the repository, and compare with it in a test:
+
+```rust
+use openplugin_testing::check_param_table;
+
+#[test]
+fn parameters_match_the_release() {
+    check_param_table(include_str!("released_params.txt"), &PARAMS).unwrap();
+}
+```
+
+New parameters at the end, new display names and new choice texts pass. When the test fails after a change
+you meant, write the file again and read its diff.
+
+### Measuring
+
+- `thd_n_db(samples, freq_hz, sample_rate)` gives distortion plus noise relative to a tone, in dB, and
+  `tone_amplitude` the level of that tone. Neither needs a window or a whole number of periods. Use at
+  least 10 periods, and cut off the start of the render, where filters and delays fill up.
+- `Digest` turns a render into one number, to see whether a change that should only make the code faster
+  also changed the output. Compare digests from one machine and one compiler only, so do not keep them in
+  the repository.
+- `process_counters()` gives the instructions and cycles the whole process has used (macOS), and
+  `thread_cpu_time()` the processor time of the calling thread (macOS and Linux). On a busy machine the
+  instruction count says more than a clock. Run such a test with `-- --test-threads=1`. Both return `None`
+  where the system has no such counter.
 
 ## Benchmarks
 

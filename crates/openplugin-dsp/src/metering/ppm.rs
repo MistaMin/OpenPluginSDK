@@ -187,18 +187,27 @@ impl PpmType {
     }
 }
 
-const TAPS: usize = 16;
-const MAX_FACTOR: usize = 8;
+pub(crate) const TAPS: usize = 16;
+pub(crate) const MAX_FACTOR: usize = 8;
 const KAISER_BETA: f64 = 7.0;
 /// The rectifier runs at this rate or above (while a factor up to 8 allows).
 const DETECTOR_RATE: f32 = 352_800.0;
 /// A stage below this (-240 dB) is set to zero, so silence leaves no denormals.
 const STAGE_FLOOR: f64 = 1.0e-12;
 
+/// The oversampling factor of the rectifier at `rate` Hz: 8, 4, 2 or 1.
+pub(crate) fn rectifier_factor(rate: f32) -> usize {
+    let mut factor = 1;
+    while factor < MAX_FACTOR && rate * (factor as f32) < DETECTOR_RATE {
+        factor *= 2;
+    }
+    factor
+}
+
 /// Kaiser-windowed sinc interpolator, cut-off at the input Nyquist rate, each
 /// phase normalised to unity gain at DC. `[p][k]` multiplies the `k`-th newest
 /// input sample for output phase `p`.
-fn interpolator(factor: usize) -> [[f32; TAPS]; MAX_FACTOR] {
+pub(crate) fn interpolator(factor: usize) -> [[f32; TAPS]; MAX_FACTOR] {
     let mut out = [[0.0f32; TAPS]; MAX_FACTOR];
     let n = TAPS * factor;
     let centre = (n as f64 - 1.0) / 2.0;
@@ -218,6 +227,15 @@ fn interpolator(factor: usize) -> [[f32; TAPS]; MAX_FACTOR] {
         }
     }
     out
+}
+
+/// Magnitude of one interpolated phase of `history` (newest sample first).
+/// Samples near `f32::MAX` overflow the sum; it stops there, because an
+/// infinite value would never leave the meter's state.
+#[inline]
+pub(crate) fn rectified(phase: &[f32; TAPS], history: &[f32; TAPS]) -> f64 {
+    let v: f32 = phase.iter().zip(history).map(|(a, b)| a * b).sum();
+    f64::from(v.abs().min(f32::MAX))
 }
 
 /// Where one stage settles on a steady sine of unit peak: the charge taken
@@ -277,10 +295,7 @@ impl Ppm {
     /// state, no allocation.
     pub fn new(sample_rate: f32, kind: PpmType) -> Self {
         let rate = crate::rate::effective_rate(sample_rate);
-        let mut factor = 1;
-        while factor < MAX_FACTOR && rate * (factor as f32) < DETECTOR_RATE {
-            factor *= 2;
-        }
+        let factor = rectifier_factor(rate);
         let detector_rate = f64::from(rate) * factor as f64;
         let (db, seconds) = kind.return_time();
         let lambda = f64::from(db) / f64::from(seconds) * std::f64::consts::LN_10 / 20.0;
@@ -327,12 +342,11 @@ impl Ppm {
             self.history.copy_within(0..TAPS - 1, 1);
             self.history[0] = x;
             for phase in &self.taps[..self.factor] {
-                let v: f32 = phase.iter().zip(&self.history).map(|(a, b)| a * b).sum();
-                self.charge(&mut stage, f64::from(v.abs()));
+                self.charge(&mut stage, rectified(phase, &self.history));
             }
         }
         self.stage = stage;
-        self.level = (self.gain[0] * stage[0] + self.gain[1] * stage[1]) as f32;
+        self.level = crate::finite_f32(self.gain[0] * stage[0] + self.gain[1] * stage[1]);
         self.level
     }
 
@@ -742,6 +756,40 @@ mod tests {
         p.reset();
         assert_eq!(p.level_dbfs(), -120.0);
         assert_eq!(p.next(0.0), 0.0);
+    }
+
+    /// The largest finite samples overflow the interpolator; the stages must
+    /// stay finite, or the meter would read infinity until it is reset.
+    #[test]
+    fn the_largest_samples_do_not_stick() {
+        for fs in [48_000.0, 384_000.0] {
+            let mut p = Ppm::new(fs, PpmType::Ebu);
+            for n in 0..64 {
+                p.next(if n % 3 == 0 { f32::MIN } else { f32::MAX });
+            }
+            assert!(p.stage.iter().all(|y| y.is_finite()), "at {fs} Hz: {:?}", p.stage);
+        }
+        let mut p = Ppm::new(48_000.0, PpmType::Ebu);
+        assert!((0..96_000).all(|_| p.next(f32::MAX).is_finite()));
+    }
+
+    /// Tech 3205-E 3.4: a pulse of one polarity lasting 100 us reads at least
+    /// 10 dB under one of 1 ms. The nearest whole number of samples, rounded up
+    /// (the harder case), stands for 100 us.
+    #[test]
+    fn a_100_us_pulse_reads_10_db_under_a_1_ms_pulse() {
+        for kind in TYPE_II {
+            for fs in RATES {
+                let peak = |samples: usize| {
+                    let mut p = Ppm::new(fs as f32, kind);
+                    let rest = (0.02 * fs) as usize;
+                    (0..samples + rest).fold(0.0f64, |max, i| max.max(f64::from(p.next(if i < samples { 1.0 } else { 0.0 }))))
+                };
+                let got = db(peak((1e-4 * fs).ceil() as usize) / peak((1e-3 * fs).round() as usize));
+                assert!(got <= -10.0, "{kind:?} at {fs} Hz: {got:.2} dB");
+                assert!(got > -19.0, "{kind:?} at {fs} Hz: the pulse reads at all, {got:.2} dB");
+            }
+        }
     }
 
     /// Silence takes the reading to exactly zero: no denormals are left to decay.

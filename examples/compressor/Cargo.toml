@@ -1,0 +1,16 @@
+[package]
+name = "example-compressor"
+description = "A compressor with 12 parameters whose whole editor is 14 lines"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+openplugin = { workspace = true }
+
+[dev-dependencies]
+openplugin-testing = { workspace = true }

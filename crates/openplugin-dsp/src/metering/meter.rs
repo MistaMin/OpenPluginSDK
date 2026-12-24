@@ -9,6 +9,8 @@
 //! from the input/output ratio.
 #![allow(deprecated)] // this module defines the deprecated items
 
+use crate::ppm::{interpolator, rectified, rectifier_factor, MAX_FACTOR, TAPS};
+
 /// A one-pole VU approximation with a 300 ms time constant (see the module
 /// documentation for why it is deprecated). Plain state, no allocation.
 #[derive(Debug, Clone)]
@@ -96,6 +98,18 @@ mod vu_meter_tests {
 /// discretised with the bilinear transform. The input is the full-wave
 /// rectified (average-responding) signal scaled by `pi / (2 sqrt 2)`, so a
 /// steady sine reads its RMS, the VU convention.
+///
+/// The rectifier works on the oversampled signal, with the interpolator of
+/// [`crate::Ppm`] (8x below 88.2 kHz, 4x below 176.4 kHz, 2x below 352.8 kHz).
+/// At the host rate the average of `|x|` depends on where the samples fall in
+/// each cycle: a tone at a quarter of the rate would read up to 2.1 dB low, and
+/// one just beside it would make the needle swing. Tones read within 0.1 dB of
+/// 1 kHz up to 17 kHz at 44.1 kHz and up to 18 kHz at 48 kHz. The interpolator
+/// rolls off above that: 20 kHz reads 1.7 dB low at 44.1 kHz and 0.5 dB low at
+/// 48 kHz. At 96 kHz, 24 kHz reads up to 0.1 dB and 32 kHz up to 0.2 dB low. This
+/// costs 16 multiply-adds per oversampled sample (128 per input sample at
+/// 48 kHz), and the needle lags by 8 samples.
+///
 /// Plain state, no allocation; one per channel, owned by the audio thread.
 ///
 /// # Example
@@ -118,6 +132,11 @@ pub struct VuIec {
     a: [f64; 2],
     z: [f64; 2],
     y: f64,
+    /// Oversampling factor of the rectifier.
+    factor: usize,
+    taps: [[f32; TAPS]; MAX_FACTOR],
+    /// `history[0]` is the newest input sample.
+    history: [f32; TAPS],
 }
 
 /// Time (in units of 1 / wn) at which a second-order step response with
@@ -146,7 +165,9 @@ impl VuIec {
     /// A needle at rest for `sample_rate` in Hz (an out-of-range rate is clamped
     /// to the SDK's range). Does not allocate.
     pub fn new(sample_rate: f32) -> Self {
-        let fs = f64::from(crate::rate::effective_rate(sample_rate));
+        let rate = crate::rate::effective_rate(sample_rate);
+        let factor = rectifier_factor(rate);
+        let fs = f64::from(rate);
         let zeta = Self::DAMPING;
         let wn = second_order_rise(zeta, 0.99) / Self::RISE_SECONDS;
         // Bilinear: s = 2 fs (1 - z^-1) / (1 + z^-1).
@@ -158,6 +179,9 @@ impl VuIec {
             a: [(2.0 * wn * wn - 2.0 * k * k) / a0, (k * k - 2.0 * zeta * wn * k + wn * wn) / a0],
             z: [0.0; 2],
             y: 0.0,
+            factor,
+            taps: interpolator(factor),
+            history: [0.0; TAPS],
         }
     }
 
@@ -165,17 +189,27 @@ impl VuIec {
     pub fn reset(&mut self) {
         self.z = [0.0; 2];
         self.y = 0.0;
+        self.history = [0.0; TAPS];
     }
 
     /// One sample; returns the needle position (linear, RMS-calibrated).
     #[inline]
     pub fn next(&mut self, x: f32) -> f32 {
-        let rect = if x.is_finite() { f64::from(x.abs()) } else { 0.0 } * (std::f64::consts::PI / (2.0 * std::f64::consts::SQRT_2));
+        let x = if x.is_finite() { x } else { 0.0 };
+        let mean = if self.factor == 1 {
+            f64::from(x.abs())
+        } else {
+            self.history.copy_within(0..TAPS - 1, 1);
+            self.history[0] = x;
+            let phases = &self.taps[..self.factor];
+            phases.iter().map(|phase| rectified(phase, &self.history)).sum::<f64>() / self.factor as f64
+        };
+        let rect = mean * (std::f64::consts::PI / (2.0 * std::f64::consts::SQRT_2));
         let y = self.b[0] * rect + self.z[0];
         self.z[0] = self.b[1] * rect - self.a[0] * y + self.z[1];
         self.z[1] = self.b[2] * rect - self.a[1] * y;
         self.y = y;
-        y as f32
+        crate::finite_f32(y)
     }
 
     /// Feeds a block and returns the needle position after its last sample
@@ -635,8 +669,92 @@ mod vu_iec_tests {
         assert!((last - rms).abs() < 0.005, "{last}");
     }
 
+    /// Reading of a steady unit sine that starts at `phase`, in dB.
+    fn steady_db(rate: f32, hz: f64, phase: f64) -> f64 {
+        let mut vu = VuIec::new(rate);
+        for n in 0..(rate * 0.8) as usize {
+            vu.next((std::f64::consts::TAU * hz * n as f64 / f64::from(rate) + phase).sin() as f32);
+        }
+        20.0 * vu.y.log10()
+    }
+
+    /// Largest distance from the 1 kHz reading of three high tones, over 32
+    /// start phases (16 over half a turn: the rectifier makes the rest equal).
+    /// At fs/6, fs/4 and fs/3 the samples fall on the same few points of every
+    /// cycle, so the mean of the bare |x| depends on where they fall.
+    fn assert_high_tones_read_as_1_khz(rate: f32, tones: [f64; 3]) {
+        let reference = steady_db(rate, 1_000.0, 0.0);
+        let mut worst = [0.0f64; 3];
+        for (worst, hz) in worst.iter_mut().zip(tones) {
+            for step in 0..16 {
+                let off = steady_db(rate, hz, std::f64::consts::PI * f64::from(step) / 16.0) - reference;
+                if off.abs() > worst.abs() {
+                    *worst = off;
+                }
+            }
+        }
+        assert!(worst.iter().all(|w| w.abs() <= 0.1), "{rate} Hz: {tones:?} Hz read {worst:.3?} dB from 1 kHz");
+    }
+
+    #[test]
+    fn high_tones_read_the_same_at_every_phase_at_44_1_khz() {
+        assert_high_tones_read_as_1_khz(44_100.0, [7_350.0, 11_025.0, 14_700.0]);
+    }
+
+    #[test]
+    fn high_tones_read_the_same_at_every_phase_at_48_khz() {
+        assert_high_tones_read_as_1_khz(48_000.0, [8_000.0, 12_000.0, 16_000.0]);
+    }
+
+    /// The tones here are the audible ones: with the 4x rectifier of this rate,
+    /// 24 kHz and 32 kHz read up to 0.2 dB low.
+    #[test]
+    fn high_tones_read_the_same_at_every_phase_at_96_khz() {
+        assert_high_tones_read_as_1_khz(96_000.0, [8_000.0, 12_000.0, 16_000.0]);
+    }
+
+    /// 12 000.25 Hz at 48 kHz slides through every phase of fs/4 once a second.
+    #[test]
+    fn the_needle_stands_still_on_a_tone_beside_a_quarter_of_the_rate() {
+        let rate = 48_000.0f64;
+        let mut vu = VuIec::new(rate as f32);
+        let (mut low, mut high) = (f64::MAX, 0.0f64);
+        for n in 0..(3.0 * rate) as usize {
+            vu.next((std::f64::consts::TAU * 12_000.25 * n as f64 / rate).sin() as f32);
+            if n as f64 >= rate {
+                low = low.min(vu.y);
+                high = high.max(vu.y);
+            }
+        }
+        let swing = 20.0 * (high / low).log10();
+        assert!(swing < 0.1, "the needle swings {swing:.3} dB");
+    }
+
+    #[test]
+    fn silence_and_bad_samples_stay_finite() {
+        for rate in [48_000.0, 96_000.0, 384_000.0] {
+            let mut vu = VuIec::new(rate);
+            assert_eq!(vu.process(&[0.0; 512]), 0.0);
+            assert_eq!(vu.process(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY]), 0.0);
+            // The largest finite samples must not overflow into the needle.
+            for n in 0..64 {
+                assert!(vu.next(if n % 3 == 0 { -f32::MAX } else { f32::MAX }).is_finite());
+            }
+            vu.process(&[0.0; 4_096]);
+            assert!(vu.y.is_finite() && vu.level_db().is_finite());
+            vu.reset();
+            assert_eq!(vu.next(0.0), 0.0);
+        }
+    }
+
     /// The legacy meter does not meet the standard; recorded so the reason
     /// for `VuIec` stays on the page.
+    #[test]
+    fn the_largest_samples_keep_the_iec_needle_finite() {
+        let mut vu = VuIec::new(48_000.0);
+        assert!((0..96_000).all(|_| vu.next(f32::MAX).is_finite()));
+    }
+
     #[test]
     fn the_one_pole_vu_meter_is_too_slow_for_iec() {
         let rate = 48_000.0f32;

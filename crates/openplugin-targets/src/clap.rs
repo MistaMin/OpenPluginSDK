@@ -30,7 +30,7 @@ use openplugin_core::EditorFactory;
 use openplugin_core::{
     Channels, ChannelsMut,
     decode_session, encode_params, encode_session, has_state_chunk, identity::clap_id_valid, mpe, release_momentary, sample_rate_supported, BusMeters, EditorState, Expression,
-    ExpressionSet, Gesture, GestureQueue, HostNotifier, HostSpace, IoConfig, MpeReceiver, NoteRef, MeterFrame, ParamCursor, ParamFlags, ParamIdMap, ParamInfo, ParamPlane, PinFormat, Plugin, PluginGate, PluginInfo, PortKind,
+    ExpressionSet, Gesture, GestureQueue, HostNotifier, HostSpace, IoConfig, MpeReceiver, NoteRef, MeterFrame, MeterRelay, ParamCursor, ParamFlags, ParamIdMap, ParamInfo, ParamPlane, PinFormat, Plugin, PluginGate, PluginInfo, PortKind,
     Seqlock, SessionData, SpeakerLayout, Tail, TrackInfo, Transport, MAX_AUDIO_CHANNELS,
 };
 use openplugin_core::session_data::decode_record;
@@ -245,6 +245,8 @@ struct Instance {
     #[cfg(all(feature = "editor", any(target_os = "macos", target_os = "linux", windows)))]
     gui: Option<gui::Gui>,
     meters: Seqlock<MeterFrame>,
+    /// The same frames on their way to the open editor.
+    levels: Arc<MeterRelay>,
     bus_meters: Seqlock<BusMeters>,
     sched: [Sched; MAX_SCHED],
     sched_count: usize,
@@ -734,6 +736,14 @@ fn apply_group(instance: &mut Instance, start: usize, end: usize) {
     sync_bypass(instance);
 }
 
+/// The host's samples for the plugin, with 0 for one that is not finite: a filter that has
+/// read one NaN stays silent for good. The host layer does the same for the other formats.
+pub(crate) fn copy_in(src: &[f32], dst: &mut [f32]) {
+    for (out, sample) in dst.iter_mut().zip(src) {
+        *out = if sample.is_finite() { *sample } else { 0.0 };
+    }
+}
+
 fn copy_bus(buffers: &mut [Vec<f32>], input: &clap_audio_buffer, start: usize, frames: usize) {
     let host_channels = input.channel_count as usize;
     for (channel, dst_buf) in buffers.iter_mut().enumerate() {
@@ -747,7 +757,7 @@ fn copy_bus(buffers: &mut [Vec<f32>], input: &clap_audio_buffer, start: usize, f
             dst.fill(0.0);
         } else {
             let samples = unsafe { std::slice::from_raw_parts(src.add(start), frames) };
-            dst.copy_from_slice(samples);
+            copy_in(samples, dst);
         }
     }
 }
@@ -836,7 +846,9 @@ fn render_block(
         done = chunk_end;
     }
     apply_overflow_params(instance);
-    instance.meters.publish(instance.inner.meters());
+    let meters = instance.inner.meters();
+    instance.meters.publish(meters);
+    instance.levels.push(meters);
     instance.bus_meters.publish(instance.inner.bus_meters());
     watch_latency(instance);
     watch_tail(instance);
@@ -2530,6 +2542,7 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
         #[cfg(all(feature = "editor", any(target_os = "macos", target_os = "linux", windows)))]
         gui: None,
         meters: Seqlock::new(MeterFrame::SILENT),
+        levels: Arc::new(MeterRelay::new()),
         bus_meters: Seqlock::new(BusMeters::SILENT),
         sched: [Sched::empty(); MAX_SCHED],
         sched_count: 0,
@@ -3147,7 +3160,12 @@ mod gui {
             let mut mirror = ValueMirror::new(plane.len());
             // The current values before the first frame, then whatever changes.
             mirror.update(editor.as_mut(), |i| plane.load(i));
-            let poll = Box::new(move |editor: &mut dyn Editor| mirror.update(editor, |i| plane.load(i)));
+            let levels = instance.levels.clone();
+            levels.take(); // what piled up while no editor was open
+            let poll = Box::new(move |editor: &mut dyn Editor| {
+                mirror.update(editor, |i| plane.load(i));
+                levels.show(editor);
+            });
             match EditorView::new(editor, Some(poll)) {
                 Some(view) => {
                     instance.gui = Some(Gui { view });
@@ -3647,6 +3665,78 @@ mod tests {
         fn accepts_sample_rate(&self, sample_rate: f32) -> bool {
             sample_rate == 48_000.0 || sample_rate == 96_000.0
         }
+    }
+
+    /// Reduces by what its first sample says, in dB.
+    #[cfg(feature = "editor")]
+    struct Reducer(f32);
+
+    #[cfg(feature = "editor")]
+    impl Plugin for Reducer {
+        fn info(&self) -> &'static PluginInfo { &INFO }
+        fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+        fn reset(&mut self) {}
+        fn set_param(&mut self, _: &str, _: f32) -> bool { false }
+        fn param(&self, _: &str) -> Option<f32> { None }
+        fn process(&mut self, io: &mut [&mut [f32]], _: usize) { self.0 = io[0][0]; }
+        fn meters(&self) -> MeterFrame {
+            let mut frame = MeterFrame::SILENT;
+            frame.reduction_db = self.0;
+            frame
+        }
+    }
+
+    #[cfg(feature = "editor")]
+    #[test]
+    fn levels_reach_the_editor_with_the_highest_since_the_last_poll() {
+        struct Shown(Vec<f32>);
+        impl openplugin_core::Editor for Shown {
+            fn size(&self) -> (u32, u32) { (1, 1) }
+            fn param_changed(&mut self, _: usize, _: f32) {}
+            fn meters_changed(&mut self, frame: &MeterFrame) { self.0.push(frame.reduction_db); }
+            fn render(&mut self, _: f32) -> openplugin_core::Frame<'_> { openplugin_core::Frame::new(&[], 0, 0) }
+        }
+        let mut adapter = ClapAdapter::new(Reducer(0.0));
+        assert!(adapter.activate(48_000.0, 1, 64));
+        let plugin = adapter.as_plugin();
+        let run = |reduction: f32| {
+            let mut samples = [reduction; 8];
+            let mut data = samples.as_mut_ptr();
+            let mut buffer = || clap_audio_buffer {
+                data32: &mut data,
+                data64: std::ptr::null_mut(),
+                channel_count: 1,
+                latency: 0,
+                constant_mask: 0,
+            };
+            let inputs = buffer();
+            let mut outputs = buffer();
+            let block = clap_process {
+                steady_time: 0,
+                frames_count: 8,
+                transport: std::ptr::null(),
+                audio_inputs: &inputs,
+                audio_outputs: &mut outputs,
+                audio_inputs_count: 1,
+                audio_outputs_count: 1,
+                in_events: std::ptr::null(),
+                out_events: std::ptr::null(),
+            };
+            assert_ne!(unsafe { (*plugin).process.unwrap()(plugin, &block) }, PROCESS_ERROR);
+        };
+        // The relay the three `gui.create` hand to their poll.
+        let levels = adapter.field(|raw| unsafe { std::ptr::addr_of!((*raw).levels) }).unwrap().clone();
+        let mut editor = Shown(Vec::new());
+        levels.show(&mut editor);
+        assert!(editor.0.is_empty(), "no audio yet");
+        run(3.0);
+        levels.show(&mut editor);
+        levels.show(&mut editor);
+        run(9.0);
+        run(1.0);
+        levels.show(&mut editor);
+        assert_eq!(editor.0, [3.0, 9.0]);
+        assert_eq!(adapter.meters().reduction_db, 1.0, "`meters` stays the last block");
     }
 
     #[test]

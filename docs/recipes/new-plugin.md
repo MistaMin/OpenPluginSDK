@@ -173,4 +173,13 @@ fn conforms() {
 Notes:
 - Keep `note_ports()` returning `false`/`false` for audio effects; the default requests note input.
 - Return `state_is_parameters_only() -> true` only when `save_state` always returns `None`.
-- To add a GUI later, enable `openplugin/dri` and pass `editor = make_editor` to each export macro.
+- To add a GUI, pass `editor = make_editor` to each export macro and write one line. It shows every parameter, in one section per group ([add-editor.md](add-editor.md)):
+
+```rust
+# use openplugin::prelude::*;
+# static PARAMS: [ParamInfo; 1] = [ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db)];
+# static INFO: PluginInfo = PluginInfo::new("com.example.gain", "Gain", "Example", "1.0.0", Category::Utility, &PARAMS);
+pub fn make_editor(host: EditorHost) -> Option<Box<dyn Editor>> {
+    openplugin::dri::panel::Panel::new(&INFO).open(host)
+}
+```
