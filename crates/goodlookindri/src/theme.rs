@@ -282,7 +282,14 @@ impl Theme {
         // A plate is a gradient: ink has to read at both ends of it.
         let on = [Color(p.panel_top), Color(p.panel_bottom)];
         let mid = on[0].mix(on[1], 0.5);
-        let text = readable(Color(p.text), &on, 4.5);
+        // A plate is drawn up to 28 % darker to the lower right than its colours say. Text on a
+        // pale plate has to read there too; where not even black can, the two ends have to do.
+        let black = c(0x000000);
+        let shade = Color(p.bg_bottom).mix(black, 0.28);
+        let shaded = [on[0], on[1], shade];
+        let pale = contrast(black, shade) >= 4.5;
+        let under_text = if pale { &shaded[..] } else { &on[..] };
+        let text = readable(Color(p.text), under_text, 4.5);
         let accent = readable(Color(p.accent), &on, 3.0);
         Some(Theme {
             name: p.code,
@@ -293,7 +300,7 @@ impl Theme {
             line: mid.mix(text, 0.35),
             edge: readable(mid.mix(text, 0.5), &on, 3.0),
             text,
-            dim: readable(Color(p.text_mid), &on, 4.5),
+            dim: readable(Color(p.text_mid), under_text, 4.5),
             accent,
             on_accent: readable(c(0x07111d), &[accent], 4.5),
             ok: c(0x35c979),
@@ -338,7 +345,8 @@ impl Theme {
         if self.plate.is_empty() {
             10.0
         } else {
-            h.min(ROW) + 4.0
+            // The shadow round a lit key: a visible trace 29 points past a row of `ROW`.
+            h.min(ROW) + 6.0
         }
     }
 
