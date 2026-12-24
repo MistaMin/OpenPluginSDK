@@ -2,7 +2,7 @@
 
 ## Purpose
 
-True-peak meter (`TruePeakMeter`), peak/RMS/VU banks (`MeterBank`, `VuIec`, `BlockLevel`), PPM (`Ppm`), K-system meter (`KMeter`), lock-free scope feed (`scope_feed`), and ITU-R BS.1770-4 / EBU R 128 loudness metering and matching (`Loudness`, `EbuMeter`, `LoudnessMatch`).
+True-peak meter (`TruePeakMeter`), peak/RMS/VU banks (`MeterBank`, `VuIec`, `BlockLevel`), PPM (`Ppm`), K-system meter (`KMeter`), overs counter with clip latch (`OverCounter`), A and C weighting (`WeightingFilter`), lock-free scope feed (`scope_feed`), and ITU-R BS.1770-4 / EBU R 128 loudness metering and matching (`Loudness`, `EbuMeter`, `LoudnessMatch`).
 
 **Cargo feature:** `metering` (pulls `surround`). Via `openplugin`: `dsp-metering`.
 
@@ -48,6 +48,8 @@ fn feed(meters: &mut Meters, left: &[f32], right: &[f32]) {
 - **Channel weights and LFE:** `Loudness` weights channels by role via `bs1770_weight` (BS.1770-4 / EBU R 128: `1.0` for L/R/C/heights/wides, `1.41` for surrounds, `0.0` for `SURROUND_LFE`). Use `Loudness::for_layout` or `Loudness::with_roles` for surround buses—never pass raw channel indices as roles.
 - **Lock-free scope feed:** `scope_feed` returns a single-producer/single-consumer `ScopeWriter`/`ScopeReader` backed by a `Seqlock`. The audio thread never blocks or allocates; the reader copies the newest consistent frame and may briefly retry during a publish.
 - **RT allocation:** `TruePeakMeter::new`, `Loudness::new`/`with_roles`/`for_layout`, and `scope_feed` allocate up front; `process`/`push`/`read` do not.
+- **VU cost and top octave:** `VuIec` rectifies an oversampled signal, 128 multiply-adds per input sample at 48 kHz. It reads within 0.1 dB up to 17 kHz at 44.1 kHz; 20 kHz reads 1.7 dB low there and 0.5 dB low at 48 kHz.
+- **Weighting near Nyquist:** `WeightingFilter` is bilinear. At 44.1 kHz it reads 0.9 dB high at 8 kHz and 4.2 dB low at 16 kHz; at 96 kHz 0.2 dB high and 0.5 dB low. `response_db` gives the exact figure.
 - **Deprecated VU type:** avoid deprecated `meter::VuMeter` (one-pole approximation); use `meter::VuIec`, which models the IEC 60268-17 second-order needle.
 
 ## API
