@@ -1,5 +1,8 @@
 //! The opt-in checks, each on a correct plugin and on one that breaks its rule.
 
+openplugin_testing::install_allocator!();
+
+mod audio_calls;
 mod counters;
 mod determinism;
 mod latency_bound;

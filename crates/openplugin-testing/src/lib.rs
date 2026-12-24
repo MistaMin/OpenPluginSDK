@@ -47,6 +47,7 @@
 #![deny(missing_docs)]
 
 pub mod alloc;
+mod audio_calls;
 pub mod bench;
 mod conformance;
 mod counters;
@@ -63,6 +64,7 @@ mod report;
 mod rig;
 pub mod rng;
 
+pub use audio_calls::check_audio_calls;
 pub use conformance::{Options, HOST_BLOCK_SIZES, HOST_SAMPLE_RATES, LATENCY_SETTLE_MS};
 pub use counters::{process_counters, thread_cpu_time, CpuCounters};
 pub use determinism::{check_block_invariance, check_reset_is_fresh, DeterminismOptions, Mismatch};

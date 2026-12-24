@@ -5,7 +5,7 @@ use openplugin_core::{Channels, ChannelsMut, IoConfig, NoteRef, Plugin, SessionD
 use crate::rng::Rng;
 
 /// The note a plugin with a note input is given.
-const NOTE: NoteRef = NoteRef::midi(0, 60);
+pub(crate) const NOTE: NoteRef = NoteRef::midi(0, 60);
 
 /// Input for a whole run: every channel is as long as the run.
 pub(crate) struct Signal {
@@ -27,9 +27,9 @@ pub(crate) struct Rig<P: Plugin> {
     pub plugin: P,
     pub max_block: usize,
     /// Main-bus buffers, `max_block` long each.
-    io: Vec<Vec<f32>>,
+    pub io: Vec<Vec<f32>>,
     side: Vec<Vec<f32>>,
-    layout: IoConfig,
+    pub layout: IoConfig,
 }
 
 impl<P: Plugin> Rig<P> {
@@ -95,8 +95,8 @@ impl<P: Plugin> Rig<P> {
         }
     }
 
-    /// Process `frames` samples of `input` from `from` and append the output to `out`.
-    fn block(&mut self, input: &Signal, from: usize, frames: usize, out: &mut [Vec<f32>]) {
+    /// Copy `frames` samples of `input` from `from` into the buffers.
+    pub fn load(&mut self, input: &Signal, from: usize, frames: usize) {
         for (c, buffer) in self.io.iter_mut().enumerate() {
             match input.main.get(c) {
                 Some(source) => buffer[..frames].copy_from_slice(&source[from..from + frames]),
@@ -106,6 +106,11 @@ impl<P: Plugin> Rig<P> {
         for (buffer, source) in self.side.iter_mut().zip(&input.side) {
             buffer[..frames].copy_from_slice(&source[from..from + frames]);
         }
+    }
+
+    /// Process `frames` samples of `input` from `from` and append the output to `out`.
+    fn block(&mut self, input: &Signal, from: usize, frames: usize, out: &mut [Vec<f32>]) {
+        self.load(input, from, frames);
         self.process(frames);
         for (to, buffer) in out.iter_mut().zip(&self.io) {
             to.extend_from_slice(&buffer[..frames]);
@@ -113,7 +118,7 @@ impl<P: Plugin> Rig<P> {
     }
 
     /// One `process` call on [`Rig::io`] as it is.
-    fn process(&mut self, frames: usize) {
+    pub fn process(&mut self, frames: usize) {
         let mut io = ChannelsMut::new(&mut self.io);
         let side = Channels::new(&self.side);
         match self.layout.sidechain {
