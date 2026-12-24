@@ -343,7 +343,7 @@ impl AdaaDroop {
             y += pole * (y - *last);
             *last = if y.abs() < 1e-12 { 0.0 } else { y };
         }
-        y as f32
+        crate::finite_f32(y)
     }
 }
 
@@ -542,5 +542,11 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_droop_filter_stays_finite_for_the_largest_samples() {
+        let mut droop = AdaaDroop::second_order();
+        assert!((0..64).all(|n| droop.process(if n % 2 == 0 { f32::MAX } else { f32::MIN }).is_finite()));
     }
 }

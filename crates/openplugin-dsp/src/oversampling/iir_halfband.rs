@@ -81,6 +81,10 @@ impl IirHalfband {
         {
             return Err(IirHalfbandError::BadSpec);
         }
+        // Closer to Nyquist the series below is not accurate.
+        if passband_hz > 0.4995 * sample_rate {
+            return Err(IirHalfbandError::TooSteep);
+        }
         // Selectivity of the analogue prototype: the ratio of the prewarped
         // edges, which lie mirrored about a quarter of the high rate.
         let k = (FRAC_PI_4 * 2.0 * passband_hz / sample_rate).tan().powi(2);
@@ -149,8 +153,8 @@ impl IirHalfband {
         let coeffs = &self.coeffs[..self.count];
         for (x, pair) in input.iter().zip(output.chunks_exact_mut(2)) {
             let x = clean(*x);
-            pair[0] = branch(coeffs, &mut self.up, 0, x) as f32;
-            pair[1] = branch(coeffs, &mut self.up, 1, x) as f32;
+            pair[0] = crate::finite_f32(branch(coeffs, &mut self.up, 0, x));
+            pair[1] = crate::finite_f32(branch(coeffs, &mut self.up, 1, x));
         }
     }
 
@@ -162,7 +166,7 @@ impl IirHalfband {
             let even = branch(coeffs, &mut self.down, 0, clean(pair[0]));
             let odd = branch(coeffs, &mut self.down, 1, self.late);
             self.late = clean(pair[1]);
-            *y = (0.5 * (even + odd)) as f32;
+            *y = crate::finite_f32(0.5 * (even + odd));
         }
     }
 }
@@ -352,5 +356,19 @@ mod tests {
             IirHalfband::design(48_000.0, 23_999.0, 120.0).unwrap_err(),
             IirHalfbandError::TooSteep
         );
+        assert_eq!(
+            IirHalfband::design(48_000.0, 23_999.9, 10.0).unwrap_err(),
+            IirHalfbandError::TooSteep
+        );
+    }
+
+    #[test]
+    fn the_largest_samples_stay_finite() {
+        let mut band = IirHalfband::design(48_000.0, 20_000.0, 90.0).unwrap();
+        let input: Vec<f32> = (0..64).map(|n| if n / 8 % 2 == 0 { f32::MAX } else { f32::MIN }).collect();
+        let (mut up, mut down) = (vec![0.0; 128], vec![0.0; 64]);
+        band.upsample_2x(&input, &mut up);
+        band.downsample_2x(&up, &mut down);
+        assert!(up.iter().chain(&down).all(|y| y.is_finite()));
     }
 }

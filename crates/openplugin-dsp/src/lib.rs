@@ -582,3 +582,9 @@ pub use phys_common::{stiff_partial_hz, MAX_DISPERSION_SECTIONS};
 pub use pluck::{PluckedString, Tuning};
 #[cfg(feature = "physical")]
 pub use waveguide::{BoreEnd, WaveguideBore, WaveguideString};
+
+/// Back to `f32`: a finite `x` beyond its range becomes the largest value, not infinity.
+#[inline]
+pub(crate) fn finite_f32(x: f64) -> f32 {
+    x.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32
+}

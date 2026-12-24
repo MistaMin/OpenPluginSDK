@@ -209,7 +209,7 @@ impl VuIec {
         self.z[0] = self.b[1] * rect - self.a[0] * y + self.z[1];
         self.z[1] = self.b[2] * rect - self.a[1] * y;
         self.y = y;
-        y as f32
+        crate::finite_f32(y)
     }
 
     /// Feeds a block and returns the needle position after its last sample
@@ -749,6 +749,12 @@ mod vu_iec_tests {
 
     /// The legacy meter does not meet the standard; recorded so the reason
     /// for `VuIec` stays on the page.
+    #[test]
+    fn the_largest_samples_keep_the_iec_needle_finite() {
+        let mut vu = VuIec::new(48_000.0);
+        assert!((0..96_000).all(|_| vu.next(f32::MAX).is_finite()));
+    }
+
     #[test]
     fn the_one_pole_vu_meter_is_too_slow_for_iec() {
         let rate = 48_000.0f32;

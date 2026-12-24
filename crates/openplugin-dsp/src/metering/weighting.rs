@@ -165,7 +165,7 @@ impl WeightingFilter {
             x = y;
         }
         // The curve is above 0 dB around 2.5 kHz: the largest inputs would not fit.
-        (x * self.gain).clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32
+        crate::finite_f32(x * self.gain)
     }
 
     /// Weights a block in place.

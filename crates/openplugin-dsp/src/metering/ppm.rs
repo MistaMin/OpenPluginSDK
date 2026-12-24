@@ -346,7 +346,7 @@ impl Ppm {
             }
         }
         self.stage = stage;
-        self.level = (self.gain[0] * stage[0] + self.gain[1] * stage[1]) as f32;
+        self.level = crate::finite_f32(self.gain[0] * stage[0] + self.gain[1] * stage[1]);
         self.level
     }
 
@@ -769,6 +769,8 @@ mod tests {
             }
             assert!(p.stage.iter().all(|y| y.is_finite()), "at {fs} Hz: {:?}", p.stage);
         }
+        let mut p = Ppm::new(48_000.0, PpmType::Ebu);
+        assert!((0..96_000).all(|_| p.next(f32::MAX).is_finite()));
     }
 
     /// Tech 3205-E 3.4: a pulse of one polarity lasting 100 us reads at least

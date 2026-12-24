@@ -106,8 +106,8 @@ impl BassMono {
             let amount = f64::from(amount);
             // Skipped at 0, where the subtraction could still turn -0.0 into 0.0.
             if amount > 0.0 {
-                *left = (l - amount * low) as f32;
-                *right = (r + amount * low) as f32;
+                *left = crate::finite_f32(l - amount * low);
+                *right = crate::finite_f32(r + amount * low);
             }
         }
     }
@@ -130,6 +130,16 @@ mod tests {
                 (state >> 8) as f32 / (1u32 << 23) as f32 - 1.0
             })
             .collect()
+    }
+
+    #[test]
+    fn the_largest_samples_stay_finite() {
+        let mut b = BassMono::new(48_000.0);
+        for x in [f32::MIN, f32::MAX] {
+            let (mut l, mut r) = (vec![x; 48_000], vec![-x; 48_000]);
+            b.process(&mut l, &mut r);
+            assert!(l.iter().chain(&r).all(|s| s.is_finite()));
+        }
     }
 
     fn bits(samples: &[f32]) -> Vec<u32> {
