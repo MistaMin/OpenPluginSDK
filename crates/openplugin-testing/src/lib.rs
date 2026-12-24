@@ -49,7 +49,9 @@
 pub mod alloc;
 pub mod bench;
 mod conformance;
+mod counters;
 mod determinism;
+mod digest;
 mod json;
 mod latency_bound;
 mod measure;
@@ -62,7 +64,9 @@ mod rig;
 pub mod rng;
 
 pub use conformance::{Options, HOST_BLOCK_SIZES, HOST_SAMPLE_RATES, LATENCY_SETTLE_MS};
+pub use counters::{process_counters, thread_cpu_time, CpuCounters};
 pub use determinism::{check_block_invariance, check_reset_is_fresh, DeterminismOptions, Mismatch};
+pub use digest::Digest;
 pub use latency_bound::check_latency_bound;
 pub use measure::{thd_n_db, tone_amplitude};
 pub use param_rewrite::check_param_rewrite;

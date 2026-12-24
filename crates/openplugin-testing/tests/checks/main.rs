@@ -1,5 +1,6 @@
 //! The opt-in checks, each on a correct plugin and on one that breaks its rule.
 
+mod counters;
 mod determinism;
 mod latency_bound;
 mod measure;
