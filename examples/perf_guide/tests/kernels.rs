@@ -68,6 +68,28 @@ fn sixteen_sample_coefficient_updates_follow_the_per_sample_sweep() {
 }
 
 #[test]
+fn the_control_grid_ignores_the_block_size() {
+    let render = |block: usize| {
+        let mut k = SweptLowpass::new(16);
+        k.prepare(48_000.0, 512, 2);
+        let mut out = noise(32_768, 2);
+        for at in (0..32_768).step_by(block) {
+            let end = (at + block).min(32_768);
+            let mut io: Vec<Vec<f32>> = out.iter().map(|c| c[at..end].to_vec()).collect();
+            k.process(&mut openplugin_core::ChannelsMut::new(&mut io), end - at);
+            for (c, piece) in out.iter_mut().zip(&io) {
+                c[at..end].copy_from_slice(piece);
+            }
+        }
+        out
+    };
+    let reference = render(512);
+    for block in [1, 17, 64] {
+        assert!(render(block) == reference, "block {block}");
+    }
+}
+
+#[test]
 fn settled_skip_and_ramps_reach_the_same_gain() {
     let mut per_sample = SmoothedGain::new(SmoothMode::PerSample, false);
     let mut skip = SmoothedGain::new(SmoothMode::SettledSkip, false);

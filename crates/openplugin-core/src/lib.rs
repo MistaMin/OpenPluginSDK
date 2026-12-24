@@ -51,6 +51,7 @@ pub mod ara;
 pub mod automation;
 pub mod build;
 pub mod channels;
+mod control_grid;
 pub mod denormal;
 pub mod editor;
 pub mod expression;
@@ -84,6 +85,7 @@ mod transport;
 pub mod worker;
 
 pub use channels::{Channels, ChannelsMut};
+pub use control_grid::ControlGrid;
 pub use denormal::DenormalGuard;
 #[cfg(feature = "automation")]
 pub use automation::{AutomationInterpolation, AutomationLane, AutomationMode};

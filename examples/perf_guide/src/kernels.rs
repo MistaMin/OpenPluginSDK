@@ -5,7 +5,7 @@
 
 use std::f32::consts::TAU;
 
-use openplugin_core::OnePole;
+use openplugin_core::{ControlGrid, OnePole};
 use openplugin_dsp::{LinearPhaseOversampler, Oversampler2x};
 
 use crate::Kernel;
@@ -95,9 +95,9 @@ impl Kernel for Decay {
 
 /// One-pole low-pass whose cutoff is swept by an LFO. `every` is how many samples pass between
 /// coefficient updates: 1 recomputes `exp` for every sample (before), 16 recomputes it every 16th
-/// (after). The sweep is 200 Hz to 1.8 kHz at 3 Hz.
+/// (after). They fall on the same samples for every host block size. The sweep is 200 Hz to 1.8 kHz at 3 Hz.
 pub struct SweptLowpass {
-    every: usize,
+    grid: ControlGrid,
     rate: f32,
     phase: f32,
     coeff: f32,
@@ -106,7 +106,7 @@ pub struct SweptLowpass {
 
 impl SweptLowpass {
     pub fn new(every: usize) -> Self {
-        Self { every: every.max(1), rate: 48_000.0, phase: 0.0, coeff: 0.1, z: Vec::new() }
+        Self { grid: ControlGrid::new(every), rate: 48_000.0, phase: 0.0, coeff: 0.1, z: Vec::new() }
     }
 
     #[inline]
@@ -123,27 +123,37 @@ impl Kernel for SweptLowpass {
     }
     fn reset(&mut self) {
         self.z.iter_mut().for_each(|z| *z = 0.0);
+        self.grid.reset();
     }
     fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
         let inc = TAU * 3.0 / self.rate;
-        let start_phase = self.phase;
+        let (start_phase, start_coeff, start_grid) = (self.phase, self.coeff, self.grid);
         let count = io.len();
         for (c, channel) in io.iter_mut().enumerate() {
             let mut phase = start_phase;
             let mut z = self.z[c];
-            let mut coeff = self.coeff;
-            for (i, s) in channel[..frames].iter_mut().enumerate() {
-                if i % self.every == 0 {
+            let mut coeff = start_coeff;
+            let mut grid = start_grid;
+            let mut at = 0;
+            while let Some((len, due)) = grid.step(frames - at) {
+                if due {
+                    if phase >= TAU {
+                        phase -= TAU;
+                    }
                     coeff = self.coeff_at(phase);
                 }
-                phase += inc;
-                z += coeff * (*s - z);
-                *s = z;
+                for s in &mut channel[at..at + len] {
+                    phase += inc;
+                    z += coeff * (*s - z);
+                    *s = z;
+                }
+                at += len;
             }
             self.z[c] = z;
             self.coeff = coeff;
             if c + 1 == count {
-                self.phase = (phase % TAU + TAU) % TAU;
+                self.phase = phase;
+                self.grid = grid;
             }
         }
     }
