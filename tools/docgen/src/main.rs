@@ -158,7 +158,7 @@ const PAGES: &[PageSpec] = &[
         crate_dir: "openplugin-dsp",
         summary: "True-peak, peak/RMS/VU, PPM, K-meter, scope, BS.1770/R128 loudness",
         include_root: false,
-        modules: &["true_peak_meter", "meter", "ppm", "kmeter", "overs", "scope", "loudness"],
+        modules: &["true_peak_meter", "meter", "ppm", "kmeter", "overs", "weighting", "scope", "loudness"],
         include_all_pub_mods: false,
         extract_macro_exports: false,
     },
