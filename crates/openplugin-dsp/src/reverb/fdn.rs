@@ -344,7 +344,8 @@ impl FdnReverb {
     fn start_reads(&mut self) {
         for i in 0..self.n {
             self.d_cur[i] = self.delays[i] as f32;
-            self.lfo_phase[i] = i as f32 / self.n as f32;
+            // Radians, spread over a whole turn: the shifts of all lines together start at zero.
+            self.lfo_phase[i] = std::f32::consts::TAU * i as f32 / self.n as f32;
         }
     }
 
@@ -689,6 +690,15 @@ mod tests {
         for (f, r) in [(125.0, 3.0), (1000.0, 2.0), (8000.0, 0.8)] {
             let want = 10f64.powf(-3.0 * d / (fs * r));
             assert!((resp(f) / want - 1.0).abs() < 2e-3, "{f}: {} vs {want}", resp(f));
+        }
+    }
+
+    #[test]
+    fn the_modulation_of_the_lines_starts_spread_over_a_whole_turn() {
+        for lines in [8usize, 16] {
+            let r = FdnReverb::new(48_000.0, lines);
+            let sum: f32 = r.lfo_phase.iter().map(|p| p.sin()).sum();
+            assert!(sum.abs() < 1e-6 * lines as f32, "{lines} lines: the sines add up to {sum}");
         }
     }
 
