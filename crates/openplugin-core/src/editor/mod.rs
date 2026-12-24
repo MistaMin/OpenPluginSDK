@@ -36,6 +36,7 @@ mod damage;
 mod host;
 mod input;
 mod requests;
+mod undo;
 
 pub use a11y::{AccessAction, AccessNode, AccessRange, AccessRole};
 #[doc(hidden)]
@@ -44,6 +45,7 @@ pub use damage::{DamageRect, DamageTracker, SizeRange};
 pub use host::{EditorHost, Gesture};
 pub use input::{Key, Modifiers};
 pub use requests::{FileDialog, FolderDialog, ParamMenu, ParamMenuAction, TextEdit, Tooltip};
+pub use undo::{ParamEdit, UndoHistory};
 
 /// What an engine shares with its editor: meters, an analyser ring, display
 /// choices that survive a reopen. The plugin defines the type and the editor
