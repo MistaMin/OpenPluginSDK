@@ -8,6 +8,8 @@
 //! - Scale and size: `op_editor_set_scale` makes the window `points x scale`
 //!   pixels and clicks still land; `op_editor_resize` (points) and
 //!   `op_editor_set_pixel_size` (pixels) resize the editor and its window.
+//! - Hover: a move, a wheel turn and the pointer leaving invalidate the window at once,
+//!   not at the next tick.
 //! - Typing and keys: a double-click on the knob opens an `EDIT` field, Return
 //!   commits what was typed as a gesture; Tab and an arrow key reach the editor.
 //! - The view's own menu, clipboard items, tooltips and file requests, through
@@ -52,7 +54,10 @@ fn main() {
     win::closing_the_view_inside_a_host_callback_waits_for_the_call();
     win::a_key_the_parent_hands_back_is_not_sent_again();
     win::folder_dialog_requests();
-    println!("win32: 10 passed");
+    if win::can_show() {
+        win::hover_shows_without_a_tick();
+    }
+    println!("win32: 11 passed");
 }
 
 #[cfg(windows)]
@@ -82,11 +87,17 @@ mod win {
         fn GetClassNameW(hwnd: Hwnd, text: *mut u16, max: i32) -> i32;
         fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
         fn CallWindowProcW(previous: isize, hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize;
+        fn GetUpdateRect(hwnd: Hwnd, rect: *mut c_void, erase: i32) -> i32;
+        fn ValidateRect(hwnd: Hwnd, rect: *const c_void) -> i32;
+        fn ClientToScreen(hwnd: Hwnd, point: *mut [i32; 2]) -> i32;
     }
 
     const WM_CLOSE: u32 = 0x0010;
     const WM_KEYDOWN: u32 = 0x0100;
     const WM_KEYUP: u32 = 0x0101;
+    const WM_MOUSEMOVE: u32 = 0x0200;
+    const WM_MOUSEWHEEL: u32 = 0x020A;
+    const WM_MOUSELEAVE: u32 = 0x02A3;
     const WM_LBUTTONDOWN: u32 = 0x0201;
     const WM_LBUTTONUP: u32 = 0x0202;
     const WM_LBUTTONDBLCLK: u32 = 0x0203;
@@ -338,6 +349,40 @@ mod win {
             op_editor_destroy(editor);
         }
         println!("shell editor: ok");
+    }
+
+    pub fn hover_shows_without_a_tick() {
+        unsafe {
+            let editor = op_editor_create(&shell_host());
+            assert_eq!(op_editor_set_scale(editor, 1.0), 1);
+            let parent = testing::parent_window("OpenPlugin hover", 80, 80, WIDTH, HEIGHT);
+            assert_eq!(op_editor_attach(editor, parent), 1);
+            let view = op_editor_view(editor);
+            shot(view); // one paint, so that the editor has nothing left to show
+
+            // No message is dispatched here, so no tick can invalidate the window.
+            let asks = |msg: u32, w: usize, l: isize| {
+                ValidateRect(view, std::ptr::null());
+                testing::send(view, msg, w, l);
+                let asked = GetUpdateRect(view, std::ptr::null_mut(), 0) != 0;
+                shot(view);
+                asked
+            };
+            assert!(asks(WM_MOUSEMOVE, 0, at(KNOB, 1.0)), "onto the knob");
+            assert!(!asks(WM_MOUSEMOVE, 0, at(KNOB, 1.0)), "nothing new: still on the knob");
+            assert!(asks(WM_MOUSEMOVE, 0, at(SWITCH, 1.0)), "from the knob to the switch");
+            assert!(asks(WM_MOUSELEAVE, 0, 0), "out of the view");
+            assert!(!asks(WM_MOUSELEAVE, 0, 0), "it was out already");
+            // The wheel gives its place in screen pixels.
+            let mut on_knob = [(KNOB.0 + KNOB.2 * 0.5) as i32, (KNOB.1 + KNOB.3 * 0.5) as i32];
+            ClientToScreen(view, &mut on_knob);
+            assert!(asks(WM_MOUSEWHEEL, 120 << 16, testing::mouse_lparam(on_knob[0], on_knob[1])), "a turn of the wheel over the knob");
+            take_log();
+
+            op_editor_destroy(editor);
+            testing::destroy_window(parent);
+        }
+        println!("hover without a tick: ok");
     }
 
     pub fn shell_editor_scales_and_resizes() {

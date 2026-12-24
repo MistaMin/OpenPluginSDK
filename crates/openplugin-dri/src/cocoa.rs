@@ -621,6 +621,17 @@ unsafe fn invalidate(this: Id) { unsafe {
     ax_sync(this);
     poll_requests(this);
     sync_tooltips(this);
+    invalidate_damage(this);
+}}
+
+/// The light half of [`invalidate`], for the calls that come with every move of the mouse: only
+/// what the editor says is damaged, without accessibility, requests and tooltips.
+unsafe fn invalidate_damage(this: Id) { unsafe {
+    let Some(st) = state(this) else { return };
+    if st.busy {
+        st.repaint = true;
+        return;
+    }
     let mut damage = None;
     let mut size = (0, 0);
     guarded(this, |st| {
@@ -705,6 +716,7 @@ extern "C" fn mouse_moved(this: Id, _cmd: Sel, event: Id) {
             let (x, y) = local(this, st.size, event);
             st.editor.mouse_move(x, y);
         });
+        invalidate_damage(this);
     }
 }
 
@@ -719,6 +731,7 @@ extern "C" fn mouse_exited(this: Id, _cmd: Sel, event: Id) {
             sync_modifiers(st, event);
             st.editor.mouse_move(-1.0, -1.0);
         });
+        invalidate_damage(this);
     }
 }
 
@@ -742,6 +755,7 @@ extern "C" fn scroll_wheel(this: Id, _cmd: Sel, event: Id) {
             let precise = send!(i8, event, b"hasPreciseScrollingDeltas\0") != 0;
             st.editor.wheel(x, y, (if precise { dy * 0.1 } else { dy }) as f32);
         });
+        invalidate_damage(this);
     }
 }
 

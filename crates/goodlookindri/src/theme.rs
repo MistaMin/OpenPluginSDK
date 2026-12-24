@@ -119,6 +119,15 @@ impl State {
     }
 }
 
+/// A control's value: 0 to 1, and 0 for one that is not a number.
+fn unit(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// WCAG 2 contrast, 1 to 21.
 pub fn contrast(a: Color, b: Color) -> f32 {
     let linear = |v: u8| {
@@ -273,7 +282,14 @@ impl Theme {
         // A plate is a gradient: ink has to read at both ends of it.
         let on = [Color(p.panel_top), Color(p.panel_bottom)];
         let mid = on[0].mix(on[1], 0.5);
-        let text = readable(Color(p.text), &on, 4.5);
+        // A plate is drawn up to 28 % darker to the lower right than its colours say. Text on a
+        // pale plate has to read there too; where not even black can, the two ends have to do.
+        let black = c(0x000000);
+        let shade = Color(p.bg_bottom).mix(black, 0.28);
+        let shaded = [on[0], on[1], shade];
+        let pale = contrast(black, shade) >= 4.5;
+        let under_text = if pale { &shaded[..] } else { &on[..] };
+        let text = readable(Color(p.text), under_text, 4.5);
         let accent = readable(Color(p.accent), &on, 3.0);
         Some(Theme {
             name: p.code,
@@ -284,7 +300,7 @@ impl Theme {
             line: mid.mix(text, 0.35),
             edge: readable(mid.mix(text, 0.5), &on, 3.0),
             text,
-            dim: readable(Color(p.text_mid), &on, 4.5),
+            dim: readable(Color(p.text_mid), under_text, 4.5),
             accent,
             on_accent: readable(c(0x07111d), &[accent], 4.5),
             ok: c(0x35c979),
@@ -329,7 +345,8 @@ impl Theme {
         if self.plate.is_empty() {
             10.0
         } else {
-            h.min(ROW) + 4.0
+            // The shadow round a lit key: a visible trace 29 points past a row of `ROW`.
+            h.min(ROW) + 6.0
         }
     }
 
@@ -387,6 +404,12 @@ impl Theme {
             rig.shadow_sigma(height).max(1.0),
             c(0x000000).with_alpha(strength),
         );
+    }
+
+    /// Where a hardware key is drawn in its row: 2 points higher and lower. The label of a key is
+    /// 0.42 of its face, which is under 10 points in a key of [`ROW`].
+    fn key(r: Rect) -> Rect {
+        r.reduced(0.0, -2.0)
     }
 
     fn legend(&self, s: &mut Scene, at: Point, text: &str, ink: Color, size: f32, center: bool) {
@@ -468,11 +491,7 @@ impl Theme {
         from: f32,
         st: State,
     ) {
-        let v = if v.is_finite() {
-            v.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let v = unit(v);
         let big = cell.h >= 112.0;
         let d = (cell.h - if big { 48.0 } else { 44.0 }).min(cell.w - 8.0);
         let m = Point::new(cell.x + cell.w * 0.5, cell.y + 20.0 + d * 0.5);
@@ -579,6 +598,7 @@ impl Theme {
 
     /// Horizontal track with a thumb, filled from `from` to `v`, both 0 to 1.
     pub fn slider(&self, s: &mut Scene, r: Rect, v: f32, from: f32, st: State) {
+        let v = unit(v);
         if !self.plate.is_empty() {
             meters::draw_fader_on(
                 s,
@@ -622,6 +642,7 @@ impl Theme {
     pub fn button(&self, s: &mut Scene, r: Rect, label: &str, on: bool, st: State) {
         let mark = Point::new(r.right() - 1.0, r.y + 1.0);
         if !self.plate.is_empty() {
+            let r = Theme::key(r);
             switches::draw_push(
                 s,
                 r,
@@ -708,6 +729,7 @@ impl Theme {
     pub fn segments(&self, s: &mut Scene, r: Rect, names: &[&str], selected: usize, st: State) {
         let mark = Point::new(r.right() - 1.0, r.y + 1.0);
         if !self.plate.is_empty() {
+            let r = Theme::key(r);
             switches::draw_key_bank(
                 s,
                 r,
@@ -769,8 +791,7 @@ impl Theme {
         if !self.plate.is_empty() {
             return meters::draw_led_ladder(s, r, false, db, peak, 20);
         }
-        s.fill_round(r, 3.0, self.inset, self.inset, true);
-        let q = r.reduced(2.0, 2.0);
+        let q = self.bar(s, r);
         let y = |d: f32| q.bottom() - q.h * ((d + 60.0) / 60.0).clamp(0.0, 1.0);
         for (low, high, ink) in [
             (-60.0, -12.0, self.ok),
@@ -791,8 +812,26 @@ impl Theme {
     }
 
     /// Gain reduction bar, 0 to 24 dB, hanging from the top, with a held line.
-    pub fn reduction(&self, _s: &mut Scene, _r: Rect, _db: f32, _peak: f32) {
-        // filled by package A
+    pub fn reduction(&self, s: &mut Scene, r: Rect, db: f32, peak: f32) {
+        let q = self.bar(s, r);
+        let y = |d: f32| q.y + q.h * (d / 24.0).clamp(0.0, 1.0);
+        if db > 0.0 {
+            let bar = Rect::new(q.x, q.y, q.w, y(db) - q.y);
+            s.fill_rect(bar, self.warm, self.warm, true);
+        }
+        if peak > 0.0 {
+            // The line ends where the bar ended.
+            let line = Rect::new(q.x, (y(peak) - 1.5).max(q.y), q.w, 1.5);
+            s.fill_rect(line, self.on_inset(), self.on_inset(), true);
+        }
+        s.stroke_round(r.reduced(0.5, 0.5), 2.5, self.line, 1.0);
+    }
+
+    /// The well of a bar. Returns the space for its colour: a thin bar has a thin gutter.
+    fn bar(&self, s: &mut Scene, r: Rect) -> Rect {
+        s.fill_round(r, 3.0, self.inset, self.inset, true);
+        let gutter = if r.w >= 16.0 { 2.0 } else { 1.0 };
+        r.reduced(gutter, gutter)
     }
 
     /// Hover, pressed, focused and disabled over a part that something else drew. `radius` is the
@@ -848,6 +887,164 @@ mod tests {
             let ratio = contrast(t.on_inset(), t.inset);
             assert!(ratio >= 4.5, "{}: {ratio}", t.name);
         }
+    }
+
+    /// `ink` has `ratio` on every one of `on`.
+    fn reads(theme: &Theme, name: &str, ink: Color, on: &[Color], ratio: f32) {
+        for &floor in on {
+            let is = contrast(ink, floor);
+            assert!(is >= ratio, "{} {name} on {floor:?}: {is:.2}", theme.name);
+        }
+    }
+
+    fn flat_theme_reads(t: &Theme) {
+        for (name, ink) in [("text", t.text), ("dim", t.dim)] {
+            reads(t, name, ink, &[t.window, t.panel, t.inset, t.raised], 4.5);
+        }
+        reads(t, "on_accent", t.on_accent, &[t.accent], 4.5);
+        for (name, ink) in [
+            ("accent", t.accent),
+            ("ok", t.ok),
+            ("warm", t.warm),
+            ("hot", t.hot),
+            ("edge", t.edge),
+        ] {
+            reads(t, name, ink, &[t.window, t.panel, t.inset], 3.0);
+        }
+    }
+
+    #[test]
+    fn flat_themes_read_in_every_accent() {
+        for theme in [Theme::dark(), Theme::graphite(), Theme::light()] {
+            flat_theme_reads(&theme);
+            for hue in 0..12 {
+                // The twelve full colours of the wheel, 30 degrees apart.
+                let part = |shift: f32| {
+                    let d = (hue as f32 / 2.0 + shift).rem_euclid(6.0);
+                    (((d - 3.0).abs() - 1.0).clamp(0.0, 1.0) * 255.0) as u32
+                };
+                let rgb = part(0.0) << 16 | part(4.0) << 8 | part(2.0);
+                flat_theme_reads(&theme.with_accent(rgb));
+            }
+        }
+    }
+
+    #[test]
+    fn hardware_themes_read_where_they_are_drawn() {
+        for t in [Theme::studio(), Theme::silver(), Theme::cream()] {
+            let p = design::find_faceplate(t.plate).unwrap();
+            let panel = [Color(p.panel_top), Color(p.panel_bottom)];
+            reads(&t, "text", t.text, &panel, 4.5);
+            reads(&t, "dim", t.dim, &panel, 4.5);
+            reads(&t, "accent", t.accent, &panel, 3.0);
+            reads(&t, "edge", t.edge, &panel, 3.0);
+            let window = [Color(p.bg_top), Color(p.bg_bottom)];
+            reads(&t, "text", t.text, &window, 4.5);
+            reads(&t, "on_accent", t.on_accent, &[t.accent], 4.5);
+            reads(&t, "on_inset", t.on_inset(), &[t.inset], 4.5);
+            for (name, ink) in [
+                ("accent", t.accent),
+                ("ok", t.ok),
+                ("warm", t.warm),
+                ("hot", t.hot),
+            ] {
+                reads(&t, name, ink, &[t.inset], 3.0);
+            }
+        }
+    }
+
+    #[test]
+    fn every_plate_reads_at_both_ends() {
+        for p in design::FACEPLATES {
+            let t = Theme::from_plate(p.code, "").unwrap();
+            // No ink has 4.5 at both ends of these two.
+            let ratio = match p.code {
+                "Teal" => 4.1,
+                "Azure" => 4.4,
+                _ => 4.5,
+            };
+            for (name, ink) in [("text", t.text), ("dim", t.dim)] {
+                let on = [Color(p.panel_top), Color(p.panel_bottom)];
+                reads(&t, name, ink, &on, ratio);
+            }
+        }
+    }
+
+    /// The coloured rectangles of a bar, without its well.
+    fn bars(draw: impl FnOnce(&mut Scene)) -> Vec<(Rect, Color)> {
+        let mut s = Scene::new();
+        draw(&mut s);
+        let bar = |c: &crate::scene::Cmd| match c {
+            crate::scene::Cmd::FillRect { rect, top, .. } => Some((*rect, *top)),
+            _ => None,
+        };
+        s.cmds.iter().filter_map(bar).collect()
+    }
+
+    #[test]
+    fn reduction_hangs_from_the_top_and_holds_a_line() {
+        let r = Rect::new(10.0, 20.0, 24.0, 100.0);
+        for t in Theme::all() {
+            let at = |db: f32, peak: f32| bars(|s| t.reduction(s, r, db, peak));
+            // 6 of 24 dB: a quarter of the 96 points inside the well.
+            let got = at(6.0, 12.0);
+            assert_eq!(
+                got,
+                [
+                    (Rect::new(12.0, 22.0, 20.0, 24.0), t.warm),
+                    (Rect::new(12.0, 68.5, 20.0, 1.5), t.on_inset())
+                ],
+                "{}",
+                t.name
+            );
+            assert!(at(0.0, 0.0).is_empty() && at(f32::NAN, f32::NAN).is_empty());
+            for (rect, _) in at(90.0, f32::INFINITY).into_iter().chain(at(0.01, 0.01)) {
+                assert!(rect.y >= 22.0 && rect.bottom() <= 118.0, "{rect:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_thin_meter_keeps_most_of_its_width() {
+        let width = |w: f32| {
+            let r = Rect::new(0.0, 0.0, w, 100.0);
+            bars(|s| Theme::dark().meter(s, r, -20.0, -60.0))[0].0.w
+        };
+        assert_eq!((width(10.0), width(16.0)), (8.0, 12.0));
+    }
+
+    #[test]
+    fn a_slider_without_a_number_is_at_zero() {
+        for t in Theme::all() {
+            let at = |v: f32| {
+                let mut s = Scene::new();
+                let r = Rect::new(0.0, 0.0, 100.0, ROW);
+                t.slider(&mut s, r, v, 0.0, State::default());
+                s.cmds
+            };
+            assert!(at(f32::NAN) == at(0.0), "{}", t.name);
+        }
+    }
+
+    #[test]
+    fn labels_on_hardware_keys_are_at_least_ten_points() {
+        let r = Rect::new(0.0, 0.0, 120.0, ROW);
+        let mut s = Scene::new();
+        let t = Theme::silver();
+        t.button(&mut s, r, "Solo", true, State::default());
+        t.segments(&mut s, r, &["Low", "Mid"], 0, State::default());
+        let sizes: Vec<f32> = s
+            .cmds
+            .iter()
+            .filter_map(|c| match c {
+                crate::scene::Cmd::Text { size, .. } => Some(*size),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            sizes.len() >= 3 && sizes.iter().all(|&v| v >= CAPTION),
+            "{sizes:?}"
+        );
     }
 
     #[test]
