@@ -2,4 +2,5 @@
 
 mod determinism;
 mod param_table;
+mod param_text;
 mod presets;
