@@ -84,7 +84,7 @@ fn dynamics_and_limiter_process_without_allocating() {
         .collect();
     let key: Vec<f32> = (0..frames).map(|n| (n as f32 * 0.3).sin()).collect();
     let mut dynamics = Dynamics::new(48_000.0);
-    let mut limiter = Limiter::prepare(48_000.0, 6, 2.0, 80.0);
+    let mut limiter = Limiter::prepare_with_hold(48_000.0, 6, 2.0, 80.0, 20.0);
     let mut follower = EnvelopeFollower::new(48_000.0);
     let mut tp = TruePeak::precise();
     let mut filter_state = [0.0f32; 6];
@@ -122,6 +122,7 @@ fn dynamics_and_limiter_process_without_allocating() {
             let mut chans: [&mut [f32]; 6] =
                 [a.as_mut_slice(), b.as_mut_slice(), c.as_mut_slice(), d.as_mut_slice(), e.as_mut_slice(), f.as_mut_slice()];
             limiter.set_ceiling_db(-1.0 - round as f32);
+            limiter.set_hold_ms(10.0 * round as f32);
             limiter.process(&mut chans);
             for &x in &key {
                 follower.process(x);
