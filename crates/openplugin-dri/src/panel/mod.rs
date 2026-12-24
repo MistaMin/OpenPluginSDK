@@ -125,8 +125,10 @@ impl Meter {
 #[allow(dead_code)] // read by `Panel::open`: package B
 pub struct Graph {
     kind: GraphKind,
-    curve: Box<dyn Fn(&Values, f32) -> f32>,
+    curve: Curve,
 }
+
+type Curve = Box<dyn Fn(&Values, f32) -> f32>;
 
 enum GraphKind {
     Transfer,
