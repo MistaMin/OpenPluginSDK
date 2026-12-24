@@ -47,6 +47,7 @@ Formats and options
                          OUT/NAME-VERSION.pkg, by scripts/make_pkg.sh  [OP_PKG=1]
   --archs LIST           arm64, x86_64 or universal (default: the host's) [OP_ARCHS]
   --deployment-target V  macOS deployment target (default: 11.0)       [OP_DEPLOYMENT_TARGET]
+                         The checks fail when a binary needs a newer system
 
 Paths
   --vst3-sdk DIR         VST3 SDK checkout                             [VST3_SDK]
@@ -75,7 +76,8 @@ Signing, all optional (environment only; nothing here is printed)
 
 Other
   --dry-run              print every command, run none, create nothing
-  --no-verify            skip the codesign and build-path checks at the end
+  --no-verify            skip the checks at the end (codesign, build paths,
+                         architectures, oldest macOS)
   -h, --help             this text
 USAGE
 }
@@ -150,6 +152,8 @@ put() {
 }
 abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac; }
 has_format() { case ",$FORMATS," in *",$1,"*) return 0 ;; esac; return 1; }
+# A version a.b.c as one number, so 10.9 is below 10.13 and 11 equals 11.0.
+vnum() { echo "$1" | awk -F. '{ print $1 * 1000000 + $2 * 1000 + $3 }'; }
 triple() { case "$1" in arm64) echo aarch64-apple-darwin ;; x86_64) echo x86_64-apple-darwin ;; *) die "unknown architecture $1" ;; esac; }
 
 # ---------- validate ----------
@@ -484,6 +488,20 @@ if [ "$VERIFY" = 1 ] && [ "$DRY" = 0 ]; then
       else
         echo "architecture mismatch: $f has ($have), wanted ($ARCHS)"; leaks=1
       fi
+      for a in $have; do
+        # The oldest macOS the slice loads on. An arm64 slice never says less than 11.0.
+        limit="$(vnum "$DEPLOY")"
+        if [ "$a" = arm64 ] && [ "$limit" -lt "$(vnum 11.0)" ]; then limit="$(vnum 11.0)"; fi
+        minos="$(otool -arch "$a" -l "$f" | awk '/LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX/ { in_cmd = 1 }
+          in_cmd && !found && ($1 == "minos" || $1 == "version") { print $2; found = 1 }')"
+        if [ -z "$minos" ]; then
+          echo "no minimum macOS recorded: $f ($a)"; leaks=1
+        elif [ "$(vnum "$minos")" -gt "$limit" ]; then
+          echo "needs a newer macOS: $f ($a) needs $minos, the deployment target is $DEPLOY"; leaks=1
+        else
+          echo "oldest macOS ($a): $minos"
+        fi
+      done
     done < <(find "$b" -type f \( -perm -u+x -o -name '*.dylib' \))
   done
 fi
