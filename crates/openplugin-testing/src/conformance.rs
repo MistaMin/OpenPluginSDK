@@ -293,13 +293,13 @@ impl Gen {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Plan {
+pub(crate) enum Plan {
     Fixed(usize),
     Random,
 }
 
 impl Plan {
-    fn next(self, rng: &mut Rng, max_block: usize) -> usize {
+    pub(crate) fn next(self, rng: &mut Rng, max_block: usize) -> usize {
         match self {
             Plan::Fixed(n) => n.min(max_block).max(1),
             Plan::Random => {
