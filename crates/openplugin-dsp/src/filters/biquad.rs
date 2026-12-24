@@ -60,6 +60,33 @@ pub struct Biquad {
     y2: f64,
 }
 
+/// Magnitude at `freq` Hz of `b` over `[1, a1, a2]` running at `rate` Hz.
+/// `sin^2(w/2)` in place of `cos(w)` keeps it exact at low frequencies.
+pub(crate) fn magnitude(b: [f64; 3], a: [f64; 2], rate: f64, freq: f32) -> f64 {
+    let w = 2.0 * PI * f64::from(freq) / rate;
+    let s = (0.5 * w).sin().powi(2);
+    let (p0, p1, p2) = (1.0 - s, s, 4.0 * s * (1.0 - s));
+    let pw = |c: [f64; 3]| {
+        (c[0] + c[1] + c[2]).powi(2) * p0
+            + (c[0] - c[1] + c[2]).powi(2) * p1
+            - 4.0 * c[0] * c[2] * p2
+    };
+    (pw(b) / pw([1.0, a[0], a[1]])).max(0.0).sqrt()
+}
+
+/// Samples in which the slower pole of `[1, a1, a2]` decays by `db` dB.
+pub(crate) fn ring_samples([a1, a2]: [f64; 2], db: f32) -> f32 {
+    let square = a1 * a1 - 4.0 * a2;
+    let radius = if square < 0.0 { a2.sqrt() } else { 0.5 * (a1.abs() + square.sqrt()) };
+    if radius == 0.0 {
+        0.0
+    } else if radius < 1.0 {
+        (f64::from(db.max(0.0)) / 20.0 * std::f64::consts::LN_10 / -radius.ln()) as f32
+    } else {
+        f32::INFINITY
+    }
+}
+
 impl Biquad {
     /// A pass-through filter (`b0 = 1`) with cleared state, until
     /// [`configure`](Self::configure) is called.
@@ -182,6 +209,34 @@ impl Biquad {
         [self.b0, self.b1, self.b2, self.a1, self.a2] = c;
     }
 
+    /// Magnitude of the configured response at `freq` Hz for a filter
+    /// configured at `sample_rate`. Evaluates the coefficients, not the state.
+    ///
+    /// ```
+    /// use openplugin_dsp::{Biquad, FilterType};
+    ///
+    /// let mut bell = Biquad::new();
+    /// bell.configure(FilterType::Peaking, 48_000.0, 1_000.0, 1.0, 6.0);
+    /// let db = 20.0 * bell.magnitude_at(48_000.0, 1_000.0).log10();
+    /// assert!((db - 6.0).abs() < 1e-3);
+    /// ```
+    pub fn magnitude_at(&self, sample_rate: f32, freq: f32) -> f64 {
+        // The rate `configure` uses.
+        let rate = f64::from(sample_rate.max(1000.0));
+        magnitude([self.b0, self.b1, self.b2], [self.a1, self.a2], rate, freq)
+    }
+
+    /// Samples the filter rings on until it has fallen by `db` dB, for a tail
+    /// length. 0 before the filter is configured, infinite if it does not decay.
+    ///
+    /// An estimate from the slower pole alone. A low-pass is then `db` below its
+    /// own peak to within 10 dB, but only 61 dB below for `db` = 90 near Q 0.5,
+    /// where the two poles meet. Filters in series ring longer than any one of
+    /// them. Leave a margin.
+    pub fn ring_samples(&self, db: f32) -> f32 {
+        ring_samples([self.a1, self.a2], db)
+    }
+
     /// Filters one sample.
     ///
     /// A NaN or infinite input sample is treated as silence, so it never reaches the state.
@@ -281,6 +336,56 @@ mod tests {
             let audio = 20.0 * f64::from(y).abs().log10();
             assert!((audio - want).abs() < 0.01, "{kind:?} {freq} Hz at {rate}: {audio} dB");
         }
+    }
+
+    #[test]
+    fn magnitude_at_is_what_a_sine_gets() {
+        for (kind, rate, hz) in [
+            (FilterType::LowPass, 48_000.0f32, 5_000.0f32),
+            (FilterType::Peaking, 44_100.0, 1_000.0),
+            (FilterType::HighShelf, 96_000.0, 15_000.0),
+            (FilterType::LowShelf, 192_000.0, 40.0),
+        ] {
+            let mut b = Biquad::new();
+            b.configure(kind, rate, 1_000.0, 2.0, -9.0);
+            let mut power = 0.0;
+            // One second to settle, one second (whole cycles) to measure.
+            for n in 0..2 * rate as usize {
+                let y = b.process_sample((2.0 * PI * f64::from(hz) * n as f64 / f64::from(rate)).sin() as f32);
+                if n >= rate as usize {
+                    power += f64::from(y).powi(2);
+                }
+            }
+            let measured = 10.0 * (2.0 * power / f64::from(rate)).log10();
+            let got = 20.0 * b.magnitude_at(rate, hz).log10();
+            assert!((got - measured).abs() < 0.01, "{kind:?} at {rate}, {hz} Hz: {got} dB, measured {measured} dB");
+        }
+        assert_eq!(Biquad::new().magnitude_at(48_000.0, 1_000.0), 1.0);
+    }
+
+    #[test]
+    fn ring_time_is_the_decay_of_the_slower_pole() {
+        for (hz, q, samples, below) in [
+            (1_000.0f32, 10.0f32, 1_588.0f32, 80.0f64),
+            (100.0, 0.707, 1_119.0, 80.0),
+            (20.0, 0.3, 11_874.0, 80.0),
+            (100.0, 0.5, 792.0, 60.0), // both poles in one place
+        ] {
+            let mut b = Biquad::new();
+            b.configure(FilterType::LowPass, 48_000.0, hz, q, 0.0);
+            let ring = b.ring_samples(90.0);
+            assert!((ring / samples - 1.0).abs() < 0.01, "{hz} Hz Q {q}: {ring} samples");
+            let impulse: Vec<f64> = (0..4 * ring as usize).map(|n| f64::from(b.process_sample(if n == 0 { 1.0 } else { 0.0 })).abs()).collect();
+            let peak = |part: &[f64]| part.iter().copied().fold(0.0, f64::max);
+            let left = 20.0 * (peak(&impulse[ring.ceil() as usize..]) / peak(&impulse)).log10();
+            assert!(left <= -below, "{hz} Hz Q {q}: {left} dB after {ring} samples");
+        }
+        assert_eq!(Biquad::new().ring_samples(90.0), 0.0);
+        assert_eq!(Biquad::new().ring_samples(f32::INFINITY), 0.0);
+        assert_eq!(configured().ring_samples(f32::NAN), 0.0);
+        let mut endless = Biquad::new();
+        endless.configure(FilterType::LowPass, 48_000.0, 1_000.0, f32::MAX, 0.0);
+        assert_eq!(endless.ring_samples(90.0), f32::INFINITY);
     }
 
     #[test]
