@@ -50,6 +50,7 @@ pub mod bench;
 mod conformance;
 mod determinism;
 mod json;
+mod latency_bound;
 mod param_rewrite;
 mod param_table;
 mod param_text;
@@ -60,6 +61,7 @@ pub mod rng;
 
 pub use conformance::{Options, HOST_BLOCK_SIZES, HOST_SAMPLE_RATES, LATENCY_SETTLE_MS};
 pub use determinism::{check_block_invariance, check_reset_is_fresh, DeterminismOptions, Mismatch};
+pub use latency_bound::check_latency_bound;
 pub use param_rewrite::check_param_rewrite;
 pub use param_table::{check_param_ids, check_param_table, write_param_table};
 pub use param_text::check_param_text;
