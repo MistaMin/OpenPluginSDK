@@ -574,7 +574,8 @@ impl PlateReverb {
         ((self.rt60 + self.ring_time_s) * self.sample_rate).ceil() as usize + self.pre.target_samples()
     }
 
-    /// Clears all delays and filters.
+    /// Clears all delays and filters and starts the modulation again, so the
+    /// output is that of a new instance with the same settings.
     pub fn reset(&mut self) {
         self.pre.reset();
         self.bw_state = 0.0;
@@ -583,6 +584,7 @@ impl PlateReverb {
         }
         self.left.clear();
         self.right.clear();
+        self.lfo = 0.0;
         self.in_gain = if self.frozen { 0.0 } else { 1.0 };
     }
 
@@ -824,6 +826,26 @@ mod tests {
                 let (a, b) = p.process_frame(0.1, -0.1);
                 assert!(a.is_finite() && b.is_finite());
             }
+        }
+    }
+
+    /// One second of noise, `reset`, then an impulse: two seconds with the bits of a fresh instance.
+    #[test]
+    fn reset_starts_again_like_a_fresh_instance() {
+        let fs = 8_000.0f32;
+        let mut fresh = PlateReverb::new(fs);
+        let mut used = fresh.clone();
+        let mut seed = 7u32;
+        for _ in 0..fs as usize {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let x = (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0;
+            used.process_frame(x, -0.5 * x);
+        }
+        used.reset();
+        for i in 0..2 * fs as usize {
+            let x = if i == 0 { 1.0 } else { 0.0 };
+            let (a, b) = (used.process_frame(x, x), fresh.process_frame(x, x));
+            assert_eq!((a.0.to_bits(), a.1.to_bits()), (b.0.to_bits(), b.1.to_bits()), "frame {i}: {a:?} {b:?}");
         }
     }
 
