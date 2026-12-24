@@ -69,6 +69,12 @@ impl<P: Plugin> Rig<P> {
         Signal { main: channels(self.inputs()), side: channels(self.side.len()) }
     }
 
+    /// `main` for the main inputs, with silence on the sidechain. An input without a channel in
+    /// `main` is silent too.
+    pub fn signal(&self, main: Vec<Vec<f32>>, frames: usize) -> Signal {
+        Signal { main, side: vec![vec![0.0; frames]; self.side.len()] }
+    }
+
     /// An empty output for [`Rig::block`].
     pub fn output(&self) -> Vec<Vec<f32>> {
         vec![Vec::new(); self.layout.output_channels()]

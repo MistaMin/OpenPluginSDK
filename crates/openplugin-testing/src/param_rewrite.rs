@@ -1,6 +1,6 @@
 //! Checks that writing a parameter's own value again changes nothing.
 
-use openplugin_core::{ParamFlags, Plugin};
+use openplugin_core::{ParamFlags, ParamInfo, Plugin};
 
 use crate::determinism::{compare, DeterminismOptions};
 
@@ -29,17 +29,11 @@ use crate::determinism::{compare, DeterminismOptions};
 /// ```
 pub fn check_param_rewrite<P: Plugin>(make: impl Fn() -> P, except: &[&str], options: &DeterminismOptions) -> Result<(), String> {
     let mut rig = options.rig(make());
-    let params = rig.plugin.info().params;
-    if let Some(id) = except.iter().find(|id| params.iter().all(|p| p.id != **id)) {
-        return Err(format!("{id:?} in `except` is not a parameter"));
-    }
+    let params = writable(rig.plugin.info().params, except)?;
     let signal = rig.noise(options.seed, options.frames);
     let whole = || options.max_block;
     let expected = rig.render(&signal, options.frames, whole, |_, _| {});
-    for (index, p) in params.iter().enumerate() {
-        if p.flags.contains(ParamFlags::READ_ONLY) || except.contains(&p.id) {
-            continue;
-        }
+    for (index, p) in params {
         let mut rig = options.rig(make());
         let Some(value) = rig.plugin.param(p.id) else {
             return Err(format!("param({:?}) is None for a parameter in the table", p.id));
@@ -55,4 +49,14 @@ pub fn check_param_rewrite<P: Plugin>(make: impl Fn() -> P, except: &[&str], opt
         })?;
     }
     Ok(())
+}
+
+/// The parameters a check may write, with their index: neither read-only nor in `except`, where
+/// every id must be a parameter.
+pub(crate) fn writable(params: &'static [ParamInfo], except: &[&str]) -> Result<Vec<(usize, &'static ParamInfo)>, String> {
+    if let Some(id) = except.iter().find(|id| params.iter().all(|p| p.id != **id)) {
+        return Err(format!("{id:?} in `except` is not a parameter"));
+    }
+    let wanted = |p: &ParamInfo| !p.flags.contains(ParamFlags::READ_ONLY) && !except.contains(&p.id);
+    Ok(params.iter().enumerate().filter(|(_, p)| wanted(p)).collect())
 }
