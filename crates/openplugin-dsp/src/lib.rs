@@ -543,7 +543,7 @@ pub use wavetable::{WavetableError, WavetableOsc, WavetableSet};
 
 // Feature: analog
 #[cfg(feature = "analog")]
-pub use adaa::{Adaa2Taylor, ResidualAdaa1};
+pub use adaa::{Adaa2Taylor, AdaaDroop, ResidualAdaa1};
 #[cfg(feature = "analog")]
 pub use harmonics::curve_harmonics;
 #[cfg(feature = "analog")]
