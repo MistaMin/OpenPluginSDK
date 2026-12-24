@@ -1014,7 +1014,7 @@ fn render(instance: &mut Instance, offset: usize, frames: usize) {
             instance.scratch[channel][..frames].fill(0.0);
         } else {
             let samples = unsafe { std::slice::from_raw_parts(src.add(offset), frames) };
-            instance.scratch[channel][..frames].copy_from_slice(samples);
+            crate::clap::copy_in(samples, &mut instance.scratch[channel][..frames]);
         }
     }
     for (channel, buffer) in instance.side.iter_mut().enumerate() {
@@ -1023,7 +1023,7 @@ fn render(instance: &mut Instance, offset: usize, frames: usize) {
             buffer[..frames].fill(0.0);
         } else {
             let samples = unsafe { std::slice::from_raw_parts(src.add(offset), frames) };
-            buffer[..frames].copy_from_slice(samples);
+            crate::clap::copy_in(samples, &mut buffer[..frames]);
         }
     }
     let side = Channels::new(&instance.side);
