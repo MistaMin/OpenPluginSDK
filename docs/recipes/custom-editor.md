@@ -21,7 +21,7 @@ const HEIGHT: f32 = 120.0;
 const PLATE_KEY: u64 = 1;
 /// Everything each part paints: shadows, glows, name and value included.
 const KNOB_REACH: DamageRect = DamageRect::new(0.0, 0.0, 104.0, HEIGHT);
-const METER_REACH: DamageRect = DamageRect::new(104.0, 16.0, 88.0, 88.0);
+const METER_REACH: DamageRect = DamageRect::new(128.0, 6.0, 44.0, 108.0);
 
 static PARAMS: [ParamInfo; 1] = [ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db)];
 static INFO: PluginInfo =
@@ -105,7 +105,7 @@ impl Editor for GainEditor {
                     }
                 }
                 if repaint.touches(&METER_REACH) {
-                    draw_vu_meter(dl, 112.0, 24.0, 72.0, 68.0, level, MeterStyle::LedLadder);
+                    draw_vu_meter(dl, 140.0, 18.0, 20.0, 84.0, level, MeterStyle::LedLadder);
                 }
             },
             Some(&damage),

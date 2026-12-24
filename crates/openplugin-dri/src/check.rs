@@ -159,7 +159,8 @@ fn message(id: &str, report: &GuiReport) -> String {
     out
 }
 
-/// Half a second of a 1 kHz tone at -12 dBFS, and the highest levels the plugin showed.
+/// Half a second of a 1 kHz tone at -12 dBFS, and the levels the plugin showed last. Of a sound
+/// that fades it is the last clear level, so a meter that works is not called dead.
 fn play(plugin: &mut impl Plugin) -> MeterFrame {
     const RATE: f32 = 48_000.0;
     const BLOCK: usize = 480;
@@ -175,7 +176,12 @@ fn play(plugin: &mut impl Plugin) -> MeterFrame {
     if plugin.note_ports().input {
         plugin.note_on_ref(0, NoteRef::midi(0, 60), 100);
     }
-    let mut loudest = MeterFrame::SILENT;
+    let mut shown = MeterFrame::SILENT;
+    let keep = |held: &mut f32, now: f32, clear: f32| {
+        if now > clear || now > *held {
+            *held = now;
+        }
+    };
     for block in 0..50 {
         let tone = |n: usize| 0.2512 * (((block * BLOCK + n) % 48) as f32 / 48.0 * std::f32::consts::TAU).sin();
         let mut audio = vec![(0..BLOCK).map(tone).collect::<Vec<f32>>(); channels];
@@ -183,12 +189,12 @@ fn play(plugin: &mut impl Plugin) -> MeterFrame {
         plugin.process_buses(&mut io, None, BLOCK);
         let now = plugin.meters();
         for side in 0..2 {
-            loudest.input_db[side] = loudest.input_db[side].max(now.input_db[side]);
-            loudest.output_db[side] = loudest.output_db[side].max(now.output_db[side]);
+            keep(&mut shown.input_db[side], now.input_db[side], -40.0);
+            keep(&mut shown.output_db[side], now.output_db[side], -40.0);
         }
-        loudest.reduction_db = loudest.reduction_db.max(now.reduction_db);
+        keep(&mut shown.reduction_db, now.reduction_db, 0.5);
     }
-    loudest
+    shown
 }
 
 /// The pixels of one frame.

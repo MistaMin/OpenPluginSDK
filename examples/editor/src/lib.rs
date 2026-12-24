@@ -392,11 +392,12 @@ impl Editor for GainEditor {
         // The plate is static: painted once per size and scale, then reused under the moving parts.
         let plate = |dl: &mut openplugin::dri::DrawList| draw_faceplate(dl, width, height, "Navy");
         let damage = self.damage.pending();
-        // A part that cannot reach into a damaged rectangle is not even built.
-        let touched = |r: &DamageRect| damage.is_none_or(|d| d.iter().any(|x| x.touches(r)));
         let reach: Vec<DamageRect> = controls.iter().map(|c| self.reach(c)).collect();
         let meter_reach = DamageRect::from_tuple(lay.meter).expanded(METER_REACH * lay.scale);
-        let frame = self.canvas.frame_damaged(scale, 0, plate, |dl| {
+        let frame = self.canvas.frame_parts(scale, 0, plate, |dl, repaint| {
+            // A part that cannot reach into what is repainted is not even built. The canvas may
+            // repaint more than the damage (all of it at a new scale), so it is the one to ask.
+            let touched = |r: &DamageRect| repaint.touches(r);
             let mut parts = Scene::new();
             for (c, _) in controls.iter().zip(&reach).filter(|(_, r)| touched(r)) {
                 let (x, y, w, h) = c.area.bounds();
@@ -725,6 +726,17 @@ mod tests {
             assert!(p.partial > 40, "scale {scale}: only {} partial frames of {}", p.partial, p.frames);
             assert!(p.skipped > 10, "scale {scale}: only {} idle frames of {}", p.skipped, p.frames);
         }
+    }
+
+    #[test]
+    fn a_new_scale_repaints_every_part_when_only_the_meter_moved() {
+        // A window dragged to another screen while audio plays.
+        let mut p = Pair::new();
+        p.frame(2.0, "first frame");
+        for peaks in &p.peaks {
+            peaks.raise(1.0);
+        }
+        p.frame(1.0, "a new scale, only the meter moved");
     }
 
     #[test]

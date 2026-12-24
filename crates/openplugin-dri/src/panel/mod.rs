@@ -1,12 +1,19 @@
 //! A whole plugin page from a list of parameters: name them under a few titles and the SDK places
 //! and draws the controls, the meters and the graphs. No coordinates.
 
+mod editor;
+mod graph;
+mod meter;
+mod page;
+mod parts;
+#[cfg(test)]
+mod tests;
+
 use openplugin_core::{Editor, EditorHost, PluginInfo};
 
 pub use goodlookindri::theme::Theme;
 
 /// A plugin page described by its content. No coordinates.
-#[allow(dead_code)] // read by `open`: package B
 pub struct Panel {
     info: &'static PluginInfo,
     theme: Theme,
@@ -74,15 +81,13 @@ impl Panel {
     }
 
     /// The editor, for `editor = make_editor`. Always `Some`.
-    pub fn open(self, _host: EditorHost) -> Option<Box<dyn Editor>> {
-        // filled by package B
-        None
+    pub fn open(self, host: EditorHost) -> Option<Box<dyn Editor>> {
+        Some(Box::new(editor::PanelEditor::new(self, host)))
     }
 }
 
 /// A level meter beside the page. The plugin sends the levels from
 /// [`Plugin::meters`](openplugin_core::Plugin::meters); [`Levels`](openplugin_core::Levels) fills them in.
-#[allow(dead_code)] // read by `Panel::open`: package B
 pub struct Meter {
     kind: MeterKind,
     trim: Option<String>,
@@ -122,11 +127,12 @@ impl Meter {
 }
 
 /// A curve made from the parameter values. It is drawn again when a value changes.
-#[allow(dead_code)] // read by `Panel::open`: package B
 pub struct Graph {
     kind: GraphKind,
-    curve: Box<dyn Fn(&Values, f32) -> f32>,
+    curve: Curve,
 }
+
+type Curve = Box<dyn Fn(&Values, f32) -> f32>;
 
 enum GraphKind {
     Transfer,
@@ -153,14 +159,20 @@ impl Graph {
 
 /// The current parameter values in plain units.
 pub struct Values {
-    // filled by package B
-    _private: (),
+    info: &'static PluginInfo,
+    /// One plain value per parameter, in the order of the table.
+    now: Vec<f32>,
 }
 
 impl Values {
     /// The value of the parameter with this id. An unknown id gives 0, and the checker reports it.
-    pub fn get(&self, _id: &str) -> f32 {
-        // filled by package B
-        0.0
+    pub fn get(&self, id: &str) -> f32 {
+        match self.info.params.iter().position(|p| p.id == id) {
+            Some(i) => self.now[i],
+            None => {
+                crate::record::note(page::unknown("The graph asks for", id, self.info.params));
+                0.0
+            }
+        }
     }
 }

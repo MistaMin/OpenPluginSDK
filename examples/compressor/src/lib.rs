@@ -100,7 +100,8 @@ impl Plugin for Compressor {
 
         for channel in io.iter_mut() {
             for s in &mut channel[..frames] {
-                *s = if s.is_finite() { *s * input } else { 0.0 };
+                // Without the limit, the square of one huge sample is infinite and `power` stays NaN.
+                *s = if s.is_finite() { s.clamp(-1e15, 1e15) * input } else { 0.0 };
             }
         }
         self.levels.input(io, frames);
@@ -153,4 +154,34 @@ export_shell!(Compressor, editor = make_editor);
 #[test]
 fn gui() {
     openplugin::dri::check::assert_gui::<Compressor>(make_editor);
+}
+
+#[test]
+fn one_huge_sample_does_not_stop_the_compressor() {
+    // The gain reduction two seconds after one sample of a sine was replaced.
+    let after = |detector: f32, sample: f32| {
+        let mut plugin = Compressor::default();
+        plugin.prepare(48_000.0, 480, 2);
+        plugin.set_param("detector", detector);
+        plugin.set_param("input", 24.0);
+        for block in 0..250 {
+            let mut left: Vec<f32> =
+                (0..480).map(|n| 0.5 * (std::f32::consts::TAU * n as f32 / 48.0).sin()).collect();
+            if block == 49 {
+                left[479] = sample;
+            }
+            let mut right = left.clone();
+            plugin.process(&mut [&mut left, &mut right], 480);
+            assert!(left.iter().chain(&right).all(|s| s.is_finite()), "sample {sample}, block {block}");
+        }
+        plugin.reduction
+    };
+    for detector in [0.0, 1.0] {
+        let clean = after(detector, 0.0);
+        assert!(clean > 3.0, "the sine is over the threshold: {clean} dB");
+        for huge in [1e20, f32::MAX, f32::INFINITY, f32::NAN] {
+            let hit = after(detector, huge);
+            assert!((hit - clean).abs() < 0.1, "detector {detector}, sample {huge}: {hit} dB, not {clean} dB");
+        }
+    }
 }

@@ -8,6 +8,8 @@ GoodLookin DRI draws through the `goodlookindri` crate. That crate is the JUCE-f
 
 This release follows GoodLookin DRI 0.2.
 
+For a whole plugin page you do not need this guide: `Panel` makes one from a list of parameters ([recipes/add-editor.md](recipes/add-editor.md)). Read on to draw an editor by hand.
+
 ## Knob tiers
 
 GoodLookin DRI 0.2 draws a knob in one of three tiers. `DrawList::set_knob_tier` picks one for every knob an editor draws:
