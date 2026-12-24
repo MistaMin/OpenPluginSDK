@@ -47,7 +47,7 @@ fn time_stereo_once(rate: f32, seconds: f32, block: &mut impl FnMut(&[&[f32]], &
 fn oversampler_and_clipper_load() {
     println!("| Case | 48 kHz | 192 kHz |");
     println!("| --- | ---: | ---: |");
-    for factor in [2, 4] {
+    for factor in [2, 4, 8] {
         let load: Vec<f64> = [48_000.0f32, 192_000.0]
             .iter()
             .map(|&rate| {

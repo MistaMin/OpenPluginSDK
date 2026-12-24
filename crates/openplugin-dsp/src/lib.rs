@@ -12,7 +12,7 @@
 //! - `Dynamics`, `GainComputer`, `EnvelopeFollower`, `Ballistics`: linked compressor / expander / gate with soft knee, hysteresis, range, hold, a sidechain hook (Giannoulis, Massberg, Reiss 2012).
 //! - `Limiter`, `TruePeak`: lookahead brickwall limiter with a true-peak ceiling (ITU-R BS.1770-4 Annex 2) held for full-band material too, and a reported latency; a 4x/8x true-peak detector.
 //! - `MeterBank`: stereo peak, RMS, PPM, and VU, plus envelope gain reduction.
-//! - `LinearPhaseOversampler`: 1x/2x/4x linear-phase resampling, 64 host samples at 2x and 4x.
+//! - `LinearPhaseOversampler`: 1x/2x/4x/8x linear-phase resampling, 64 host samples at 2x, 4x and 8x.
 //! - `BlockConvolver`: overlap-save playback of a real impulse of at most 1024 taps.
 //! - `LongConvolver`: partitioned convolution of impulses of seconds, zero latency, mono, stereo and true stereo (`ConvolverConfig`, `ConvolutionIr`).
 //! - [`GainComp`]: slow stereo RMS loudness match. The default cap is ±12 dB. `with_limit` opens it to ±60 dB.
@@ -56,6 +56,8 @@
 #![deny(missing_docs)]
 
 // Always compiled (base).
+#[path = "base/bass_mono.rs"]
+pub mod bass_mono;
 #[path = "base/bypass.rs"]
 pub mod bypass;
 #[path = "base/delay.rs"]
@@ -106,6 +108,9 @@ pub mod matched;
 pub mod svf;
 
 // Feature: oversampling
+#[cfg(feature = "oversampling")]
+#[path = "oversampling/iir_halfband.rs"]
+pub mod iir_halfband;
 #[cfg(feature = "oversampling")]
 #[path = "oversampling/linear_phase.rs"]
 pub mod linear_phase;
@@ -303,6 +308,9 @@ pub mod wavetable;
 #[path = "analog/adaa.rs"]
 pub mod adaa;
 #[cfg(feature = "analog")]
+#[path = "analog/harmonics.rs"]
+pub mod harmonics;
+#[cfg(feature = "analog")]
 #[path = "analog/korg35.rs"]
 pub mod korg35;
 #[cfg(feature = "analog")]
@@ -338,6 +346,7 @@ pub mod waveguide;
 pub mod neural;
 
 // Always compiled (base) re-exports.
+pub use bass_mono::BassMono;
 pub use bypass::SoftBypass;
 pub use delay::DelayLine;
 pub use delta::Delta;
@@ -374,6 +383,8 @@ pub use matched::{MatchedBiquad, MatchedKind};
 pub use svf::{Svf, SvfMode};
 
 // Feature: oversampling
+#[cfg(feature = "oversampling")]
+pub use iir_halfband::{IirHalfband, IirHalfbandError};
 #[cfg(feature = "oversampling")]
 pub use linear_phase::{LinearPhaseOversampler, OversampleError};
 #[cfg(feature = "oversampling")]
@@ -542,7 +553,9 @@ pub use wavetable::{WavetableError, WavetableOsc, WavetableSet};
 
 // Feature: analog
 #[cfg(feature = "analog")]
-pub use adaa::{Adaa2Taylor, ResidualAdaa1};
+pub use adaa::{Adaa2Taylor, AdaaDroop, ResidualAdaa1};
+#[cfg(feature = "analog")]
+pub use harmonics::curve_harmonics;
 #[cfg(feature = "analog")]
 pub use korg35::{Korg35, Korg35Mode};
 #[cfg(feature = "analog")]
