@@ -1,162 +1,132 @@
 # Recipe: Add an editor
 
-Attach a GoodLookin DRI `Editor` using `ControlSet`, `SceneCanvas::frame_layered`, and a `Seqlock<MeterFrame>` shared from `Plugin::editor_state`.
+List your parameters under a few titles. `Panel` places and draws the controls, meters and graphs. You write no coordinates. The shortest editor is `Panel::new(&INFO).open(host)`: one section per parameter group.
 
-See [../modules/core-editor.md](../modules/core-editor.md), [../modules/dri.md](../modules/dri.md), and [../modules/dri-scene.md](../modules/dri-scene.md).
+## A complete plugin
 
-## Shared state, `GainEditor`, and CLAP export
+To add an editor to a plugin that exists, copy the first two `use` lines, the four `METERS` lines and everything from `make_editor` down. Then put your own parameter ids in. Without the `METERS` lines every meter stays dark. Leave out `.graph(…)` when your plugin has no curve.
 
-The default `dri` feature enables `openplugin::dri` and editor hosting in `export_clap!`, `export_lv2!`, and `export_shell!`.
-
-```rust
-use std::sync::Arc;
-use openplugin::core::Seqlock;
-use openplugin::dri::{
-    draw_faceplate, draw_knob, draw_vu_meter, Area, Color, Control, ControlId, ControlSet,
-    DrawList, MeterStyle, SceneCanvas,
-};
+```rust,test_harness
+use openplugin::core::Levels;
+use openplugin::dri::panel::{Graph, Meter, Panel, Theme, Values};
 use openplugin::prelude::*;
 
-const WIDTH: u32 = 200;
-const HEIGHT: u32 = 120;
-const PLATE_KEY: u64 = 1;
-
-static PARAMS: [ParamInfo; 1] = [
-    ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db).with_taper(Taper::Linear),
+static PARAMS: [ParamInfo; 4] = [
+    ParamInfo::new("drive", "Drive", 0.0, 36.0, 12.0, Unit::Db),
+    ParamInfo::new("shape", "Shape", 0.0, 1.0, 0.0, Unit::Choice).with_choices(&["Soft", "Hard"]),
+    ParamInfo::new("mix", "Mix", 0.0, 100.0, 100.0, Unit::Percent),
+    ParamInfo::new("output", "Output", -24.0, 24.0, 0.0, Unit::Db),
 ];
 static INFO: PluginInfo =
-    PluginInfo::new("com.example.gain-gui", "Gain GUI", "Example", "1.0.0", Category::Utility, &PARAMS);
+    PluginInfo::new("com.example.drive", "Drive", "Example", "1.0.0", Category::Harmonic, &PARAMS)
+        .with_editor(true);
 
-pub struct EditorStateInner {
-    pub meters: Seqlock<MeterFrame>,
+/// One sample. The audio and the graph both call it, so the graph is true.
+fn shape(x: f32, drive_db: f32, hard: bool, mix: f32) -> f32 {
+    let hot = x * 10f32.powf(drive_db / 20.0);
+    let wet = if hard { hot.clamp(-1.0, 1.0) } else { hot.tanh() };
+    x + (wet - x) * mix / 100.0
 }
 
-pub struct GainPlugin {
-    gain_db: f32,
-    linear: f32,
-    shared: Arc<EditorStateInner>,
+pub struct Drive {
+    values: [f32; 4],
+    levels: Levels, // METERS 1: this field
 }
 
-impl Default for GainPlugin {
+impl Default for Drive {
     fn default() -> Self {
-        Self {
-            gain_db: 0.0,
-            linear: 1.0,
-            shared: Arc::new(EditorStateInner { meters: Seqlock::new(MeterFrame::SILENT) }),
-        }
+        Self { values: PARAMS.each_ref().map(|p| p.default), levels: Levels::default() }
     }
 }
 
-impl Plugin for GainPlugin {
+impl Plugin for Drive {
     fn info(&self) -> &'static PluginInfo { &INFO }
-    fn state_is_parameters_only(&self) -> bool { true }
     fn note_ports(&self) -> NotePorts { NotePorts { input: false, output: false } }
+    fn state_is_parameters_only(&self) -> bool { true }
     fn prepare(&mut self, _: f32, _: usize, _: usize) {}
     fn reset(&mut self) {}
-    fn param(&self, id: &str) -> Option<f32> { (id == "gain").then_some(self.gain_db) }
-    fn editor_state(&self) -> Option<EditorState> { Some(Arc::clone(&self.shared) as EditorState) }
-
+    fn param(&self, id: &str) -> Option<f32> {
+        PARAMS.iter().position(|p| p.id == id).map(|i| self.values[i])
+    }
     fn set_param(&mut self, id: &str, value: f32) -> bool {
-        if id != "gain" { return false; }
-        self.gain_db = PARAMS[0].clamp(value);
-        self.linear = 10.0_f32.powf(self.gain_db / 20.0);
+        let Some(i) = PARAMS.iter().position(|p| p.id == id) else { return false };
+        self.values[i] = PARAMS[i].clamp(value);
         true
     }
-
     fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
-        let mut peak = 0.0_f32;
-        for ch in io.iter_mut() {
-            for s in &mut ch[..frames] {
-                *s *= self.linear;
-                peak = peak.max(s.abs());
-            }
+        self.levels.input(io, frames); // METERS 2: first in process
+        let [drive, hard, mix, output] = self.values;
+        let gain = 10f32.powf(output / 20.0);
+        for s in io.iter_mut().flat_map(|channel| &mut channel[..frames]) {
+            *s = shape(*s, drive, hard >= 0.5, mix) * gain;
         }
-        let db = if peak > 1e-5 { 20.0 * peak.log10() } else { -100.0 };
-        let mut m = MeterFrame::SILENT;
-        m.output_db = [db, db];
-        self.shared.meters.publish(m);
+        self.levels.output(io, frames); // METERS 3: last in process
     }
+    fn meters(&self) -> MeterFrame { self.levels.frame() } // METERS 4
 }
 
-pub struct GainEditor {
-    canvas: SceneCanvas,
-    controls: ControlSet,
-    gain_id: ControlId,
-    shared: Option<Arc<EditorStateInner>>,
-}
-
-impl GainEditor {
-    fn new(host: EditorHost) -> Self {
-        let mut controls = ControlSet::new(host);
-        let gain_id = controls.add(Control::knob(Area::circle(56.0, 56.0, 26.0), 0, &PARAMS[0]));
-        Self { canvas: SceneCanvas::new(WIDTH as f32, HEIGHT as f32), controls, gain_id, shared: None }
-    }
-}
-
-impl Editor for GainEditor {
-    fn size(&self) -> (u32, u32) { (WIDTH, HEIGHT) }
-
-    fn bind(&mut self, state: Option<EditorState>) {
-        self.shared = state.and_then(|s| s.downcast::<EditorStateInner>().ok());
-    }
-
-    fn param_changed(&mut self, index: usize, plain: f32) {
-        self.controls.param_changed(index, plain);
-    }
-
-    fn render(&mut self, scale: f32) -> Frame<'_> {
-        let (norm, label) = self
-            .controls
-            .get(self.gain_id)
-            .map_or((0.5, PARAMS[0].format(0.0)), |c| (c.normalized(), PARAMS[0].format(c.value())));
-        let level_db = self
-            .shared
-            .as_ref()
-            .map_or(-100.0, |s| { let m = s.meters.read(); m.output_db[0].max(m.output_db[1]) });
-
-        self.canvas.frame_layered(
-            scale,
-            PLATE_KEY,
-            |dl: &mut DrawList| draw_faceplate(dl, WIDTH as f32, HEIGHT as f32, "Navy"),
-            |dl: &mut DrawList| {
-                draw_knob(dl, 56.0, 56.0, 26.0, norm, "GAIN", &label, "Brit", Color::RED);
-                draw_vu_meter(dl, 108.0, 24.0, 74.0, 68.0, level_db, MeterStyle::LedLadder);
-            },
-        )
-    }
-
-    fn mouse_down(&mut self, x: f32, y: f32, clicks: u32) { self.controls.mouse_down(x, y, clicks); }
-    fn mouse_move(&mut self, x: f32, y: f32) { self.controls.mouse_move(x, y); }
-    fn mouse_up(&mut self, x: f32, y: f32) { self.controls.mouse_up(x, y); }
+/// Output dB for an input in dB.
+fn curve(v: &Values, input_db: f32) -> f32 {
+    let x = 10f32.powf(input_db / 20.0);
+    20.0 * shape(x, v.get("drive"), v.get("shape") >= 0.5, v.get("mix")).max(1e-6).log10()
 }
 
 pub fn make_editor(host: EditorHost) -> Option<Box<dyn Editor>> {
-    Some(Box::new(GainEditor::new(host)))
+    Panel::new(&INFO)
+        .theme(Theme::dark().with_accent(0xff9a3c))
+        .left([Meter::input()])
+        .right([Meter::output().trim("output")])
+        .graph(Graph::transfer(curve))
+        .section("Tone", &["drive", "shape", "mix"])
+        .open(host)
 }
 
-export_clap!(GainPlugin, editor = make_editor);
+export_clap!(Drive, editor = make_editor);
+export_lv2!(Drive, editor = make_editor);
+export_shell!(Drive, editor = make_editor);
 
-fn main() {
-    let mut plugin = GainPlugin::default();
-    let mut buf = vec![vec![0.5_f32; 32], vec![0.5_f32; 32]];
-    plugin.process(&mut ChannelsMut::new(&mut buf), 32);
-
-    let mut editor = make_editor(EditorHost::new(|_| {})).expect("editor");
-    editor.bind(plugin.editor_state());
-    editor.param_changed(0, 3.0);
-    editor.mouse_down(56.0, 56.0, 1);
-    editor.mouse_move(56.0, 36.0);
-    editor.mouse_up(56.0, 36.0);
-
-    let frame = editor.render(1.0);
-    assert_eq!((frame.width, frame.height), (WIDTH as usize, HEIGHT as usize));
-    assert!(frame.pixels.iter().any(|&px| px != 0));
-    assert!(clap_entry.init.is_some());
+#[test]
+fn gui() {
+    openplugin::dri::check::assert_gui::<Drive>(make_editor);
 }
 ```
 
-## Notes
+## Rules
 
-- **Layer caching:** Bump `PLATE_KEY` when theme, plate code, or static legends change.
-- **No direct engine writes:** `ControlSet` sends paired `Begin`/`Perform`/`End` gestures via `EditorHost`.
-- **Other formats:** `export_lv2!(GainPlugin, editor = make_editor);` and `export_shell!(GainPlugin, editor = make_editor);`.
+- Put `editor = make_editor` in **every** `export_*!` line. The test cannot see a missing one.
+- Use each id once: in a section, or as a `.trim("id")` under a meter. `.hide("id")` leaves one out.
+- Put the main controls in the first section.
+- `Meter::reduction()` also needs `self.levels.reduction(db)` in `process`, `db` being 0 or more.
+- A choice with 6 names has the range 0 to 5.
+- Meters show nothing in an LV2 host that runs the editor in a process of its own.
+- Themes: `Theme::dark()`, `graphite()`, `light()`; `.with_accent(0xRRGGBB)` sets your colour. `studio()`, `silver()` and `cream()` look like hardware, but open slower and keep one size.
+
+| Parameter | Control |
+|---|---|
+| `Unit::Toggle` | switch; with the `BYPASS` flag in the title bar |
+| `Unit::Choice` | a row of buttons; a field to drag or type in when the names are too wide |
+| `MOMENTARY` flag | button |
+| `READ_ONLY` flag | a value nobody can move |
+| any other | knob |
+
+## The curve of an EQ
+
+`Graph::response` takes the gain in dB at a frequency in Hz. Do not write filter maths:
+
+```rust
+use openplugin::dri::panel::{Graph, Values};
+use openplugin::dsp::{MatchedBiquad, MatchedKind};
+
+fn curve(v: &Values, hz: f32) -> f32 {
+    let mut f = MatchedBiquad::new();
+    f.configure(MatchedKind::Peaking, 48_000.0, v.get("freq"), v.get("q"), v.get("gain"));
+    20.0 * (f.magnitude_at(48_000.0, hz) as f32).log10() // more bands: add their dB
+}
+let graph = Graph::response(curve);
+```
+
+## Test
+
+Run `cargo test gui`. It works every control, then prints one sentence per problem. Each says what to change. Repeat until it passes. An editor that breaks a rule on purpose calls `check_gui` and filters its `findings`. Then look at the picture, `target/gui/<plugin id>.png`: are the meters lit, is the page clear?
+
+To draw an editor by hand: [custom-editor.md](custom-editor.md).

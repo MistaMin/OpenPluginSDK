@@ -10,6 +10,7 @@ members = [
     "crates/openplugin-port",
     "examples/gain",
     "examples/console_eq",
+    "examples/compressor",
     "examples/editor",
     "examples/design_editor",
     "examples/perf_guide",

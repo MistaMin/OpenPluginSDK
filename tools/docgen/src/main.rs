@@ -13,6 +13,8 @@ const END_MARK: &str = "<!-- END:GENERATED -->";
 
 const INDEX_TOKEN_BUDGET: usize = 1500;
 const MODULE_TOKEN_BUDGET: usize = 3000;
+/// The one page a small model reads to add a GUI.
+const ADD_EDITOR_TOKEN_BUDGET: usize = 1500;
 const MAX_DOC_CHARS: usize = 100;
 
 const ALL_CRATES: &[&str] = &[
@@ -238,13 +240,15 @@ const PAGES: &[PageSpec] = &[
     PageSpec {
         page: "dri",
         crate_dir: "openplugin-dri",
-        summary: "DrawList, SceneCanvas, controls, DesignEditor, Cocoa/Win32/X11 views",
+        summary: "Panel, GUI checker, SceneCanvas, controls, DesignEditor, Cocoa/Win32/X11 views",
         include_root: true,
         modules: &[
             "canvas",
+            "check",
             "controls",
             "design_editor",
             "hit",
+            "panel",
             "render",
             "styles",
             "cocoa",
@@ -563,6 +567,14 @@ fn run_check(root: &Path, only: Option<&str>) -> Result<(), String> {
         if index_tokens > INDEX_TOKEN_BUDGET {
             errors.push(format!(
                 "docs/INDEX.md exceeds budget: ~{index_tokens}t > {INDEX_TOKEN_BUDGET}t"
+            ));
+        }
+
+        let recipe = fs::read_to_string(root.join("docs/recipes/add-editor.md")).unwrap_or_default();
+        let recipe_tokens = token_estimate(&recipe);
+        if recipe_tokens > ADD_EDITOR_TOKEN_BUDGET {
+            errors.push(format!(
+                "docs/recipes/add-editor.md exceeds budget: ~{recipe_tokens}t > {ADD_EDITOR_TOKEN_BUDGET}t"
             ));
         }
 
