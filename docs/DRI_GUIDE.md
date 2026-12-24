@@ -8,6 +8,8 @@ GoodLookin DRI draws through the `goodlookindri` crate. That crate is the JUCE-f
 
 This release follows GoodLookin DRI 0.2.
 
+For a whole plugin page you do not need this guide: `Panel` makes one from a list of parameters ([recipes/add-editor.md](recipes/add-editor.md)). Read on to draw an editor by hand.
+
 ## Knob tiers
 
 GoodLookin DRI 0.2 draws a knob in one of three tiers. `DrawList::set_knob_tier` picks one for every knob an editor draws:
@@ -43,6 +45,8 @@ impl Editor for MyEditor {
 
 Use `frame_layered` for anything with a plate. A 0.2 plate is shaded per pixel and is the expensive part of a frame. `frame_layered` keeps it as pixels and repaints only what moves on top. The result is identical to painting everything each frame.
 
+Measured before the faster rasteriser of 23 December 2026, so read them as an order of magnitude and measure your own editor:
+
 | `examples/editor`, 240 × 160 points at 2×, Apple Silicon, release | per frame |
 |---|---|
 | plate and parts every frame (`frame`) | 18.3 ms |
@@ -54,13 +58,17 @@ The view ticks 30 times a second on the main thread, so an editor of any size ne
 
 ### Repainting only what changed
 
-`frame_damaged(scale, key, layer, paint, damage)` is `frame_layered` that also takes the rectangles that changed (`Option<&[DamageRect]>`, points). `None` paints everything, `Some(&[])` returns the last frame and runs neither closure, and `Some(rects)` restores the cached layer under each rectangle (rounded outwards to whole device pixels) and replays the `paint` scene clipped to it, leaving every other pixel alone. `paint` still runs once, so an editor can skip building a part that cannot reach a damaged rectangle. The pixels equal a full frame provided the rectangles cover everything that differs from the last frame; the canvas falls back to a full frame when it cannot know that (a new size, scale or key, an invalidated layer, a `frame` in between, more than six separate rectangles, or more than 60% of the frame).
+Use `frame_parts` for an editor that skips the parts that did not change. It is `frame_damaged` whose `paint` closure also gets a `Repaint`: `repaint.touches(&reach)` says whether a part has to be drawn, `repaint.is_full()` that every part has. Ask the `Repaint`, not your own damage list. The frame may repaint more than you reported (a new scale repaints everything), and a part that you leave out there is gone from the picture. [recipes/custom-editor.md](recipes/custom-editor.md) is a complete editor.
+
+`frame_damaged(scale, key, layer, paint, damage)` is `frame_layered` that also takes the rectangles that changed (`Option<&[DamageRect]>`, points). `None` paints everything, `Some(&[])` returns the last frame and runs neither closure, and `Some(rects)` restores the cached layer under each rectangle (rounded outwards to whole device pixels) and replays the `paint` scene clipped to it, leaving every other pixel alone. `paint` runs once and must draw every part. The pixels equal a full frame provided the rectangles cover everything that differs from the last frame; the canvas falls back to a full frame when it cannot know that (a new size, scale or key, an invalidated layer, a `frame` in between, or more than 60% of the frame). More than six separate rectangles are joined to six.
 
 ```rust
 fn render(&mut self, scale: f32) -> Frame<'_> {
     self.collect_damage();                         // controls.take_changed(), the meter, ...
     let damage = self.damage.pending();            // DamageTracker
-    let frame = self.canvas.frame_damaged(scale, 0, plate, paint, damage);
+    let frame = self.canvas.frame_parts(scale, 0, plate, |dl, repaint| {
+        for part in parts.iter().filter(|p| repaint.touches(&p.reach)) { part.draw(dl); }
+    }, damage);
     self.damage.clear();
     frame
 }
@@ -70,9 +78,9 @@ fn damage(&mut self) -> Option<Vec<DamageRect>> {
 }
 ```
 
-The clip is a rectangle a hundredth of a pixel wider than the damage on each side, which keeps edge pixels at full coverage whatever the rounding of `pixels / scale * scale`; the ring of pixels around a rectangle is put back as it was, so nothing outside is touched. `ControlSet::take_changed()` lists the controls whose value, hover, pressed or focus state changed since the last call (the first call lists all), and an editor turns each into the rectangle its drawing can change: the control's area plus whatever the style paints past it (a lit knob's legend and value text, a focus ring, a meter's bloom). Too small a rectangle shows as stale pixels, so the tests compare a damage-only session with full repaints, frame by frame, and fail when a margin is too tight.
+The clip is a rectangle a hundredth of a pixel wider than the damage on each side, which keeps edge pixels at full coverage whatever the rounding of `pixels / scale * scale`; the ring of pixels around a rectangle is put back as it was, so nothing outside is touched. `ControlSet::take_changed()` lists the controls whose value, hover, pressed or focus state changed since the last call (the first call lists all), and an editor turns each into the rectangle its drawing can change: the control's area plus whatever the style paints past it (a lit knob's legend and value text, a focus ring, a meter's bloom). Too small a rectangle shows as stale pixels, so the tests compare a damage-only session with full repaints, frame by frame, and fail when a margin is too tight. `check::assert_gui` does the same for any editor.
 
-Measured with `examples/editor/src/bin/frames.rs` (the view's loop without the CoreGraphics blit: tick, `damage`, `render` unless empty), 240 × 160 points at 2×, Apple M1 Max, macOS 15.7, rustc 1.98, `--release` (`opt-level = 3`, thin LTO, one codegen unit), mean of 600 frames, three runs each:
+Measured before the faster rasteriser of 23 December 2026 with `examples/editor/src/bin/frames.rs` (the view's loop without the CoreGraphics blit: tick, `damage`, `render` unless empty), 240 × 160 points at 2×, Apple M1 Max, macOS 15.7, rustc 1.98, `--release` (`opt-level = 3`, thin LTO, one codegen unit), mean of 600 frames, three runs each:
 
 | situation | before (every frame full) | after |
 |---|---|---|
@@ -131,12 +139,13 @@ Draw from the editor's current size, not from constants: pass the width and heig
 - `"Stealth"`: Matte black 19-inch rack unit aesthetic.
 - `"Cyber"`: High-contrast dark chassis with cyan/magenta neon edge glows.
 
-### 3. Ballistic Meters
-- `MeterStyle::AnalogVu`: 300 ms ANSI C16.5 ballistic integration with illuminated warm yellow incandescent dial face.
-- `MeterStyle::Ppm`: Fast peak programme meter with quick rise and slow fall times.
+### 3. Meters
+`draw_vu_meter` draws the level it is given. The motion (rise, fall, hold) is the editor's, in `tick`; the meters of `Panel` have it built in.
+- `MeterStyle::AnalogVu`: needle on a warm yellow dial face, in dB VU.
+- `MeterStyle::Ppm`: peak programme scale, -60 to 0 dB.
 
 ### 4. Studio Faders & Sliders (from SoundCraft Console UI)
-- `draw_fader`: Authentic console mixer fader with calibrated physical scale markings (+12, +6, 0, -5, -10, -20, -30, -40, -60, -inf dB), vertical slot track, and realistic 3D metallic fader cap with center indicator groove. Includes piecewise log-linear taper conversion (`fader_pos_to_db`, `fader_db_to_pos`).
+- `draw_fader`: Authentic console mixer fader with calibrated physical scale markings (+12, +6, 0, -5, -10, -20, -30, -40, -60, -inf dB), horizontal slot track, and realistic 3D metallic fader cap with center indicator groove. Includes piecewise log-linear taper conversion (`fader_pos_to_db`, `fader_db_to_pos`).
 - `draw_slider`: Horizontal parameter slider with active fill track and rounded thumb handle.
 - `draw_pan_knob`: Console rotary pan knob with illuminated bipolar arc meter track from center (<L100 .. <C> .. R100>).
 
@@ -183,7 +192,7 @@ Behaviour, in gestures:
 - Wheel: a continuous control moves 2% of its range per unit, as one `Begin`, `Perform`, `End`. A stepped, toggle or choice parameter moves one position per whole unit of accumulated scroll, so a trackpad does not run away. Nothing is sent at an end of the range.
 - Every value sent is `ParamInfo::clamp`ed, so it is in range and snapped for `with_steps`, `Toggle` and `Choice`; a repeated value is not sent again. NaN and infinite coordinates, wheel deltas and host values are dropped.
 - `param_changed` stores the host's value (clamped) and sends nothing. While the user holds a control on that parameter it is ignored, so a late echo cannot make the control jump; the host's value arrives again after the release.
-- `hovered()`, `pressed()`, `Control::hover()` and `Control::pressed()` give the state to draw. Call `mouse_exit()` when the pointer leaves the view.
+- `hovered()`, `pressed()`, `Control::hover()` and `Control::pressed()` give the state to draw. When the pointer leaves the view, the view sends `mouse_move(-1, -1)`, which clears the hover; `mouse_exit()` does the same for a host of your own.
 
 Why 200 points: it is about the height of a small plugin window and one hand movement on a trackpad, and it keeps one point under 0.5% of the range. A 150 point range (the old example) still works through `.drag_range(150.0)`.
 

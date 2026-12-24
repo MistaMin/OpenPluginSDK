@@ -16,7 +16,9 @@ The working example is [`examples/editor`](../examples/editor): a Navy plate, a 
 | `SizeRange` | the same | the sizes an editor takes: minimum, maximum and an optional aspect, with `clamp` |
 | `EditorHost` | the same | where gestures go: `begin`, `perform`, `end`, or `set` for all three; `request_resize` asks the host for a size |
 | `EditorFactory` | the same | `fn(EditorHost) -> Option<Box<dyn Editor>>`, passed to the export macros |
-| `Plugin::editor_state` | `openplugin_core::Plugin` | what the engine shares with its editor (meters, an analyser ring) |
+| `Plugin::meters`, `Levels` | `openplugin_core` | the levels of the engine. The view hands them to `Editor::meters_changed` before each tick, with the highest peak since the last call |
+| `Plugin::editor_state` | `openplugin_core::Plugin` | what else the engine shares with its editor (a waveform, an analyser ring) |
+| `Panel`, `check::assert_gui` | `openplugin_dri` | a whole editor from a list of parameters, and the test of a finished editor: [recipes/add-editor.md](recipes/add-editor.md) |
 | `AccessNode`, `AccessRole`, `AccessAction` | the same | what a screen reader sees and does (below) |
 | `EditorView` | `openplugin_dri::cocoa` | the `NSView`, its 30 Hz timer, the CoreGraphics blit, and `run_window` for a standalone |
 
@@ -197,6 +199,8 @@ The view calls `damage` after each tick and after each mouse or key call. It inv
 | CLAP | The value goes into the parameter plane at once. Begin, value and end events go to the host from the next `process` or `flush`, after `request_flush` | The view polls the plane on its timer | The instance's `editor_state` |
 | LV2 | Control port writes, with `ui:touch` grabs for begin and end | `port_event` | `instance-access`, checked against this binary's instances |
 | VST3, AU, AAX | `OpEditorHost` callbacks into the C++ shell, which calls the host | `op_editor_set_plain` from the shell | `op_editor_bind`, checked against the live-instance table |
+
+Levels (`Editor::meters_changed`) take the same way as the engine binding. An LV2 host without `instance-access`, or one that runs the editor in a process of its own, shows none. One instance feeds one open editor.
 
 The host's parameter menu and the track have their own table above.
 

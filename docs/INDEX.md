@@ -17,7 +17,8 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 | Task | Read |
 |---|---|
 | Create a new plugin | [recipes/new-plugin.md](recipes/new-plugin.md), [modules/core-plugin.md](modules/core-plugin.md), [modules/targets.md](modules/targets.md) |
-| Add or modify a GUI editor | [recipes/add-editor.md](recipes/add-editor.md), [modules/core-editor.md](modules/core-editor.md), [modules/dri.md](modules/dri.md), [modules/dri-scene.md](modules/dri-scene.md) |
+| Add a GUI | [recipes/add-editor.md](recipes/add-editor.md) (nothing else) |
+| Draw a GUI by hand | [recipes/custom-editor.md](recipes/custom-editor.md), [modules/dri.md](modules/dri.md), [modules/dri-scene.md](modules/dri-scene.md) |
 | Build EQ / filter / dynamics DSP | [recipes/dsp-eq-comp.md](recipes/dsp-eq-comp.md), [modules/dsp-filters.md](modules/dsp-filters.md), [modules/dsp-dynamics.md](modules/dsp-dynamics.md) |
 | Add state, presets, or identity pins | [recipes/state-and-presets.md](recipes/state-and-presets.md), [modules/core-plugin.md](modules/core-plugin.md) |
 | Add MIDI, MPE, or polyphonic synth | [recipes/midi-and-mpe.md](recipes/midi-and-mpe.md), [modules/core-rt-midi.md](modules/core-rt-midi.md), [modules/dsp-synth.md](modules/dsp-synth.md) |
