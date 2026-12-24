@@ -136,7 +136,11 @@ pub trait Plugin: Send + 'static {
 
     /// Editor-facing levels, gain reduction included
     /// ([`MeterFrame::reduction_db`]). The bridges read it after each block
-    /// and publish it to the editor.
+    /// and pass it to the open editor
+    /// ([`Editor::meters_changed`](crate::Editor::meters_changed)), about 30
+    /// times a second, with the highest peaks since the last time. An LV2 host
+    /// that gives the editor no access to the instance shows none.
+    /// [`Levels`](crate::Levels) fills the frame.
     fn meters(&self) -> MeterFrame {
         MeterFrame::SILENT
     }
