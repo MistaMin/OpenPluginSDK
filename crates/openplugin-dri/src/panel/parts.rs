@@ -97,7 +97,9 @@ fn name_above(theme: &Theme, s: &mut Scene, cell: &Cell) {
     } else {
         theme.text
     };
-    let at = Point::new(cell.rect.x, cell.rect.y + 8.0);
+    // Hardware keys stand in a frame that is higher than the keys.
+    let framed = !theme.plate.is_empty() && matches!(cell.kind, Kind::Segments(_));
+    let at = Point::new(cell.rect.x, cell.rect.y + if framed { 4.0 } else { 8.0 });
     s.text(at, cell.label.as_str(), ink, LABEL, false);
 }
 

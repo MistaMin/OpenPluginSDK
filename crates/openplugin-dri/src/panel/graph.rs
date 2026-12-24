@@ -38,10 +38,16 @@ impl Graph {
         theme.panel(s, card, "");
         let plot = Self::plot(card);
         s.fill_round(plot, 4.0, theme.inset, theme.inset, true);
-        let strong = theme.panel.mix(theme.edge, 0.55);
+        // On a plate `line` is made for the plate: on the dark well it would outshine the curve.
+        let (line, strong) = if theme.plate.is_empty() {
+            (theme.line, theme.panel.mix(theme.edge, 0.55))
+        } else {
+            let ink = |t| theme.inset.mix(theme.on_inset(), t);
+            (ink(0.14), ink(0.35))
+        };
         let down = |s: &mut Scene, x: f32, name: &str| {
             let r = Rect::new(x.round() - 0.5, plot.y, 1.0, plot.h);
-            s.fill_rect(r, theme.line, theme.line, true);
+            s.fill_rect(r, line, line, true);
             let at = Point::new(x, plot.bottom() + 10.0);
             s.text(at, name, theme.dim, CAPTION, true);
         };
@@ -56,7 +62,7 @@ impl Graph {
                 for db in [-48, -36, -24, -12] {
                     let name = db.to_string();
                     down(s, self.x(plot, db as f32), &name);
-                    across(s, self.y(plot, db as f32), &name, theme.line);
+                    across(s, self.y(plot, db as f32), &name, line);
                 }
                 s.clip_round(plot, 4.0);
                 let (a, b) = (
@@ -73,7 +79,7 @@ impl Graph {
                 for db in [-12, -6, 0, 6, 12] {
                     let (name, ink) = match db {
                         0 => ("0".to_string(), strong),
-                        _ => (format!("{db:+}"), theme.line),
+                        _ => (format!("{db:+}"), line),
                     };
                     across(s, self.y(plot, db as f32), &name, ink);
                 }

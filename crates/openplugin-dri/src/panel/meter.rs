@@ -76,6 +76,11 @@ impl Level {
     }
 }
 
+/// The space around the colour of a bar, as the theme draws it.
+fn gutter(bar: Rect) -> f32 {
+    if bar.w >= 16.0 { 2.0 } else { 1.0 }
+}
+
 /// One meter card and its levels.
 pub(super) struct Bars {
     pub kind: MeterKind,
@@ -168,7 +173,7 @@ impl Bars {
         } else {
             60.0
         };
-        let steps = ((r.h - 4.0) * scale).max(1.0) / range;
+        let steps = ((r.h - 2.0 * gutter(r)) * scale).max(1.0) / range;
         let snap = |db: f32| (db * steps).round() / steps;
         let level = &self.levels[i];
         if matches!(self.kind, MeterKind::Reduction) {
@@ -197,6 +202,7 @@ impl Bars {
     pub fn draw_fixed(&self, theme: &Theme, s: &mut Scene) {
         let card = self.card;
         theme.panel(s, card, "");
+        // A plate is darker towards its corners, where `dim` would fade.
         let ink = if theme.plate.is_empty() {
             theme.dim
         } else {
@@ -219,12 +225,12 @@ impl Bars {
         };
         for mark in marks {
             let part = mark.unsigned_abs() as f32 / range;
-            let y = r.y + 2.0 + (r.h - 4.0) * part;
+            let y = r.y + gutter(r) + (r.h - 2.0 * gutter(r)) * part;
             let y = y.clamp(r.y + 5.0, r.bottom() - 5.0);
             let text = mark.to_string();
             let x = card.x + 41.0;
             debug_assert!(x + text::width(&text, CAPTION) <= card.right());
-            s.text(Point::new(x, y), text, theme.dim, CAPTION, false);
+            s.text(Point::new(x, y), text, ink, CAPTION, false);
         }
     }
 }
