@@ -35,7 +35,7 @@
 //! - `Lfo`: sine, triangle, saw, square, sample-and-hold and smoothed random, free-running or locked to the host [`openplugin_core::Transport`].
 //! - `Chorus`, `Flanger`, `Phaser`: modulation effect building blocks.
 //! - [`utility`]: mid/side, width, pan laws, balance, polarity, smoothed dB gain, [`DenormalGuard`].
-//! - `TruePeakMeter`, `Ppm` (EBU, DIN, Nordic, BBC), `KMeter`, `VuIec`, `EbuMeter`, and the lock-free `scope_feed` for correlation and goniometer.
+//! - `TruePeakMeter`, `Ppm` (EBU, DIN, Nordic, BBC), `KMeter`, `VuIec`, `EbuMeter`, `OverCounter`, and the lock-free `scope_feed` for correlation and goniometer.
 //! - `FdnReverb`, `PlateReverb`, `EarlyReflections`: Jot-Chaigne feedback delay network, Dattorro plate, and tapped-delay early reflections.
 //! - `design_kaiser`, `design_least_squares`, `linear_phase_eq`, `minimum_phase_eq`, `MinPhaseHalfband`: FIR design off the audio thread (windowed sinc with Kaiser's formulas, least squares, linear and minimum phase from a magnitude curve, minimum-phase half-band oversampling).
 //! - `TransistorLadder`, `DiodeLadder`, `Korg35`, the `wdf` building blocks with `DiodeClipper`, and `TapeHysteresis`: virtual analog (zero-delay-feedback filters, wave digital filters, Jiles-Atherton tape).
@@ -145,6 +145,9 @@ pub mod loudness;
 #[cfg(feature = "metering")]
 #[path = "metering/meter.rs"]
 pub mod meter;
+#[cfg(feature = "metering")]
+#[path = "metering/overs.rs"]
+pub mod overs;
 #[cfg(feature = "metering")]
 #[path = "metering/ppm.rs"]
 pub mod ppm;
@@ -410,6 +413,8 @@ pub use loudness::{
 #[cfg(feature = "metering")]
 #[allow(deprecated)]
 pub use meter::{correlation, BlockLevel, MeterBank, MeterReadings, VuIec, VuMeter};
+#[cfg(feature = "metering")]
+pub use overs::OverCounter;
 #[cfg(feature = "metering")]
 pub use ppm::{Ppm, PpmType};
 #[cfg(feature = "metering")]
