@@ -2,6 +2,7 @@
 
 mod determinism;
 mod latency_bound;
+mod measure;
 mod param_rewrite;
 mod param_table;
 mod param_text;
