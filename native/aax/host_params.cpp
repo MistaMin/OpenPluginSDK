@@ -56,6 +56,15 @@ int main() {
         std::unique_ptr<AAX_CEffectParameters> params(createParameters());
         require(params && proofInit(params.get(), 48000.0, channels), "200 parameters build without a controller");
 
+        // The host may automate what the plugin declares automatable, and the shell's own bypass.
+        for (uint32_t i = 0; i < n; ++i) {
+            AAX_CBoolean automatable = 2;
+            require(params->GetParameterIsAutomatable(descs[i].id, &automatable) == AAX_SUCCESS, "automatable is answered");
+            require((automatable != 0) == (i != 7 && i != 8), "a parameter the plugin declares not automatable is not automatable in AAX, the others are");
+        }
+        AAX_CBoolean bypassAutomatable = 0;
+        require(params->GetParameterIsAutomatable(cDefaultMasterBypassID, &bypassAutomatable) == AAX_SUCCESS && bypassAutomatable != 0, "the bypass is automatable");
+
         // The packet holds every parameter: its size is the header plus one float each.
         PacketBuffer packet;
         require(proofPacket(params.get(), &packet) && packet.count() == n, "packet carries every parameter");
@@ -72,7 +81,8 @@ int main() {
         require(params->ResetFieldData(controlsField, initial.data(), static_cast<uint32_t>(sizeof(Packet) + 64 * sizeof(float))) != AAX_SUCCESS,
                 "a 64-value packet size is refused for 200 parameters");
 
-        // Parameter updates through the host entry point post one packet, once, with every value.
+        // Parameter updates through the host entry point post one packet, once, with every value,
+        // those the host may not automate (7 and 8) included.
         PacketBuffer posted;
         require(proofTakePacket(params.get(), &posted), "the first take posts the initial packet");
         require(!proofTakePacket(params.get(), &posted), "nothing changed, nothing posted");
@@ -145,6 +155,6 @@ int main() {
         oversized.get()->count = n + 1;
         for (float v : render(state, oversized, channels, in, 512)) require(v == 0.f, "oversized packet writes silence");
     }
-    std::puts("AAX parameter-count proof: 200 parameters in one packet (8 + 4 * 200 bytes), posted once per change, applied by the process callback, saved and restored by the chunk. Not a Pro Tools test: PASS");
+    std::puts("AAX parameter-count proof: 200 parameters in one packet (8 + 4 * 200 bytes), automatable as the plugin declares, posted once per change, applied by the process callback, saved and restored by the chunk. Not a Pro Tools test: PASS");
     return 0;
 }

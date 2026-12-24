@@ -37,7 +37,7 @@ static AudioUnitParameterUnit expected_unit(const OpParamDesc& desc) {
     return kAudioUnitParameterUnit_Generic;
 }
 // The Audio Unit must expose the same parameter list the shell declares: id
-// order, name, range, default, unit, log display flag and current default.
+// order, name, range, default, unit, log display and automation flags and current default.
 static void check_parameters(AudioUnit unit) {
     OpShellInfo info{};
     CHECK(op_shell_info(&info) != 0);
@@ -58,6 +58,7 @@ static void check_parameters(AudioUnit unit) {
         CHECK((host.flags & kAudioUnitParameterFlag_IsReadable) != 0);
         CHECK((host.flags & kAudioUnitParameterFlag_IsWritable) != 0);
         CHECK(((host.flags & kAudioUnitParameterFlag_DisplayLogarithmic) != 0) == ((desc.flags & OP_PARAM_LOG) != 0));
+        CHECK(((host.flags & kAudioUnitParameterFlag_NonRealTime) != 0) == ((desc.flags & OP_PARAM_AUTOMATABLE) == 0));
         CHECK(host.unit == expected_unit(desc));
         CHECK(find_param(unit, desc.name) == static_cast<int>(i));
         AudioUnitParameterValue value = -123.0f;

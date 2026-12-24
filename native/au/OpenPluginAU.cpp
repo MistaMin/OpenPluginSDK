@@ -899,6 +899,8 @@ public:
         info.defaultValue = static_cast<float>(desc.default_plain);
         info.flags |= kAudioUnitParameterFlag_IsReadable | kAudioUnitParameterFlag_IsWritable;
         if (desc.flags & OP_PARAM_LOG) info.flags |= kAudioUnitParameterFlag_DisplayLogarithmic;
+        // Audio Unit has no "not automatable"; this flag says a change during playback is unwanted.
+        if (!(desc.flags & OP_PARAM_AUTOMATABLE)) info.flags |= kAudioUnitParameterFlag_NonRealTime;
         if (std::strcmp(desc.unit, "dB") == 0) info.unit = kAudioUnitParameterUnit_Decibels;
         else if (std::strcmp(desc.unit, "Hz") == 0) info.unit = kAudioUnitParameterUnit_Hertz;
         else if (std::strcmp(desc.unit, "ms") == 0) info.unit = kAudioUnitParameterUnit_Milliseconds;

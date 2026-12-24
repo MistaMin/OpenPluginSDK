@@ -134,6 +134,9 @@ uint32_t op_shell_param(uint32_t index, OpParamDesc* out) {
     out->default_plain = defaultFor(index);
     out->default_normalized = defaultFor(index);
     out->flags = OP_PARAM_AUTOMATABLE;
+    // Two the host may not automate, for the parameter-count proof: 7 continuous, 8 a switch.
+    if (index == 7) out->flags = 0;
+    if (index == 8) { out->steps = 2; out->flags = OP_PARAM_DISCRETE; }
 #ifdef OP_STUB_TEXT
     // The text proof: 0 Gain -24..24 dB, 1 a three-way choice, 2 a toggle, 3 a value whose text is multi-byte.
     if (index == 0) { out->min = -24.0; out->max = 24.0; out->default_plain = out->default_normalized = 0.0; std::strcpy(out->unit, "dB"); }

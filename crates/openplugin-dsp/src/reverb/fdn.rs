@@ -319,7 +319,7 @@ impl FdnReverb {
         self.d_cur = vec![0.0; n];
         self.interp = vec![0.0; n];
         self.absorb = vec![Absorb::NEUTRAL; n];
-        self.lfo_phase = (0..n).map(|i| i as f32 / n as f32).collect();
+        self.lfo_phase = vec![0.0; n];
         self.lfo_inc = vec![0.0; n];
         let mut early = EarlyReflections::new(fs);
         early.set_level(self.early.level());
@@ -335,11 +335,17 @@ impl FdnReverb {
         self.in_coef = 1.0 - (-1.0 / (0.01 * fs)).exp();
         self.in_gain = if self.frozen { 0.0 } else { 1.0 };
         self.layout_delays();
-        for i in 0..n {
-            self.d_cur[i] = self.delays[i] as f32;
-        }
+        self.start_reads();
         self.update_mod();
         self.design();
+    }
+
+    /// Read positions at the current lengths and the modulation at its start.
+    fn start_reads(&mut self) {
+        for i in 0..self.n {
+            self.d_cur[i] = self.delays[i] as f32;
+            self.lfo_phase[i] = i as f32 / self.n as f32;
+        }
     }
 
     /// Picks prime delay lengths for the current size and rate.
@@ -514,11 +520,14 @@ impl FdnReverb {
         (rt * self.sample_rate).ceil() as usize + self.pre.target_samples() + longest.max(early)
     }
 
-    /// Clears every delay and filter state.
+    /// Clears every delay and filter state, ends a glide of the size and starts
+    /// the modulation again, so the output is that of a new instance with the
+    /// same settings.
     pub fn reset(&mut self) {
         for l in &mut self.lines {
             l.clear();
         }
+        self.start_reads();
         self.interp.fill(0.0);
         for a in &mut self.absorb {
             a.lo.s = 0.0;
@@ -680,6 +689,55 @@ mod tests {
         for (f, r) in [(125.0, 3.0), (1000.0, 2.0), (8000.0, 0.8)] {
             let want = 10f64.powf(-3.0 * d / (fs * r));
             assert!((resp(f) / want - 1.0).abs() < 2e-3, "{f}: {} vs {want}", resp(f));
+        }
+    }
+
+    /// Left and right of `frames` frames after a unit impulse, as bits.
+    fn impulse_bits(r: &mut FdnReverb, frames: usize) -> Vec<(u32, u32)> {
+        (0..frames)
+            .map(|i| {
+                let x = if i == 0 { 1.0 } else { 0.0 };
+                let (a, b) = r.process_frame(x, x);
+                (a.to_bits(), b.to_bits())
+            })
+            .collect()
+    }
+
+    /// One second of noise, `reset`, then an impulse: two seconds with the bits of a fresh
+    /// instance. A size change during the noise leaves the lines gliding, and `reset` ends that.
+    #[test]
+    fn reset_starts_again_like_a_fresh_instance() {
+        let fs = 8_000.0f32;
+        for lines in [8usize, 16] {
+            for matrix in [FdnMatrix::Householder, FdnMatrix::Hadamard] {
+                for (size, depth) in [(1.0f32, 0.25f32), (1.7, 0.0), (1.7, 0.25)] {
+                    let case = format!("{lines} lines, {matrix:?}, size {size}, depth {depth}");
+                    let mut used = FdnReverb::new(fs, lines);
+                    let mut fresh = used.clone();
+                    for r in [&mut used, &mut fresh] {
+                        r.set_matrix(matrix);
+                        r.set_modulation(depth, 0.8);
+                    }
+                    let mut seed = 7u32;
+                    for i in 0..fs as usize {
+                        if i == fs as usize / 2 {
+                            used.set_size(size);
+                        }
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        let x = (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0;
+                        used.process_frame(x, -0.5 * x);
+                    }
+                    used.reset();
+                    if size != 1.0 {
+                        fresh.set_size(size);
+                        fresh.reset(); // or it would glide from size 1
+                    }
+                    let frames = 2 * fs as usize;
+                    let (a, b) = (impulse_bits(&mut used, frames), impulse_bits(&mut fresh, frames));
+                    let first = a.iter().zip(&b).position(|(x, y)| x != y);
+                    assert_eq!(first, None, "{case}: first different frame");
+                }
+            }
         }
     }
 
