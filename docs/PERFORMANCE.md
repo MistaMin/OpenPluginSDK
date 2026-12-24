@@ -261,16 +261,20 @@ every sample.
 
 [`SweptLowpass`](../examples/perf_guide/src/kernels.rs) is a one-pole low-pass whose cutoff is swept by
 an LFO. The "before" recomputes the coefficient with `exp` for every sample; the "after" does it every
-16th sample (control rate):
+16th sample (control rate). [`ControlGrid`](../crates/openplugin-core/src/control_grid.rs) counts the
+samples across blocks:
 
 ```rust
 // before: every sample
 coeff = 1.0 - (-TAU * cutoff / rate).exp();
 z += coeff * (x - z);
 
-// after: every 16 samples
-if i % 16 == 0 { coeff = 1.0 - (-TAU * cutoff / rate).exp(); }
-z += coeff * (x - z);
+// after: every 16 samples (`grid` is a ControlGrid::new(16) that the plugin keeps)
+while let Some((len, due)) = grid.step(frames - at) {
+    if due { coeff = 1.0 - (-TAU * cutoff / rate).exp(); }
+    for s in &mut channel[at..at + len] { z += coeff * (*s - z); *s = z; }
+    at += len;
+}
 ```
 
 | Case | us/block | ns/frame |
@@ -282,6 +286,11 @@ z += coeff * (x - z);
 differs from the per-sample version by less than 2e-3 (test
 `sixteen_sample_coefficient_updates_follow_the_per_sample_sweep`): a stale coefficient for 16
 samples (0.3 ms at 48 kHz) is below what a smoothed parameter does anyway.
+
+Do not write `if i % 16 == 0` with `i` counted from the start of the block. It computes `exp` as
+often, but a host with blocks of 17 samples then updates at other samples than one with blocks of
+512, and the two sound different. On the grid the output is the same to the bit (test
+`the_control_grid_ignores_the_block_size`). The table was measured with the older `i % 16` loop.
 
 The general pattern, which `StableFilter` in the stability guide uses: smooth the parameter per
 sample if you must, recompute the coefficients per sub-block of 16 to 64 samples, and never per

@@ -337,3 +337,23 @@ fn generated_ttl_passes_lv2_validate_when_installed() {
         assert!(!log.lines().any(|l| l.starts_with("error")), "{name}: {log}");
     }
 }
+
+#[test]
+fn non_finite_input_reads_as_silence() {
+    let _g = serial();
+    let mut host = Host::new();
+    let rig = Rig::new(duck, host.features());
+    let main = [0.25, f32::NAN, f32::INFINITY, 0.5, f32::MAX, 1.0e-30, 0.125, 0.0f32];
+    let side = [0.0, 0.5, 0.0, f32::NEG_INFINITY, 0.0, 0.0, f32::NAN, 0.0f32];
+    let mut out = [[9.0f32; 8]; 2];
+    let (main_ptr, side_ptr) = (main.as_ptr().cast_mut().cast(), side.as_ptr().cast_mut().cast());
+    for channel in 0..2 {
+        rig.connect(channel as u32, main_ptr);
+        rig.connect(channel as u32 + 2, out[channel].as_mut_ptr().cast());
+        rig.connect(channel as u32 + 8, side_ptr);
+    }
+    rig.run(8);
+    // The bits, so the largest and the smallest sample must come through unchanged.
+    let expected = [0.25, 0.5, 0.0, 0.5, f32::MAX, 1.0e-30, 0.125, 0.0f32].map(f32::to_bits);
+    assert_eq!(out.map(|c| c.map(f32::to_bits)), [expected; 2], "{out:?}");
+}

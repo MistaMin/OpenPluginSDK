@@ -734,6 +734,14 @@ fn apply_group(instance: &mut Instance, start: usize, end: usize) {
     sync_bypass(instance);
 }
 
+/// The host's samples for the plugin, with 0 for one that is not finite: a filter that has
+/// read one NaN stays silent for good. The host layer does the same for the other formats.
+pub(crate) fn copy_in(src: &[f32], dst: &mut [f32]) {
+    for (out, sample) in dst.iter_mut().zip(src) {
+        *out = if sample.is_finite() { *sample } else { 0.0 };
+    }
+}
+
 fn copy_bus(buffers: &mut [Vec<f32>], input: &clap_audio_buffer, start: usize, frames: usize) {
     let host_channels = input.channel_count as usize;
     for (channel, dst_buf) in buffers.iter_mut().enumerate() {
@@ -747,7 +755,7 @@ fn copy_bus(buffers: &mut [Vec<f32>], input: &clap_audio_buffer, start: usize, f
             dst.fill(0.0);
         } else {
             let samples = unsafe { std::slice::from_raw_parts(src.add(start), frames) };
-            dst.copy_from_slice(samples);
+            copy_in(samples, dst);
         }
     }
 }

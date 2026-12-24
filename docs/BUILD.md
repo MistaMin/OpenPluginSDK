@@ -56,7 +56,8 @@ Each option has an environment variable (shown in `--help`), so a plugin can kee
 | `--editor`, `--tail`, `--aax-pages` | Maps to `OP_EDITOR`, `OP_TAIL` and `OP_AAX_PAGES` in the shells. Off by default |
 | `--pkg` | Also build an installer package, `<out>/<Name>-<version>.pkg` (see Installer package). `OP_PKG=1` |
 | `--archs` | `arm64`, `x86_64` or `universal`. Default: the host's |
-| `--deployment-target` | Minimum macOS version. Default 11.0 |
+| `--deployment-target` | Minimum macOS version. Default 11.0. The checks fail when a binary needs a newer one |
+| `--allow-lib` | A library the bundles may link besides the system's, as `otool -L` prints it. Repeatable; `OP_ALLOW_LIBS` takes a comma list |
 | `--vst3-sdk`, `--au-sdk`, `--aax-sdk` | SDK checkouts, or `VST3_SDK`, `AU_SDK`, `AAX_SDK`. Each is needed only for its own format. They are never copied into the output |
 | `--ara-sdk` | An ARA SDK checkout (`OP_ARA_SDK`): the VST3, the Audio Unit and the CLAP are ARA 2 plug-ins. The plugin exports `op_ara_url`, `op_ara_analyze` and `op_ara_select`, its own or through `export_ara!` ([ARA.md](ARA.md)) |
 | `--out`, `--work-dir`, `--jobs` | Output folder, build folder, parallel jobs |
@@ -134,7 +135,7 @@ On 15 November 2026, on an Apple Silicon Mac with Rosetta, the same example was 
 | `.component` (Audio Unit) | `x86_64 arm64` |
 | `.aaxplugin` | `x86_64 arm64` |
 
-`build_plugin.sh` now makes this check itself: after signing it runs `lipo -archs` on every binary in every bundle and fails if the slices differ from `--archs`.
+`build_plugin.sh` now makes this check itself: after signing it runs `lipo -archs` on every binary in every bundle and fails if the slices differ from `--archs`. For each slice it also reads the oldest macOS the binary loads on (`LC_BUILD_VERSION`, or the older `LC_VERSION_MIN_MACOSX`) and fails when that is newer than `--deployment-target`; a library built for a newer system does that to a plug-in. An arm64 slice always says 11.0 or later, so a lower target counts as 11.0 for it. Last, it lists what each slice links (`otool -L`) and fails on any library outside `/usr/lib` and `/System/Library`, for example one from Homebrew, which another Mac does not have; `--allow-lib` accepts one. A path that starts with `@rpath`, `@loader_path` or `@executable_path` is accepted, but the script does not check that the file is there.
 
 The x86_64 slice ran under Rosetta (`arch -x86_64`), the arm64 slice natively:
 
@@ -174,6 +175,7 @@ The library is a release build of the host architecture, with the same `--remap-
 
 - `strings -a` finds the build, workspace, its parent, plugin crate, SDK or home path.
 - `readelf -d` lists a `NEEDED` library other than glibc's (`libc`, `libm`, and `libdl`, `libpthread`, `librt` for older toolchains), `libgcc_s` and the loader. `--allow-lib SONAME` (or `OP_ALLOW_LIBS`) accepts another. `ldd` reports a library as not found.
+- With `--max-glibc V` (or `OP_MAX_GLIBC`): a symbol in `readelf --dyn-syms` needs a newer glibc than `V`. The script always prints `oldest glibc: ...`, the version a user's system must have. It comes from the machine that builds, so build on the oldest distribution you support.
 - An `RPATH` or `RUNPATH` points into the build tree, the workspace or the home folder.
 - `nm -D --defined-only` does not show `clap_entry` (CLAP), `lv2_descriptor` (LV2) or the three VST3 entry points, or the VST3 module exports anything else.
 - The LV2 bundle lacks `manifest.ttl` or `<Stem>.ttl`, or `manifest.ttl` does not name `<Stem>.so` as `lv2:binary`.

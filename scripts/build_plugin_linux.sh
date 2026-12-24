@@ -56,6 +56,8 @@ Formats and options
   --allow-lib SONAME     a shared library the plug-in may need besides
                          libc, libm, libgcc_s and the loader; repeatable
                          (comma list in the variable)                  [OP_ALLOW_LIBS]
+  --max-glibc V          fail when a plug-in needs a newer glibc than V,
+                         e.g. 2.31. The checks print what each one needs [OP_MAX_GLIBC]
 
 Paths
   --out DIR              folder that receives the plug-ins (default: ./dist) [OP_OUT]
@@ -66,7 +68,8 @@ Paths
 Other
   --dry-run              print every command, run none, create nothing
   --no-verify            skip the checks at the end (build paths, linked
-                         libraries, exported entry points, RPATH)
+                         libraries, glibc version, exported entry points,
+                         RPATH)
   -h, --help             this text
 USAGE
 }
@@ -76,7 +79,7 @@ MANIFEST="${OP_MANIFEST:-}"; PACKAGE="${OP_PACKAGE:-}"; LIB_NAME="${OP_LIB_NAME:
 NAME="${OP_NAME:-}"; VERSION="${OP_VERSION:-}"
 TTL_BIN="${OP_TTL_BIN:-}"; STANDALONE_BIN="${OP_STANDALONE_BIN:-}"; FEATURES="${OP_FEATURES:-}"
 FORMATS="${OP_FORMATS:-clap,lv2}"
-STRIP="${OP_STRIP:-0}"; ALLOW_LIBS="${OP_ALLOW_LIBS:-}"
+STRIP="${OP_STRIP:-0}"; ALLOW_LIBS="${OP_ALLOW_LIBS:-}"; MAX_GLIBC="${OP_MAX_GLIBC:-}"
 ARA_SDK="${OP_ARA_SDK:-}"; VST3_SDK="${VST3_SDK:-}"; MANUFACTURER="${OP_MANUFACTURER:-OpenPlugin}"
 EDITOR="${OP_EDITOR:-0}"; TAIL="${OP_TAIL:-0}"
 OUT="${OP_OUT:-$PWD/dist}"; WORK="${OP_WORK_DIR:-$PWD/build/openplugin-linux}"
@@ -103,6 +106,7 @@ while [ $# -gt 0 ]; do
     --editor) EDITOR=1; shift ;;
     --tail) TAIL=1; shift ;;
     --allow-lib) need "$@"; ALLOW_LIBS="${ALLOW_LIBS:+$ALLOW_LIBS,}$2"; shift 2 ;;
+    --max-glibc) need "$@"; MAX_GLIBC="$2"; shift 2 ;;
     --out) need "$@"; OUT="$2"; shift 2 ;;
     --work-dir) need "$@"; WORK="$2"; shift 2 ;;
     --jobs) need "$@"; JOBS="$2"; shift 2 ;;
@@ -131,6 +135,7 @@ has_format() { case ",$FORMATS," in *",$1,"*) return 0 ;; esac; return 1; }
 # ---------- validate ----------
 [ "$(uname -s)" = Linux ] || die "this script builds Linux plug-ins on Linux; on macOS use scripts/build_plugin.sh"
 [ -n "$MANIFEST" ] || die "--manifest-path is required"
+case "$MAX_GLIBC" in *[!0-9.]*) die "--max-glibc is a version such as 2.31, not $MAX_GLIBC" ;; esac
 [ -f "$MANIFEST" ] || die "$MANIFEST not found"
 MANIFEST="$(abspath "$MANIFEST")"
 if [ "$FORMATS" = all ]; then FORMATS="clap,lv2,standalone"; fi
@@ -322,6 +327,12 @@ if [ "$VERIFY" = 1 ] && [ "$DRY" = 0 ]; then
       esac
     done < <(readelf -d "$f" | sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p')
     if ldd "$f" | grep -q 'not found'; then ldd "$f" | grep 'not found'; echo "missing library for $f"; bad=1; fi
+    # The oldest glibc the file loads on: the newest GLIBC_ version among its symbols.
+    glibc="$(readelf --dyn-syms -W "$f" | sed -n 's/.*@GLIBC_\([0-9][0-9.]*\).*/\1/p' | sort -V | tail -1)"
+    if [ -n "$glibc" ]; then echo "oldest glibc: $glibc"; fi
+    if [ -n "$MAX_GLIBC" ] && [ "$(printf '%s\n' "$glibc" "$MAX_GLIBC" | sort -V | tail -1)" != "$MAX_GLIBC" ]; then
+      echo "needs a newer glibc: $f needs $glibc, the limit is $MAX_GLIBC"; bad=1
+    fi
     # No RPATH or RUNPATH into the build tree. $ORIGIN-relative ones are fine.
     while IFS= read -r rp; do
       echo "run path: $rp"

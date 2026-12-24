@@ -16,7 +16,7 @@ pub enum Unit {
     Db,
     /// Hertz; prints in kHz from 1000 up.
     Hz,
-    /// Milliseconds.
+    /// Milliseconds; prints two decimals below 1 ms.
     Ms,
     /// Percent (the value is 0..100, not 0..1).
     Percent,
@@ -63,6 +63,10 @@ pub struct Skew(u32);
 impl Skew {
     /// The exponent `skew`. One that is not finite and positive makes the
     /// taper act as [`Taper::Linear`].
+    ///
+    /// `ln(0.5) / ln((c - min) / (max - min))` puts the value `c` in the middle of
+    /// the travel: 0.2299 for 1 kHz in 20 Hz to 20 kHz. Write the number into a
+    /// `static` table, because `ln` is not `const`.
     pub const fn new(skew: f32) -> Self {
         Self(skew.to_bits())
     }
@@ -512,23 +516,32 @@ impl ParamInfo {
                 if v <= -95.9 {
                     "-inf dB".to_string()
                 } else {
-                    format!("{v:.1} dB")
+                    format!("{} dB", number(v, 1))
                 }
             }
             Unit::Hz => {
                 if v >= 1000.0 {
                     format!("{:.2} kHz", v / 1000.0)
                 } else {
-                    format!("{v:.1} Hz")
+                    format!("{} Hz", number(v, 1))
                 }
             }
-            Unit::Ms => format!("{v:.1} ms"),
-            Unit::Percent => format!("{v:.0}%"),
+            Unit::Ms => format!("{} ms", number(v, if v.abs() < 1.0 { 2 } else { 1 })),
+            Unit::Percent => format!("{}%", number(v, 0)),
             Unit::Ratio => format!("{v:.1}:1"),
-            Unit::Semitones => format!("{v:.0} st"),
-            Unit::Cents => format!("{v:.0} ct"),
-            Unit::Seconds => format!("{v:.2} s"),
-            Unit::None => format!("{v:.2}"),
+            Unit::Semitones => format!("{} st", number(v, 0)),
+            Unit::Cents => format!("{} ct", number(v, 0)),
+            Unit::Seconds => format!("{} s", number(v, 2)),
+            Unit::None => number(v, 2),
         }
+    }
+}
+
+/// `v` with `decimals` places, without the minus sign when every digit is 0 (no "-0.0").
+fn number(v: f32, decimals: usize) -> String {
+    let text = format!("{v:.decimals$}");
+    match text.strip_prefix('-') {
+        Some(zero) if zero.bytes().all(|b| matches!(b, b'0' | b'.')) => zero.to_string(),
+        _ => text,
     }
 }
