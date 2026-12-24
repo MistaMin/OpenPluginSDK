@@ -2,8 +2,9 @@
 // Parameter text over a stand-in with a choice parameter (text_shell.cpp). Loads the test bundle in
 // this process only and checks what the SDK example cannot: a choice parameter is indexed and lists
 // the plug-in's labels (one per step, in order, with a non-ASCII letter), its text and its typed
-// value go through the plug-in, a stepped number is not mistaken for a choice, and parameters
-// without strings (the unit's other properties) are untouched.
+// value go through the plug-in, a stepped number is not mistaken for a choice, a parameter the
+// plug-in declares not automatable is flagged, and parameters without strings (the unit's other
+// properties) are untouched.
 //
 //   ctest --test-dir build-shell -R au_text_proof --output-on-failure
 #include "proof_au.h"
@@ -57,6 +58,12 @@ int main(int argc, char** argv) {
     CHECK(steps.cfNameString && std::string(steps.name) == "steps");
     CFRelease(steps.cfNameString);
     CHECK(!proof_value_strings(unit, kSteps, &labels));
+    // Steps is not automatable: the host is told so, and may still read it and set it.
+    for (UInt32 id : {kLevel, kSwitch, kMode, kSteps}) {
+        const UInt32 flags = info(id).flags;
+        CHECK(((flags & kAudioUnitParameterFlag_NonRealTime) != 0) == (id == kSteps));
+        CHECK((flags & kAudioUnitParameterFlag_IsReadable) != 0 && (flags & kAudioUnitParameterFlag_IsWritable) != 0);
+    }
     const AudioUnitParameterValue three = 3.0f;
     CHECK(proof_text_of(unit, kSteps, &three) == "3");
     // The unit's text follows the current value when none is given, and refuses bad requests.
@@ -72,6 +79,7 @@ int main(int argc, char** argv) {
     CHECK(stored(kSwitch, 0.6f) == 1.0f && stored(kSwitch, 0.4f) == 0.0f);
     CHECK(stored(kMode, 1.4f) == 1.0f && stored(kMode, 1.6f) == 2.0f);
     CHECK(stored(kLevel, 1.25f) == 1.25f);
+    CHECK(stored(kSteps, 2.0f) == 2.0f);
     CHECK(AudioUnitSetParameter(unit, kMode, kAudioUnitScope_Global, 0, 1.0f, 0) == noErr);
     bool ok = true;
     CHECK(proof_text_of(unit, 77, &three, &ok).empty() && !ok);
@@ -88,6 +96,6 @@ int main(int argc, char** argv) {
     UInt32 clumpSize = sizeof(clump);
     CHECK(AudioUnitGetProperty(unit, kAudioUnitProperty_ParameterClumpName, kAudioUnitScope_Global, 0, &clump, &clumpSize) != noErr);
     CHECK(AudioComponentInstanceDispose(unit) == noErr);
-    std::puts("AU text proof: choice labels (indexed), toggle labels, dB text and typed values through the plug-in, stepped numbers not indexed, a non-UTF-8 name falls back to the id, bad requests refused, no clumps without groups: PASS");
+    std::puts("AU text proof: choice labels (indexed), toggle labels, dB text and typed values through the plug-in, stepped numbers not indexed, a non-UTF-8 name falls back to the id, a parameter that is not automatable is flagged and still settable, bad requests refused, no clumps without groups: PASS");
     return 0;
 }

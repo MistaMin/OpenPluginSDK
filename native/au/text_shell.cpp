@@ -51,7 +51,8 @@ uint32_t op_shell_param(uint32_t index, OpParamDesc* out) {
     out->default_plain = 0.0;
     out->default_normalized = (0.0 - out->min) / (out->max - out->min);
     out->steps = index == 0 ? 0 : static_cast<uint32_t>(out->max) + 1;
-    out->flags = (index == 0 ? 0 : OP_PARAM_DISCRETE) | OP_PARAM_AUTOMATABLE;
+    // Steps is the one the host may not automate.
+    out->flags = (index == 0 ? 0 : OP_PARAM_DISCRETE) | (index == 3 ? 0 : OP_PARAM_AUTOMATABLE);
     if (index == 0) copy(out->unit, sizeof(out->unit), "dB");
     copy(out->name, sizeof(out->name), names[index]);
     copy(out->id, sizeof(out->id), ids[index]);
