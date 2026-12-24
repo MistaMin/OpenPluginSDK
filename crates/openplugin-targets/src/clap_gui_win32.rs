@@ -88,7 +88,12 @@ unsafe extern "C" fn create(plugin: *const clap_plugin, api: *const c_char, floa
         let mut mirror = ValueMirror::new(plane.len());
         // The current values before the first frame, then whatever changes.
         mirror.update(editor.as_mut(), |i| plane.load(i));
-        let poll = Box::new(move |editor: &mut dyn Editor| mirror.update(editor, |i| plane.load(i)));
+        let levels = instance.levels.clone();
+        levels.take(); // what piled up while no editor was open
+        let poll = Box::new(move |editor: &mut dyn Editor| {
+            mirror.update(editor, |i| plane.load(i));
+            levels.show(editor);
+        });
         let Some(view) = EditorView::new(editor, Some(poll)) else { return false };
         let top = if floating {
             // Closing the window tells the host, which then hides or destroys the editor.

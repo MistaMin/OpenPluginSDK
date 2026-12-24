@@ -96,12 +96,12 @@
 use std::cell::UnsafeCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use openplugin_core::{
     decode_session, encode_session, has_state_chunk, release_momentary, sample_rate_supported, AudioHold, BusMeters, Channels,
-    ChannelsMut, DenormalGuard, EditorState, HostNotifier, HostSpace, MeterFrame, ParamCursor, ParamFlags, ParamInfo, ParamPlane,
+    ChannelsMut, DenormalGuard, EditorState, HostNotifier, HostSpace, MeterFrame, MeterRelay, ParamCursor, ParamFlags, ParamInfo, ParamPlane,
     PluginGate, PluginInfo, Seqlock, SessionData, Tail, MAX_AUDIO_CHANNELS,
 };
 use openplugin_core::session_data::decode_record;
@@ -252,6 +252,8 @@ pub struct HostSession {
     audio: UnsafeCell<Audio>,
     plane: ParamPlane,
     meters: Seqlock<MeterFrame>,
+    /// The same frames on their way to the open editor.
+    levels: Arc<MeterRelay>,
     bus_meters: Seqlock<BusMeters>,
     latency: AtomicU32,
     /// The latency [`HostSession::latency`] last returned: what the host knows.
@@ -371,6 +373,7 @@ impl HostSession {
             }),
             plane,
             meters: Seqlock::new(MeterFrame::SILENT),
+            levels: Arc::new(MeterRelay::new()),
             bus_meters: Seqlock::new(BusMeters::SILENT),
             latency: AtomicU32::new(latency),
             told_latency: AtomicU32::new(latency),
@@ -670,6 +673,12 @@ impl HostSession {
     /// audio thread, never allocates.
     pub fn meters(&self) -> MeterFrame {
         self.meters.read()
+    }
+
+    /// The levels on their way to the open editor, for the shells' editor bridge.
+    #[doc(hidden)]
+    pub fn meter_relay(&self) -> Arc<MeterRelay> {
+        self.levels.clone()
     }
 
     /// The per-bus meters the plugin published at the end of the last block
@@ -1287,6 +1296,7 @@ impl HostSession {
         self.note_latency(latency);
         self.note_info(audio.inner.info());
         self.meters.publish(meters);
+        self.levels.push(meters);
         self.bus_meters.publish(bus);
     }
 

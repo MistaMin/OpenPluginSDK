@@ -107,7 +107,9 @@ pub use groups::{
 };
 pub use identity::{AuIds, ParamIdMap, ParamPins, PinError, PinFormat, Vst3Ids};
 pub use info::{AaxIds, Category, PluginInfo};
-pub use meters::MeterFrame;
+pub use meters::{Levels, MeterFrame};
+#[doc(hidden)]
+pub use meters::MeterRelay;
 pub use mpe::{MpeReceiver, MpeZones};
 pub use notify::HostNotifier;
 pub use param::{HostSpace, ParamInfo, ParamText, Skew, Taper, Unit};

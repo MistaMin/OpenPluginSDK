@@ -70,7 +70,7 @@ use openplugin_core::mpe::{self, MpeReceiver};
 use openplugin_core::DenormalGuard;
 use openplugin_core::{
     Channels, ChannelsMut,
-    sample_rate_supported, Category, EditorFactory, IoConfig, MeterFrame, ParamCursor, ParamInfo, ParamPlane,
+    sample_rate_supported, Category, EditorFactory, IoConfig, MeterFrame, MeterRelay, ParamCursor, ParamInfo, ParamPlane,
     Plugin, PluginGate, Seqlock, Taper, Transport, Unit,
 };
 
@@ -796,7 +796,8 @@ struct Instance {
     inner: Box<dyn Plugin>,
     plane: ParamPlane,
     cursor: ParamCursor,
-    meters: Seqlock<MeterFrame>,
+    /// The levels on their way to the open editor.
+    levels: Arc<MeterRelay>,
     map: PortMap,
     urids: Urids,
     rate: f32,
@@ -932,7 +933,7 @@ fn new_instance(sample_rate: f64, features: *const *const Lv2Feature) -> Option<
         inner,
         plane,
         cursor,
-        meters: Seqlock::new(MeterFrame::SILENT),
+        levels: Arc::new(MeterRelay::new()),
         map,
         urids: Urids::from_features(features),
         rate,
@@ -1036,7 +1037,7 @@ fn render(instance: &mut Instance, offset: usize, frames: usize) {
             out.copy_from_slice(&instance.scratch[channel][..frames]);
         }
     }
-    instance.meters.publish(instance.inner.meters());
+    instance.levels.push(instance.inner.meters());
 }
 
 /// Render `start..end` of the block in pieces no longer than the prepared size.
@@ -1535,11 +1536,23 @@ pub fn descriptor(index: u32) -> *const Lv2Descriptor {
 /// is a plugin instance in the same process.
 #[doc(hidden)]
 pub unsafe fn instance_state(handle: *const c_void) -> Option<EditorState> {
-    let instance = unsafe { (handle as *const Instance).as_ref()? };
-    if instance.magic != MAGIC {
-        return None;
-    }
-    instance.editor_state.clone()
+    unsafe { live_instance(handle) }?.editor_state.clone()
+}
+
+/// The level relay of an `instance-access` handle. The UI keeps it: a host
+/// that gives no instance access shows no levels.
+///
+/// # Safety
+/// As [`instance_state`].
+#[cfg(all(feature = "editor", any(target_os = "macos", target_os = "linux", windows)))]
+unsafe fn instance_levels(handle: *const c_void) -> Option<Arc<MeterRelay>> {
+    Some(unsafe { live_instance(handle) }?.levels.clone())
+}
+
+/// # Safety
+/// As [`instance_state`].
+unsafe fn live_instance<'a>(handle: *const c_void) -> Option<&'a Instance> {
+    unsafe { (handle as *const Instance).as_ref() }.filter(|instance| instance.magic == MAGIC)
 }
 
 #[cfg(all(feature = "editor", target_os = "macos"))]
@@ -1730,10 +1743,17 @@ mod ui {
             };
             editor.bind(unsafe { instance_state(instance) });
             let count = param_count();
+            let levels = unsafe { instance_levels(instance) };
+            if let Some(levels) = &levels {
+                levels.take(); // what piled up while no editor was open
+            }
             let poll = Box::new(move |editor: &mut dyn Editor| {
                 if let Some((w, h)) = granted.take() {
                     let (w, h) = editor.size_range().clamp(w, h);
                     editor.resize(w, h);
+                }
+                if let Some(levels) = &levels {
+                    levels.show(editor);
                 }
             });
             let Some(view) = EditorView::new(editor, Some(poll)) else { return std::ptr::null_mut() };
@@ -2381,6 +2401,12 @@ mod tests {
             ((*desc).run)(raw, 1);
             assert_eq!((*(raw as *const Instance)).plane.load(0), Some(24.0));
             assert!(instance_state(raw).is_none(), "this plugin shares nothing");
+            #[cfg(all(feature = "editor", any(target_os = "macos", target_os = "linux", windows)))]
+            {
+                let levels = instance_levels(raw).expect("a live instance");
+                assert!(levels.take().is_some(), "`run` pushed its levels");
+                assert!(levels.take().is_none(), "and they were taken");
+            }
             ((*desc).cleanup)(raw);
             drop(Box::from_raw(gain));
         }

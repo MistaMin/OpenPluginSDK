@@ -248,10 +248,17 @@ unsafe extern "C" fn instantiate(
         };
         editor.bind(unsafe { instance_state(instance) });
         let count = param_count();
+        let levels = unsafe { instance_levels(instance) };
+        if let Some(levels) = &levels {
+            levels.take(); // what piled up while no editor was open
+        }
         let poll = Box::new(move |editor: &mut dyn Editor| {
             if let Some((w, h)) = granted.take() {
                 let (w, h) = editor.size_range().clamp(w, h);
                 editor.resize(w, h);
+            }
+            if let Some(levels) = &levels {
+                levels.show(editor);
             }
         });
         let Some(mut view) = EditorView::new(editor, Some(poll)) else { return std::ptr::null_mut() };

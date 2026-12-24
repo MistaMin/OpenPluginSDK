@@ -221,7 +221,12 @@ pub(super) fn create_with(
     let mut mirror = ValueMirror::new(plane.len());
     // The current values before the first frame, then whatever changes.
     mirror.update(editor.as_mut(), |i| plane.load(i));
-    let poll: x11::Poll = Box::new(move |editor: &mut dyn Editor| mirror.update(editor, |i| plane.load(i)));
+    let levels = instance.levels.clone();
+    levels.take(); // what piled up while no editor was open
+    let poll: x11::Poll = Box::new(move |editor: &mut dyn Editor| {
+        mirror.update(editor, |i| plane.load(i));
+        levels.show(editor);
+    });
     let Some(view) = make(editor, poll) else { return false };
     let mut timer = CLAP_INVALID_ID;
     if !unsafe { register_timer(host, x11::TICK_INTERVAL_MS, &mut timer) } {
@@ -652,6 +657,7 @@ mod tests {
     struct Probe {
         pumps: u32,
         params: Vec<(usize, f32)>,
+        reductions: Vec<f32>,
         attached: Option<u32>,
         hidden: Option<bool>,
         /// The editor takes this size by itself at the next tick.
@@ -688,6 +694,9 @@ mod tests {
         }
         fn param_changed(&mut self, index: usize, plain: f32) {
             probe(|p| p.params.push((index, plain)));
+        }
+        fn meters_changed(&mut self, frame: &MeterFrame) {
+            probe(|p| p.reductions.push(frame.reduction_db));
         }
         fn tick(&mut self, _dt: f32) {
             if let Some(size) = probe(|p| p.grow_to.take()) {
@@ -916,6 +925,29 @@ mod tests {
         unsafe { destroy(plugin) };
         unsafe { on_timer(plugin, TIMER_ID) };
         assert_eq!(probe(|p| p.pumps), 3, "no gui, no pump");
+    }
+
+    #[test]
+    fn levels_reach_the_editor_at_the_next_pump() {
+        let host = FakeHost::new(true, true);
+        let ch = host.clap_host();
+        let adapter = unsafe { ClapAdapter::with_host(Quiet, &ch) };
+        let plugin = adapter.as_plugin();
+        let push = |db: f32| {
+            let mut frame = MeterFrame::SILENT;
+            frame.reduction_db = db;
+            instance(plugin).unwrap().levels.push(frame);
+        };
+        push(20.0); // before the editor opened: dropped
+        assert!(create_fake(plugin));
+        unsafe { on_timer(plugin, TIMER_ID) };
+        assert!(probe(|p| p.reductions.is_empty()));
+        push(6.0);
+        push(2.0);
+        unsafe { on_timer(plugin, TIMER_ID) };
+        unsafe { on_timer(plugin, TIMER_ID) };
+        assert_eq!(probe(|p| p.reductions.clone()), [6.0]);
+        unsafe { destroy(plugin) };
     }
 
     #[test]

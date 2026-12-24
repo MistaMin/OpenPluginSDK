@@ -49,17 +49,17 @@ pub use editor::OpEditorHost;
 #[cfg(all(feature = "editor", any(target_os = "macos", windows, target_os = "linux")))]
 pub mod editor {
     use super::ShellInstance;
-    use openplugin_core::{EditorFactory, EditorHost, Gesture, HostSpace, ParamInfo};
+    use openplugin_core::{Editor, EditorFactory, EditorHost, Gesture, HostSpace, MeterRelay, ParamInfo};
     #[cfg(target_os = "macos")]
-    use openplugin_dri::cocoa::EditorView;
+    use openplugin_dri::cocoa::{EditorView, Poll};
     #[cfg(windows)]
-    use openplugin_dri::win32::EditorView;
+    use openplugin_dri::win32::{EditorView, Poll};
     #[cfg(target_os = "linux")]
-    use openplugin_dri::x11::EditorView;
-    use std::cell::Cell;
+    use openplugin_dri::x11::{EditorView, Poll};
+    use std::cell::{Cell, RefCell};
     use std::ffi::c_void;
     use std::rc::Rc;
-    use std::sync::OnceLock;
+    use std::sync::{Arc, OnceLock};
 
     /// `OpEditorRequestResize`: the editor wants this size; non-zero if the
     /// shell's host agreed (and will then call `op_editor_resize`).
@@ -71,6 +71,30 @@ pub mod editor {
         view: EditorView,
         request: Rc<Cell<Option<(usize, RequestResize)>>>,
         menu: Rc<Cell<Option<(usize, ContextMenu)>>>,
+        levels: Levels,
+    }
+
+    /// The level relay of the engine [`bind`] named, shared with the view's poll.
+    type Levels = Rc<RefCell<Option<Arc<MeterRelay>>>>;
+
+    /// What the view runs before each tick.
+    fn poll_for(levels: Levels) -> Poll {
+        Box::new(move |editor: &mut dyn Editor| {
+            // Not borrowed while the editor runs.
+            let relay = levels.borrow().clone();
+            if let Some(relay) = relay {
+                relay.show(editor);
+            }
+        })
+    }
+
+    /// Show the levels of `instance` from now on; none when it is not a live instance.
+    fn follow(levels: &Levels, instance: *const ShellInstance) {
+        let relay = openplugin_host::shell::meter_relay(instance);
+        if let Some(relay) = &relay {
+            relay.take(); // what piled up while no editor was open
+        }
+        *levels.borrow_mut() = relay;
     }
 
     /// `OpEditorContextMenu`: the editor wants the host's context menu for
@@ -171,8 +195,9 @@ pub mod editor {
         });
         let Some(mut editor) = factory(editor_host) else { return std::ptr::null_mut() };
         editor.bind(None);
-        match EditorView::new(editor, None) {
-            Some(view) => Box::into_raw(Box::new(Handle { view, request, menu })) as *mut c_void,
+        let levels = Levels::default();
+        match EditorView::new(editor, Some(poll_for(levels.clone()))) {
+            Some(view) => Box::into_raw(Box::new(Handle { view, request, menu, levels })) as *mut c_void,
             None => std::ptr::null_mut(),
         }
     }
@@ -325,7 +350,11 @@ pub mod editor {
     /// # Safety
     /// `editor` is null or from [`create`]. `instance` may be anything.
     pub unsafe fn bind(editor: *mut c_void, instance: *mut c_void) {
-        let state = super::editor_state(instance as *const ShellInstance);
+        let instance = instance as *const ShellInstance;
+        if let Some(h) = unsafe { (editor as *mut Handle).as_ref() } {
+            follow(&h.levels, instance);
+        }
+        let state = super::editor_state(instance);
         if let Some(e) = unsafe { view(editor) }.and_then(|v| v.editor()) {
             e.bind(state);
         }
@@ -462,6 +491,105 @@ pub mod editor {
     pub unsafe fn destroy(editor: *mut c_void) {
         if !editor.is_null() {
             drop(unsafe { Box::from_raw(editor as *mut Handle) });
+        }
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::shell;
+        use openplugin_core::{Category, Frame, MeterFrame, Plugin, PluginInfo};
+
+        static INFO: PluginInfo =
+            PluginInfo::new("com.opengrid.test.levels", "Levels", "OpenGrid", "0.0.1", Category::Dynamics, &[])
+                .with_url("https://github.com/MistaMin/OpenPluginSDK")
+                .with_email("contact@mistamin.com");
+
+        /// Reduces by what its first sample says, in dB.
+        #[derive(Default)]
+        struct Reducer(f32);
+
+        impl Plugin for Reducer {
+            fn info(&self) -> &'static PluginInfo {
+                &INFO
+            }
+            fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+            fn reset(&mut self) {}
+            fn set_param(&mut self, _: &str, _: f32) -> bool {
+                false
+            }
+            fn param(&self, _: &str) -> Option<f32> {
+                None
+            }
+            fn process(&mut self, io: &mut [&mut [f32]], _: usize) {
+                self.0 = io[0][0];
+            }
+            fn meters(&self) -> MeterFrame {
+                let mut frame = MeterFrame::SILENT;
+                frame.reduction_db = self.0;
+                frame
+            }
+        }
+
+        #[derive(Default)]
+        struct Shown(Vec<f32>);
+
+        impl Editor for Shown {
+            fn size(&self) -> (u32, u32) {
+                (1, 1)
+            }
+            fn param_changed(&mut self, _: usize, _: f32) {}
+            fn meters_changed(&mut self, frame: &MeterFrame) {
+                self.0.push(frame.reduction_db);
+            }
+            fn render(&mut self, _: f32) -> Frame<'_> {
+                Frame::new(&[], 0, 0)
+            }
+        }
+
+        fn run(engine: *mut ShellInstance, reduction: f32) {
+            let input = [reduction; 8];
+            let (mut left, mut right) = ([0.0; 8], [0.0; 8]);
+            let (i, l, r) = (input.as_ptr(), left.as_mut_ptr(), right.as_mut_ptr());
+            assert_eq!(unsafe { shell::process(engine, i, i, l, r, 8) }, 1);
+        }
+
+        #[test]
+        fn a_bound_editor_gets_the_levels_of_its_engine() {
+            let engine = shell::create::<Reducer>(48_000.0, 64, 2);
+            let other = shell::create::<Reducer>(48_000.0, 64, 2);
+            assert!(!engine.is_null() && !other.is_null());
+            let levels = Levels::default();
+            let mut poll = poll_for(levels.clone());
+            let mut editor = Shown::default();
+            run(engine, 20.0); // before the editor was bound: dropped
+            poll(&mut editor);
+            follow(&levels, engine);
+            poll(&mut editor);
+            assert!(editor.0.is_empty(), "{:?}", editor.0);
+
+            run(engine, 3.0);
+            run(other, 12.0);
+            poll(&mut editor);
+            poll(&mut editor);
+            run(engine, 9.0);
+            run(engine, 1.0);
+            poll(&mut editor);
+            assert_eq!(editor.0, [3.0, 9.0], "the highest since the last poll, of this engine only");
+
+            // An engine that is gone gives nothing, whatever takes its address.
+            unsafe { shell::destroy(engine) };
+            let next = shell::create::<Reducer>(48_000.0, 64, 2);
+            run(next, 7.0);
+            poll(&mut editor);
+            assert_eq!(editor.0.len(), 2);
+            follow(&levels, engine.wrapping_byte_add(1));
+            assert!(levels.borrow().is_none(), "not a live engine");
+            poll(&mut editor);
+            assert_eq!(editor.0.len(), 2);
+            unsafe {
+                shell::destroy(other);
+                shell::destroy(next);
+            }
         }
     }
 }

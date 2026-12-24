@@ -5,11 +5,11 @@
 //! Parameter writes go to the plane. The audio thread applies them inside `process`.
 
 use std::panic::AssertUnwindSafe;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use openplugin_core::identity::{param_aax_ids, state_is_keyed};
 use openplugin_core::{
-    sample_rate_supported, AaxIds, AuIds, Category, EditorState, Expression, HostSpace, IoConfig, NotePorts, ParamFlags,
+    sample_rate_supported, AaxIds, AuIds, Category, EditorState, Expression, HostSpace, IoConfig, MeterRelay, NotePorts, ParamFlags,
     ParamIdMap, ParamInfo, PinFormat, PluginInfo, PortKind, SessionData, SpeakerLayout, Taper, Unit, Vst3Ids,
 };
 
@@ -337,6 +337,15 @@ fn with_live<T>(ptr: *const ShellInstance, f: impl FnOnce(&ShellInstance) -> T) 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn editor_state(ptr: *const ShellInstance) -> Option<EditorState> {
     with_live(ptr, |instance| instance.ffi.editor_state()).flatten()
+}
+
+/// The level relay of the engine `ptr`, or `None` when `ptr` is null or not a
+/// live instance. Message thread. The editor keeps the relay, not the address:
+/// an engine that is gone pushes nothing more.
+#[doc(hidden)]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn meter_relay(ptr: *const ShellInstance) -> Option<Arc<MeterRelay>> {
+    with_live(ptr, |instance| instance.ffi.meter_relay())
 }
 
 /// Seconds of tail as of the last block; infinity for an endless tail. Any
