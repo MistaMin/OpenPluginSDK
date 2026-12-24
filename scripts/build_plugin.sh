@@ -48,6 +48,10 @@ Formats and options
   --archs LIST           arm64, x86_64 or universal (default: the host's) [OP_ARCHS]
   --deployment-target V  macOS deployment target (default: 11.0)       [OP_DEPLOYMENT_TARGET]
                          The checks fail when a binary needs a newer system
+  --allow-lib PATH       a library the bundles may link besides those of the
+                         system and those found through @rpath, @loader_path
+                         or @executable_path; as `otool -L` prints it,
+                         repeatable (comma list in the variable)       [OP_ALLOW_LIBS]
 
 Paths
   --vst3-sdk DIR         VST3 SDK checkout                             [VST3_SDK]
@@ -77,7 +81,7 @@ Signing, all optional (environment only; nothing here is printed)
 Other
   --dry-run              print every command, run none, create nothing
   --no-verify            skip the checks at the end (codesign, build paths,
-                         architectures, oldest macOS)
+                         architectures, oldest macOS, linked libraries)
   -h, --help             this text
 USAGE
 }
@@ -91,7 +95,7 @@ TTL_BIN="${OP_TTL_BIN:-}"; STANDALONE_BIN="${OP_STANDALONE_BIN:-}"; FEATURES="${
 FORMATS="${OP_FORMATS:-clap,lv2,vst3,au,aax}"
 EDITOR="${OP_EDITOR:-0}"; TAIL="${OP_TAIL:-0}"; AAX_PAGES="${OP_AAX_PAGES:-0}"
 PKG="${OP_PKG:-0}"
-ARCHS="${OP_ARCHS:-}"; DEPLOY="${OP_DEPLOYMENT_TARGET:-11.0}"
+ARCHS="${OP_ARCHS:-}"; DEPLOY="${OP_DEPLOYMENT_TARGET:-11.0}"; ALLOW_LIBS="${OP_ALLOW_LIBS:-}"
 VST3_SDK="${VST3_SDK:-}"; AU_SDK="${AU_SDK:-}"; AAX_SDK="${AAX_SDK:-}"; ARA_SDK="${OP_ARA_SDK:-}"
 OUT="${OP_OUT:-$PWD/dist}"; WORK="${OP_WORK_DIR:-$PWD/build/openplugin}"
 JOBS="${OP_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 2)}"
@@ -124,6 +128,7 @@ while [ $# -gt 0 ]; do
     --pkg) PKG=1; shift ;;
     --archs) need "$@"; ARCHS="$2"; shift 2 ;;
     --deployment-target) need "$@"; DEPLOY="$2"; shift 2 ;;
+    --allow-lib) need "$@"; ALLOW_LIBS="${ALLOW_LIBS:+$ALLOW_LIBS,}$2"; shift 2 ;;
     --vst3-sdk) need "$@"; VST3_SDK="$2"; shift 2 ;;
     --au-sdk) need "$@"; AU_SDK="$2"; shift 2 ;;
     --aax-sdk) need "$@"; AAX_SDK="$2"; shift 2 ;;
@@ -501,6 +506,16 @@ if [ "$VERIFY" = 1 ] && [ "$DRY" = 0 ]; then
         else
           echo "oldest macOS ($a): $minos"
         fi
+        # Linked libraries: only the system's, and those looked up from the bundle (a path that
+        # starts with @ is accepted as it stands). Anything else is missing on another Mac.
+        own="$(otool -arch "$a" -D "$f" | sed 1d)"
+        while IFS= read -r lib; do
+          case "$lib" in
+            "$own"|/usr/lib/*|/System/Library/*|@rpath/*|@loader_path/*|@executable_path/*) continue ;;
+          esac
+          case ",$ALLOW_LIBS," in *",$lib,"*) echo "allowed library ($a): $lib"; continue ;; esac
+          echo "unexpected library: $f needs $lib (allow it with --allow-lib $lib)"; leaks=1
+        done < <(otool -arch "$a" -L "$f" | sed -n 's/^[[:space:]]*\(.*\) (compatibility version .*/\1/p')
       done
     done < <(find "$b" -type f \( -perm -u+x -o -name '*.dylib' \))
   done
