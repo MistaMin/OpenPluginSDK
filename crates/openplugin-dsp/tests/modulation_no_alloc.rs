@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openplugin_core::Transport;
 use openplugin_dsp::{
-    Chorus, Feel, Flanger, Interpolation, Lfo, LfoRate, LfoShape, ModDelay, NoteDivision, Phaser,
+    Chorus, CrossfadeDelay, Feel, Flanger, Interpolation, Lfo, LfoRate, LfoShape, ModDelay, NoteDivision, Phaser,
 };
 
 thread_local! {
@@ -94,6 +94,7 @@ fn modulation_blocks_do_not_allocate() {
     .iter()
     .map(|i| ModDelay::new(48_000.0, 50.0, *i))
     .collect();
+    let mut dry = CrossfadeDelay::new(400, 48_000.0, 5.0);
     let mut lfo = Lfo::new(48_000.0);
     let mut chorus = Chorus::new(2, 48_000.0);
     let mut flanger = Flanger::new(2, 48_000.0);
@@ -109,6 +110,8 @@ fn modulation_blocks_do_not_allocate() {
 
     arm();
     for round in 0..4 {
+        dry.set_delay(150 * round);
+        dry.process(&mut buf);
         for (k, line) in lines.iter_mut().enumerate() {
             for (i, s) in buf.iter().enumerate() {
                 let d = 30.0 + 20.0 * ((i + k) as f32 * 0.05).sin();

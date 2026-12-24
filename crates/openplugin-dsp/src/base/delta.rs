@@ -44,7 +44,8 @@ impl Delta {
     }
 
     /// Delay of the dry signal in samples: the latency the plugin reports.
-    /// Clamped to the `max_latency` given to [`prepare`](Self::prepare).
+    /// Clamped to the `max_latency` given to [`prepare`](Self::prepare). The dry
+    /// signal jumps to the new delay without a fade, which can click while Delta is on.
     pub fn set_latency(&mut self, latency: usize) {
         self.line.set_latency(latency);
     }
