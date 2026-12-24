@@ -77,7 +77,6 @@ pub(crate) fn paint_lock() -> PaintLock {
 
 /// Runs `f` under the paint lock, with GoodLookin DRI set to `scale` as a frame would set it.
 /// For building scenes between frames. `f` must not call a canvas, and no frame closure may call this.
-#[allow(dead_code)] // called by `Panel`: package B
 pub(crate) fn with_paint<R>(scale: f32, f: impl FnOnce() -> R) -> R {
     let _paint = paint_lock();
     let scale = if scale.is_finite() { scale.clamp(0.25, 4.0) } else { 2.0 };

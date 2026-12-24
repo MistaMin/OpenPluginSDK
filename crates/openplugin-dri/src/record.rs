@@ -44,7 +44,6 @@ pub(crate) fn stop() -> Tape {
 }
 
 /// The same finding twice counts once (`Values::get` runs for every point of a curve).
-#[allow(dead_code)] // called by `Panel`: package B
 pub(crate) fn note(finding: Finding) {
     tape(|t| {
         if !t.notes.contains(&finding) {
@@ -54,7 +53,6 @@ pub(crate) fn note(finding: Finding) {
 }
 
 /// `Panel::hide` was called for this id.
-#[allow(dead_code)] // called by `Panel`: package B
 pub(crate) fn hidden(id: &str) {
     tape(|t| t.hidden.push(id.to_string()));
 }
