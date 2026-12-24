@@ -18,6 +18,8 @@
 //!   editor; a handled arrow is a gesture; a key the editor does not use, and
 //!   the up of a key it did not take, go to the next responder; Tab, Space and
 //!   Escape move, use and clear focus, and the focus ring is drawn.
+//! - Hover: a move, a wheel turn and the pointer leaving ask for a repaint at once,
+//!   not at the next tick.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -34,7 +36,8 @@ fn main() {
     mac::clap_gui_resizes();
     mac::lv2_ui_resizes();
     mac::shell_editor_keys();
-    println!("cocoa: 7 passed");
+    mac::hover_shows_without_a_tick();
+    println!("cocoa: 8 passed");
 }
 
 #[cfg(target_os = "macos")]
@@ -166,6 +169,25 @@ mod mac {
             isize = clicks,
             f32 = 1.0
         )
+    }}
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreateScrollWheelEvent2(source: Id, units: u32, wheels: u32, wheel1: i32, wheel2: i32, wheel3: i32) -> Id;
+        fn CGEventSetLocation(event: Id, at: CGPoint);
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayPixelsHigh(display: u32) -> usize;
+        fn CFRelease(object: Id);
+    }
+
+    /// A turn of the wheel by `lines` at a point in window coordinates (y up). With no window the
+    /// location of an event is its place on the screen, which Core Graphics counts from the top.
+    unsafe fn wheel(x: f64, y: f64, lines: i32) -> Id { unsafe {
+        let event = CGEventCreateScrollWheelEvent2(std::ptr::null_mut(), 1, 1, lines, 0, 0);
+        CGEventSetLocation(event, CGPoint { x, y: CGDisplayPixelsHigh(CGMainDisplayID()) as f64 - y });
+        let out = send!(Id, class(c"NSEvent"), c"eventWithCGEvent:", Id = event);
+        CFRelease(event);
+        out
     }}
 
     /// The view's pixel at a point in editor coordinates (y down), as 0xRRGGBB.
@@ -880,6 +902,55 @@ mod mac {
     fn blue(p: u32) -> bool {
         let (r, g, b) = ((p >> 16) & 255, (p >> 8) & 255, p & 255);
         b > r + 60 && b > g + 20
+    }
+
+    /// How often the view asked for a repaint. `needsDisplay` cannot tell: a view without a window
+    /// always answers no.
+    static ASKED_REPAINT: AtomicU32 = AtomicU32::new(0);
+
+    extern "C" fn count_rect(_this: Id, _cmd: Sel, _rect: CGRect) {
+        ASKED_REPAINT.fetch_add(1, Ordering::Relaxed);
+    }
+    extern "C" fn count_all(_this: Id, _cmd: Sel, _on: i8) {
+        ASKED_REPAINT.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Runs last: from here on the class of the view counts repaints instead of asking for them.
+    pub fn hover_shows_without_a_tick() {
+        unsafe {
+            let host = OpEditorHost { context: std::ptr::null_mut(), begin_edit: Some(begin), perform_edit: Some(perform), end_edit: Some(end) };
+            let editor = op_editor_create(&host);
+            let view = op_editor_view(editor);
+            let parent = new_view(WIDTH as f64, HEIGHT as f64);
+            assert_eq!(op_editor_attach(editor, parent), 1);
+            pixel(view, 1.0, 1.0); // one paint, so that the editor has nothing left to show
+            let cls = send!(Id, view, c"class");
+            let rect_types = c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}";
+            assert_ne!(class_addMethod(cls, sel(c"setNeedsDisplayInRect:"), count_rect as *const c_void, rect_types.as_ptr()), 0);
+            assert_ne!(class_addMethod(cls, sel(c"setNeedsDisplay:"), count_all as *const c_void, c"v@:c".as_ptr()), 0);
+
+            // The run loop never runs here, so no tick can ask for the repaint.
+            let asks = |selector: &CStr, event: Id| {
+                ASKED_REPAINT.store(0, Ordering::Relaxed);
+                send!((), view, selector, Id = event);
+                let asked = ASKED_REPAINT.load(Ordering::Relaxed) != 0;
+                pixel(view, 1.0, 1.0);
+                asked
+            };
+            let centre = |r: (f32, f32, f32, f32)| point_at((WIDTH, HEIGHT), (r.0 + r.2 * 0.5, r.1 + r.3 * 0.5));
+            let ((kx, ky), (sx, sy)) = (centre(KNOB), centre(SWITCH));
+            assert!(asks(c"mouseMoved:", mouse(5, kx, ky)), "onto the knob");
+            assert!(!asks(c"mouseMoved:", mouse(5, kx + 1.0, ky)), "nothing new: still on the knob");
+            assert!(asks(c"mouseMoved:", mouse(5, sx, sy)), "from the knob to the switch");
+            assert!(asks(c"mouseExited:", mouse(5, sx, sy)), "out of the view");
+            assert!(!asks(c"mouseExited:", mouse(5, sx, sy)), "it was out already");
+            assert!(asks(c"scrollWheel:", wheel(kx, ky, 3)), "a turn of the wheel over the knob");
+            logged();
+
+            op_editor_destroy(editor);
+            send!((), parent, c"release");
+        }
+        println!("hover without a tick: ok");
     }
 
     pub fn shell_editor_keys() {

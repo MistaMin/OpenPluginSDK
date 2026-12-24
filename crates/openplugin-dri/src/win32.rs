@@ -107,6 +107,15 @@ struct PaintStruct {
     reserved: [u8; 32],
 }
 
+/// `TRACKMOUSEEVENT`.
+#[repr(C)]
+struct TrackMouse {
+    size: u32,
+    flags: u32,
+    hwnd: Hwnd,
+    hover_time: u32,
+}
+
 #[repr(C)]
 struct Msg {
     hwnd: Hwnd,
@@ -245,6 +254,8 @@ unsafe extern "system" {
     fn GetParent(hwnd: Hwnd) -> Hwnd;
     fn SetCapture(hwnd: Hwnd) -> Hwnd;
     fn ReleaseCapture() -> i32;
+    fn GetCapture() -> Hwnd;
+    fn TrackMouseEvent(track: *mut TrackMouse) -> i32;
     fn SetFocus(hwnd: Hwnd) -> Hwnd;
     fn GetFocus() -> Hwnd;
     fn GetKeyState(vk: i32) -> i16;
@@ -416,6 +427,8 @@ const WM_LBUTTONDBLCLK: u32 = 0x0203;
 const WM_RBUTTONDOWN: u32 = 0x0204;
 const WM_MOUSEWHEEL: u32 = 0x020A;
 const WM_CAPTURECHANGED: u32 = 0x0215;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const TME_LEAVE: u32 = 0x0000_0002;
 const WM_DROPFILES: u32 = 0x0233;
 const WM_DPICHANGED: u32 = 0x02E0;
 const WM_DPICHANGED_AFTERPARENT: u32 = 0x02E3;
@@ -577,6 +590,8 @@ struct State {
     hidden: bool,
     /// The left button went down here and has the mouse captured.
     down: bool,
+    /// Windows will send `WM_MOUSELEAVE` (asked for once per visit of the pointer).
+    leave_asked: bool,
     /// The last mouse position, in points.
     mouse: (f32, f32),
     /// The open text field (an `EDIT` control).
@@ -976,6 +991,18 @@ unsafe fn invalidate(sp: *mut State) {
         }
         sync_tooltips(sp);
         uia::sync(sp);
+        invalidate_damage(sp);
+    }
+}
+
+/// The light half of [`invalidate`], for the calls that come with every move of the mouse: only
+/// what the editor says is damaged, without tooltips and accessibility.
+unsafe fn invalidate_damage(sp: *mut State) {
+    unsafe {
+        let hwnd = (*sp).hwnd;
+        if hwnd.is_null() {
+            return;
+        }
         let mut damage = None;
         let mut size = (0, 0);
         if !guarded(sp, |st| {
@@ -1706,12 +1733,35 @@ unsafe fn view_message(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 0
             }
             WM_MOUSEMOVE => {
+                if !(*sp).leave_asked {
+                    let size = std::mem::size_of::<TrackMouse>() as u32;
+                    let mut track = TrackMouse { size, flags: TME_LEAVE, hwnd, hover_time: 0 };
+                    (*sp).leave_asked = TrackMouseEvent(&mut track) != 0;
+                }
                 guarded(sp, |st| {
                     sync_modifiers(st);
                     let (x, y) = mouse_point(st, l);
                     st.mouse = (x, y);
                     st.editor.mouse_move(x, y);
                 });
+                if alive(hwnd, sp) {
+                    invalidate_damage(sp);
+                }
+                0
+            }
+            WM_MOUSELEAVE => {
+                (*sp).leave_asked = false;
+                // A move to a point outside the view, so hover state clears. Not while a button is
+                // held: a drag goes on outside the view.
+                if GetCapture() != hwnd {
+                    guarded(sp, |st| {
+                        sync_modifiers(st);
+                        st.editor.mouse_move(-1.0, -1.0);
+                    });
+                    if alive(hwnd, sp) {
+                        invalidate_damage(sp);
+                    }
+                }
                 0
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
@@ -1791,6 +1841,9 @@ unsafe fn view_message(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                     let (x, y) = client_to_points((pt.x, pt.y), client_size(st.hwnd), st.size);
                     st.editor.wheel(x, y, delta);
                 });
+                if alive(hwnd, sp) {
+                    invalidate_damage(sp);
+                }
                 0
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => key_event(sp, msg, w, l, true),
@@ -1884,6 +1937,7 @@ impl EditorView {
             scale: unsafe { window_scale(null_mut()) },
             hidden: false,
             down: false,
+            leave_asked: false,
             mouse: (0.0, 0.0),
             text_field: None,
             field_font: null_mut(),
