@@ -3,6 +3,7 @@
 //! every block that started while it waited for the one in flight was passed dry. Counted with
 //! `HostSession::dry_blocks` and seen in the audio, not assumed. Every test proves that blocks ran
 //! beside its calls: the calls go on until enough blocks have, with no wall clock between them.
+//! Offline they also prove that blocks met calls; in real time a call keeps out of a block's way.
 
 #[path = "common/state_plugin.rs"]
 mod state_plugin;
@@ -99,8 +100,9 @@ fn beside(e: &HostSession, frames: usize, period: Option<Duration>, min_rounds: 
         }
         let first = STARTED.load(Ordering::Acquire);
         let mut rounds = 0;
+        let unmet = || period.is_none() && e.waited_blocks() == 0;
         while rounds < min_rounds
-            || ((STARTED.load(Ordering::Acquire) - first < min_blocks || e.waited_blocks() == 0) && Instant::now() < deadline)
+            || ((STARTED.load(Ordering::Acquire) - first < min_blocks || unmet()) && Instant::now() < deadline)
         {
             round(rounds);
             rounds += 1;
@@ -110,7 +112,7 @@ fn beside(e: &HostSession, frames: usize, period: Option<Duration>, min_rounds: 
         Run { beside, rounds, unprocessed: audio.join().unwrap() }
     });
     assert!(run.beside >= min_blocks, "only {} blocks ran beside {} rounds of calls", run.beside, run.rounds);
-    assert!(e.waited_blocks() > 0, "no block met a call at the gate in {} blocks", run.beside);
+    assert!(period.is_some() || e.waited_blocks() > 0, "no block met a call at the gate in {} blocks", run.beside);
     run
 }
 
@@ -207,7 +209,7 @@ fn short_calls_in_real_time(e: &HostSession, frames: usize, period: Duration, ch
             timed(&mut || assert!(e.load_bytes(&saved)));
         }
         // A host's calls come apart; the pause (longer than a skipped block, shorter than a
-        // period, so blocks often meet calls) keeps one skipped block from meeting two calls.
+        // period) keeps one skipped block from meeting two calls.
         let pause = Instant::now();
         while pause.elapsed() < Duration::from_micros(30) {
             std::hint::spin_loop();
@@ -285,6 +287,69 @@ impl Plugin for ParamsOnly {
     }
     fn state_is_parameters_only(&self) -> bool {
         true
+    }
+}
+
+/// A save that holds the plugin for longer than a block waits, as real plugins' saves do (up to
+/// 1.8 ms measured in REAPER), during playback: it starts early in the gap after a block and is over
+/// before the next one (one block every 10 ms, as at 512 frames and 48 kHz).
+#[test]
+fn in_real_time_a_save_that_fits_the_gap_costs_no_block() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let save = AUDIO_SPIN * 25;
+    let e = engine_of(Box::new(SlowSave(Chunky::default(), save)), 48_000.0, 512, false);
+    let mut calls: Vec<(Instant, Instant)> = Vec::new();
+    let run = beside(&e, 512, Some(Duration::from_millis(10)), 200, 100, |round| {
+        let start = Instant::now();
+        assert!(e.save_bytes().is_some());
+        calls.push((start, Instant::now()));
+        // Not in step with the blocks.
+        std::thread::sleep(Duration::from_micros(u64::from(round * 37 % 100) * 100));
+    });
+    assert_eq!(e.dry_blocks(), run.unprocessed.len() as u64);
+    // Without the wait for a good moment one save in 20 met a block (0.5 ms of every 10). A
+    // loaded machine may stretch a save or a gap, so a few are allowed.
+    let limit = calls.len() / 50;
+    assert!(
+        run.unprocessed.len() <= limit,
+        "{} of {} blocks passed dry beside {} saves of {save:?}",
+        run.unprocessed.len(),
+        run.beside,
+        calls.len()
+    );
+}
+
+/// The test plugin with a save that takes a while.
+struct SlowSave(Chunky, Duration);
+
+impl Plugin for SlowSave {
+    fn info(&self) -> &'static PluginInfo {
+        self.0.info()
+    }
+    fn prepare(&mut self, rate: f32, frames: usize, channels: usize) {
+        self.0.prepare(rate, frames, channels);
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn set_param(&mut self, id: &str, value: f32) -> bool {
+        self.0.set_param(id, value)
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        self.0.param(id)
+    }
+    fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
+        self.0.process(io, frames);
+    }
+    fn save_state(&mut self) -> Option<Vec<u8>> {
+        let start = Instant::now();
+        while start.elapsed() < self.1 {
+            std::hint::spin_loop();
+        }
+        self.0.save_state()
+    }
+    fn load_state(&mut self, data: &[u8]) -> bool {
+        self.0.load_state(data)
     }
 }
 

@@ -36,7 +36,8 @@
 //!   takes the gate only if it is free; one that cannot enter is remembered
 //!   and runs at the start of the next block that can.
 //! - A state call (message thread) serialises with other state calls on a
-//!   mutex and takes the plugin in a gap between blocks, or announces itself
+//!   mutex and takes the plugin in a gap between blocks (in real time early
+//!   in one, so that it is over before the next block), or announces itself
 //!   after [`openplugin_core::gate::GAP_WAIT`] and waits for the block in
 //!   flight. The wait is bounded by [`STATE_WAIT`]; on timeout the call fails
 //!   and changes nothing.
