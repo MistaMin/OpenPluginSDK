@@ -99,7 +99,7 @@ What each shell passes:
 | Audio Unit | `kAudioUnitProperty_ContextName` | yes | neither: `rgba` 0 and `flags` 0, the format has no property for them |
 | AAX | `AAX_eNotificationEvent_TrackNameChanged` | yes | neither: `rgba` 0 and `flags` 0, the format has no notification for them |
 
-The Audio Unit shell calls it on the main thread (inside the host's property call, or from its run-loop timer when the property was set on another thread or removed). The AAX data model calls it on the main thread too, inside the notification when it arrives there and from the main dispatch queue otherwise (`native/aax/main_thread.h`; on Windows, which has no such queue here, on the notification's thread, never the algorithm's). Neither repeats a name equal to the last one. The Audio Unit proof's stand-in plugins follow `OP_SHELL_ABI` (the ones standing for the current library report it, the newer one `OP_SHELL_ABI + 1`, the older one still 2).
+The Audio Unit shell calls it on the main thread (inside the host's property call, or from its run-loop timer when the property was set on another thread or removed). The AAX data model calls it on the main thread too, inside the notification when it arrives there and from the main dispatch queue otherwise (`native/aax/main_thread.h`; on Windows, which has no such queue here, on the notification's thread, never the algorithm's). Neither repeats a name equal to the last one, and the VST3 shell does not repeat a name and colour equal to the last ones (REAPER sends them again at the start of every render). The Audio Unit proof's stand-in plugins follow `OP_SHELL_ABI` (the ones standing for the current library report it, the newer one `OP_SHELL_ABI + 1`, the older one still 2).
 
 ### Parameter groups (ABI 5)
 
