@@ -518,7 +518,7 @@ mod tests {
     #[test]
     fn skip_is_exact_either_side_of_the_bound() {
         let mut seed = 3u32;
-        for rate in [1_000.0, 8_000.0, 14_000.0, 48_000.0, 96_000.0] {
+        for rate in [1_000.0, 8_000.0, 14_000.0, 48_000.0, 96_000.0, 192_000.0, 768_000.0] {
             for (scale, skipped) in [(1.0 - 1.0e-5, true), (1.0 + 1.0e-5, false)] {
                 let mut m = TruePeakMeter::new(rate, 1);
                 m.set_hold_ms(0.0);
