@@ -1,4 +1,9 @@
 //! Robert Bristow-Johnson (RBJ) audio EQ cookbook biquad filter.
+//!
+//! For multi-band series cascades, [`Biquad::process_cascade_mono`] and
+//! [`Biquad::process_cascade_stereo`] run every band and channel in its own lane,
+//! with band `k` working `k` samples behind band `0` inside the block (no added
+//! latency), matching [`Biquad::process_sample`] band by band bit for bit.
 
 use std::f64::consts::PI;
 
@@ -260,6 +265,546 @@ impl Biquad {
         self.y1 = flush(y);
         self.y1 as f32
     }
+
+    /// Filters one channel in place through `N` bands in series.
+    ///
+    /// Band `k` works `k` samples behind band `0` inside the block with no
+    /// added latency, matching calling [`process_sample`](Self::process_sample)
+    /// band by band bit for bit, including coefficient changes between blocks,
+    /// non-finite input, overflow reset and denormal flushing.
+    pub fn process_cascade_mono<const N: usize>(bands: [&mut Biquad; N], buf: &mut [f32]) {
+        cascade_mono(bands, buf);
+    }
+
+    /// Filters two channels in place through `N` bands in series.
+    ///
+    /// Every band and channel runs in its own lane, with band `k` working `k`
+    /// samples behind band `0` inside the block (no added latency), matching
+    /// calling [`process_sample`](Self::process_sample) band by band bit for
+    /// bit, including coefficient changes between blocks, non-finite input,
+    /// overflow reset and denormal flushing.
+    ///
+    /// Processes `left_buf.len().min(right_buf.len())` frames.
+    pub fn process_cascade_stereo<const N: usize>(
+        left: [&mut Biquad; N],
+        right: [&mut Biquad; N],
+        left_buf: &mut [f32],
+        right_buf: &mut [f32],
+    ) {
+        cascade_stereo(left, right, left_buf, right_buf);
+    }
+}
+
+/// Largest `f64` magnitude that narrows to a finite `f32` (just below the
+/// round-to-nearest-even midpoint between `f32::MAX` and `2^128`).
+const MAX_F32_F64: f64 = f64::from_bits(0x47ef_ffff_efff_ffff);
+
+#[inline(always)]
+fn clean_input(x: f32) -> f64 {
+    if x.is_finite() { f64::from(x) } else { 0.0 }
+}
+
+#[inline(always)]
+fn mask_true(cond: bool) -> u64 {
+    0u64.wrapping_sub(cond as u64)
+}
+
+#[inline(always)]
+fn sel0(v: f64, mask: u64) -> f64 {
+    f64::from_bits(v.to_bits() & mask)
+}
+
+/// Two `f64` lanes with the exact IEEE operations of `process_sample`, one
+/// per channel: NEON on aarch64, SSE2 on x86_64, scalar pairs elsewhere.
+#[cfg(target_arch = "aarch64")]
+mod v2 {
+    use std::arch::aarch64::*;
+
+    #[derive(Clone, Copy)]
+    pub struct V2(pub float64x2_t);
+
+    impl V2 {
+        #[inline(always)]
+        pub fn pair(a: f64, b: f64) -> Self {
+            unsafe { V2(vsetq_lane_f64::<1>(b, vdupq_n_f64(a))) }
+        }
+        #[inline(always)]
+        pub fn splat(a: f64) -> Self {
+            unsafe { V2(vdupq_n_f64(a)) }
+        }
+        #[inline(always)]
+        pub fn zero() -> Self {
+            Self::splat(0.0)
+        }
+        #[inline(always)]
+        pub fn mul(self, o: Self) -> Self {
+            unsafe { V2(vmulq_f64(self.0, o.0)) }
+        }
+        #[inline(always)]
+        pub fn add(self, o: Self) -> Self {
+            unsafe { V2(vaddq_f64(self.0, o.0)) }
+        }
+        #[inline(always)]
+        pub fn sub(self, o: Self) -> Self {
+            unsafe { V2(vsubq_f64(self.0, o.0)) }
+        }
+        #[inline(always)]
+        pub fn abs(self) -> Self {
+            unsafe { V2(vabsq_f64(self.0)) }
+        }
+        #[inline(always)]
+        pub fn le(self, o: Self) -> Self {
+            unsafe { V2(vreinterpretq_f64_u64(vcleq_f64(self.0, o.0))) }
+        }
+        #[inline(always)]
+        pub fn ge(self, o: Self) -> Self {
+            unsafe { V2(vreinterpretq_f64_u64(vcgeq_f64(self.0, o.0))) }
+        }
+        #[inline(always)]
+        pub fn and(self, o: Self) -> Self {
+            unsafe {
+                V2(vreinterpretq_f64_u64(vandq_u64(
+                    vreinterpretq_u64_f64(self.0),
+                    vreinterpretq_u64_f64(o.0),
+                )))
+            }
+        }
+        #[inline(always)]
+        pub fn to_f32(self) -> float32x2_t {
+            unsafe { vcvt_f32_f64(self.0) }
+        }
+        #[inline(always)]
+        pub fn from_f32(a: float32x2_t) -> Self {
+            unsafe { V2(vcvt_f64_f32(a)) }
+        }
+        #[inline(always)]
+        pub fn f32_lanes(a: float32x2_t) -> [f32; 2] {
+            unsafe { [vget_lane_f32::<0>(a), vget_lane_f32::<1>(a)] }
+        }
+        #[inline(always)]
+        pub fn f64_lanes(a: Self) -> [f64; 2] {
+            unsafe { [vgetq_lane_f64::<0>(a.0), vgetq_lane_f64::<1>(a.0)] }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+mod v2 {
+    use std::arch::x86_64::*;
+
+    #[derive(Clone, Copy)]
+    pub struct V2(pub __m128d);
+
+    impl V2 {
+        #[inline(always)]
+        pub fn pair(a: f64, b: f64) -> Self {
+            unsafe { V2(_mm_set_pd(b, a)) }
+        }
+        #[inline(always)]
+        pub fn splat(a: f64) -> Self {
+            unsafe { V2(_mm_set1_pd(a)) }
+        }
+        #[inline(always)]
+        pub fn zero() -> Self {
+            Self::splat(0.0)
+        }
+        #[inline(always)]
+        pub fn mul(self, o: Self) -> Self {
+            unsafe { V2(_mm_mul_pd(self.0, o.0)) }
+        }
+        #[inline(always)]
+        pub fn add(self, o: Self) -> Self {
+            unsafe { V2(_mm_add_pd(self.0, o.0)) }
+        }
+        #[inline(always)]
+        pub fn sub(self, o: Self) -> Self {
+            unsafe { V2(_mm_sub_pd(self.0, o.0)) }
+        }
+        #[inline(always)]
+        pub fn abs(self) -> Self {
+            unsafe { V2(_mm_andnot_pd(_mm_set1_pd(-0.0), self.0)) }
+        }
+        #[inline(always)]
+        pub fn le(self, o: Self) -> Self {
+            unsafe { V2(_mm_cmple_pd(self.0, o.0)) }
+        }
+        #[inline(always)]
+        pub fn ge(self, o: Self) -> Self {
+            unsafe { V2(_mm_cmpge_pd(self.0, o.0)) }
+        }
+        #[inline(always)]
+        pub fn and(self, o: Self) -> Self {
+            unsafe { V2(_mm_and_pd(self.0, o.0)) }
+        }
+        #[inline(always)]
+        pub fn to_f32(self) -> __m128 {
+            unsafe { _mm_cvtpd_ps(self.0) }
+        }
+        #[inline(always)]
+        pub fn from_f32(a: __m128) -> Self {
+            unsafe { V2(_mm_cvtps_pd(a)) }
+        }
+        #[inline(always)]
+        pub fn f32_lanes(a: __m128) -> [f32; 2] {
+            let bits = unsafe { _mm_cvtsi128_si64(_mm_castps_si128(a)) } as u64;
+            [f32::from_bits(bits as u32), f32::from_bits((bits >> 32) as u32)]
+        }
+        #[inline(always)]
+        pub fn f64_lanes(a: Self) -> [f64; 2] {
+            let mut out = [0.0; 2];
+            unsafe { _mm_storeu_pd(out.as_mut_ptr(), a.0) };
+            out
+        }
+    }
+}
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+mod v2 {
+    #[derive(Clone, Copy)]
+    pub struct V2([f64; 2]);
+
+    impl V2 {
+        #[inline(always)]
+        pub fn pair(a: f64, b: f64) -> Self {
+            V2([a, b])
+        }
+        #[inline(always)]
+        pub fn splat(a: f64) -> Self {
+            V2([a, a])
+        }
+        #[inline(always)]
+        pub fn zero() -> Self {
+            Self::splat(0.0)
+        }
+        #[inline(always)]
+        fn map(self, o: Self, f: impl Fn(f64, f64) -> f64) -> Self {
+            V2([f(self.0[0], o.0[0]), f(self.0[1], o.0[1])])
+        }
+        #[inline(always)]
+        pub fn mul(self, o: Self) -> Self {
+            self.map(o, |a, b| a * b)
+        }
+        #[inline(always)]
+        pub fn add(self, o: Self) -> Self {
+            self.map(o, |a, b| a + b)
+        }
+        #[inline(always)]
+        pub fn sub(self, o: Self) -> Self {
+            self.map(o, |a, b| a - b)
+        }
+        #[inline(always)]
+        pub fn abs(self) -> Self {
+            V2([self.0[0].abs(), self.0[1].abs()])
+        }
+        #[inline(always)]
+        pub fn le(self, o: Self) -> Self {
+            V2([mask(self.0[0] <= o.0[0]), mask(self.0[1] <= o.0[1])])
+        }
+        #[inline(always)]
+        pub fn ge(self, o: Self) -> Self {
+            V2([mask(self.0[0] >= o.0[0]), mask(self.0[1] >= o.0[1])])
+        }
+        #[inline(always)]
+        pub fn and(self, o: Self) -> Self {
+            V2([
+                f64::from_bits(self.0[0].to_bits() & o.0[0].to_bits()),
+                f64::from_bits(self.0[1].to_bits() & o.0[1].to_bits()),
+            ])
+        }
+        #[inline(always)]
+        pub fn to_f32(self) -> [f32; 2] {
+            [self.0[0] as f32, self.0[1] as f32]
+        }
+        #[inline(always)]
+        pub fn from_f32(a: [f32; 2]) -> Self {
+            V2([f64::from(a[0]), f64::from(a[1])])
+        }
+        #[inline(always)]
+        pub fn f32_lanes(a: [f32; 2]) -> [f32; 2] {
+            a
+        }
+        #[inline(always)]
+        pub fn f64_lanes(a: Self) -> [f64; 2] {
+            a.0
+        }
+    }
+
+    #[inline(always)]
+    fn mask(cond: bool) -> f64 {
+        f64::from_bits(0u64.wrapping_sub(cond as u64))
+    }
+}
+
+use v2::V2;
+
+struct StereoLanes<const N: usize> {
+    b0: [V2; N],
+    b1: [V2; N],
+    b2: [V2; N],
+    a1: [V2; N],
+    a2: [V2; N],
+    x1: [V2; N],
+    x2: [V2; N],
+    y1: [V2; N],
+    y2: [V2; N],
+    prev: [V2; N],
+}
+
+impl<const N: usize> StereoLanes<N> {
+    fn new() -> Self {
+        Self {
+            b0: [V2::zero(); N],
+            b1: [V2::zero(); N],
+            b2: [V2::zero(); N],
+            a1: [V2::zero(); N],
+            a2: [V2::zero(); N],
+            x1: [V2::zero(); N],
+            x2: [V2::zero(); N],
+            y1: [V2::zero(); N],
+            y2: [V2::zero(); N],
+            prev: [V2::zero(); N],
+        }
+    }
+
+    #[inline(always)]
+    fn step<const ALL: bool>(&mut self, inp: V2, t: usize, n: usize) -> V2 {
+        let max = V2::splat(MAX_F32_F64);
+        let tiny = V2::splat(1e-30);
+        let mut out = V2::zero();
+        for k in (0..N).rev() {
+            let x = if k == 0 { inp } else { self.prev[k - 1] };
+            let px1 = self.x1[k];
+            let px2 = self.x2[k];
+            let py1 = self.y1[k];
+            let py2 = self.y2[k];
+            let y = self.b0[k]
+                .mul(x)
+                .add(self.b1[k].mul(px1))
+                .add(self.b2[k].mul(px2))
+                .sub(self.a1[k].mul(py1))
+                .sub(self.a2[k].mul(py2));
+            let ay = y.abs();
+            let ok = ay.le(max);
+            let fx = x.and(x.abs().ge(tiny));
+            let fy = y.and(ay.ge(tiny));
+            let nx2 = px1.and(ok);
+            let nx1 = fx.and(ok);
+            let ny2 = py1.and(ok);
+            let ny1 = fy.and(ok);
+            if ALL || (t >= k && t - k < n) {
+                self.x2[k] = nx2;
+                self.x1[k] = nx1;
+                self.y2[k] = ny2;
+                self.y1[k] = ny1;
+            }
+            let o32 = ny1.to_f32();
+            if k == N - 1 {
+                out = V2::from_f32(o32);
+            } else {
+                self.prev[k] = V2::from_f32(o32);
+            }
+        }
+        out
+    }
+}
+
+fn cascade_stereo<const N: usize>(
+    left: [&mut Biquad; N],
+    right: [&mut Biquad; N],
+    left_buf: &mut [f32],
+    right_buf: &mut [f32],
+) {
+    if N == 0 {
+        return;
+    }
+    let n = left_buf.len().min(right_buf.len());
+    if n == 0 {
+        return;
+    }
+    let left_buf = &mut left_buf[..n];
+    let right_buf = &mut right_buf[..n];
+    let mut lanes = StereoLanes::<N>::new();
+    for k in 0..N {
+        let (bl, br) = (&*left[k], &*right[k]);
+        lanes.b0[k] = V2::pair(bl.b0, br.b0);
+        lanes.b1[k] = V2::pair(bl.b1, br.b1);
+        lanes.b2[k] = V2::pair(bl.b2, br.b2);
+        lanes.a1[k] = V2::pair(bl.a1, br.a1);
+        lanes.a2[k] = V2::pair(bl.a2, br.a2);
+        lanes.x1[k] = V2::pair(bl.x1, br.x1);
+        lanes.x2[k] = V2::pair(bl.x2, br.x2);
+        lanes.y1[k] = V2::pair(bl.y1, br.y1);
+        lanes.y2[k] = V2::pair(bl.y2, br.y2);
+    }
+    let lead = N - 1;
+    if n >= N {
+        for t in 0..lead {
+            let inp = V2::pair(clean_input(left_buf[t]), clean_input(right_buf[t]));
+            lanes.step::<false>(inp, t, n);
+        }
+        for t in lead..n {
+            let inp = V2::pair(clean_input(left_buf[t]), clean_input(right_buf[t]));
+            let out = lanes.step::<true>(inp, t, n);
+            let [ol, or] = V2::f32_lanes(out.to_f32());
+            let oi = t - lead;
+            left_buf[oi] = ol;
+            right_buf[oi] = or;
+        }
+        for t in n..n + lead {
+            let out = lanes.step::<false>(V2::zero(), t, n);
+            let [ol, or] = V2::f32_lanes(out.to_f32());
+            let oi = t - lead;
+            left_buf[oi] = ol;
+            right_buf[oi] = or;
+        }
+    } else {
+        for t in 0..n + lead {
+            let inp = if t < n {
+                V2::pair(clean_input(left_buf[t]), clean_input(right_buf[t]))
+            } else {
+                V2::zero()
+            };
+            let out = lanes.step::<false>(inp, t, n);
+            if t >= lead {
+                let [ol, or] = V2::f32_lanes(out.to_f32());
+                let oi = t - lead;
+                left_buf[oi] = ol;
+                right_buf[oi] = or;
+            }
+        }
+    }
+    for k in 0..N {
+        let [xl1, xr1] = V2::f64_lanes(lanes.x1[k]);
+        let [xl2, xr2] = V2::f64_lanes(lanes.x2[k]);
+        let [yl1, yr1] = V2::f64_lanes(lanes.y1[k]);
+        let [yl2, yr2] = V2::f64_lanes(lanes.y2[k]);
+        left[k].x1 = xl1;
+        right[k].x1 = xr1;
+        left[k].x2 = xl2;
+        right[k].x2 = xr2;
+        left[k].y1 = yl1;
+        right[k].y1 = yr1;
+        left[k].y2 = yl2;
+        right[k].y2 = yr2;
+    }
+}
+
+struct MonoLanes<const N: usize> {
+    b0: [f64; N],
+    b1: [f64; N],
+    b2: [f64; N],
+    a1: [f64; N],
+    a2: [f64; N],
+    x1: [f64; N],
+    x2: [f64; N],
+    y1: [f64; N],
+    y2: [f64; N],
+    prev: [f64; N],
+}
+
+impl<const N: usize> MonoLanes<N> {
+    fn new() -> Self {
+        Self {
+            b0: [0.0; N],
+            b1: [0.0; N],
+            b2: [0.0; N],
+            a1: [0.0; N],
+            a2: [0.0; N],
+            x1: [0.0; N],
+            x2: [0.0; N],
+            y1: [0.0; N],
+            y2: [0.0; N],
+            prev: [0.0; N],
+        }
+    }
+
+    #[inline(always)]
+    fn step<const ALL: bool>(&mut self, inp: f64, t: usize, n: usize) -> f32 {
+        let mut out = 0.0;
+        for k in (0..N).rev() {
+            let x = if k == 0 { inp } else { self.prev[k - 1] };
+            let px1 = self.x1[k];
+            let px2 = self.x2[k];
+            let py1 = self.y1[k];
+            let py2 = self.y2[k];
+            let y = self.b0[k] * x + self.b1[k] * px1 + self.b2[k] * px2
+                - self.a1[k] * py1
+                - self.a2[k] * py2;
+            let ay = y.abs();
+            let ok = mask_true(ay <= MAX_F32_F64);
+            let fx = sel0(x, mask_true(!(x.abs() < 1e-30)));
+            let fy = sel0(y, mask_true(!(ay < 1e-30)));
+            let nx2 = sel0(px1, ok);
+            let nx1 = sel0(fx, ok);
+            let ny2 = sel0(py1, ok);
+            let ny1 = sel0(fy, ok);
+            if ALL || (t >= k && t - k < n) {
+                self.x2[k] = nx2;
+                self.x1[k] = nx1;
+                self.y2[k] = ny2;
+                self.y1[k] = ny1;
+            }
+            if k == N - 1 {
+                out = ny1 as f32;
+            } else {
+                self.prev[k] = f64::from(ny1 as f32);
+            }
+        }
+        out
+    }
+}
+
+fn cascade_mono<const N: usize>(bands: [&mut Biquad; N], buf: &mut [f32]) {
+    if N == 0 {
+        return;
+    }
+    let n = buf.len();
+    if n == 0 {
+        return;
+    }
+    let buf = &mut buf[..n];
+    let mut lanes = MonoLanes::<N>::new();
+    for k in 0..N {
+        let b = &*bands[k];
+        lanes.b0[k] = b.b0;
+        lanes.b1[k] = b.b1;
+        lanes.b2[k] = b.b2;
+        lanes.a1[k] = b.a1;
+        lanes.a2[k] = b.a2;
+        lanes.x1[k] = b.x1;
+        lanes.x2[k] = b.x2;
+        lanes.y1[k] = b.y1;
+        lanes.y2[k] = b.y2;
+    }
+    let lead = N - 1;
+    if n >= N {
+        for t in 0..lead {
+            lanes.step::<false>(clean_input(buf[t]), t, n);
+        }
+        for t in lead..n {
+            let out = lanes.step::<true>(clean_input(buf[t]), t, n);
+            buf[t - lead] = out;
+        }
+        for t in n..n + lead {
+            let out = lanes.step::<false>(0.0, t, n);
+            buf[t - lead] = out;
+        }
+    } else {
+        for t in 0..n + lead {
+            let inp = if t < n { clean_input(buf[t]) } else { 0.0 };
+            let out = lanes.step::<false>(inp, t, n);
+            if t >= lead {
+                buf[t - lead] = out;
+            }
+        }
+    }
+    for k in 0..N {
+        let b = &mut *bands[k];
+        b.x1 = lanes.x1[k];
+        b.x2 = lanes.x2[k];
+        b.y1 = lanes.y1[k];
+        b.y2 = lanes.y2[k];
+    }
 }
 
 #[cfg(test)]
@@ -400,5 +945,193 @@ mod tests {
             }
         }
         assert_eq!(last, 0.0);
+    }
+
+    #[test]
+    fn max_f32_f64_matches_narrowing_cast() {
+        let base = MAX_F32_F64.to_bits();
+        for b in (base - 4096)..=(base + 4096) {
+            let x = f64::from_bits(b);
+            assert_eq!(x.abs() <= MAX_F32_F64, (x as f32).is_finite());
+            assert_eq!((-x).abs() <= MAX_F32_F64, ((-x) as f32).is_finite());
+        }
+        for x in [0.0, -0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX, f64::MIN] {
+            assert_eq!(x.abs() <= MAX_F32_F64, (x as f32).is_finite());
+        }
+    }
+
+    fn make_band(idx: usize, rate: f32, shift: f32) -> Biquad {
+        let kinds = [
+            FilterType::LowPass,
+            FilterType::HighPass,
+            FilterType::BandPass,
+            FilterType::Notch,
+            FilterType::Peaking,
+            FilterType::LowShelf,
+            FilterType::HighShelf,
+        ];
+        let mut b = Biquad::new();
+        let freq = 40.0 * (1.8_f32.powi(idx as i32)) * (1.0 + 0.1 * shift);
+        let q = 0.4 + 0.7 * ((idx * 3) % 7) as f32;
+        let gain = -15.0 + 5.0 * ((idx * 2 + 1) % 7) as f32 + shift;
+        b.configure(kinds[idx % kinds.len()], rate, freq, q, gain);
+        b
+    }
+
+    fn sample_stream(len: usize, seed: u64) -> Vec<f32> {
+        let mut s = seed.max(1);
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            ((s >> 40) as f32 / (1u32 << 24) as f32) * 2.0 - 1.0
+        };
+        (0..len)
+            .map(|i| match i % 29 {
+                0 => f32::NAN,
+                1 => f32::INFINITY,
+                2 => f32::NEG_INFINITY,
+                3 => -0.0,
+                4 => 1e-31,
+                5 => 1e-30,
+                6 => -1e-30,
+                7 => 1e-29,
+                8 => f32::from_bits(1),
+                9 => 1e38,
+                10 => 0.0,
+                _ => next() * if i % 11 == 0 { 1e-25 } else { 1.0 },
+            })
+            .collect()
+    }
+
+    fn assert_same_state(a: &Biquad, b: &Biquad) {
+        assert_eq!(a.x1.to_bits(), b.x1.to_bits());
+        assert_eq!(a.x2.to_bits(), b.x2.to_bits());
+        assert_eq!(a.y1.to_bits(), b.y1.to_bits());
+        assert_eq!(a.y2.to_bits(), b.y2.to_bits());
+    }
+
+    fn check_cascade<const N: usize>() {
+        for rate in [44_100.0_f32, 48_000.0, 96_000.0] {
+            let mut ref_l: [Biquad; N] = std::array::from_fn(|k| make_band(k, rate, 0.0));
+            let mut ref_r: [Biquad; N] = std::array::from_fn(|k| make_band(k + 3, rate, 1.5));
+            let mut blk_l = ref_l.clone();
+            let mut blk_r = ref_r.clone();
+            let mut ref_m = ref_l.clone();
+            let mut blk_m = ref_l.clone();
+
+            for (blk_i, len) in [0usize, 1, 2, 3, 7, 8, 9, 15, 32, 64, 512, 513].into_iter().enumerate() {
+                if blk_i == 4 {
+                    for b in &mut ref_l { b.reset(); }
+                    for b in &mut ref_r { b.reset(); }
+                    for b in &mut blk_l { b.reset(); }
+                    for b in &mut blk_r { b.reset(); }
+                    for b in &mut ref_m { b.reset(); }
+                    for b in &mut blk_m { b.reset(); }
+                } else if blk_i == 7 || blk_i == 10 {
+                    let shift = blk_i as f32;
+                    for k in 0..N {
+                        let nb_l = make_band(k + blk_i, rate, shift);
+                        let nb_r = make_band(k + blk_i + 2, rate, -shift);
+                        for dst in [&mut ref_l[k], &mut blk_l[k], &mut ref_m[k], &mut blk_m[k]] {
+                            [dst.b0, dst.b1, dst.b2, dst.a1, dst.a2] = [nb_l.b0, nb_l.b1, nb_l.b2, nb_l.a1, nb_l.a2];
+                        }
+                        for dst in [&mut ref_r[k], &mut blk_r[k]] {
+                            [dst.b0, dst.b1, dst.b2, dst.a1, dst.a2] = [nb_r.b0, nb_r.b1, nb_r.b2, nb_r.a1, nb_r.a2];
+                        }
+                    }
+                }
+                let mut l_ref = sample_stream(len, 1 + blk_i as u64 * 17 + N as u64);
+                let mut r_ref = sample_stream(len, 99 + blk_i as u64 * 31 + N as u64);
+                let mut m_ref = l_ref.clone();
+                let mut l_blk = l_ref.clone();
+                let mut r_blk = r_ref.clone();
+                let mut m_blk = m_ref.clone();
+
+                // Reference: band by band with process_sample.
+                for s in &mut l_ref {
+                    for b in &mut ref_l { *s = b.process_sample(*s); }
+                }
+                for s in &mut r_ref {
+                    for b in &mut ref_r { *s = b.process_sample(*s); }
+                }
+                for s in &mut m_ref {
+                    for b in &mut ref_m { *s = b.process_sample(*s); }
+                }
+
+                Biquad::process_cascade_stereo(
+                    blk_l.each_mut(),
+                    blk_r.each_mut(),
+                    &mut l_blk,
+                    &mut r_blk,
+                );
+                Biquad::process_cascade_mono(blk_m.each_mut(), &mut m_blk);
+
+                for i in 0..len {
+                    assert_eq!(l_blk[i].to_bits(), l_ref[i].to_bits(), "N={N} rate={rate} blk={blk_i} L[{i}]");
+                    assert_eq!(r_blk[i].to_bits(), r_ref[i].to_bits(), "N={N} rate={rate} blk={blk_i} R[{i}]");
+                    assert_eq!(m_blk[i].to_bits(), m_ref[i].to_bits(), "N={N} rate={rate} blk={blk_i} M[{i}]");
+                }
+                for k in 0..N {
+                    assert_same_state(&blk_l[k], &ref_l[k]);
+                    assert_same_state(&blk_r[k], &ref_r[k]);
+                    assert_same_state(&blk_m[k], &ref_m[k]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cascade_matches_process_sample_bit_for_bit() {
+        check_cascade::<0>();
+        check_cascade::<1>();
+        check_cascade::<2>();
+        check_cascade::<3>();
+        check_cascade::<4>();
+        check_cascade::<8>();
+    }
+
+    #[test]
+    fn cascade_stereo_stops_at_shorter_buffer() {
+        let mut ref_l = [make_band(0, 48_000.0, 0.0), make_band(1, 48_000.0, 0.0)];
+        let mut ref_r = [make_band(2, 48_000.0, 0.5), make_band(3, 48_000.0, 0.5)];
+        let mut blk_l = ref_l.clone();
+        let mut blk_r = ref_r.clone();
+        let mut l = vec![0.1, -0.2, 0.3, -0.4, 0.5];
+        let mut r = vec![0.2, 0.4, -0.1];
+        let mut l_ref = l[..3].to_vec();
+        let mut r_ref = r.clone();
+        for s in &mut l_ref { for b in &mut ref_l { *s = b.process_sample(*s); } }
+        for s in &mut r_ref { for b in &mut ref_r { *s = b.process_sample(*s); } }
+        Biquad::process_cascade_stereo(blk_l.each_mut(), blk_r.each_mut(), &mut l, &mut r);
+        assert_eq!(&l[..3], &l_ref[..]);
+        assert_eq!(&l[3..], &[-0.4, 0.5]);
+        assert_eq!(r, r_ref);
+    }
+
+    #[test]
+    fn cascade_resets_only_the_overflowing_lane() {
+        let mut ref_l = [Biquad::new(), Biquad::new()];
+        let mut ref_r = [Biquad::new(), Biquad::new()];
+        for b in ref_l.iter_mut().chain(ref_r.iter_mut()) {
+            b.configure(FilterType::LowShelf, 48_000.0, 100.0, 0.707, 12.0);
+        }
+        let mut blk_l = ref_l.clone();
+        let mut blk_r = ref_r.clone();
+        let mut l_ref = vec![1e38, 0.2, 0.3, -0.1, 0.05];
+        let mut r_ref = vec![0.1, 0.2, 0.3, -0.1, 0.05];
+        let mut l_blk = l_ref.clone();
+        let mut r_blk = r_ref.clone();
+        for s in &mut l_ref { for b in &mut ref_l { *s = b.process_sample(*s); } }
+        for s in &mut r_ref { for b in &mut ref_r { *s = b.process_sample(*s); } }
+        Biquad::process_cascade_stereo(blk_l.each_mut(), blk_r.each_mut(), &mut l_blk, &mut r_blk);
+        for i in 0..l_ref.len() {
+            assert_eq!(l_blk[i].to_bits(), l_ref[i].to_bits());
+            assert_eq!(r_blk[i].to_bits(), r_ref[i].to_bits());
+        }
+        for k in 0..2 {
+            assert_same_state(&blk_l[k], &ref_l[k]);
+            assert_same_state(&blk_r[k], &ref_r[k]);
+        }
     }
 }
