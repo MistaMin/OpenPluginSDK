@@ -375,11 +375,7 @@ impl Framebuffer {
                         self.shade_round(&clips, &sh, &shader, mode);
                         continue;
                     }
-                    self.shade(&clips, sh.bb(0.0), |dst, px, py, cc| {
-                        let d = sh.dist(px, py);
-                        let cov = if f > 1.0 { smooth(-d / f) } else { (0.5 - d).clamp(0.0, 1.0) } * cc;
-                        if cov > 0.0 { compose(dst, shader.at(px, py), cov, mode); }
-                    });
+                    self.fill_rows(&clips, &sh, f, &shader, mode);
                 }
                 Cmd::Shadow { shape, sigma, color } => {
                     let sh = Sdf::new(*shape, s);
@@ -407,6 +403,25 @@ impl Framebuffer {
                 let px = x as f32 + 0.5;
                 let cc = clip_coverage(clips, px, py);
                 if cc > 0.0 { f(&mut self.pixels[y * self.width + x], px, py, cc); }
+            }
+        }
+    }
+
+    /// A feathered fill (or an ellipse's anti-aliased edge), a row at a time, over the [`fill_span`] of each row. The arithmetic
+    /// per pixel is the plain pass's; the pixels the span leaves out have coverage zero and would not be composed.
+    fn fill_rows(&mut self, clips: &[Clip], sh: &Sdf, f: f32, shader: &Shader, mode: Blend) {
+        let (x0, y0, x1, y1) = self.area(clips, sh.bb(0.0));
+        let lim = if f > 1.0 { 0.0 } else { 0.5 };
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let (l, h) = fill_span(sh, py, lim, x0, x1);
+            for x in l..h {
+                let px = x as f32 + 0.5;
+                let cc = clip_coverage(clips, px, py);
+                if cc <= 0.0 { continue; }
+                let d = sh.dist(px, py);
+                let cov = if f > 1.0 { smooth(-d / f) } else { (0.5 - d).clamp(0.0, 1.0) } * cc;
+                if cov > 0.0 { compose(&mut self.pixels[y * self.width + x], shader.at(px, py), cov, mode); }
             }
         }
     }
@@ -838,6 +853,32 @@ fn compose(dst: &mut u32, col: Color, cov: f32, mode: Blend) {
             let (dr, dg, db) = ((*dst >> 16) & 255, (*dst >> 8) & 255, *dst & 255);
             *dst = (ch(col.r(), dr) << 16) | (ch(col.g(), dg) << 8) | ch(col.b(), db);
         }
+    }
+}
+
+/// The columns `x0..x1` of row `py` that can hold a point with `sh.dist < lim`. Pixels outside are at `lim` or farther,
+/// so their coverage is zero (`smooth(-d/f)` is zero for `d >= 0`, and `clamp(0.5 - d)` for `d >= 0.5`).
+/// Ellipse: `dist < lim` iff `|p'| < 1 + lim / min(a, b)`, so the span is that chord of the row, plus one pixel.
+/// Rounded rectangle, only with `lim = 0`: the interior is full width on the straight band (`qy <= 0`) and, past it, the
+/// chord of the corner arc; a row with `qy >= r` is outside. Non-finite geometry gives the whole row.
+fn fill_span(sh: &Sdf, py: f32, lim: f32, x0: usize, x1: usize) -> (usize, usize) {
+    if !(sh.cx.is_finite() && sh.cy.is_finite() && sh.hx.is_finite() && sh.hy.is_finite() && sh.r.is_finite()) { return (x0, x1); }
+    let half = if sh.ellipse {
+        let (a, b) = (sh.hx.max(1e-3), sh.hy.max(1e-3));
+        let rr = 1.0 + lim / a.min(b);
+        let dy = (py - sh.cy) / b;
+        let t = rr * rr - dy * dy;
+        if !(t > 0.0) { return (x1, x1); }
+        a * t.sqrt() + 1.0
+    } else {
+        let r = sh.corner();
+        let qy = (py - sh.cy).abs() - (sh.hy - r);
+        if !(qy < r) { return (x1, x1); }
+        if qy <= 0.0 { sh.hx + 1.0 } else { sh.hx - r + (r * r - qy * qy).sqrt() + 1.0 }
+    };
+    match int_x_range(sh.cx as f64 - half as f64, sh.cx as f64 + half as f64, x0, x1) {
+        Some((l, h)) => (l, h + 1),
+        None => (x1, x1),
     }
 }
 
@@ -1305,6 +1346,34 @@ mod tests {
                         let mut q = p;
                         darken(&mut q, col, 0.5 * erfc(x));
                         assert_eq!(q, p, "alpha {alpha} at {x}, colour {col:?}, byte {v}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn feathered_fills_equal_the_plain_pixels() {
+        let bg = 0xff7f9fbf;
+        let big = [Shape::Round(Rect::new(8.0, 6.0, 140.0, 120.0), 30.0), Shape::Ellipse(Rect::new(10.0, 10.0, 120.0, 100.0))];
+        let round_clip = Some((Rect::new(12.0, 10.0, 70.0, 45.0), 9.0));
+        for shape in shapes().into_iter().chain(big) {
+            for feather in [0.5f32, 3.0, 12.0] {
+                for s in [1.0f32, 2.0] {
+                    for (clip, paint) in [None, round_clip].into_iter().flat_map(|c| [Paint::Solid(Color(0xc0ff8040)), Paint::Solid(Color(0x80102030))].map(|p| (c, p))) {
+                        let fast = painted(Cmd::Fill { shape, paint, feather, blend: Blend::Over }, clip, s, bg);
+                        let f = feather * s;
+                        let sh = Sdf::new(shape, s);
+                        let shader = Shader::new(&paint, &sh, s);
+                        let mut want = Framebuffer::new(FRAME, FRAME);
+                        want.clear(Color(bg));
+                        let clips: Vec<Clip> = clip.iter().map(|(r, rad)| clip_of(*r, *rad, s)).collect();
+                        plain(&mut want, &clips, sh.bb(0.0), |dst, px, py, cc| {
+                            let d = sh.dist(px, py);
+                            let cov = if f > 1.0 { smooth(-d / f) } else { (0.5 - d).clamp(0.0, 1.0) } * cc;
+                            if cov > 0.0 { compose(dst, shader.at(px, py), cov, Blend::Over); }
+                        });
+                        assert!(fast.pixels == want.pixels, "{shape:?} feather {feather} scale {s} clip {clip:?} paint {paint:?}");
                     }
                 }
             }
