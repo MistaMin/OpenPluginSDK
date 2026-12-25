@@ -175,6 +175,14 @@ fn int_x_range(lo_px: f64, hi_px: f64, x0: usize, x1: usize) -> Option<(usize, u
     (lo <= hi).then_some((lo as usize, hi as usize))
 }
 
+/// The pixels `inset` or more inside the sides of a box: from the first to one past the last.
+/// Up to half of [`EXACT`] all rounding together stays under half a pixel.
+fn even_columns(cx: f32, hx: f32, inset: f32, x0: usize, x1: usize) -> Option<(usize, usize)> {
+    let half = hx - inset;
+    if !(half >= 0.0 && hx <= EXACT * 0.5 && cx.abs() <= EXACT) { return None; }
+    int_x_range(cx as f64 - half as f64, cx as f64 + half as f64, x0, x1).map(|(l, h)| (l, h + 1))
+}
+
 fn capsule_row_span(ax: f64, ay: f64, bx: f64, by: f64, r: f64, py: f64) -> Option<(f64, f64)> {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for (cx, cy) in [(ax, ay), (bx, by)] {
@@ -261,22 +269,19 @@ impl Framebuffer {
                 Cmd::FillRoundRect { rect, radius, top, bottom, vertical } => {
                     let (x, y, w, h) = (rect.x * s, rect.y * s, rect.w * s, rect.h * s);
                     let fill = Fill::grad(*top, *bottom, *vertical, x, y, w, h);
-                    let (cx, cy, hx, hy, r) = (x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, radius * s);
-                    self.draw(&clips, [x, y, x + w, y + h], |px, py| sd_round(px, py, cx, cy, hx, hy, r), &fill);
+                    self.paint_round(&clips, Rect::new(x, y, w, h), radius * s, None, &fill);
                 }
                 Cmd::FillRect { rect, top, bottom, vertical } => {
                     let (x, y, w, h) = (rect.x * s, rect.y * s, rect.w * s, rect.h * s);
                     let fill = Fill::grad(*top, *bottom, *vertical, x, y, w, h);
                     if !self.fill_rect_aligned(&clips, x, y, w, h, &fill) {
-                        let (cx, cy, hx, hy) = (x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5);
-                        self.draw(&clips, [x, y, x + w, y + h], |px, py| sd_round(px, py, cx, cy, hx, hy, 0.0), &fill);
+                        self.paint_round(&clips, Rect::new(x, y, w, h), 0.0, None, &fill);
                     }
                 }
                 Cmd::StrokeRoundRect { rect, radius, color, width } => {
                     let (x, y, w, h) = (rect.x * s, rect.y * s, rect.w * s, rect.h * s);
                     let hw = (width * s).max(1.0) * 0.5;
-                    let (cx, cy, hx, hy, r) = (x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, radius * s);
-                    self.draw(&clips, [x - hw, y - hw, x + w + hw, y + h + hw], |px, py| sd_round(px, py, cx, cy, hx, hy, r).abs() - hw, &Fill::Solid(*color));
+                    self.paint_round(&clips, Rect::new(x, y, w, h), radius * s, Some(hw), &Fill::Solid(*color));
                 }
                 Cmd::Line { a, b, color, width } => {
                     let (a, b) = (a.mul(s), b.mul(s));
@@ -327,7 +332,7 @@ impl Framebuffer {
                     let sh = Sdf::new(*shape, s);
                     let shader = Shader::new(paint, &sh, s);
                     let (f, mode) = (feather * s, *blend);
-                    if f <= 1.0 && !sh.ellipse && sh.r >= 0.0 && [sh.cx, sh.cy, sh.hx, sh.hy].iter().all(|v| v.abs() <= EXACT) {
+                    if f <= 1.0 && !sh.ellipse {
                         self.shade_round(&clips, &sh, &shader, mode);
                         continue;
                     }
@@ -372,33 +377,62 @@ impl Framebuffer {
         }
     }
 
-    /// A rounded rectangle filled by `shader`. Coverage is 1 in the block a pixel inside the straight edges and
-    /// between the corners, so distance and clips are measured only in the frame around it.
-    fn shade_round(&mut self, clips: &[Clip], sh: &Sdf, shader: &Shader, mode: Blend) {
-        let (x0, y0, x1, y1) = self.area(clips, sh.bb(0.0));
-        let r = sh.r.min(sh.hx).min(sh.hy);
-        let lo = |v: f32, min: usize, max: usize| ((v.ceil() as i64).max(0) as usize).clamp(min, max);
-        let hi = |v: f32, min: usize, max: usize| ((v.floor() as i64).max(0) as usize).clamp(min, max);
-        let (mut ix0, mut ix1) = (lo(sh.cx - sh.hx + r + 1.0, x0, x1), hi(sh.cx + sh.hx - r - 1.0, x0, x1));
-        let (iy0, iy1) = (lo(sh.cy - sh.hy + 1.0, y0, y1), hi(sh.cy + sh.hy - 1.0, y0, y1));
-        if ix0 >= ix1 || iy0 >= iy1 { (ix0, ix1) = (x1, x1); }
+    /// Visits a rounded rectangle, or its outline `hw` to each side, as pieces of rows that have one coverage
+    /// each: single pixels at the ends of a row, all pixels between them at once. Between the ends the nearest
+    /// edge is above or below, or so far away that a fill is covered and an outline is not.
+    fn round_rows<F: FnMut(&mut [u32], usize, f32, f32)>(&mut self, clips: &[Clip], sh: &Sdf, hw: Option<f32>, mut paint: F) {
+        let (x0, y0, x1, y1) = self.area(clips, sh.bb(hw.unwrap_or(0.0)));
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let corner = |r: f32, hx: f32, hy: f32| r.min(hx).min(hy).max(0.0);
+        // A clip is a filled rounded rectangle, so it has such columns too.
+        let clipped = if no_clip { Some((x0, x1)) } else {
+            clips.iter().try_fold((x0, x1), |(l, h), c| even_columns(c.cx, c.hx, corner(c.r, c.hx, c.hy).max(1.0), l, h))
+        };
+        let (r, near) = (corner(sh.r, sh.hx, sh.hy), hw.unwrap_or(0.0) + 1.0);
+        let columns = |inset: f32| clipped.and_then(|(l, h)| even_columns(sh.cx, sh.hx, inset, l, h)).unwrap_or((x1, x1));
+        let (beside, corners) = (columns(near), columns(r.max(near)));
         for y in y0..y1 {
             let py = y as f32 + 0.5;
             let row = &mut self.pixels[y * self.width..(y + 1) * self.width];
-            let inner = y >= iy0 && y < iy1 && ix0 < ix1 && clips_cover(clips, ix0, y, ix1, y + 1);
-            let (a, b) = if inner { (ix0, ix1) } else { (x1, x1) };
-            for x in (x0..a).chain(b..x1) {
+            let cov = |x: usize| {
                 let px = x as f32 + 0.5;
-                let cov = (0.5 - sh.dist(px, py)).clamp(0.0, 1.0) * clip_coverage(clips, px, py);
-                if cov > 0.0 { compose(&mut row[x], shader.at(px, py), cov, mode); }
+                let d = sh.dist(px, py);
+                (0.5 - hw.map_or(d, |hw| d.abs() - hw)).clamp(0.0, 1.0) * if no_clip { 1.0 } else { clip_coverage(clips, px, py) }
+            };
+            let (a, b) = if (py - sh.cy).abs() <= sh.hy - r { beside } else { corners };
+            for x in (x0..a).chain(b..x1) {
+                let c = cov(x);
+                if c > 0.0 { paint(&mut row[x..=x], x, py, c); }
             }
-            let run = row[a..b].iter_mut().enumerate().map(|(i, dst)| (dst, (a + i) as f32 + 0.5));
-            match (shader, mode) {
-                (Shader::Linear { stops, ox, oy, dx, dy }, Blend::Over) => { let k = (py - oy) * dy; run.for_each(|(dst, px)| blend(dst, stops.at((px - ox) * dx + k), 1.0)) }
-                (_, Blend::Over) => run.for_each(|(dst, px)| blend(dst, shader.at(px, py), 1.0)),
-                _ => run.for_each(|(dst, px)| compose(dst, shader.at(px, py), 1.0, mode)),
+            if a < b {
+                let c = cov(a);
+                if c > 0.0 { paint(&mut row[a..b], a, py, c); }
             }
         }
+    }
+
+    fn paint_round(&mut self, clips: &[Clip], b: Rect, r: f32, hw: Option<f32>, fill: &Fill) {
+        let sh = Sdf { ellipse: false, cx: b.x + b.w * 0.5, cy: b.y + b.h * 0.5, hx: b.w * 0.5, hy: b.h * 0.5, r };
+        let diagonal = matches!(fill, Fill::Grad { vertical: false, .. });
+        self.round_rows(clips, &sh, hw, |run, x, py, cov| {
+            if diagonal {
+                for (i, dst) in run.iter_mut().enumerate() { blend(dst, fill.at((x + i) as f32 + 0.5, py), cov); }
+                return;
+            }
+            let col = fill.at(0.0, py);
+            if cov == 1.0 && col.a() == 255 { run.fill(col.0 & 0x00ff_ffff); } else { for dst in run { blend(dst, col, cov); } }
+        });
+    }
+
+    fn shade_round(&mut self, clips: &[Clip], sh: &Sdf, shader: &Shader, mode: Blend) {
+        self.round_rows(clips, sh, None, |run, x, py, cov| {
+            let run = run.iter_mut().enumerate().map(|(i, dst)| (dst, (x + i) as f32 + 0.5));
+            match (shader, mode) {
+                (Shader::Linear { stops, ox, oy, dx, dy }, Blend::Over) => { let k = (py - oy) * dy; run.for_each(|(dst, px)| blend(dst, stops.at((px - ox) * dx + k), cov)) }
+                (_, Blend::Over) => run.for_each(|(dst, px)| blend(dst, shader.at(px, py), cov)),
+                _ => run.for_each(|(dst, px)| compose(dst, shader.at(px, py), cov, mode)),
+            }
+        });
     }
 
     fn image(&mut self, clips: &[Clip], img: &Image, dest: Rect, opacity: f32, s: f32) {
@@ -1062,12 +1096,14 @@ mod tests {
         ];
         let arcs = [(60.0f32, -PI, 0.0, 1.0f32), (3.0, 0.0, PI, 1.0), (40.0, 0.3, 2.0 * PI + 0.3, 6.0), (25.0, 1.0, -2.0, 0.5), (30.0, 2.3, 7.1, 30.0)];
         let check = |what: String, add: &dyn Fn(&mut Scene), plain: &dyn Fn(&mut Framebuffer, &[Clip], f32)| {
-            let (round, strip) = (Some((Rect::new(7.0, 6.0, 101.0, 85.0), 5.0)), Some((Rect::new(83.0, -9.0, 4.0, 300.0), 0.0)));
-            let (row, huge) = (Some((Rect::new(-5.0, 68.25, 400.0, 3.0), 0.0)), Some((Rect::new(-1e30, -1e30, 2e30, 2e30), 0.0)));
-            for (s, clip) in [(1.0, None), (1.0, round), (2.0, None), (2.0, round), (1.5, round), (1.0, strip), (1.5, row), (1.0, huge)] {
+            let (round, strip) = ((Rect::new(7.0, 6.0, 101.0, 85.0), 5.0), (Rect::new(83.0, -9.0, 4.0, 300.0), 0.0));
+            let (row, huge) = ((Rect::new(-5.0, 68.25, 400.0, 3.0), 0.0), (Rect::new(-1e30, -1e30, 2e30, 2e30), 0.0));
+            let part = (Rect::new(25.5, 30.0, 70.0, 48.0), 0.0);
+            let cases = [(1.0, vec![]), (1.0, vec![round]), (2.0, vec![]), (2.0, vec![round]), (1.5, vec![round]), (1.0, vec![strip]), (1.5, vec![row]), (1.0, vec![huge]), (1.0, vec![part, round])];
+            for (s, clip) in cases {
                 let new = || { let mut fb = Framebuffer::new(180, 150); fb.clear(Color(0xff374b5a)); fb };
                 let (mut fast, mut slow, mut sc) = (new(), new(), Scene::new());
-                if let Some((r, k)) = clip { sc.clip_round(r, k); }
+                for (r, k) in &clip { sc.clip_round(*r, *k); }
                 add(&mut sc);
                 fast.replay(&sc, s);
                 let clips: Vec<Clip> = clip.iter().map(|(r, k)| clip_of(*r, *k, s)).collect();
@@ -1087,15 +1123,19 @@ mod tests {
                     plain_draw(fb, clips, [x, y, x + w, y + h], |px, py| sd_round(px, py, x + a, y + b, a, b, 0.0), &Fill::grad(top, bottom, true, x, y, w, h));
                 });
             }
-            for radius in [0.0f32, 6.5, 80.0] {
-                check(format!("round {r:?} {radius}"), &|sc| sc.fill_round(r, radius, clear, blue, true), &|fb, clips, s| {
-                    let (x, y, w, h, a, b) = scaled(s);
-                    plain_draw(fb, clips, [x, y, x + w, y + h], |px, py| sd_round(px, py, x + a, y + b, a, b, radius * s), &Fill::grad(clear, blue, true, x, y, w, h));
-                });
-                check(format!("outline {r:?} {radius}"), &|sc| sc.stroke_round(r, radius, clear, 2.5), &|fb, clips, s| {
-                    let ((x, y, w, h, a, b), hw) = (scaled(s), 1.25 * s);
-                    plain_draw(fb, clips, [x - hw, y - hw, x + w + hw, y + h + hw], |px, py| sd_round(px, py, x + a, y + b, a, b, radius * s).abs() - hw, &Fill::Solid(clear));
-                });
+            for radius in [0.0f32, 0.7, 6.5, 80.0] {
+                for (top, bottom, vertical) in [(clear, blue, true), (solid, solid, true), (solid, Color(0xffc08040), true), (solid, blue, false)] {
+                    check(format!("round {r:?} {radius} {top:?} {bottom:?} {vertical}"), &|sc| sc.fill_round(r, radius, top, bottom, vertical), &|fb, clips, s| {
+                        let (x, y, w, h, a, b) = scaled(s);
+                        plain_draw(fb, clips, [x, y, x + w, y + h], |px, py| sd_round(px, py, x + a, y + b, a, b, radius * s), &Fill::grad(top, bottom, vertical, x, y, w, h));
+                    });
+                }
+                for (color, width) in [(clear, 2.5f32), (solid, 1.0), (clear, 20.0), (solid, 200.0)] {
+                    check(format!("outline {r:?} {radius} {color:?} {width}"), &|sc| sc.stroke_round(r, radius, color, width), &|fb, clips, s| {
+                        let ((x, y, w, h, a, b), hw) = (scaled(s), (width * s).max(1.0) * 0.5);
+                        plain_draw(fb, clips, [x - hw, y - hw, x + w + hw, y + h + hw], |px, py| sd_round(px, py, x + a, y + b, a, b, radius * s).abs() - hw, &Fill::Solid(color));
+                    });
+                }
                 let stops = Stops::even(&[solid, blue, Color(0xffc08040)]);
                 let paints = [
                     Paint::Solid(clear), Paint::Linear { stops, angle: 1.1 }, Paint::Linear { stops, angle: 0.0 },
