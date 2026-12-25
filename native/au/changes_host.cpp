@@ -24,7 +24,10 @@
 //    sized at Initialize for the declared largest latency (256); a plugin
 //    that declares none keeps the latency of Initialize (the negative control:
 //    delayed by 0, not by 128). au_alloc_changes_proof renders over the same
-//    bundle with the counters armed while the latency moves.
+//    bundle with the counters armed while the latency moves;
+//  - a value set before Initialize, between Initialize and the first render, or after
+//    AudioUnitReset is in the engine when the next render resets it, so a plugin that
+//    smooths its parameters starts on the new value.
 //
 //   ctest --test-dir build-shell -R au_changes_proof --output-on-failure
 #include "proof_au.h"
@@ -238,6 +241,35 @@ int main(int argc, char** argv) {
     }
     declareMax(1);
     std::printf("AU changes: negative control: without a declared largest latency the bypass keeps 0 after a change to 128\n");
+
+    // 5. The values a reset finds: the ones set before it, not the ones before those.
+    {
+        auto resetValue = reinterpret_cast<float (*)(void)>(proof_bundle_symbol("op_stub_changes_reset_value"));
+        CHECK(resetValue);
+        AudioUnit fresh = proof_make_unit(component, 2);
+        auto set = [&](float value) { CHECK(AudioUnitSetParameter(fresh, 0, kAudioUnitScope_Global, 0, value, 0) == noErr); };
+        double at = 0.0;
+        set(0.25f);
+        CHECK(AudioUnitInitialize(fresh) == noErr);
+        render_on_audio_thread(fresh, 1, at);
+        CHECK(resetValue() == 0.25f);
+        CHECK(AudioUnitUninitialize(fresh) == noErr);
+        CHECK(AudioUnitInitialize(fresh) == noErr);
+        set(0.75f);
+        render_on_audio_thread(fresh, 1, at);
+        CHECK(resetValue() == 0.75f);
+        CHECK(AudioUnitReset(fresh, kAudioUnitScope_Global, 0) == noErr);
+        set(0.5f);
+        render_on_audio_thread(fresh, 1, at);
+        CHECK(resetValue() == 0.5f);
+        // Negative control: a value alone resets nothing.
+        set(1.0f);
+        render_on_audio_thread(fresh, 1, at);
+        CHECK(resetValue() == 0.5f);
+        CHECK(AudioUnitUninitialize(fresh) == noErr);
+        CHECK(AudioComponentInstanceDispose(fresh) == noErr);
+        std::printf("AU changes: a reset finds the values set before Initialize, before the first render and after AudioUnitReset\n");
+    }
     std::printf("AU changes proof passed\n");
     return 0;
 }

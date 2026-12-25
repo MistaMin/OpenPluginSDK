@@ -633,7 +633,8 @@ public:
         plan_ = plan;
         op_shell_reset(engine_);
         op_shell_set_offline(engine_, offline_.load(std::memory_order_relaxed) ? 1 : 0);
-        resetPending_.store(false, std::memory_order_relaxed);
+        // Once more at the first render: the unit's values reach the engine only there.
+        resetPending_.store(true, std::memory_order_relaxed);
         events_.clear();
         // A state restored while uninitialized (or kept over Uninitialize) goes in now, unless
         // this is the engine that checked it. It was checked when it arrived, so a refusal here
@@ -1259,11 +1260,6 @@ private:
 
     OSStatus render(AudioUnitRenderActionFlags& flags, const AudioTimeStamp& time, UInt32 frames) {
         if (!engine_ || frames == 0) return kAudioUnitErr_Uninitialized;
-        if (resetPending_.exchange(false, std::memory_order_acquire)) {
-            op_shell_reset(engine_);
-            std::fill(delay_.begin(), delay_.end(), 0.0f);
-            delayPos_ = 0;
-        }
         // Pull the inputs: the main one for an effect, the sidechain when one is connected.
         AudioBufferList* inList = nullptr;
 #if OP_HAS_ARA
@@ -1324,6 +1320,12 @@ private:
             if (!std::isfinite(plain) || (!all && plain == lastPushed_[i])) continue;
             if (!op_shell_set_plain(engine_, i, plain)) return kAudioUnitErr_InvalidParameter;
             lastPushed_[i] = plain;
+        }
+        // After the values, so a plugin that smooths its parameters starts on them.
+        if (resetPending_.exchange(false, std::memory_order_acquire)) {
+            op_shell_reset(engine_);
+            std::fill(delay_.begin(), delay_.end(), 0.0f);
+            delayPos_ = 0;
         }
         OpTransport transport;
         const bool haveTransport = fillTransport(time, transport);
