@@ -41,7 +41,7 @@ use std::sync::{Mutex, MutexGuard};
 use goodlookindri::color::Color as GlColor;
 use goodlookindri::{draw, hardware};
 use goodlookindri_shell::Framebuffer;
-use goodlookindri::scene::{Cmd, Rect};
+use goodlookindri::scene::{Cmd, Point, Rect, Scene};
 use openplugin_core::editor::DamageRect;
 use openplugin_core::Frame;
 
@@ -121,6 +121,10 @@ pub struct SceneCanvas {
     layered: bool,
     /// Pixels saved around a damaged rectangle while it is repainted.
     ring: Vec<(usize, u32)>,
+    /// Where each command of the moving parts can paint (see [`reach_of`]), for the next partial repaint.
+    reach: Vec<Option<[f32; 4]>>,
+    /// Boxes, in device pixels, that may hold pixels a partial repaint left stale.
+    pending: Vec<[f32; 4]>,
 }
 
 /// A rectangle in device pixels, `x0..x1` by `y0..y1`.
@@ -166,6 +170,10 @@ const FULL_SHARE: f64 = 0.6;
 /// centres sit half a pixel inside, so this keeps them at full coverage
 /// whatever the rounding of `pixels / scale * scale`.
 const CLIP_SLACK: f32 = 0.01;
+/// The side of a tile, in device pixels: a partial repaint works one tile at a time.
+const TILE: usize = 64;
+/// More stale boxes than this are joined into one.
+const MAX_PENDING: usize = 16;
 
 impl SceneCanvas {
     /// `width` and `height` in points: the editor's size. Values below 1 (and NaN) become 1.
@@ -181,6 +189,8 @@ impl SceneCanvas {
             layer_for: None,
             layered: false,
             ring: Vec::new(),
+            reach: Vec::new(),
+            pending: Vec::new(),
         }
     }
 
@@ -329,23 +339,28 @@ impl SceneCanvas {
         } else {
             self.framebuffer.pixels.copy_from_slice(&self.layer);
         }
-        // The floor colour a plate recorded stays on the list for the knobs.
+        // The last frame's moving parts, to compare with this frame's. The floor colour a plate
+        // recorded stays on the list for the knobs.
+        let last = std::mem::take(&mut self.list.scene.cmds);
         self.list.clear();
         let repaint = Repaint { rects: partial, scale };
         paint(&mut self.list, &repaint);
-        match &repaint.rects {
+        match repaint.rects {
             None => {
                 crate::record::parts(&self.list.scene);
                 self.framebuffer.replay(&self.list.scene, scale);
+                self.reach = self.list.scene.cmds.iter().map(|c| reach_of(c, scale)).collect();
+                self.pending.clear();
             }
-            Some(rects) => self.replay_in(rects, scale),
+            Some(rects) => self.repaint_tiles(&last, &rects, scale),
         }
         self.layered = true;
         Frame::new(&self.framebuffer.pixels, w, h)
     }
 
-    /// Restore the layer under each rectangle and replay the list inside it.
-    fn replay_in(&mut self, rects: &[PixelRect], scale: f32) {
+    /// Restores the layer under each rectangle and replays the whole list inside it: the repaint of a list that pops
+    /// more clips than it pushes, as it has always been done.
+    fn replay_whole(&mut self, rects: &[PixelRect], scale: f32) {
         let width = self.framebuffer.width;
         let height = self.framebuffer.height;
         let clip = |r: &PixelRect| Cmd::ClipRound {
@@ -385,6 +400,70 @@ impl SceneCanvas {
         }
         self.list.scene.cmds.pop();
         self.list.scene.cmds.remove(0);
+    }
+
+    /// The partial repaint of [`Self::frame_parts`]. `last` holds the moving parts of the frame before (their reach is
+    /// in `self.reach`); this frame's are in `self.list`. A tile inside `rects` is painted again when a box that changed,
+    /// or that may hold stale pixels, reaches it. Every other pixel keeps its value.
+    fn repaint_tiles(&mut self, last: &[Cmd], rects: &[PixelRect], scale: f32) {
+        let size = (self.framebuffer.width, self.framebuffer.height);
+        if !balanced(&self.list.scene.cmds) {
+            // An extra PopClip pops the damage clip, so the commands after it paint outside every rectangle. Only the
+            // whole list in each rectangle gives those pixels their values, and any of them may be stale afterwards.
+            self.replay_whole(rects, scale);
+            self.reach = self.list.scene.cmds.iter().map(|c| reach_of(c, scale)).collect();
+            self.pending = vec![[0.0, 0.0, size.0 as f32, size.1 as f32]];
+            return;
+        }
+        let tw = size.0.div_ceil(TILE);
+        let cmds = &self.list.scene.cmds;
+        // A command that changed, in its old place or its new one, contributes its box. So does every command
+        // after a changed clip or font: what it paints depends on them.
+        let mut reaches = Vec::with_capacity(cmds.len());
+        let mut changed = Vec::new();
+        let mut after_state = false;
+        for i in 0..last.len().max(cmds.len()) {
+            let (old, new) = (last.get(i), cmds.get(i));
+            let old_reach = self.reach.get(i).copied().flatten();
+            if let (Some(a), Some(b)) = (old, new) {
+                if !after_state && a == b {
+                    reaches.push(old_reach);
+                    continue;
+                }
+            }
+            if let Some(a) = old {
+                changed.extend(old_reach);
+                after_state |= sets_state(a);
+            }
+            if let Some(b) = new {
+                let reach = reach_of(b, scale);
+                changed.extend(reach);
+                after_state |= sets_state(b);
+                reaches.push(reach);
+            }
+        }
+        let mut dirty = vec![false; tw * size.1.div_ceil(TILE)];
+        for &b in self.pending.iter().chain(&changed) {
+            mark(&mut dirty, tw, size, b);
+        }
+        for &(x0, y0, x1, y1) in rects {
+            for ty in y0 / TILE..=(y1 - 1) / TILE {
+                for tx in x0 / TILE..=(x1 - 1) / TILE {
+                    if dirty[ty * tw + tx] {
+                        let piece = (x0.max(tx * TILE), y0.max(ty * TILE), x1.min((tx + 1) * TILE), y1.min((ty + 1) * TILE));
+                        replay_piece(&mut self.framebuffer, &self.layer, &mut self.ring, cmds, &reaches, piece, scale);
+                    }
+                }
+            }
+        }
+        // A box inside `rects` is painted now, all of it. Any other stays pending until a frame covers it.
+        let mut pending: Vec<[f32; 4]> =
+            self.pending.iter().chain(&changed).copied().filter(|b| !painted(*b, size, rects)).collect();
+        if pending.len() > MAX_PENDING {
+            pending = vec![join(&pending)];
+        }
+        self.pending = pending;
+        self.reach = reaches;
     }
 
     /// Clamp the scale, tell GoodLookin DRI about it, and size the framebuffer.
@@ -467,6 +546,186 @@ fn pixel_rects(damage: &[DamageRect], scale: f32, width: usize, height: usize) -
     // A stable order, so the same damage always paints the same way.
     out.sort_unstable();
     Some(out)
+}
+
+/// Where a command can paint, in device pixels: `[x0, y0, x1, y1]`, a little larger than what it paints (the
+/// rasteriser paints a pixel past its box, and a stroke half its width further). `None` for a command that paints
+/// nothing. A box that is not finite stands for the whole frame.
+fn reach_of(cmd: &Cmd, s: f32) -> Option<[f32; 4]> {
+    let boxed = |r: &Rect, pad: f32| Some([r.x * s - pad, r.y * s - pad, (r.x + r.w) * s + pad, (r.y + r.h) * s + pad]);
+    let hw = |width: f32| (width * s).max(1.0) * 0.5;
+    let hull = |pts: &[Point], pad: f32| {
+        let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for p in pts {
+            let (x, y) = (p.x * s, p.y * s);
+            if !(x.is_finite() && y.is_finite()) {
+                return Some([f32::NAN; 4]);
+            }
+            b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+        }
+        (!pts.is_empty()).then_some([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad])
+    };
+    match cmd {
+        Cmd::FillEllipse { rect, .. } | Cmd::FillRoundRect { rect, .. } | Cmd::FillRect { rect, .. } => boxed(rect, 2.0),
+        Cmd::StrokeEllipse { rect, width, .. } | Cmd::StrokeRoundRect { rect, width, .. } => boxed(rect, hw(*width) + 2.0),
+        Cmd::Line { a, b, width, .. } => hull(&[*a, *b], hw(*width) + 2.0),
+        Cmd::FillPoly { pts, .. } => hull(pts, 2.0),
+        Cmd::StrokePoly { pts, width, .. } => hull(pts, hw(*width) + 2.0),
+        Cmd::StrokeArc { center, radius, width, .. } => {
+            let r = radius * s + hw(*width) + 2.0;
+            Some([center.x * s - r, center.y * s - r, center.x * s + r, center.y * s + r])
+        }
+        Cmd::Text { at, text, size, center, .. } => {
+            // A glyph stays within about its size of the baseline, and an advance is at most two sizes.
+            let px = size.abs() * s + 1.0;
+            let width = text.chars().count() as f32 * 2.0 * px;
+            let (x0, x1) = if *center { (at.x * s - width * 0.5, at.x * s + width * 0.5) } else { (at.x * s, at.x * s + width) };
+            Some([x0 - 3.0 * px, at.y * s - 3.0 * px, x1 + 3.0 * px, at.y * s + 3.0 * px])
+        }
+        Cmd::Fill { shape, feather, .. } => boxed(&shape.rect(), 2.0 + feather.max(0.0) * s),
+        Cmd::Shadow { shape, sigma, .. } => boxed(&shape.rect(), (sigma * s).max(0.3) * 3.5 + 2.0),
+        Cmd::InnerShadow { shape, .. } => boxed(&shape.rect(), 2.0),
+        Cmd::Image { dest, .. } => boxed(dest, 2.0),
+        Cmd::ClipRound { .. } | Cmd::PopClip | Cmd::Font(_) => None,
+        _ => Some([f32::NAN; 4]),
+    }
+}
+
+/// Whether no `PopClip` comes before its `ClipRound`. A pop with nothing to pop would take the damage clip itself.
+fn balanced(cmds: &[Cmd]) -> bool {
+    let mut depth = 0usize;
+    cmds.iter().all(|c| match c {
+        Cmd::ClipRound { .. } => {
+            depth += 1;
+            true
+        }
+        Cmd::PopClip => match depth.checked_sub(1) {
+            Some(d) => {
+                depth = d;
+                true
+            }
+            None => false,
+        },
+        _ => true,
+    })
+}
+
+/// Whether a command changes the clip or the font that the commands after it paint with.
+fn sets_state(cmd: &Cmd) -> bool {
+    !matches!(
+        cmd,
+        Cmd::FillEllipse { .. }
+            | Cmd::StrokeEllipse { .. }
+            | Cmd::FillRoundRect { .. }
+            | Cmd::StrokeRoundRect { .. }
+            | Cmd::FillRect { .. }
+            | Cmd::Line { .. }
+            | Cmd::FillPoly { .. }
+            | Cmd::StrokePoly { .. }
+            | Cmd::StrokeArc { .. }
+            | Cmd::Text { .. }
+            | Cmd::Fill { .. }
+            | Cmd::Shadow { .. }
+            | Cmd::InnerShadow { .. }
+            | Cmd::Image { .. }
+    )
+}
+
+fn finite(r: [f32; 4]) -> bool {
+    r.iter().all(|v| v.is_finite())
+}
+
+/// The pixels a device-pixel box touches, cut to the frame; `None` when it touches none.
+fn span(r: [f32; 4], (w, h): (usize, usize)) -> Option<PixelRect> {
+    let (x0, y0) = (r[0].floor().clamp(0.0, w as f32) as usize, r[1].floor().clamp(0.0, h as f32) as usize);
+    let (x1, y1) = (r[2].ceil().clamp(0.0, w as f32) as usize, r[3].ceil().clamp(0.0, h as f32) as usize);
+    (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
+}
+
+/// Marks the tiles that a box touches; a box that is not finite touches them all.
+fn mark(dirty: &mut [bool], tw: usize, size: (usize, usize), r: [f32; 4]) {
+    if !finite(r) {
+        dirty.fill(true);
+    } else if let Some((x0, y0, x1, y1)) = span(r, size) {
+        for ty in y0 / TILE..=(y1 - 1) / TILE {
+            for tx in x0 / TILE..=(x1 - 1) / TILE {
+                dirty[ty * tw + tx] = true;
+            }
+        }
+    }
+}
+
+/// Whether a box is painted now: it touches no pixel of the frame, or all of its pixels lie in one of `rects`.
+fn painted(r: [f32; 4], size: (usize, usize), rects: &[PixelRect]) -> bool {
+    if !finite(r) {
+        return false;
+    }
+    match span(r, size) {
+        None => true,
+        Some((x0, y0, x1, y1)) => rects.iter().any(|q| q.0 <= x0 && x1 <= q.2 && q.1 <= y0 && y1 <= q.3),
+    }
+}
+
+/// One box around all of `boxes`; not finite when one of them is not.
+fn join(boxes: &[[f32; 4]]) -> [f32; 4] {
+    if !boxes.iter().all(|b| finite(*b)) {
+        return [f32::NAN; 4];
+    }
+    boxes.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |a, b| {
+        [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+    })
+}
+
+/// Paints one piece of a tile afresh: the layer, then the commands that reach it, clipped to it. The pixels
+/// around it keep their values.
+fn replay_piece(
+    fb: &mut Framebuffer,
+    layer: &[u32],
+    ring: &mut Vec<(usize, u32)>,
+    cmds: &[Cmd],
+    reaches: &[Option<[f32; 4]>],
+    piece: PixelRect,
+    scale: f32,
+) {
+    let (width, height) = (fb.width, fb.height);
+    let (x0, y0, x1, y1) = piece;
+    for y in y0..y1 {
+        let row = y * width;
+        fb.pixels[row + x0..row + x1].copy_from_slice(&layer[row + x0..row + x1]);
+    }
+    // The clip reaches a hair past the piece, so the ring of pixels around it can pick up a trace
+    // of paint. Put the ring back exactly as it was.
+    ring.clear();
+    for y in y0.saturating_sub(1)..(y1 + 1).min(height) {
+        for x in x0.saturating_sub(1)..(x1 + 1).min(width) {
+            if x < x0 || x >= x1 || y < y0 || y >= y1 {
+                ring.push((y * width + x, fb.pixels[y * width + x]));
+            }
+        }
+    }
+    let mut scene = Scene::new();
+    scene.cmds.push(Cmd::ClipRound {
+        rect: Rect::new(
+            (x0 as f32 - CLIP_SLACK) / scale,
+            (y0 as f32 - CLIP_SLACK) / scale,
+            ((x1 - x0) as f32 + 2.0 * CLIP_SLACK) / scale,
+            ((y1 - y0) as f32 + 2.0 * CLIP_SLACK) / scale,
+        ),
+        radius: 0.0,
+    });
+    for (cmd, reach) in cmds.iter().zip(reaches) {
+        let hit = reach.is_some_and(|r| {
+            !finite(r) || (r[0] < x1 as f32 && r[2] > x0 as f32 && r[1] < y1 as f32 && r[3] > y0 as f32)
+        });
+        if hit || sets_state(cmd) {
+            scene.cmds.push(cmd.clone());
+        }
+    }
+    scene.cmds.push(Cmd::PopClip);
+    fb.replay(&scene, scale);
+    for &(i, v) in ring.iter() {
+        fb.pixels[i] = v;
+    }
 }
 
 #[cfg(test)]
@@ -762,6 +1021,90 @@ mod tests {
         let again = canvas.frame_layered(1.0, 1, |dl| { runs += 1; plate(dl) }, |_| {}).pixels.to_vec();
         assert_eq!(runs, 3);
         assert!(again == small);
+    }
+
+    /// A knob at the top left, and a label and a clipped bar on the right, each changed in turn. A frame whose damage
+    /// covers its changes equals a full frame at every scale. A frame that leaves the knob out keeps the old knob, and
+    /// the next frame that damages it paints the new one.
+    #[test]
+    fn partial_frames_equal_full_frames_after_each_kind_of_change() {
+        let (w, h) = (320.0f32, 200.0f32);
+        let plate = |dl: &mut DrawList| draw_faceplate(dl, w, h, "Navy");
+        let parts = |knob: f32, label: u32, clip: f32| {
+            move |dl: &mut DrawList| {
+                draw_knob(dl, 50.0, 50.0, 28.0, knob, "GAIN", "", "Brit", Color::RED);
+                let mut s = goodlookindri::scene::Scene::new();
+                s.clip_round(Rect::new(180.0, 120.0, clip, 40.0), 6.0);
+                s.fill_round(Rect::new(170.0, 130.0, 120.0, 20.0), 4.0, GlColor(0xff40a0e0), GlColor(0xff2060a0), true);
+                s.pop_clip();
+                s.text(goodlookindri::scene::Point::new(250.0, 150.0), format!("N{label}"), GlColor(0xffffffff), 14.0, true);
+                dl.append(s);
+            }
+        };
+        // Wide enough for the knob's halo: a change to the knob must lie inside the damage it reports.
+        let knob = DamageRect::new(0.0, 0.0, 100.0, 120.0);
+        let label = DamageRect::new(215.0, 125.0, 70.0, 50.0);
+        let bar = DamageRect::new(160.0, 110.0, 150.0, 60.0);
+        let text = DamageRect::new(170.0, 100.0, 150.0, 100.0);
+        let all = vec![knob, label, bar, text];
+        // (knob, label, clip, damage, whether the frame must equal a full one)
+        let steps: [(f32, u32, f32, Option<Vec<DamageRect>>, bool); 8] = [
+            (0.2, 0, 120.0, None, true),
+            (0.7, 0, 120.0, Some(vec![knob]), true),
+            (0.7, 1, 120.0, Some(vec![label]), true),
+            (0.7, 1, 60.0, Some(vec![bar]), true),
+            (0.9, 1, 60.0, Some(vec![label]), false),
+            (0.9, 1, 60.0, Some(vec![knob]), true),
+            (0.9, 1, 60.0, Some(all.clone()), true),
+            (0.4, 2, 120.0, Some(all), true),
+        ];
+        for scale in [1.0f32, 1.5, 2.0] {
+            let mut part = SceneCanvas::new(w, h);
+            for (i, (k, l, c, damage, exact)) in steps.iter().enumerate() {
+                let got = part.frame_damaged(scale, 3, plate, parts(*k, *l, *c), damage.as_deref()).pixels.to_vec();
+                if *exact {
+                    let mut full = SceneCanvas::new(w, h);
+                    let want = full.frame_layered(scale, 3, plate, parts(*k, *l, *c)).pixels.to_vec();
+                    let (fw, bad) = (part.framebuffer.width, (0..want.len()).filter(|&j| got[j] != want[j]).collect::<Vec<_>>());
+                    assert!(
+                        bad.is_empty(),
+                        "scale {scale}, step {i}: {} pixels differ, from ({}, {}) to ({}, {})",
+                        bad.len(),
+                        bad.first().map_or(0, |j| j % fw),
+                        bad.first().map_or(0, |j| j / fw),
+                        bad.last().map_or(0, |j| j % fw),
+                        bad.last().map_or(0, |j| j / fw),
+                    );
+                }
+            }
+        }
+    }
+
+    /// A tile that no change reaches is not painted again: a pixel set by hand in it survives a frame that damages it,
+    /// while the knob that changed next to it is painted.
+    #[test]
+    fn a_tile_that_no_change_reaches_is_not_painted_again() {
+        // A 400 by 200 frame keeps both damaged rectangles under the share that repaints everything.
+        let plate = |dl: &mut DrawList| draw_faceplate(dl, 400.0, 200.0, "Navy");
+        let mut part = SceneCanvas::new(400.0, 200.0);
+        part.frame_damaged(1.0, 3, plate, moving_parts(0.2, 0), None);
+        // Pixel (340, 150) lies in the tile at column 5, row 2: nothing that changes reaches it.
+        let at = 150 * 400 + 340;
+        part.framebuffer.pixels[at] = 0x0012_3456;
+        let damage = [DamageRect::new(0.0, 0.0, 120.0, 120.0), DamageRect::new(320.0, 128.0, 64.0, 56.0)];
+        let got = part.frame_damaged(1.0, 3, plate, moving_parts(0.7, 0), Some(&damage[..])).pixels.to_vec();
+        let mut full = SceneCanvas::new(400.0, 200.0);
+        let want = full.frame_layered(1.0, 3, plate, moving_parts(0.7, 0)).pixels.to_vec();
+        assert_eq!(got[at], 0x0012_3456, "the clean tile was painted again");
+        assert!(got.iter().zip(&want).enumerate().all(|(i, (g, w))| i == at || g == w), "a pixel differs from the full frame");
+    }
+
+    #[test]
+    fn an_extra_pop_clip_is_seen() {
+        let clip = Cmd::ClipRound { rect: Rect::new(0.0, 0.0, 1.0, 1.0), radius: 0.0 };
+        assert!(balanced(&[clip.clone(), Cmd::PopClip]));
+        assert!(!balanced(&[Cmd::PopClip]));
+        assert!(!balanced(&[clip.clone(), Cmd::PopClip, Cmd::PopClip]));
     }
 
     #[test]
