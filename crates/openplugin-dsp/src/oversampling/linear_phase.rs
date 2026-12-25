@@ -10,6 +10,13 @@
 
 use std::f64::consts::PI;
 
+/// Samples a phase reaches back: its taps less one. The newest sample is the last one read.
+const HIST: usize = 64;
+/// Frames per chunk: the up side of a whole chunk runs before the processor sees its frames.
+const CHUNK: usize = 64;
+/// Length of every history line: `HIST` old samples, then room for three chunks, so a chunk never wraps.
+const LEN: usize = HIST + 3 * CHUNK;
+
 /// Why [`LinearPhaseOversampler::prepare`] or `process` refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -57,14 +64,18 @@ pub struct LinearPhaseOversampler {
     /// `phases[p]` = `taps[p], taps[p + factor], ...` times `factor`: the up
     /// side only meets the non-zero (every `factor`-th) samples of the stuffed signal.
     phases: Vec<Vec<f64>>,
-    /// Base-rate input per channel, twice the polyphase length so the newest
-    /// `phases[0].len()` samples are one slice.
-    up: Vec<Vec<f64>>,
-    /// Oversampled output per channel, twice the tap count, same layout.
-    down: Vec<Vec<f64>>,
-    up_position: usize,
+    /// Window offset of tap `k` of an up phase: `HIST - k`.
+    up_offsets: Vec<usize>,
+    /// Window offset of tap `k` of the down filter, into a channel's `done` lines.
+    down_offsets: Vec<usize>,
+    /// Base-rate input per channel, `LEN` samples. The frame at `position` is the next to write.
+    inputs: Vec<f64>,
+    /// Processed samples per channel and phase, `LEN` each, laid out like `inputs`.
+    done: Vec<f64>,
+    /// Up side of the current chunk per channel and phase, before the processor sees it.
+    raised: Vec<f64>,
+    /// Slot of the next frame in `inputs` and `done`: `HIST` after a compaction, at most `LEN`.
     position: usize,
-    frame: Vec<f64>,
     frame_f32: Vec<f32>,
 }
 
@@ -95,17 +106,29 @@ impl LinearPhaseOversampler {
                     .collect()
             })
             .collect();
+        // Tap k meets the sample k steps back from phase 0 of the current frame: phase 0 of frame
+        // q back when k = q * factor, else phase factor - r of frame q + 1 back (k = q * factor + r).
+        let down_offsets = (0..taps.len())
+            .map(|k| {
+                if k % factor == 0 {
+                    HIST - k / factor
+                } else {
+                    (factor - k % factor) * LEN + HIST - k / factor - 1
+                }
+            })
+            .collect();
         Ok(Self {
             factor,
             channels,
             max_block,
-            up: vec![vec![0.0; 2 * phases[0].len()]; channels],
-            down: vec![vec![0.0; 2 * taps.len()]; channels],
             taps,
             phases,
-            up_position: 0,
-            position: 0,
-            frame: vec![0.0; channels],
+            up_offsets: (0..=HIST).map(|k| HIST - k).collect(),
+            down_offsets,
+            inputs: vec![0.0; channels * LEN],
+            done: vec![0.0; channels * factor * LEN],
+            raised: vec![0.0; channels * factor * CHUNK],
+            position: HIST,
             frame_f32: vec![0.0; channels],
         })
     }
@@ -127,13 +150,11 @@ impl LinearPhaseOversampler {
 
     /// Clears the filter history. Does not allocate.
     pub fn reset(&mut self) {
-        for ring in self.up.iter_mut().chain(self.down.iter_mut()) {
-            ring.fill(0.0);
-        }
-        self.frame.fill(0.0);
+        self.inputs.fill(0.0);
+        self.done.fill(0.0);
+        self.raised.fill(0.0);
         self.frame_f32.fill(0.0);
-        self.up_position = 0;
-        self.position = 0;
+        self.position = HIST;
     }
 
     /// Planar input and output. Every channel must have the same length, and
@@ -169,48 +190,77 @@ impl LinearPhaseOversampler {
             }
             return Ok(());
         }
-        let span = self.phases[0].len();
-        let taps = self.taps.len();
-        for index in 0..frames {
-            for (channel, source) in input.iter().enumerate() {
-                let ring = &mut self.up[channel];
-                let sample = f64::from(source[index]);
-                ring[self.up_position] = sample;
-                ring[self.up_position + span] = sample;
+        let mut start = 0;
+        while start < frames {
+            let n = (frames - start).min(CHUNK);
+            if self.position + CHUNK > LEN {
+                self.compact();
             }
-            self.up_position = if self.up_position + 1 == span { 0 } else { self.up_position + 1 };
-            for phase in 0..self.factor {
-                for (channel, frame) in self.frame.iter_mut().enumerate() {
-                    let history = &self.up[channel][self.up_position..self.up_position + span];
-                    *frame = convolve(&self.phases[phase], history);
-                }
-                for (slot, sample) in self.frame_f32.iter_mut().zip(self.frame.iter()) {
-                    *slot = *sample as f32;
-                }
-                processor(&mut self.frame_f32);
-                for (channel, dest) in output.iter_mut().enumerate() {
-                    let ring = &mut self.down[channel];
-                    let sample = f64::from(self.frame_f32[channel]);
-                    ring[self.position] = sample;
-                    ring[self.position + taps] = sample;
-                    if phase == 0 {
-                        let history = &ring[self.position + 1..self.position + 1 + taps];
-                        dest[index] = convolve(&self.taps, history) as f32;
-                    }
-                }
-                self.position = if self.position + 1 == taps { 0 } else { self.position + 1 };
-            }
+            self.chunk(input, output, start, n, &mut processor);
+            start += n;
         }
         Ok(())
     }
+
+    /// Moves the last `HIST` samples of every line to the front, so the next chunk reads one slice.
+    fn compact(&mut self) {
+        let (from, to) = (self.position - HIST, self.position);
+        for line in self.inputs.chunks_exact_mut(LEN).chain(self.done.chunks_exact_mut(LEN)) {
+            line.copy_within(from..to, 0);
+        }
+        self.position = HIST;
+    }
+
+    /// Frames `start..start + n` of the block. The up side of every frame runs first, so the
+    /// processor sees the same frames in the same order as one frame at a time would give it.
+    fn chunk<F: FnMut(&mut [f32])>(
+        &mut self,
+        input: &[&[f32]],
+        output: &mut [&mut [f32]],
+        start: usize,
+        n: usize,
+        processor: &mut F,
+    ) {
+        let (factor, pos) = (self.factor, self.position);
+        for (c, source) in input.iter().enumerate() {
+            let line = &mut self.inputs[c * LEN..(c + 1) * LEN];
+            for (slot, &x) in line[pos..pos + n].iter_mut().zip(&source[start..start + n]) {
+                *slot = f64::from(x);
+            }
+            let window = &line[pos - HIST..];
+            for phase in 0..factor {
+                let raised = &mut self.raised[(c * factor + phase) * CHUNK..][..n];
+                for (j, slot) in raised.iter_mut().enumerate() {
+                    *slot = sum_at(&self.phases[phase], &self.up_offsets, window, j);
+                }
+            }
+        }
+        for j in 0..n {
+            for phase in 0..factor {
+                for (c, slot) in self.frame_f32.iter_mut().enumerate() {
+                    *slot = self.raised[(c * factor + phase) * CHUNK + j] as f32;
+                }
+                processor(&mut self.frame_f32);
+                for (c, &sample) in self.frame_f32.iter().enumerate() {
+                    self.done[(c * factor + phase) * LEN + pos + j] = f64::from(sample);
+                }
+            }
+        }
+        for (c, dest) in output.iter_mut().enumerate() {
+            let done = &self.done[c * factor * LEN..(c + 1) * factor * LEN];
+            for (j, slot) in dest[start..start + n].iter_mut().enumerate() {
+                *slot = sum_at(&self.taps, &self.down_offsets, &done[pos - HIST..], j) as f32;
+            }
+        }
+        self.position = pos + n;
+    }
 }
 
-/// `sum taps[k] * x[n - k]`, with `history` oldest first and newest last; a
-/// shorter `taps` meets only the newest samples.
-fn convolve(taps: &[f64], history: &[f64]) -> f64 {
+/// `sum taps[k] * window[offsets[k] + j]`, each product added in tap order from 0.0.
+fn sum_at(taps: &[f64], offsets: &[usize], window: &[f64], j: usize) -> f64 {
     let mut sum = 0.0;
-    for (tap, sample) in taps.iter().zip(history.iter().rev()) {
-        sum += tap * sample;
+    for (&tap, &offset) in taps.iter().zip(offsets) {
+        sum += tap * window[offset + j];
     }
     sum
 }
@@ -341,6 +391,23 @@ mod tests {
             for channel in &got {
                 let worst = channel.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
                 assert!(worst <= 0.0, "factor {factor}: {worst}");
+            }
+        }
+    }
+
+    #[test]
+    fn reset_gives_the_output_of_a_fresh_oversampler() {
+        let input: Vec<f32> = (0..700).map(|i| (i as f32 * 0.0517).sin() * 0.7).collect();
+        for factor in [2, 4, 8] {
+            let fresh = run(factor, &input, &[700]);
+            let mut os = LinearPhaseOversampler::prepare(factor, 1, 700).unwrap();
+            let mut first = vec![0.0f32; 700];
+            os.process(&[&input], &mut [&mut first], |_| {}).unwrap();
+            os.reset();
+            let mut again = vec![0.0f32; 700];
+            os.process(&[&input], &mut [&mut again], |_| {}).unwrap();
+            for got in [&first, &again] {
+                assert!(fresh.iter().zip(got.iter()).all(|(a, b)| a.to_bits() == b.to_bits()), "factor {factor}");
             }
         }
     }
