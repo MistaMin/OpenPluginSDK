@@ -276,6 +276,118 @@ fn limiter_holds_the_ceiling_with_a_short_lookahead() {
 }
 
 #[test]
+fn limiter_holds_the_ceiling_with_a_hold() {
+    let rows = run_matrix("limiter, hold 10 ms", |fs, ceiling_db, buf| {
+        let mut lim = Limiter::prepare_with_hold(fs, 1, 1.5, 50.0, 10.0);
+        lim.set_ceiling_db(ceiling_db);
+        in_blocks(buf, |b| lim.process(&mut [b]));
+    });
+    assert_held("limiter, hold 10 ms", &rows);
+}
+
+#[test]
+fn limiter_holds_the_ceiling_while_the_hold_changes() {
+    let rows = run_matrix("limiter 1 ms, moving hold", |fs, ceiling_db, buf| {
+        let mut lim = Limiter::prepare_with_hold(fs, 1, 1.0, 20.0, 50.0);
+        lim.set_ceiling_db(ceiling_db);
+        let mut rng = Rng(0xA11CE);
+        in_blocks(buf, |b| {
+            lim.set_hold_ms((25.0 + 30.0 * rng.next()) as f32);
+            lim.process(&mut [b]);
+        });
+    });
+    assert_held("limiter 1 ms, moving hold", &rows);
+}
+
+/// The gain of `lim` after each frame of `input`.
+fn gains(lim: &mut Limiter, input: &[f32]) -> Vec<f32> {
+    let gain = |x: &f32| {
+        lim.process(&mut [&mut [*x]]);
+        10f32.powf(-lim.gain_reduction_db() / 20.0)
+    };
+    input.iter().map(gain).collect()
+}
+
+#[test]
+fn a_hold_keeps_the_gain_still_on_a_bass_note() {
+    let bass: Vec<f32> = (0..48_000).map(|i| 2.0 * (TAU * 50.0 * f64::from(i) / 48_000.0).sin() as f32).collect();
+    // How far the gain still moves once it has settled, in dB.
+    let ripple = |hold_ms: f32, true_peak: bool| {
+        let mut lim = Limiter::prepare_with_hold(48_000.0, 1, 1.5, 100.0, hold_ms);
+        lim.set_ceiling_db(0.0);
+        lim.set_true_peak(true_peak);
+        let settled = gains(&mut lim, &bass).split_off(24_000);
+        let (low, high) = settled.iter().fold((1.0f32, 0.0f32), |(l, h), &g| (l.min(g), h.max(g)));
+        db(f64::from(high)) - db(f64::from(low))
+    };
+    for true_peak in [true, false] {
+        let (without, with) = (ripple(0.0, true_peak), ripple(10.0, true_peak));
+        assert!(without > 0.5 && with < 0.01, "true peak {true_peak}: {without} dB without a hold, {with} dB with one");
+    }
+}
+
+#[test]
+fn the_gain_does_not_rise_before_the_hold_has_passed() {
+    let mut peak = vec![0.0f32; 6_000];
+    peak[1_000] = 2.0;
+    for hold_ms in [0.0, 10.0, 20.0] {
+        let mut lim = Limiter::prepare_with_hold(48_000.0, 1, 1.5, 100.0, hold_ms);
+        let gain = gains(&mut lim, &peak);
+        let out = 1_000 + lim.latency_samples();
+        let rise = (out..gain.len()).find(|&i| gain[i] > gain[i - 1]).expect("the gain comes back") - out;
+        // The detector sees the peak a few frames before and after it.
+        assert!((lim.hold_samples()..lim.hold_samples() + 60).contains(&rise), "{hold_ms} ms: {rise} frames");
+    }
+}
+
+#[test]
+fn the_hold_is_limited_to_what_was_prepared() {
+    let limiter = |hold_ms| Limiter::prepare_with_hold(48_000.0, 1, 1.5, 50.0, hold_ms);
+    for (ms, frames) in [(0.0, 0), (10.0, 480), (50.0, 2_400), (80.0, 2_400), (-3.0, 0), (f32::NAN, 0), (f32::INFINITY, 2_400)] {
+        let mut built = limiter(ms);
+        assert_eq!(built.hold_samples(), frames, "built with {ms}");
+        assert_eq!(built.latency_samples(), Limiter::prepare(48_000.0, 1, 1.5, 50.0).latency_samples());
+        built = limiter(20.0);
+        built.set_hold_ms(ms);
+        assert_eq!(built.hold_samples(), frames.min(960), "set to {ms}");
+        built = Limiter::prepare(48_000.0, 1, 1.5, 50.0);
+        built.set_hold_ms(ms);
+        assert_eq!(built.hold_samples(), 0, "no room for {ms}");
+    }
+}
+
+/// The room for a longer hold changes nothing, and a change of the hold makes no step.
+#[test]
+fn a_hold_set_later_is_the_same_hold() {
+    for (name, input) in signals(48_000.0) {
+        for ms in [0.0, 10.0] {
+            let mut lims = [Limiter::prepare_with_hold(48_000.0, 1, 1.5, 50.0, ms), Limiter::prepare_with_hold(48_000.0, 1, 1.5, 50.0, 50.0)];
+            lims[1].set_hold_ms(ms);
+            let [a, b] = lims.map(|mut lim| {
+                let mut y = input.clone();
+                in_blocks(&mut y, |x| lim.process(&mut [x]));
+                y
+            });
+            assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()), "{name}, {ms} ms");
+        }
+        let largest_step = |moving: bool| {
+            let mut lim = Limiter::prepare_with_hold(48_000.0, 1, 1.5, 50.0, 50.0);
+            lim.set_hold_ms(0.0);
+            let mut gain = vec![1.0];
+            for (i, piece) in input.chunks(37).enumerate() {
+                if moving {
+                    lim.set_hold_ms(if i % 2 == 0 { 50.0 } else { 0.0 });
+                }
+                gain.extend(gains(&mut lim, piece));
+            }
+            gain.windows(2).fold(0.0f32, |m, g| m.max((g[1] - g[0]).abs()))
+        };
+        let (still, moving) = (largest_step(false), largest_step(true));
+        assert!(moving <= still * 1.001, "{name}: a step of {moving} with a moving hold, {still} without");
+    }
+}
+
+#[test]
 fn clipper_holds_the_ceiling_on_every_signal_at_every_rate() {
     for (factor, knee) in [(4usize, 0.0f32), (2, 6.0)] {
         let label = format!("clipper {factor}x knee {knee}");

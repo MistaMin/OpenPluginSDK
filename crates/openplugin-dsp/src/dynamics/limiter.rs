@@ -15,7 +15,8 @@
 //! 4. A moving average of `L` frames of that minimum turns the corners into
 //!    linear ramps, so the gain moves smoothly (no clicks). Because every term
 //!    of the average is at most the requirement of the sample being output, the
-//!    smoothed gain is also at most that requirement.
+//!    smoothed gain is also at most that requirement. With a hold the window of
+//!    step 3 is longer by the hold (see "Hold").
 //! 5. A release stage lets the gain recover toward unity with time constant
 //!    `release_ms`, and never above the smoothed value. Recovery is
 //!    exponential, so the gain stays continuous.
@@ -60,7 +61,23 @@
 //! [`Limiter::margin_db`] returns the figure. A signal whose true peak lies
 //! within the margin of the ceiling is turned down by up to that much.
 //!
-//! All buffers are sized in [`Limiter::prepare`]; `process` neither allocates
+//! # Hold
+//!
+//! Without a hold the release starts right after each peak. On a loud bass
+//! note the gain then rises and falls in every half cycle, which is
+//! distortion: 2.2 % on a 50 Hz sine 6 dB over the ceiling with 100 ms of
+//! release, and 0.3 % are left with a release of 1 s. A hold keeps the deepest
+//! reduction until the next peak has come. It must cover half a cycle of the
+//! lowest note: 10 ms down to 50 Hz, 25 ms down to 20 Hz.
+//!
+//! It costs level, and how much depends on the signal: measured with 100 ms of
+//! release on noise, bursts and a mix of bass and drums, 0.2 to 0.8 dB more
+//! reduction on average with 10 ms, 0.3 to 1.0 dB with 20 ms, and more than
+//! 2 dB with 50 ms on bursts. So [`Limiter::prepare`] has none;
+//! [`Limiter::prepare_with_hold`] turns it on. It changes neither the latency
+//! nor the ceiling.
+//!
+//! All buffers are sized when the limiter is built; `process` neither allocates
 //! nor panics, treats non-finite input as silence, and never leaves a
 //! subnormal number in its state.
 
@@ -69,12 +86,13 @@ use crate::rate::effective_rate;
 use crate::intersample::{self, InterSample};
 
 const MAX_LOOKAHEAD_MS: f32 = 50.0;
+const MAX_HOLD_MS: f32 = 50.0;
 /// Margin under the ceiling, in dB times lookahead frames (see "Margin").
 const MARGIN_DB_FRAMES: f32 = 4.5;
 const MAX_MARGIN_DB: f32 = 1.0;
 
 /// Lookahead brickwall limiter. See the module docs.
-/// `prepare` allocates; `process` and the setters do not.
+/// `prepare` and `prepare_with_hold` allocate; `process` and the setters do not.
 ///
 /// # Example
 ///
@@ -106,7 +124,8 @@ pub struct Limiter {
     // Audio delay lines, channel-major, each `delay` long.
     audio: Vec<f32>,
     audio_pos: usize,
-    // Sliding minimum (monotonic deque in a ring of `window + 1`).
+    // Sliding minimum over `window` frames (monotonic deque in a ring with room
+    // for the longest window and one more).
     min_idx: Vec<u64>,
     min_val: Vec<f32>,
     min_head: usize,
@@ -126,13 +145,36 @@ impl Limiter {
     /// Build a limiter for `channels` channels (at least 1) at `sample_rate`,
     /// with `lookahead_ms` of lookahead (clamped to 0.1..=50 ms, at least one
     /// frame) and `release_ms` recovery time. Allocates; call from `prepare`.
+    /// It has no hold and no room for one: see
+    /// [`prepare_with_hold`](Self::prepare_with_hold).
     pub fn prepare(sample_rate: f32, channels: usize, lookahead_ms: f32, release_ms: f32) -> Self {
+        Self::prepare_with_hold(sample_rate, channels, lookahead_ms, release_ms, 0.0)
+    }
+
+    /// Like [`prepare`](Self::prepare), and the deepest reduction is kept for
+    /// `hold_ms` (0 to 50; a negative one or NaN counts as 0) before the
+    /// release starts. That keeps bass clean: see the module docs, "Hold".
+    /// `hold_ms` is also the longest hold that
+    /// [`set_hold_ms`](Self::set_hold_ms) can set. Allocates; call from
+    /// `prepare`.
+    ///
+    /// ```
+    /// use openplugin_dsp::Limiter;
+    ///
+    /// let mut limiter = Limiter::prepare_with_hold(48_000.0, 2, 1.5, 100.0, 25.0);
+    /// limiter.set_hold_ms(10.0);
+    /// assert_eq!(limiter.hold_samples(), 480);
+    /// limiter.set_hold_ms(40.0); // over the 25 ms it was built for
+    /// assert_eq!(limiter.hold_samples(), 1_200);
+    /// assert_eq!(limiter.latency_samples(), Limiter::prepare(48_000.0, 2, 1.5, 100.0).latency_samples());
+    /// ```
+    pub fn prepare_with_hold(sample_rate: f32, channels: usize, lookahead_ms: f32, release_ms: f32, hold_ms: f32) -> Self {
         let fs = effective_rate(sample_rate) as f64;
         let ms = if lookahead_ms.is_finite() { lookahead_ms.clamp(0.1, MAX_LOOKAHEAD_MS) } else { 1.0 };
         let lookahead = ((ms as f64 * 0.001 * fs).round() as usize).max(1);
         let delay = lookahead + intersample::DELAY;
         let channels = channels.max(1);
-        let window = lookahead + 2;
+        let window = lookahead + 2 + Self::hold_frames(hold_ms, fs);
         let mut l = Self {
             fs,
             channels,
@@ -161,6 +203,12 @@ impl Limiter {
         };
         l.set_release_ms(release_ms);
         l
+    }
+
+    /// A hold in frames, limited to 0..=50 ms.
+    fn hold_frames(ms: f32, fs: f64) -> usize {
+        let ms = if ms.is_nan() { 0.0 } else { ms.clamp(0.0, MAX_HOLD_MS) };
+        (f64::from(ms) * 0.001 * fs).round() as usize
     }
 
     /// Decibels by which the true-peak target sits under the ceiling for a
@@ -206,6 +254,19 @@ impl Limiter {
         self.release_coef = (-1.0 / (ms as f64 * 0.001 * self.fs)).exp();
     }
 
+    /// Changes the hold while audio runs, up to the one given to
+    /// [`prepare_with_hold`](Self::prepare_with_hold). A limiter built with
+    /// [`prepare`](Self::prepare) has no room for a hold, so there it stays 0.
+    /// The ceiling holds through the change. Does not allocate.
+    pub fn set_hold_ms(&mut self, ms: f32) {
+        self.window = (self.lookahead + 2 + Self::hold_frames(ms, self.fs)).min(self.min_val.len() - 1);
+    }
+
+    /// The hold in use, in frames.
+    pub fn hold_samples(&self) -> usize {
+        self.window - self.lookahead - 2
+    }
+
     /// `true` (default): limit the true peak. `false`: limit the sample peak
     /// only (about a tenth of the CPU; intersample peaks may exceed the
     /// ceiling, and there is no margin). The delay is the same in both modes.
@@ -249,7 +310,7 @@ impl Limiter {
             return;
         }
         let frames = channels[..nc].iter().map(|c| c.len()).min().unwrap_or(0);
-        let cap = self.window + 1;
+        let cap = self.min_val.len();
         for i in 0..frames {
             // 1-2. Measure and derive the required gain.
             let mut peak = 0.0f32;

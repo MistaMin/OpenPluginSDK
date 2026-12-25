@@ -10,6 +10,7 @@
 //! - `Biquad`: Robert Bristow-Johnson cookbook audio filters.
 //! - `Svf`, `MatchedBiquad`, `Butterworth`, `Crossover` (Linkwitz-Riley), `OnePoleFilter`, `DcBlocker`, `Allpass1`, `Allpass2`: TPT, analog-matched and classic filters (see `docs/DSP_COOKBOOK.md`).
 //! - `Dynamics`, `GainComputer`, `EnvelopeFollower`, `Ballistics`: linked compressor / expander / gate with soft knee, hysteresis, range, hold, a sidechain hook (Giannoulis, Massberg, Reiss 2012).
+//! - `UpwardCurve`: the gain curve that lifts, above or below a threshold, to undo a compressor or to raise quiet parts.
 //! - `Limiter`, `TruePeak`: lookahead brickwall limiter with a true-peak ceiling (ITU-R BS.1770-4 Annex 2) held for full-band material too, and a reported latency; a 4x/8x true-peak detector.
 //! - `MeterBank`: stereo peak, RMS, PPM, and VU, plus envelope gain reduction.
 //! - `LinearPhaseOversampler`: 1x/2x/4x/8x linear-phase resampling, 64 host samples at 2x, 4x and 8x.
@@ -17,6 +18,7 @@
 //! - `LongConvolver`: partitioned convolution of impulses of seconds, zero latency, mono, stereo and true stereo (`ConvolverConfig`, `ConvolutionIr`).
 //! - [`GainComp`]: slow stereo RMS loudness match. The default cap is ±12 dB. `with_limit` opens it to ±60 dB.
 //! - [`SoftBypass`]: dry path delayed by the reported latency, with a short crossfade.
+//! - [`DelayLine`], [`CrossfadeDelay`]: delays for a dry path; the second one fades to a new time without a click.
 //! - [`Delta`]: what the processing adds or removes (processed minus the aligned dry), with a glide.
 //! - `Loudness`: BS.1770-4 / EBU R 128 momentary, short-term and gated integrated LUFS (`KWeighting`).
 //! - `LoudnessMatch`: automatic gain that holds the output at the input's K-weighted loudness.
@@ -189,6 +191,9 @@ pub mod envelope;
 #[path = "dynamics/gain_computer.rs"]
 pub mod gain_computer;
 #[cfg(feature = "dynamics")]
+#[path = "dynamics/upward.rs"]
+pub mod upward;
+#[cfg(feature = "dynamics")]
 #[path = "dynamics/intersample.rs"]
 mod intersample;
 #[cfg(feature = "dynamics")]
@@ -348,7 +353,7 @@ pub mod neural;
 // Always compiled (base) re-exports.
 pub use bass_mono::BassMono;
 pub use bypass::SoftBypass;
-pub use delay::DelayLine;
+pub use delay::{CrossfadeDelay, DelayLine};
 pub use delta::Delta;
 pub use dither::{Dither, DitherKind, NoiseShaping};
 pub use gain_comp::GainComp;
@@ -456,6 +461,8 @@ pub use envelope::{Ballistics, Detection, Domain, EnvelopeFollower, Topology};
 pub use gain_computer::{Dynamics, DynamicsMode, DynamicsParams, GainComputer, Link, Smoothing};
 #[cfg(feature = "dynamics")]
 pub use limiter::Limiter;
+#[cfg(feature = "dynamics")]
+pub use upward::{UpwardCurve, UpwardMode};
 #[cfg(feature = "dynamics")]
 pub use multiband::MultibandCompressor;
 #[cfg(feature = "dynamics")]

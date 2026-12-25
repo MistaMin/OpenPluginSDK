@@ -41,7 +41,8 @@ impl Comp {
 ## Pitfalls
 
 - **Latency reporting:** `Limiter` delays audio by its lookahead plus the inter-sample detector delay; `TruePeakClipper` sums its `LinearPhaseOversampler` and internal `Limiter` delays. Always return `latency_samples()` from `Plugin::latency()` (and delay any dry/parallel path by the same amount).
-- **Allocation boundary:** `Limiter::prepare`, `TruePeakClipper::prepare`, `DeEsser::new`, `DynamicEqBand::new`, and `MultibandCompressor::new` allocate buffers. Do all construction and resizing in `prepare` (never in `process`). `Dynamics`, `EnvelopeFollower`, `Ballistics`, `GainComputer`, and `TransientShaper` do not allocate at all.
+- **Bass through `Limiter`:** without a hold the gain moves within each cycle of a loud bass note, which is distortion. Build it with `prepare_with_hold` (10 ms is clean down to 50 Hz, 25 ms down to 20 Hz); it costs a little level, so `prepare` has none.
+- **Allocation boundary:** `Limiter::prepare`, `Limiter::prepare_with_hold`, `TruePeakClipper::prepare`, `DeEsser::new`, `DynamicEqBand::new`, and `MultibandCompressor::new` allocate buffers. Do all construction and resizing in `prepare` (never in `process`). `Dynamics`, `EnvelopeFollower`, `Ballistics`, `GainComputer`, and `TransientShaper` do not allocate at all.
 - **Linked stereo/surround detection:** `Dynamics`, `Limiter`, `TransientShaper`, `DeEsser`, `DynamicEqBand`, and each band of `MultibandCompressor` share a single linked detector across all channels so the stereo/surround image does not shift.
 - **Deprecated type:** Avoid `dynamics::Compressor` (kept only for 1.x compatibility); use `Dynamics` with `DynamicsParams` instead.
 - **Denormal/NaN safety and resets:** All processors flush near-zero state to avoid subnormals and treat non-finite inputs as silence (ignoring NaN/infinite settings). Call `reset()` on discontinuities (e.g. `Plugin::reset`, transport seeks, or bypassing back in); changing `domain`, `smoothing`, or `mode` on `Dynamics::set_params` already resets its state.
@@ -70,6 +71,12 @@ Gain computer (compressor, expander, gate) and a linked, sidechain-capable dynam
 - `Smoothing` (enum) — Where the attack/release ballistics act
 - `DynamicsParams` (struct) — Settings for `Dynamics`
 - `Dynamics` (struct) — Compressor, expander or gate for any number of channels with one linked detector: every channel…
+
+### `upward` [feature: dynamics]
+A static gain curve that lifts: the counterpart of `crate::GainComputer`, which only turns down
+
+- `UpwardMode` (enum) — Which side of the threshold an `UpwardCurve` raises
+- `UpwardCurve` (struct) — Static curve of an upward gain, in dB
 
 ### `limiter` [feature: dynamics]
 Lookahead brickwall limiter with a true-peak ceiling

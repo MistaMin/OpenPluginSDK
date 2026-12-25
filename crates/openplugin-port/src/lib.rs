@@ -1,7 +1,7 @@
 //! Module: openplugin-port
 //! Purpose: Porting scanner, state capturer, null-tester, and project scaffolder for CLAP, VST3, Audio Unit, and AAX plugins.
 //! Dependencies: openplugin-core, openplugin-targets, serde, serde_json.
-//! Entry: `scan`, `ScanOptions`, `tool_id`, `manifest`, `capture`, `null`, `scaffold`, `snippet`.
+//! Entry: `scan`, `ScanOptions`, `tool_id`, `manifest`, `capture`, `null`, `scaffold`, `snippet`, `licenses`.
 //! Audio thread: Offline CLI and porting tooling only; never runs inside a plugin audio thread.
 //!
 //! `openplugin-port`: the porting toolkit's scanner. It loads an existing CLAP,
@@ -9,7 +9,8 @@
 //! manifest and a Rust snippet that start a port to OpenPluginSDK, compares a
 //! port with the original (`null`), and captures the original's saved states
 //! (`capture`), and starts the port's crate from a manifest (`new`, in
-//! [`scaffold`]). See `docs/PORTING.md`.
+//! [`scaffold`]). See `docs/PORTING.md`. For any plugin's release, [`licenses`]
+//! collects the licence texts of its crates.
 //!
 //! Every plugin is loaded in a child process of the scanner itself
 //! ([`probe`]), so a plugin that crashes or hangs costs one scan result, not
@@ -25,6 +26,7 @@ pub mod au;
 pub mod bundle;
 pub mod capture;
 pub mod clap;
+pub mod licenses;
 pub mod manifest;
 pub mod null;
 pub mod probe;

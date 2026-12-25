@@ -213,6 +213,9 @@ pub struct Slot<T: Send + 'static> {
     stalled: Option<T>,
     /// Set when an executor runs the task: told after an old value is retired.
     waker: Option<Arc<dyn Waker>>,
+    counters: Arc<Counters>,
+    /// How many results `poll` has made live.
+    applied: usize,
 }
 
 /// Starts a worker thread and returns both halves.
@@ -256,7 +259,7 @@ pub fn loader<T: Send + 'static>(initial: T, capacity: usize) -> (Loader<T>, Slo
     (
         Loader {
             jobs: job_tx,
-            counters,
+            counters: counters.clone(),
             backend,
         },
         Slot {
@@ -265,6 +268,8 @@ pub fn loader<T: Send + 'static>(initial: T, capacity: usize) -> (Loader<T>, Slo
             retired: retired_tx,
             stalled: None,
             waker,
+            counters,
+            applied: 0,
         },
     )
 }
@@ -421,9 +426,58 @@ impl<T: Send + 'static> Slot<T> {
                     Ok(()) => self.wake(),
                     Err(old) => self.stalled = Some(old),
                 }
+                self.applied = self.applied.wrapping_add(1);
                 true
             }
             None => false,
+        }
+    }
+
+    /// Makes the results of every job submitted so far live, waiting at most
+    /// `timeout` for them. Returns true when no job is outstanding; jobs that
+    /// panicked do not count.
+    ///
+    /// **Only for an offline render, never in real time: it sleeps.** Without
+    /// it, a render that starts while an impulse response is still loading
+    /// begins with the old one, and two renders of a song can differ. Call it
+    /// in place of [`poll`](Self::poll) while the host renders offline (see
+    /// [`Plugin::set_offline`](crate::Plugin::set_offline)):
+    ///
+    /// ```
+    /// use openplugin_core::worker::{loader, Slot};
+    /// use std::time::Duration;
+    ///
+    /// // The top of `process`; `offline` is what the last `set_offline` said.
+    /// fn newest(slot: &mut Slot<f32>, offline: bool) -> f32 {
+    ///     if offline {
+    ///         slot.wait_offline(Duration::from_secs(10));
+    ///     } else {
+    ///         slot.poll();
+    ///     }
+    ///     *slot.get()
+    /// }
+    ///
+    /// let (mut loader, mut slot) = loader(0.0, 4);
+    /// loader.submit(|| 0.5).unwrap();
+    /// assert_eq!(newest(&mut slot, true), 0.5);
+    /// ```
+    ///
+    /// With an [`Executor`], as in LV2, it polls and returns at once: the host
+    /// may run the jobs on this very thread. A render there is not covered.
+    pub fn wait_offline(&mut self, timeout: Duration) -> bool {
+        let start = Instant::now();
+        loop {
+            while self.poll() {}
+            // `failed` first. The other way round a job that is submitted and fails between the
+            // two reads would stand for one that has not finished.
+            let failed = self.counters.failed.load(Ordering::Acquire);
+            if self.applied.wrapping_add(failed) == self.counters.submitted.load(Ordering::Acquire) {
+                return true;
+            }
+            if self.waker.is_some() || start.elapsed() >= timeout {
+                return false;
+            }
+            std::thread::sleep(Duration::from_micros(200));
         }
     }
 
@@ -503,8 +557,12 @@ mod tests {
         // No thread of our own: nothing happens until the executor runs the task.
         std::thread::sleep(Duration::from_millis(20));
         assert!(!slot.poll());
+        // Waiting for it would wait for ever: the host may run the task on this very thread.
+        let start = Instant::now();
+        assert!(!slot.wait_offline(WAIT));
+        assert!(start.elapsed() < WAIT / 2);
         assert_eq!(tasks.lock().unwrap()[0].work(), Step::Done);
-        assert!(slot.poll());
+        assert!(slot.wait_offline(WAIT));
         assert_eq!(*slot.get(), 9);
         // The swap retired the old value and woke the task to free it.
         assert_eq!(wakes.load(Ordering::SeqCst), 2);

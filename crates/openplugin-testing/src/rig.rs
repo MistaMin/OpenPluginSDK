@@ -54,7 +54,7 @@ impl<P: Plugin> Rig<P> {
     }
 
     /// `prepare_layout` alone, with no `reset`.
-    fn prepare(&mut self, sample_rate: f32) {
+    pub fn prepare(&mut self, sample_rate: f32) {
         self.plugin.prepare_layout(sample_rate, self.max_block, self.layout);
     }
 
@@ -67,6 +67,12 @@ impl<P: Plugin> Rig<P> {
         let mut rng = Rng::new(seed);
         let mut channels = |n: usize| (0..n).map(|_| (0..frames).map(|_| 0.25 * rng.bipolar()).collect()).collect();
         Signal { main: channels(self.inputs()), side: channels(self.side.len()) }
+    }
+
+    /// `main` for the main inputs, with silence on the sidechain. An input without a channel in
+    /// `main` is silent too.
+    pub fn signal(&self, main: Vec<Vec<f32>>, frames: usize) -> Signal {
+        Signal { main, side: vec![vec![0.0; frames]; self.side.len()] }
     }
 
     /// An empty output for [`Rig::block`].

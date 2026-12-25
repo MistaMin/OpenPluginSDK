@@ -113,10 +113,10 @@ This is what the public Rust API of section 1 is, from 1.0. It was fixed by appl
 
 **Types that may grow in a minor release.** These are `#[non_exhaustive]`: a `match` on one needs a wildcard arm, and the structs are not built with a struct literal.
 
-- Structs: `PluginInfo` (built with `PluginInfo::new` and `with_*`), `ParamInfo` (`ParamInfo::new` and `with_*`), `Transport` and `TrackInfo` (from `default()`), `MeterFrame` (from `MeterFrame::SILENT`), `Frame` (`Frame::new`), `openplugin_dsp::MeterReadings`.
+- Structs: `PluginInfo` (built with `PluginInfo::new` and `with_*`), `ParamInfo` (`ParamInfo::new` and `with_*`), `Transport` and `TrackInfo` (from `default()`), `MeterFrame` (from `MeterFrame::SILENT`), `Frame` (`Frame::new`), `openplugin_dsp::MeterReadings`, `openplugin_dsp::UpwardCurve` (`UpwardCurve::new`), and in `openplugin_dri::check` `GuiReport` and `Finding`.
 - Enums in `openplugin-core`: `Category`, `Unit`, `Taper`, `GroupError`, `Gesture`, `Key`, `AccessRole`, `AccessAction`, `ParamMenuAction`, `SpeakerLayout`, `PortKind`, `Tail`, `Expression`, `midi::Message`, `MidiError`, `MpeEvent`, `PinError`, `PinFormat`, `PresetError`, and in `foreign_state` `ErrorKind`, `ForeignId`, `ValueKind`, `plist::Value` and `xml::Node`.
 - Every public enum of `openplugin-dsp`.
-- In `openplugin-dri`: `DrawCmd`, `MeterStyle`, `ControlKind`, `DoubleClick`, `DesignEditorError`, `IssueKind`, `Look`. In `openplugin-testing`: `Check`, `Status`, `bench::Verdict`.
+- In `openplugin-dri`: `DrawCmd`, `MeterStyle`, `ControlKind`, `DoubleClick`, `DesignEditorError`, `IssueKind`, `Look`, `check::FindingKind`. In `openplugin-testing`: `Check`, `Status`, `bench::Verdict`.
 
 Every other public struct and enum is complete as it is, and adding a field or a variant to one is a major change.
 

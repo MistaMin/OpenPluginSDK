@@ -145,6 +145,7 @@ const PAGES: &[PageSpec] = &[
         modules: &[
             "envelope",
             "gain_computer",
+            "upward",
             "limiter",
             "true_peak",
             "clipper",

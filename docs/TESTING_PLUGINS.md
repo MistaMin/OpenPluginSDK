@@ -134,8 +134,12 @@ or preset, and the first sample that differs.
 | `check_block_invariance(make, &options)` | The output is the same whatever block sizes the host uses. |
 | `check_reset_is_fresh(make, &options)` | After playing and `reset`, the plugin sounds like a new instance. |
 | `check_param_rewrite(make, except, &options)` | Writing the value a parameter already has changes nothing. List a trigger or a "clear" button in `except`. |
+| `check_automation_blocks(make, except, &options)` | The output is the same whatever block sizes the host uses while a parameter moves. Finds a glide that is stepped once per block, or every 32 samples from the start of the block; `ControlGrid` is the cure. |
+| `check_reset_after_write(make, except, &options)` | `reset` ends a change that is still running: the plugin goes on like a new instance with the new value. |
 | `check_param_text(params)` | The text a parameter shows reads back as the same value. |
 | `check_latency_bound(make)` | `latency()` stays within `max_latency()`, or within the latency after `prepare` when that is `None`. |
+| `check_latency_follows(make, except, &options)` | When a parameter changes `latency()`, the sound moves by the same number of samples. A fade of more than a second, and a latency that waits for the next `prepare`, go in `except`. |
+| `check_ceiling(make, ceiling_id, tolerance_db, peak)` | For a limiter or clipper: no output is louder than its ceiling parameter. `peak` reads the peak that the plugin promises to hold: the largest sample, or a true peak. |
 | `check_presets(make, &options)` | Every factory preset is complete, and makes a sound that is neither silent nor too loud. |
 | `check_param_table(released, params)` | The parameters still match the table you released ([below](#the-released-parameter-table)). |
 | `check_param_ids(params)` | No id is empty or used twice, and AAX can carry each of them. For use before a first release. |
@@ -153,9 +157,14 @@ fn keeps_its_promises() {
 }
 ```
 
-The two determinism checks and `check_param_rewrite` compare sample by sample, exactly by default. A
-plugin that updates its controls once per block, not once per sample, differs a little by design: give it
-a `DeterminismOptions::tolerance`. One that is random on purpose, or that follows the clock, cannot pass.
+Every check that takes `DeterminismOptions` compares sample by sample, exactly by default. A plugin that
+updates its controls once per block, not once per sample, differs a little by design: give it a
+`DeterminismOptions::tolerance`. One that is random on purpose, or that follows the clock, cannot pass. A
+parameter whose change is built by a background job arrives when the clock says so: list it in `except`.
+
+`check_automation_blocks` renders four times per parameter and `check_reset_after_write` about six times. For
+a plugin with many parameters set fewer `DeterminismOptions::frames`, or run them in a release build.
+`check_ceiling` renders up to 216 short signals; with a true-peak reader run it in a release build too.
 
 ### The released parameter table
 

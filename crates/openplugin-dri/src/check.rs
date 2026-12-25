@@ -144,6 +144,9 @@ pub enum FindingKind {
     LowContrast,
     /// A partial repaint that differs from a full one.
     StalePixels,
+    /// A character that the font of the text does not have. With a font of the computer
+    /// (`text::system`) the answer depends on the computer.
+    NoGlyph,
 }
 
 fn message(id: &str, report: &GuiReport) -> String {
@@ -477,7 +480,7 @@ impl Bench {
         }
     }
 
-    /// `TextCut`, `TextSmall`, `TextOverlap` and `LowContrast`.
+    /// `TextCut`, `TextSmall`, `LowContrast`, `NoGlyph` and `TextOverlap`.
     fn words(&mut self) {
         self.hear();
         self.shot(1.0);
@@ -542,6 +545,15 @@ impl Bench {
                 );
                 self.add(FindingKind::LowContrast, text, Some(place));
             }
+            if !word.missing.is_empty() {
+                let list: Vec<String> = word.missing.iter().map(|&c| format!("{c} (U+{:04X})", c as u32)).collect();
+                let what = if list.len() == 1 { "a character" } else { "characters" };
+                let text = format!(
+                    "\"{name}\" has {what} that its font does not have: {}. Write it another way, or use a font that has it.",
+                    list.join(", ")
+                );
+                self.add(FindingKind::NoGlyph, text, Some(place));
+            }
             for (other, _) in &texts[i + 1..] {
                 let both = common(&seen, &other.seen);
                 if both.w > 1.0 && both.h > 1.0 {
@@ -564,6 +576,8 @@ struct Words {
     place: DamageRect,
     /// What the clips leave of `place`.
     seen: DamageRect,
+    /// The characters that the font does not have, each once.
+    missing: Vec<char>,
 }
 
 fn collect(scene: &Scene, out: &mut Vec<Words>) {
@@ -583,7 +597,14 @@ fn collect(scene: &Scene, out: &mut Vec<Words>) {
                 let seen = clips.iter().fold(place, |r, c| common(&r, &DamageRect::new(c.x, c.y, c.w, c.h)));
                 // Clipped away as a whole: not on this page.
                 if seen.w > 0.0 && seen.h > 0.0 {
-                    out.push(Words { text: text.trim().to_string(), size: *size, ink: *color, place, seen });
+                    let face = text::face_of(font);
+                    let mut missing = Vec::new();
+                    for c in text.chars().filter(|c| !c.is_whitespace() && !c.is_control()) {
+                        if face.lookup_glyph_index(c) == 0 && !missing.contains(&c) {
+                            missing.push(c);
+                        }
+                    }
+                    out.push(Words { text: text.trim().to_string(), size: *size, ink: *color, place, seen, missing });
                 }
             }
             _ => {}
@@ -742,6 +763,9 @@ mod tests {
     const STALE: u8 = 11;
     const HIDDEN: u8 = 12;
     const ENGRAVED: u8 = 13;
+    const PRIVATE: u8 = 14;
+    const LCD: u8 = 15;
+    const PRESENT: u8 = 16;
 
     const SIZE: (f32, f32) = (320.0, 160.0);
     const METER: Rect = Rect { x: 296.0, y: 12.0, w: 12.0, h: 120.0 };
@@ -824,6 +848,19 @@ mod tests {
                     ENGRAVED => {
                         s.text(Point::new(at.x, at.y + 1.0), "ATTACK", look.text.with_alpha(0.16), 11.0, false);
                         s.text(at, "ATTACK", look.text, 11.0, false);
+                    }
+                    // Inter has U+E000, the default font has not.
+                    PRIVATE => s.text(at, "Drive \u{E000}\u{E000}", look.text, 11.0, false),
+                    LCD => {
+                        s.font(text::register(text::bundled::DSEG7_CLASSIC_REGULAR).expect("a font"));
+                        s.text(at, "12 +%", look.text, 11.0, false);
+                        s.font(FontId::DEFAULT);
+                    }
+                    PRESENT => {
+                        s.text(at, "+12 % − ∞ µs", look.text, 11.0, false);
+                        s.clip_round(Rect::new(0.0, 0.0, 4.0, 4.0), 0.0);
+                        s.text(at, "\u{E000}", look.text, 11.0, false);
+                        s.pop_clip();
                     }
                     _ => {}
                 }
@@ -943,6 +980,17 @@ mod tests {
         only(FindingKind::TextSmall, "\"ATTACK\" is written at 8 points.", check_gui::<Toy<GOOD>>(make::<TINY_TEXT>));
         only(FindingKind::LowContrast, "\"ATTACK\" is hard to read: contrast 1.", check_gui::<Toy<GOOD>>(make::<PALE>));
         let report = check_gui::<Toy<GOOD>>(make::<ENGRAVED>);
+        assert!(report.findings.is_empty(), "{:#?}", report.findings);
+    }
+
+    #[test]
+    fn a_character_that_the_font_does_not_have() {
+        let one = check_gui::<Toy<GOOD>>(make::<PRIVATE>);
+        assert_eq!(one.findings.len(), 1, "{:#?}", one.findings);
+        only(FindingKind::NoGlyph, "\"Drive \u{E000}\u{E000}\" has a character that its font does not have: \u{E000} (U+E000).", one);
+        let sentence = "\"12 +%\" has characters that its font does not have: + (U+002B), % (U+0025).";
+        only(FindingKind::NoGlyph, sentence, check_gui::<Toy<GOOD>>(make::<LCD>));
+        let report = check_gui::<Toy<GOOD>>(make::<PRESENT>);
         assert!(report.findings.is_empty(), "{:#?}", report.findings);
     }
 

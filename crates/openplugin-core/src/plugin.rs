@@ -113,7 +113,9 @@ pub trait Plugin: Send + 'static {
     /// Plugins can use this to engage higher-order oversampling or non-realtime precision modes.
     fn set_offline(&mut self, _offline: bool) {}
 
-    /// Resets internal filter history, delay lines, and voice states.
+    /// Resets internal filter history, delay lines, and voice states, and puts every running
+    /// change at its target: a smoothed parameter continues with the value set last, without a
+    /// glide from the one before.
     fn reset(&mut self);
 
     /// Sets parameter value by ID. Returns false if ID is unrecognized. The

@@ -249,6 +249,16 @@ let gr = limiter.gain_reduction_db();
 
 How it works: each frame, every channel is measured by a detector that evaluates three reconstruction filters and takes the largest reading (a Hann-windowed sinc of 48 samples each side at 8 points per sample with a sinusoidal fit of the crest between points, the 4x filter of `TruePeakMeter`, and the 12-tap BS.1770 structure of `TruePeak::new`). The largest value across channels sets one gain for all channels, a sliding minimum over the lookahead makes the gain arrive before the peak, and a moving average over the lookahead turns the corner into linear ramps, so the gain never clicks. The audio is delayed by the lookahead plus the detector's 48 samples (`latency_samples()`: 120 at 48 kHz with 1.5 ms; it was the lookahead plus 9 before the detector was replaced), and the gain recovers exponentially with the release time.
 
+A hold for bass: the release starts right after each peak, so on a loud bass note the gain rises and falls in every half cycle, which is distortion. `Limiter::prepare_with_hold(sample_rate, channels, 1.5, 100.0, 10.0)` keeps the deepest reduction for the last argument in ms before the release starts; `set_hold_ms` changes it while audio runs, up to that value. The hold must cover half a cycle of the lowest note: 10 ms down to 50 Hz, 25 ms down to 20 Hz. Measured on a sine 6 dB over the ceiling, 1.5 ms lookahead, 100 ms release, 48 kHz (harmonics 2 to 20):
+
+| Tone | No hold | 10 ms | 25 ms |
+| --- | --- | --- | --- |
+| 30 Hz | 3.45 % | 1.09 % | 0.00 % |
+| 50 Hz | 2.18 % | 0.00 % | 0.00 % |
+| 100 Hz | 1.11 % | 0.00 % | 0.00 % |
+
+A longer release is no substitute: 0.29 % are left at 50 Hz with 1 s. The latency and the ceiling stay the same. The price is level: 0.2 to 0.8 dB more reduction on average with 10 ms, by the signal, and more than 2 dB with 50 ms on bursts of noise.
+
 Why three filters: the true peak of material with energy near Nyquist depends on the reconstruction filter. On full-band white noise a 16-tap interpolator (the limiter's old detector) reads up to 2.6 dB lower than a 96-tap one, and the 24-tap filter of `TruePeakMeter` reads between 2.1 dB lower and 1.3 dB higher, interval by interval. That was the cause of the 1.7 dB excess this section used to report. A limiter can only promise its ceiling for named filters, so it names three and holds all of them.
 
 The margin: a gain multiplied into the samples is not quite a gain on the reconstructed waveform (neighbouring samples carry slightly different gains), by an amount that grows with the speed of the gain and with the energy near Nyquist: measured up to 4.3 dB divided by the lookahead in samples, on white noise. In true-peak mode the limiter therefore aims `4.5 / lookahead samples` dB under the ceiling (0.06 dB at 1.5 ms and 48 kHz, 0.10 dB at 1 ms and 44.1 kHz, never more than 1 dB; `margin_db()` returns it). Material within that margin of the ceiling is turned down by up to that much.

@@ -27,6 +27,7 @@ use std::ffi::c_char;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use openplugin::core::ara::{Document, DocumentKey, Event, Link, Region, Role, SourceKey};
 use openplugin::core::worker::{loader, Loader, Slot};
@@ -209,13 +210,14 @@ pub struct AraExample {
     rate: f64,
     playing: bool,
     position: i64,
+    offline: bool,
     slot: Option<Slot<Arc<Table>>>,
     link: Option<Link>,
 }
 
 impl Default for AraExample {
     fn default() -> Self {
-        Self { target_db: PARAMS[0].default, rate: 48_000.0, playing: false, position: 0, slot: None, link: None }
+        Self { target_db: PARAMS[0].default, rate: 48_000.0, playing: false, position: 0, offline: false, slot: None, link: None }
     }
 }
 
@@ -250,6 +252,10 @@ impl Plugin for AraExample {
         (id == "target").then_some(self.target_db)
     }
 
+    fn set_offline(&mut self, offline: bool) {
+        self.offline = offline;
+    }
+
     fn set_transport(&mut self, transport: &Transport) {
         self.playing = transport.playing;
         self.position = transport.sample_pos;
@@ -270,7 +276,12 @@ impl Plugin for AraExample {
 
     fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
         let Some(slot) = self.slot.as_mut() else { return };
-        slot.poll();
+        if self.offline {
+            // A bounce that starts right after an edit renders that edit. Never in real time: it sleeps.
+            slot.wait_offline(Duration::from_secs(10));
+        } else {
+            slot.poll();
+        }
         let table = slot.get();
         if !table.renderer {
             return;
