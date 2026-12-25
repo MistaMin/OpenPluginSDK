@@ -732,8 +732,8 @@ impl<const N: usize> MonoLanes<N> {
                 - self.a2[k] * py2;
             let ay = y.abs();
             let ok = mask_true(ay <= MAX_F32_F64);
-            let fx = sel0(x, mask_true(!(x.abs() < 1e-30)));
-            let fy = sel0(y, mask_true(!(ay < 1e-30)));
+            let fx = sel0(x, mask_true(x.abs() >= 1e-30));
+            let fy = sel0(y, mask_true(ay >= 1e-30));
             let nx2 = sel0(px1, ok);
             let nx1 = sel0(fx, ok);
             let ny2 = sel0(py1, ok);
@@ -778,8 +778,8 @@ fn cascade_mono<const N: usize>(bands: [&mut Biquad; N], buf: &mut [f32]) {
     }
     let lead = N - 1;
     if n >= N {
-        for t in 0..lead {
-            lanes.step::<false>(clean_input(buf[t]), t, n);
+        for (t, &sample) in buf.iter().take(lead).enumerate() {
+            lanes.step::<false>(clean_input(sample), t, n);
         }
         for t in lead..n {
             let out = lanes.step::<true>(clean_input(buf[t]), t, n);
