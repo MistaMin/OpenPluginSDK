@@ -3,10 +3,12 @@
 openplugin_testing::install_allocator!();
 
 mod audio_calls;
+mod ceiling;
 mod counters;
 mod determinism;
 mod latency_bound;
 mod measure;
+mod param_moves;
 mod param_rewrite;
 mod param_table;
 mod param_text;

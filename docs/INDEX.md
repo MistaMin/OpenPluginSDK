@@ -40,7 +40,7 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 | [core-editor](modules/core-editor.md) | Editor trait, EditorHost, damage, accessibility, gestures, keys | ~1414t |
 | [dsp-base-util](modules/dsp-base-util.md) | Rate, gain/pan/M-S, PCM, dither, bypass, delay, windows, SIMD, surround | ~2048t |
 | [dsp-filters](modules/dsp-filters.md) | Biquad, SVF, matched EQ, Butterworth, crossover, FIR, resample, oversample | ~1772t |
-| [dsp-dynamics](modules/dsp-dynamics.md) | Envelopes, compressor/gate, limiter, clipper, de-esser, dyn EQ, multiband | ~1390t |
+| [dsp-dynamics](modules/dsp-dynamics.md) | Envelopes, compressor/gate, limiter, clipper, de-esser, dyn EQ, multiband | ~1461t |
 | [dsp-metering](modules/dsp-metering.md) | True-peak, peak/RMS/VU, PPM, K-meter, scope, BS.1770/R128 loudness | ~1412t |
 | [dsp-time-reverb](modules/dsp-time-reverb.md) | Mod delay, LFO, chorus/flanger/phaser, ER, FDN, plate, convolution | ~1834t |
 | [dsp-spectral](modules/dsp-spectral.md) | STFT/OLA, spectrum, spectral repair, declick/dehum/depop/dereverb/WPE, vocoder, pitch | ~1885t |
@@ -49,7 +49,7 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 | [dri](modules/dri.md) | Panel, GUI checker, SceneCanvas, controls, DesignEditor, Cocoa/Win32/X11 views | ~1953t |
 | [targets](modules/targets.md) | export_clap!, export_lv2!, export_shell!, export_ara!, LV2 TTL generation | ~1047t |
 | [host](modules/host.md) | In-process HostSession, parameter plane, gated state, rendering | ~865t |
-| [testing](modules/testing.md) | Conformance suite, allocation check, RNG, benchmarks | ~1625t |
+| [testing](modules/testing.md) | Conformance suite, allocation check, RNG, benchmarks | ~1710t |
 | [port](modules/port.md) | Plugin scanner, state capture, null-tester, and project scaffolder | ~1936t |
 | [dri-scene](modules/dri-scene.md) | Hand-curated GoodLookin DRI scene, controls, and text API | ~2162t |
 <!-- END:GENERATED -->

@@ -132,7 +132,7 @@ type Coefficients = ([f64; 3], [f64; 2]);
 fn inverse(([b0, b1, b2], [a1, a2]): Coefficients) -> Option<Coefficients> {
     let (p1, p2) = (b1 / b0, b2 / b0);
     let stable = p2.abs() < 1.0 && p1.abs() < 1.0 + p2;
-    stable.then(|| ([1.0 / b0, a1 / b0, a2 / b0], [p1, p2]))
+    stable.then_some(([1.0 / b0, a1 / b0, a2 / b0], [p1, p2]))
 }
 
 /// The matched design itself, from parameters already in range.
