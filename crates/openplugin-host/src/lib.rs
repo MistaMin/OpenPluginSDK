@@ -857,7 +857,8 @@ impl HostSession {
     /// `None` when a block did not finish within [`STATE_WAIT`] or the
     /// plugin's `save_state` panicked. Message thread; allocates; blocks at
     /// most [`STATE_WAIT`]. Safe beside the audio thread: for a plugin
-    /// with a chunk, blocks that start meanwhile are skipped (dry).
+    /// with a chunk, a block that starts meanwhile waits for the save, and in
+    /// real time is skipped (dry) if that takes longer than the gate's spin.
     pub fn save_bytes(&self) -> Option<Vec<u8>> {
         if self.state_in_params {
             // The whole state is the plane, which the audio thread only reads, and the session
