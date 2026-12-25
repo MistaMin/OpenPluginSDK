@@ -16,6 +16,10 @@ const HIST: usize = 64;
 const CHUNK: usize = 64;
 /// Length of every history line: `HIST` old samples, then room for three chunks, so a chunk never wraps.
 const LEN: usize = HIST + 3 * CHUNK;
+/// Output sums computed side by side: sixteen, in eight 2-lane registers (four 4-lane ones with AVX).
+const GROUP: usize = 16;
+/// Chunks shorter than this sum one output at a time: a group costs the same whatever it holds.
+const VECTOR_MIN: usize = 4;
 
 /// Why [`LinearPhaseOversampler::prepare`] or `process` refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +72,8 @@ pub struct LinearPhaseOversampler {
     up_offsets: Vec<usize>,
     /// Window offset of tap `k` of the down filter, into a channel's `done` lines.
     down_offsets: Vec<usize>,
+    /// The largest of `down_offsets`.
+    down_reach: usize,
     /// Base-rate input per channel, `LEN` samples. The frame at `position` is the next to write.
     inputs: Vec<f64>,
     /// Processed samples per channel and phase, `LEN` each, laid out like `inputs`.
@@ -108,7 +114,7 @@ impl LinearPhaseOversampler {
             .collect();
         // Tap k meets the sample k steps back from phase 0 of the current frame: phase 0 of frame
         // q back when k = q * factor, else phase factor - r of frame q + 1 back (k = q * factor + r).
-        let down_offsets = (0..taps.len())
+        let down_offsets: Vec<usize> = (0..taps.len())
             .map(|k| {
                 if k % factor == 0 {
                     HIST - k / factor
@@ -124,6 +130,7 @@ impl LinearPhaseOversampler {
             taps,
             phases,
             up_offsets: (0..=HIST).map(|k| HIST - k).collect(),
+            down_reach: down_offsets.iter().copied().max().unwrap_or(0),
             down_offsets,
             inputs: vec![0.0; channels * LEN],
             done: vec![0.0; channels * factor * LEN],
@@ -190,13 +197,17 @@ impl LinearPhaseOversampler {
             }
             return Ok(());
         }
+        #[cfg(target_arch = "x86_64")]
+        let use_avx = std::arch::is_x86_feature_detected!("avx");
+        #[cfg(not(target_arch = "x86_64"))]
+        let use_avx = false;
         let mut start = 0;
         while start < frames {
             let n = (frames - start).min(CHUNK);
             if self.position + CHUNK > LEN {
                 self.compact();
             }
-            self.chunk(input, output, start, n, &mut processor);
+            self.chunk(input, output, start, n, use_avx, &mut processor);
             start += n;
         }
         Ok(())
@@ -219,9 +230,11 @@ impl LinearPhaseOversampler {
         output: &mut [&mut [f32]],
         start: usize,
         n: usize,
+        use_avx: bool,
         processor: &mut F,
     ) {
         let (factor, pos) = (self.factor, self.position);
+        let vector = n >= VECTOR_MIN;
         for (c, source) in input.iter().enumerate() {
             let line = &mut self.inputs[c * LEN..(c + 1) * LEN];
             for (slot, &x) in line[pos..pos + n].iter_mut().zip(&source[start..start + n]) {
@@ -229,9 +242,15 @@ impl LinearPhaseOversampler {
             }
             let window = &line[pos - HIST..];
             for phase in 0..factor {
-                let raised = &mut self.raised[(c * factor + phase) * CHUNK..][..n];
-                for (j, slot) in raised.iter_mut().enumerate() {
-                    *slot = sum_at(&self.phases[phase], &self.up_offsets, window, j);
+                let raised = &mut self.raised[(c * factor + phase) * CHUNK..][..CHUNK];
+                if vector {
+                    for (j0, out) in (0..n).step_by(GROUP).zip(raised.chunks_mut(GROUP)) {
+                        sum_group(use_avx, &self.phases[phase], &self.up_offsets, HIST, &window[j0..], out);
+                    }
+                } else {
+                    for (j, slot) in raised[..n].iter_mut().enumerate() {
+                        *slot = sum_at(&self.phases[phase], &self.up_offsets, window, j);
+                    }
                 }
             }
         }
@@ -248,8 +267,20 @@ impl LinearPhaseOversampler {
         }
         for (c, dest) in output.iter_mut().enumerate() {
             let done = &self.done[c * factor * LEN..(c + 1) * factor * LEN];
-            for (j, slot) in dest[start..start + n].iter_mut().enumerate() {
-                *slot = sum_at(&self.taps, &self.down_offsets, &done[pos - HIST..], j) as f32;
+            let window = &done[pos - HIST..];
+            let out = &mut dest[start..start + n];
+            if vector {
+                let mut sums = [0.0f64; GROUP];
+                for (j0, group) in (0..n).step_by(GROUP).zip(out.chunks_mut(GROUP)) {
+                    sum_group(use_avx, &self.taps, &self.down_offsets, self.down_reach, &window[j0..], &mut sums);
+                    for (slot, &sum) in group.iter_mut().zip(&sums) {
+                        *slot = sum as f32;
+                    }
+                }
+            } else {
+                for (j, slot) in out.iter_mut().enumerate() {
+                    *slot = sum_at(&self.taps, &self.down_offsets, window, j) as f32;
+                }
             }
         }
         self.position = pos + n;
@@ -263,6 +294,142 @@ fn sum_at(taps: &[f64], offsets: &[usize], window: &[f64], j: usize) -> f64 {
         sum += tap * window[offset + j];
     }
     sum
+}
+
+/// `GROUP` sums at once: `out[i]` is `sum_at(taps, offsets, win, i)`, with the same products added in the
+/// same order and no fused multiply-add. `reach` is the largest offset.
+fn sum_group(use_avx: bool, taps: &[f64], offsets: &[usize], reach: usize, win: &[f64], out: &mut [f64]) {
+    // Holds for every call `chunk` makes. Checked anyway: no read may leave `win`, no store leave `out`.
+    if win.len() < reach + GROUP || out.len() < GROUP {
+        return;
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        let _ = use_avx;
+        // SAFETY: NEON is part of the aarch64 baseline; the check above bounds every access.
+        unsafe { group_neon(taps, offsets, win.as_ptr(), out.as_mut_ptr()) };
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    {
+        if use_avx {
+            // SAFETY: `use_avx` comes from `is_x86_feature_detected!("avx")`; the check above bounds every access.
+            unsafe { group_avx(taps, offsets, win.as_ptr(), out.as_mut_ptr()) };
+        } else {
+            // SAFETY: SSE2 is part of the x86_64 baseline; the check above bounds every access.
+            unsafe { group_sse2(taps, offsets, win.as_ptr(), out.as_mut_ptr()) };
+        }
+    }
+    #[cfg(not(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "x86_64", target_feature = "sse2")
+    )))]
+    {
+        let _ = use_avx;
+        for (i, slot) in out[..GROUP].iter_mut().enumerate() {
+            *slot = sum_at(taps, offsets, win, i);
+        }
+    }
+}
+
+/// Eight `float64x2_t` accumulators. `vmulq_f64` and `vaddq_f64` round like the scalar `*` and `+`.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline(always)]
+unsafe fn group_neon(taps: &[f64], offsets: &[usize], win: *const f64, out: *mut f64) {
+    use std::arch::aarch64::*;
+    // SAFETY: `sum_group` checked that `win + offset .. + GROUP` and `out .. + GROUP` are in bounds.
+    unsafe {
+        let mut a0 = vdupq_n_f64(0.0);
+        let mut a1 = vdupq_n_f64(0.0);
+        let mut a2 = vdupq_n_f64(0.0);
+        let mut a3 = vdupq_n_f64(0.0);
+        let mut a4 = vdupq_n_f64(0.0);
+        let mut a5 = vdupq_n_f64(0.0);
+        let mut a6 = vdupq_n_f64(0.0);
+        let mut a7 = vdupq_n_f64(0.0);
+        for (&tap, &offset) in taps.iter().zip(offsets) {
+            let t = vdupq_n_f64(tap);
+            let p = win.add(offset);
+            a0 = vaddq_f64(a0, vmulq_f64(t, vld1q_f64(p)));
+            a1 = vaddq_f64(a1, vmulq_f64(t, vld1q_f64(p.add(2))));
+            a2 = vaddq_f64(a2, vmulq_f64(t, vld1q_f64(p.add(4))));
+            a3 = vaddq_f64(a3, vmulq_f64(t, vld1q_f64(p.add(6))));
+            a4 = vaddq_f64(a4, vmulq_f64(t, vld1q_f64(p.add(8))));
+            a5 = vaddq_f64(a5, vmulq_f64(t, vld1q_f64(p.add(10))));
+            a6 = vaddq_f64(a6, vmulq_f64(t, vld1q_f64(p.add(12))));
+            a7 = vaddq_f64(a7, vmulq_f64(t, vld1q_f64(p.add(14))));
+        }
+        vst1q_f64(out, a0);
+        vst1q_f64(out.add(2), a1);
+        vst1q_f64(out.add(4), a2);
+        vst1q_f64(out.add(6), a3);
+        vst1q_f64(out.add(8), a4);
+        vst1q_f64(out.add(10), a5);
+        vst1q_f64(out.add(12), a6);
+        vst1q_f64(out.add(14), a7);
+    }
+}
+
+/// Eight `__m128d` accumulators. `_mm_mul_pd` and `_mm_add_pd`, never an FMA.
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+unsafe fn group_sse2(taps: &[f64], offsets: &[usize], win: *const f64, out: *mut f64) {
+    use std::arch::x86_64::*;
+    // SAFETY: `sum_group` checked that `win + offset .. + GROUP` and `out .. + GROUP` are in bounds.
+    unsafe {
+        let mut a0 = _mm_setzero_pd();
+        let mut a1 = _mm_setzero_pd();
+        let mut a2 = _mm_setzero_pd();
+        let mut a3 = _mm_setzero_pd();
+        let mut a4 = _mm_setzero_pd();
+        let mut a5 = _mm_setzero_pd();
+        let mut a6 = _mm_setzero_pd();
+        let mut a7 = _mm_setzero_pd();
+        for (&tap, &offset) in taps.iter().zip(offsets) {
+            let t = _mm_set1_pd(tap);
+            let p = win.add(offset);
+            a0 = _mm_add_pd(a0, _mm_mul_pd(t, _mm_loadu_pd(p)));
+            a1 = _mm_add_pd(a1, _mm_mul_pd(t, _mm_loadu_pd(p.add(2))));
+            a2 = _mm_add_pd(a2, _mm_mul_pd(t, _mm_loadu_pd(p.add(4))));
+            a3 = _mm_add_pd(a3, _mm_mul_pd(t, _mm_loadu_pd(p.add(6))));
+            a4 = _mm_add_pd(a4, _mm_mul_pd(t, _mm_loadu_pd(p.add(8))));
+            a5 = _mm_add_pd(a5, _mm_mul_pd(t, _mm_loadu_pd(p.add(10))));
+            a6 = _mm_add_pd(a6, _mm_mul_pd(t, _mm_loadu_pd(p.add(12))));
+            a7 = _mm_add_pd(a7, _mm_mul_pd(t, _mm_loadu_pd(p.add(14))));
+        }
+        _mm_storeu_pd(out, a0);
+        _mm_storeu_pd(out.add(2), a1);
+        _mm_storeu_pd(out.add(4), a2);
+        _mm_storeu_pd(out.add(6), a3);
+        _mm_storeu_pd(out.add(8), a4);
+        _mm_storeu_pd(out.add(10), a5);
+        _mm_storeu_pd(out.add(12), a6);
+        _mm_storeu_pd(out.add(14), a7);
+    }
+}
+
+/// Four `__m256d` accumulators. `_mm256_mul_pd` and `_mm256_add_pd`, never an FMA: this only enables `avx`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+unsafe fn group_avx(taps: &[f64], offsets: &[usize], win: *const f64, out: *mut f64) {
+    use std::arch::x86_64::*;
+    // SAFETY: `sum_group` checked that `win + offset .. + GROUP` and `out .. + GROUP` are in bounds.
+    unsafe {
+        let mut a0 = _mm256_setzero_pd();
+        let mut a1 = _mm256_setzero_pd();
+        let mut a2 = _mm256_setzero_pd();
+        let mut a3 = _mm256_setzero_pd();
+        for (&tap, &offset) in taps.iter().zip(offsets) {
+            let t = _mm256_set1_pd(tap);
+            let p = win.add(offset);
+            a0 = _mm256_add_pd(a0, _mm256_mul_pd(t, _mm256_loadu_pd(p)));
+            a1 = _mm256_add_pd(a1, _mm256_mul_pd(t, _mm256_loadu_pd(p.add(4))));
+            a2 = _mm256_add_pd(a2, _mm256_mul_pd(t, _mm256_loadu_pd(p.add(8))));
+            a3 = _mm256_add_pd(a3, _mm256_mul_pd(t, _mm256_loadu_pd(p.add(12))));
+        }
+        _mm256_storeu_pd(out, a0);
+        _mm256_storeu_pd(out.add(4), a1);
+        _mm256_storeu_pd(out.add(8), a2);
+        _mm256_storeu_pd(out.add(12), a3);
+    }
 }
 
 fn coefficients(factor: usize) -> Result<Vec<f64>, OversampleError> {
@@ -408,6 +575,55 @@ mod tests {
             os.process(&[&input], &mut [&mut again], |_| {}).unwrap();
             for got in [&first, &again] {
                 assert!(fresh.iter().zip(got.iter()).all(|(a, b)| a.to_bits() == b.to_bits()), "factor {factor}");
+            }
+        }
+    }
+
+    fn avx_available() -> bool {
+        #[cfg(target_arch = "x86_64")]
+        {
+            std::arch::is_x86_feature_detected!("avx")
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            false
+        }
+    }
+
+    #[test]
+    fn simd_group_sums_match_the_scalar_sums() {
+        let modes: Vec<bool> = [false, true].into_iter().filter(|&avx| !avx || avx_available()).collect();
+        for factor in [2, 4, 8] {
+            let os = LinearPhaseOversampler::prepare(factor, 1, 64).unwrap();
+            let all: Vec<f64> = (0..factor * LEN).map(|i| (i as f64 * 0.37).sin() * 1e3 + (i as f64 * 0.11).cos()).collect();
+            for start in [HIST, HIST + 5, 100] {
+                let window = &all[start..];
+                for (taps, offsets, reach) in [
+                    (&os.phases[0][..], &os.up_offsets[..], HIST),
+                    (&os.phases[1][..], &os.up_offsets[..], HIST),
+                    (&os.taps[..], &os.down_offsets[..], os.down_reach),
+                ] {
+                    let want: Vec<u64> = (0..GROUP).map(|i| sum_at(taps, offsets, window, i).to_bits()).collect();
+                    for &use_avx in &modes {
+                        let mut got = [0.0f64; GROUP];
+                        sum_group(use_avx, taps, offsets, reach, window, &mut got);
+                        let bits: Vec<u64> = got.iter().map(|x| x.to_bits()).collect();
+                        assert_eq!(bits, want, "factor {factor}, start {start}, avx {use_avx}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn simd_every_block_size_gives_the_same_bits() {
+        let input: Vec<f32> = (0..300).map(|i| (i as f32 * 0.0731).sin() * 0.9).collect();
+        for factor in [2, 4, 8] {
+            let whole = run(factor, &input, &[300]);
+            for block in 1..=40 {
+                let blocks: Vec<usize> = (0..300).step_by(block).map(|at| block.min(300 - at)).collect();
+                let got = run(factor, &input, &blocks);
+                assert!(got.iter().zip(&whole).all(|(a, b)| a.to_bits() == b.to_bits()), "factor {factor}, block {block}");
             }
         }
     }
