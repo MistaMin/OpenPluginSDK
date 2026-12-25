@@ -7,6 +7,7 @@ mod ceiling;
 mod counters;
 mod determinism;
 mod latency_bound;
+mod latency_follows;
 mod measure;
 mod param_moves;
 mod param_rewrite;

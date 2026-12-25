@@ -68,6 +68,12 @@ CLAP probe: `dlopen`, `clap_entry`, the plugin factory, then each plugin's param
 
 - Functions: `probe`, `capture`, `render`
 
+### `licenses`
+The licence texts that go along with a plugin's release, and a check of the licences
+
+- Functions: `collect`
+- Constants: `ALLOWED`, `NOT_COVERED`
+
 ### `manifest`
 The manifest: what a scan found out about one plugin
 

@@ -52,6 +52,8 @@ Formats and options
                          system and those found through @rpath, @loader_path
                          or @executable_path; as `otool -L` prints it,
                          repeatable (comma list in the variable)       [OP_ALLOW_LIBS]
+  --licenses FILE        copy this file into every bundle before it is signed: the
+                         licence texts that `openplugin-port licenses` wrote [OP_LICENSES]
 
 Paths
   --vst3-sdk DIR         VST3 SDK checkout                             [VST3_SDK]
@@ -96,6 +98,7 @@ FORMATS="${OP_FORMATS:-clap,lv2,vst3,au,aax}"
 EDITOR="${OP_EDITOR:-0}"; TAIL="${OP_TAIL:-0}"; AAX_PAGES="${OP_AAX_PAGES:-0}"
 PKG="${OP_PKG:-0}"
 ARCHS="${OP_ARCHS:-}"; DEPLOY="${OP_DEPLOYMENT_TARGET:-11.0}"; ALLOW_LIBS="${OP_ALLOW_LIBS:-}"
+LICENSES="${OP_LICENSES:-}"
 VST3_SDK="${VST3_SDK:-}"; AU_SDK="${AU_SDK:-}"; AAX_SDK="${AAX_SDK:-}"; ARA_SDK="${OP_ARA_SDK:-}"
 OUT="${OP_OUT:-$PWD/dist}"; WORK="${OP_WORK_DIR:-$PWD/build/openplugin}"
 JOBS="${OP_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 2)}"
@@ -129,6 +132,7 @@ while [ $# -gt 0 ]; do
     --archs) need "$@"; ARCHS="$2"; shift 2 ;;
     --deployment-target) need "$@"; DEPLOY="$2"; shift 2 ;;
     --allow-lib) need "$@"; ALLOW_LIBS="${ALLOW_LIBS:+$ALLOW_LIBS,}$2"; shift 2 ;;
+    --licenses) need "$@"; LICENSES="$2"; shift 2 ;;
     --vst3-sdk) need "$@"; VST3_SDK="$2"; shift 2 ;;
     --au-sdk) need "$@"; AU_SDK="$2"; shift 2 ;;
     --aax-sdk) need "$@"; AAX_SDK="$2"; shift 2 ;;
@@ -165,6 +169,7 @@ triple() { case "$1" in arm64) echo aarch64-apple-darwin ;; x86_64) echo x86_64-
 [ -n "$MANIFEST" ] || die "--manifest-path is required"
 [ -f "$MANIFEST" ] || die "$MANIFEST not found"
 MANIFEST="$(abspath "$MANIFEST")"
+if [ -n "$LICENSES" ] && [ ! -f "$LICENSES" ]; then die "--licenses $LICENSES not found"; fi
 if [ "$FORMATS" = all ]; then FORMATS="clap,lv2,vst3,au,aax,standalone"; fi
 for f in $(echo "$FORMATS" | tr ',' ' '); do
   case "$f" in clap|lv2|vst3|au|aax|standalone) ;; *) die "unknown format $f" ;; esac
@@ -403,6 +408,20 @@ if has_format standalone; then
   plist "$NAME" APPL ".app" | put "$B/Contents/Info.plist"
   printf 'APPL????' | put "$B/Contents/PkgInfo"
   BUNDLES+=("$B")
+fi
+
+# ---------- licence texts ----------
+if [ -n "$LICENSES" ]; then
+  note "licences"
+  for b in ${BUNDLES[@]+"${BUNDLES[@]}"}; do
+    case "$b" in
+      */Contents/Resources/*) continue ;;   # the ARA library, inside the CLAP
+      *.dylib) R="$(dirname "$b")" ;;       # LV2 is a plain folder
+      *) R="$b/Contents/Resources" ;;
+    esac
+    run mkdir -p "$R"
+    run cp "$LICENSES" "$R/"
+  done
 fi
 
 # ---------- signing ----------

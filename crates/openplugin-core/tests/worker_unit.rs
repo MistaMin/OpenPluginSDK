@@ -190,3 +190,64 @@ fn drop_stops_the_worker_with_jobs_queued() {
     drop(loader);
     drop(slot);
 }
+
+#[test]
+fn an_offline_wait_makes_every_result_live() {
+    // More jobs than a queue holds: the results come in as the old values go back.
+    let (mut loader, mut slot) = loader(0u32, 1);
+    assert!(slot.wait_offline(Duration::ZERO), "nothing was submitted");
+    for n in 1..=3 {
+        let start = Instant::now();
+        while loader.submit(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            n
+        }).is_err() {
+            assert!(start.elapsed() < WAIT);
+            slot.poll();
+            std::thread::yield_now();
+        }
+    }
+    assert!(slot.wait_offline(WAIT));
+    assert_eq!(*slot.get(), 3);
+    assert!(!slot.poll());
+
+    // Results that `poll` made live are counted too, and a job that panics is not waited for.
+    loader.submit(|| 4).unwrap();
+    let start = Instant::now();
+    while !slot.poll() {
+        assert!(start.elapsed() < WAIT);
+        std::thread::yield_now();
+    }
+    let start = Instant::now();
+    while loader.submit(|| panic!("a job that fails")).is_err() {
+        assert!(start.elapsed() < WAIT);
+    }
+    assert!(slot.wait_offline(WAIT));
+    assert_eq!((*slot.get(), loader.failed()), (4, 1));
+}
+
+#[test]
+fn an_offline_wait_ends_at_its_limit() {
+    let (mut loader, mut slot) = loader(0u32, 2);
+    let (go, gate) = std::sync::mpsc::channel::<()>();
+    loader.submit(move || gate.recv().map_or(0, |()| 1)).unwrap();
+    let start = Instant::now();
+    assert!(!slot.wait_offline(Duration::from_millis(60)));
+    assert!(start.elapsed() >= Duration::from_millis(60) && start.elapsed() < WAIT);
+    assert_eq!(*slot.get(), 0);
+    go.send(()).unwrap(); // before the loader is dropped, which waits for the job
+    assert!(slot.wait_offline(WAIT));
+    assert_eq!(*slot.get(), 1);
+}
+
+#[test]
+fn a_job_submitted_during_an_offline_wait_is_waited_for() {
+    let (mut loader, mut slot) = loader(0u32, 2);
+    let (go, gate) = std::sync::mpsc::channel::<()>();
+    loader.submit(move || gate.recv().map_or(0, |()| 1)).unwrap();
+    let waiting = std::thread::spawn(move || (slot.wait_offline(WAIT), *slot.get()));
+    std::thread::sleep(Duration::from_millis(20));
+    loader.submit(|| 2).unwrap();
+    go.send(()).unwrap();
+    assert_eq!(waiting.join().unwrap(), (true, 2));
+}

@@ -72,6 +72,12 @@ Gain computer (compressor, expander, gate) and a linked, sidechain-capable dynam
 - `DynamicsParams` (struct) — Settings for `Dynamics`
 - `Dynamics` (struct) — Compressor, expander or gate for any number of channels with one linked detector: every channel…
 
+### `upward` [feature: dynamics]
+A static gain curve that lifts: the counterpart of `crate::GainComputer`, which only turns down
+
+- `UpwardMode` (enum) — Which side of the threshold an `UpwardCurve` raises
+- `UpwardCurve` (struct) — Static curve of an upward gain, in dB
+
 ### `limiter` [feature: dynamics]
 Lookahead brickwall limiter with a true-peak ceiling
 

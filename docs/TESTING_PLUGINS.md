@@ -138,6 +138,7 @@ or preset, and the first sample that differs.
 | `check_reset_after_write(make, except, &options)` | `reset` ends a change that is still running: the plugin goes on like a new instance with the new value. |
 | `check_param_text(params)` | The text a parameter shows reads back as the same value. |
 | `check_latency_bound(make)` | `latency()` stays within `max_latency()`, or within the latency after `prepare` when that is `None`. |
+| `check_latency_follows(make, except, &options)` | When a parameter changes `latency()`, the sound moves by the same number of samples. A fade of more than a second, and a latency that waits for the next `prepare`, go in `except`. |
 | `check_ceiling(make, ceiling_id, tolerance_db, peak)` | For a limiter or clipper: no output is louder than its ceiling parameter. `peak` reads the peak that the plugin promises to hold: the largest sample, or a true peak. |
 | `check_presets(make, &options)` | Every factory preset is complete, and makes a sound that is neither silent nor too loud. |
 | `check_param_table(released, params)` | The parameters still match the table you released ([below](#the-released-parameter-table)). |

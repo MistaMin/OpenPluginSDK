@@ -61,6 +61,9 @@ jobs:
       - name: Run the workspace tests
         working-directory: OpenPluginSDK
         run: cargo test --workspace
+      - name: Licence texts of an example's crates
+        working-directory: OpenPluginSDK
+        run: cargo run --locked -p openplugin-port -- licenses --manifest-path examples/editor/Cargo.toml --out target/THIRD_PARTY_LICENSES.txt
       # GoodLookin DRI (crates/goodlookindri, a git subtree) keeps its own
       # workspace, so the workspace run above does not include its tests.
       - name: GoodLookin DRI tests
@@ -334,13 +337,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # ARA (docs/ARA.md): the shell built as an ARA 2 VST3 over ARA Example, with
       # the public ARA SDK: the ARA glue and the ARA Library compiled and linked
-      # for Windows. What it does is proven on macOS (ara_vst3_proof).
+      # for Windows, then run in the ARA SDK's test host. ara_vst3_proof, which
+      # checks the audio to the sample, runs on macOS only.
       - name: Check out the public ARA SDK
         uses: actions/checkout@v4
         with:
           repository: Celemony/ARA_SDK
           ref: ${{ env.ARA_SDK_REF }}
-          submodules: true
+          submodules: recursive
           path: ARA_SDK
       - name: Check the ARA SDK revisions
         working-directory: ARA_SDK
@@ -370,6 +374,27 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build-ara --config Release -j 4 --target OpenPluginVST3
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # The test host's own checks of the ARA calls, in a Debug build (a Release
+      # build checks nothing). Then the check itself: no test case run, and a
+      # plugin without ARA, must both fail. A failed assertion on Windows can open
+      # an error box nobody clicks, so the step has a time limit.
+      - name: ARA Example in the ARA SDK's test host
+        working-directory: OpenPluginSDK
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          cmake -S ../ARA_SDK/ARA_Examples -B build-testhost -A x64 \
+            "-DARA_VST3_SDK_DIR=$GITHUB_WORKSPACE/vst3sdk" -DARA_SETUP_DEBUGGING=OFF
+          cmake --build build-testhost --config Debug -j 4 --target ARATestHost
+          # The host loads the binary with LoadLibrary, which wants a Windows path.
+          ARA="$(cygpath -aw "build-ara/ARA Example.vst3/Contents/x86_64-win/ARA Example.vst3")"
+          PLAIN="$(cygpath -aw "build-shell/Example Gain.vst3/Contents/x86_64-win/Example Gain.vst3")"
+          test -f "$ARA" && test -f "$PLAIN"
+          HOST=build-testhost/bin/Debug/ARATestHost.exe
+          scripts/ara_test_host.sh "$HOST" "$ARA"
+          if scripts/ara_test_host.sh "$HOST" "$ARA" -test NoSuchTest; then echo "a run without test cases passed"; exit 1; fi
+          if scripts/ara_test_host.sh "$HOST" "$PLAIN"; then echo "a plugin without ARA passed"; exit 1; fi
       # The shells, the VST3 SDK's libraries and the Rust library are linked
       # against the static C runtime (MultiThreaded, +crt-static). The self-test
       # shows the check catches a /MD build; then every binary of this job: the
@@ -504,14 +529,14 @@ jobs:
             "$VALIDATOR" -e "$RUNNER_TEMP/linux-vst3/Example Gain.vst3" | tee "$RUNNER_TEMP/validator.log"
           grep -Eq "Result: [1-9][0-9]* tests passed, 0 tests failed" "$RUNNER_TEMP/validator.log"
       # ARA (docs/ARA.md): the shell built as an ARA 2 VST3 over ARA Example, with
-      # the public ARA SDK, then the validator on it. What it does is proven on
-      # macOS (ara_vst3_proof); this builds and loads the Linux module.
+      # the public ARA SDK, then the validator and the ARA SDK's test host on it.
+      # ara_vst3_proof, which checks the audio to the sample, runs on macOS only.
       - name: Check out the public ARA SDK
         uses: actions/checkout@v4
         with:
           repository: Celemony/ARA_SDK
           ref: ${{ env.ARA_SDK_REF }}
-          submodules: true
+          submodules: recursive
           path: ARA_SDK
       - name: Check the ARA SDK revisions
         working-directory: ARA_SDK
@@ -538,6 +563,27 @@ jobs:
           VALIDATOR="$(find build-shell -type f -name validator -perm -u+x | head -1)"
           "$VALIDATOR" "$PWD/build-ara/ARA Example.vst3" | tee "$RUNNER_TEMP/validator-ara.log"
           grep -Eq "Result: [1-9][0-9]* tests passed, 0 tests failed" "$RUNNER_TEMP/validator-ara.log"
+      # The test host's own checks of the ARA calls, in a Debug build (a Release
+      # build checks nothing). Then the check itself: no test case run, and a
+      # plugin without ARA, must both fail.
+      - name: ARA Example in the ARA SDK's test host
+        working-directory: OpenPluginSDK
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          # ARAContentLogger.h uses std::numeric_limits without <limits>; GCC needs it.
+          cmake -S ../ARA_SDK/ARA_Examples -B build-testhost -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-include limits" \
+            -DARA_VST3_SDK_DIR="$GITHUB_WORKSPACE/vst3sdk" -DARA_SETUP_DEBUGGING=OFF
+          cmake --build build-testhost -j 4 --target ARATestHost
+          ARA="build-ara/ARA Example.vst3/Contents/x86_64-linux/ARA Example.so"
+          PLAIN="build-shell/Example Gain.vst3/Contents/x86_64-linux/Example Gain.so"
+          test -f "$ARA" && test -f "$PLAIN"
+          HOST=build-testhost/bin/Debug/ARATestHost
+          scripts/ara_test_host.sh "$HOST" "$ARA"
+          if scripts/ara_test_host.sh "$HOST" "$ARA" -test NoSuchTest; then echo "a run without test cases passed"; exit 1; fi
+          if scripts/ara_test_host.sh "$HOST" "$PLAIN"; then echo "a plugin without ARA passed"; exit 1; fi
 
   # The minimum Rust version on Windows: the Windows-only code (cfg(windows))
   # must build with 1.85 too, which the macOS msrv job cannot see.

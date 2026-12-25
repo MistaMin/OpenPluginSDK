@@ -109,6 +109,8 @@ impl SoftBypass {
 
     /// Delay of the dry path in samples: the latency the plugin reports. Clamped
     /// to the `max_latency` given to [`prepare`](Self::prepare). Does not allocate.
+    /// The dry signal jumps to the new delay, which can click while it is heard:
+    /// for a latency that changes while audio runs see [`crate::CrossfadeDelay`].
     pub fn set_latency(&mut self, latency: usize) {
         self.line.set_latency(latency);
     }

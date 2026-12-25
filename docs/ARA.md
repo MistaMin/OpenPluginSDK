@@ -7,7 +7,7 @@ ARA (Audio Random Access, by Celemony) lets a host hand a plugin the audio of it
 | VST3 | macOS | yes: ARA main factory class, `IPlugInEntryPoint2` on the processor | `ara_vst3_proof`, in process |
 | Audio Unit | macOS | yes: `kAudioUnitProperty_ARAFactory`, `..._ARAPlugInExtensionBindingWithRoles`, the `ARA` component tag | `ara_au_proof`, in process |
 | CLAP | macOS | yes: the ARA library in the bundle's `Resources`, `org.ara-audio.ara.factory/2` and `org.ara-audio.ara.pluginextension/2` | `ara_clap_proof`, in process |
-| VST3 | Windows, Linux | yes, from the same glue (`native/ara/ara.cmake`) | compiled only; not run |
+| VST3 | Windows, Linux | yes, from the same glue (`native/ara/ara.cmake`) | the ARA SDK's test host, in CI (`scripts/ara_test_host.sh`) |
 | CLAP | Windows, Linux | no: the ARA library for CLAP is built on macOS only | |
 | AAX | any | no: the AAX SDK has no ARA route; the AAX shell is unchanged | |
 | LV2 | any | no: ARA has no LV2 companion API | |
@@ -199,6 +199,8 @@ fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
 - `crates/openplugin-host/tests/shell_ara.rs`: the ABI 11 calls from a fake glue: the model, a link handed to two engines in turn, hostile calls ignored, the archive through the glue's writer and map, refused when damaged.
 - `examples/ara/tests/ara.rs`: the example against a simulated host.
 - `ara_vst3_proof`, `ara_au_proof`, `ara_clap_proof` (`native/ara/ara_host.cpp`): an in-process ARA host loads the example's VST3, Audio Unit and CLAP bundles and drives a document through each format's own binding: two sources on two lanes, an instance with every role that must play each region where it sits (exact to the sample), an instance with the editor roles (regions by region and by sequence, the selection), a region moved while playing, one removed and one added while inactive, `notifyDocumentDataChanged`, the archive stored whole and in part, restored into a new document whose source has other audio under the same persistent ID (the output shows the stored result was used), restored with the host's ID mapping, refused when damaged, an empty one accepted. Build them with `-DOP_ARA_PROOF_SDK=/path/to/ARA_SDK` and `cargo build --release --lib -p example-ara` next to `OP_RUST_LIB` ([SHELL.md](SHELL.md#build)).
+
+`scripts/ara_test_host.sh HOST MODULE` runs the ARA SDK's own test host (`ARATestHost`, a Debug build from `ARA_Examples`) on an ARA VST3, on Windows and Linux: twelve test cases, among them editing, archives, cloning, drag and drop and playback, with every ARA call checked against the API. It fails on a violation, a crash or a missing test case. It checks the calls, not the audio. CI runs it on ARA Example; the script takes any ARA VST3.
 
 `AraProof vst3|au|clap <bundle> smoke` drives the same document through any plugin built with the SDK (regions played, moved, removed and added, every sample finite, the archive stored and restored into a new document) without the checks that belong to ARA Example. A released plugin built on the SDK, unchanged (its own `op_ara_analyze`, `op_ara_url` and `op_ara_select`), built against ABI 11 with `--ara-sdk`, passes it as a VST3, an Audio Unit and a CLAP, and its own log shows its `op_ara_analyze` measuring both sources in each.
 

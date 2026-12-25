@@ -41,7 +41,7 @@ Every blocker above is an unpublished dependency. Metadata, package contents and
 
 All six crates inherit `version`, `edition`, `rust-version`, `license`, `repository`, `homepage`, `authors`, `keywords` and `categories` from the workspace, and set `description`, `documentation` (docs.rs) and `readme` (`crates/<name>/README.md`). Examples are `publish = false`.
 
-Not included: the licence texts (`LICENSE-MIT`, `LICENSE-APACHE`) sit at the repository root and are not copied into the packages. crates.io accepts that because `license` is set, but copying both files into each crate directory before publishing would ship the texts with the source.
+Before publishing, copy both licence texts (`LICENSE-MIT`, `LICENSE-APACHE`) from the repository root into the folder of each crate. crates.io takes a package without them because `license` is set, but `openplugin-port licenses` ([BUILD.md](BUILD.md#licences)) then fails for every plugin that takes the SDK from crates.io.
 
 ## Version
 

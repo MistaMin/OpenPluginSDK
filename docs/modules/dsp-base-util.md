@@ -115,9 +115,10 @@ Slow stereo RMS loudness match
 - `GainComp` (struct) — Plain state, no allocation; `process` runs per frame on the audio thread
 
 ### `delay`
-Fixed delay line for dry-path alignment
+Delay lines for dry-path alignment
 
 - `DelayLine` (struct) — A delay of a whole number of samples, for one channel
+- `CrossfadeDelay` (struct) — A delay of a whole number of samples that crossfades to a new time, for one channel: the dry path…
 
 ### `windows`
 Spectral analysis windows with their coherent gain and equivalent noise bandwidth

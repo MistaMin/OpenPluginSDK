@@ -28,7 +28,7 @@ const RANDOM_SETTINGS: usize = 200;
 /// ```
 pub fn check_latency_bound<P: Plugin>(make: impl Fn() -> P) -> Result<(), String> {
     let plugin = make();
-    let rate = std::iter::once(48_000.0).chain(HOST_SAMPLE_RATES).find(|&r| plugin.accepts_sample_rate(r)).unwrap_or(48_000.0);
+    let rate = first_rate(&plugin);
     let mut rig = Rig::new(plugin, rate, BLOCK);
     let noise = rig.noise(0x0BE0_5EED, BLOCK * BLOCKS);
     let promised = rig.plugin.max_latency();
@@ -75,8 +75,13 @@ pub fn check_latency_bound<P: Plugin>(make: impl Fn() -> P) -> Result<(), String
     Ok(())
 }
 
+/// 48 kHz, or the first rate the plugin accepts.
+pub(crate) fn first_rate(plugin: &impl Plugin) -> f32 {
+    std::iter::once(48_000.0).chain(HOST_SAMPLE_RATES).find(|&r| plugin.accepts_sample_rate(r)).unwrap_or(48_000.0)
+}
+
 /// How many values to try, both ends included.
-fn positions(p: &ParamInfo) -> usize {
+pub(crate) fn positions(p: &ParamInfo) -> usize {
     let count = match p.unit {
         Unit::Toggle | Unit::Choice => (p.max - p.min) as usize + 1,
         _ => p.steps as usize,

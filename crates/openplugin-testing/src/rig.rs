@@ -54,7 +54,7 @@ impl<P: Plugin> Rig<P> {
     }
 
     /// `prepare_layout` alone, with no `reset`.
-    fn prepare(&mut self, sample_rate: f32) {
+    pub fn prepare(&mut self, sample_rate: f32) {
         self.plugin.prepare_layout(sample_rate, self.max_block, self.layout);
     }
 

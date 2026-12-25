@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openplugin_dsp::{
     Detection, Domain, Dynamics, DynamicsMode, DynamicsParams, EnvelopeFollower, Limiter, Link, Smoothing, Topology,
-    TruePeak,
+    TruePeak, UpwardCurve, UpwardMode,
 };
 
 thread_local! {
@@ -125,7 +125,8 @@ fn dynamics_and_limiter_process_without_allocating() {
             limiter.set_hold_ms(10.0 * round as f32);
             limiter.process(&mut chans);
             for &x in &key {
-                follower.process(x);
+                let level = follower.process(x);
+                std::hint::black_box(UpwardCurve::new(UpwardMode::Below, -30.0, 2.0, 6.0).static_gain_db(level));
                 tp.push(x);
             }
         }

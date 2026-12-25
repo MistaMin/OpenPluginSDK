@@ -34,10 +34,16 @@ Before 1.0 the SDK does not promise compatibility between releases: any release 
 - `OverCounter` (`openplugin-dsp`): counts overs, runs of samples at or beyond full scale (3 at 1.0 by default), across blocks, with a clip latch that holds until reset.
 - `WeightingFilter` and `Weighting` (`openplugin-dsp`): A and C weighting after the pole frequencies of IEC 61672-1, 0 dB at 1 kHz; `response_db` gives the distance of the digital design from the analogue curve.
 - `BassMono` takes the stereo difference out below a frequency; `curve_harmonics` gives DC and harmonics 1 to 5 of a static curve, for editors; `IirHalfband` is recursive 2x oversampling with 3.6 samples of round-trip delay at low frequencies; `AdaaDroop` gives back the treble an ADAA stage loses (`openplugin-dsp`).
+- **`CrossfadeDelay`, a delay that fades to a new time without a click** (`openplugin-dsp`): for the dry path of a plugin whose latency changes while audio runs. A delay set during a fade waits for its end.
+- **`UpwardCurve`, a gain curve that lifts** (`openplugin-dsp`): above the threshold it undoes a compressor, below it raises quiet parts. Threshold, ratio, knee and the largest lift are fields, in the shape of `GainComputer`.
 - `Biquad::magnitude_at`, and `ring_samples` on `Biquad` and `MatchedBiquad`, an estimate of the tail length.
 - `ControlGrid`: control-rate updates that do not depend on the host's block size. The performance guide uses it in place of `i % 16`.
 - `editor::UndoHistory`: undo and redo of parameter edits, one step per gesture.
 - `SharedCache`: large tables built once and shared by all instances of a plugin.
+- **`Slot::wait_offline`, so that an offline render starts with the newest data** (`openplugin-core`): it waits, with a time limit, until every job of a background loader is live, where `poll` would begin a render with the old impulse response. Only for an offline render; it sleeps. With an LV2 worker it does not wait.
+- **`check_latency_follows`** (`openplugin-testing`): when a parameter changes the reported latency, the sound must move by the same number of samples.
+- **`openplugin-port licenses`**: writes the licence texts of every crate in a plugin into one file, and fails on a licence that is not on the list or a crate without a text. `build_plugin.sh --licenses FILE` puts the file into every bundle (docs/BUILD.md, Licences).
+- `scripts/ara_test_host.sh` runs the ARA SDK's test host on an ARA VST3, on Windows and Linux. CI runs it on ARA Example, which was only compiled there before.
 - `build_plugin.sh` fails when a binary needs a newer macOS than `--deployment-target`, or links a library that is not part of macOS (`--allow-lib` accepts one). `build_plugin_linux.sh` prints the oldest glibc each plug-in runs on; `--max-glibc` sets a limit.
 
 ### Fixed
