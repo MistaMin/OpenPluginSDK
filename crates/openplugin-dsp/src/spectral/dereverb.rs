@@ -147,6 +147,36 @@ impl Late {
         }
         let prev = (s.at + delay - 1) % delay;
         let oldest = (s.at + 1) % delay;
+        if delay > 1 {
+            // `at` and `prev` are never the oldest row, so the two loops write
+            // and read disjoint rows and each vectorises.
+            let (a, b) = (s.at * nb, prev * nb);
+            let (hop_decay, rest, beta) = (self.hop_decay, self.amount * self.rest_decay, self.beta);
+            let power = &mut s.power[..nb];
+            let (now, before) = if a < b {
+                let (x, y) = s.reverb.split_at_mut(b);
+                (&mut x[a..a + nb], &y[..nb])
+            } else {
+                let (x, y) = s.reverb.split_at_mut(a);
+                (&mut y[..nb], &x[b..b + nb])
+            };
+            for k in 0..nb {
+                let q = hop_decay * ((1.0 - KAPPA) * before[k] + KAPPA * power[k]);
+                now[k] = if q > TINY { q } else { 0.0 };
+            }
+            let old = &s.reverb[oldest * nb..(oldest + 1) * nb];
+            let (bins, late) = (&bins[..nb], &mut late[..nb]);
+            for k in 0..nb {
+                late[k] = rest * old[k];
+                let x = bins[k];
+                let p = x.re * x.re + x.im * x.im;
+                let p = if p.is_finite() { p.min(MAX_POWER) } else { 0.0 };
+                let p = beta * power[k] + (1.0 - beta) * p;
+                power[k] = if p > TINY { p } else { 0.0 };
+            }
+            s.at = (s.at + 1) % delay;
+            return;
+        }
         for k in 0..nb {
             let q = self.hop_decay * ((1.0 - KAPPA) * s.reverb[prev * nb + k] + KAPPA * s.power[k]);
             s.reverb[s.at * nb + k] = if q > TINY { q } else { 0.0 };
@@ -360,4 +390,111 @@ pub fn dereverb_strong(
         x.drain(..tail.latency());
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The scalar loop the split estimate replaces, for the bit comparison.
+    fn plain_estimate(late: &mut Late, channel: usize, bins: &[Complex<f32>], out: &mut [f32]) {
+        let (nb, delay) = (out.len(), late.delay);
+        let (hop_decay, rest_decay, beta, amount) =
+            (late.hop_decay, late.rest_decay, late.beta, late.amount);
+        let Some(s) = late.ch.get_mut(channel) else { return };
+        if bins.len() != nb {
+            return;
+        }
+        let prev = (s.at + delay - 1) % delay;
+        let oldest = (s.at + 1) % delay;
+        for k in 0..nb {
+            let q = hop_decay * ((1.0 - KAPPA) * s.reverb[prev * nb + k] + KAPPA * s.power[k]);
+            s.reverb[s.at * nb + k] = if q > TINY { q } else { 0.0 };
+            out[k] = amount * rest_decay * s.reverb[oldest * nb + k];
+            let x = bins[k];
+            let p = x.re * x.re + x.im * x.im;
+            let p = if p.is_finite() { p.min(MAX_POWER) } else { 0.0 };
+            let p = beta * s.power[k] + (1.0 - beta) * p;
+            s.power[k] = if p > TINY { p } else { 0.0 };
+        }
+        s.at = (s.at + 1) % delay;
+    }
+
+    fn make_late(
+        nb: usize,
+        delay: usize,
+        hop_decay: f32,
+        rest_decay: f32,
+        beta: f32,
+        amount: f32,
+    ) -> Late {
+        Late {
+            ch: (0..2)
+                .map(|_| LateChannel { power: vec![0.0; nb], reverb: vec![0.0; delay * nb], at: 0 })
+                .collect(),
+            delay,
+            beta,
+            hop_decay,
+            rest_decay,
+            amount,
+        }
+    }
+
+    fn same(x: &[f32], y: &[f32]) {
+        assert_eq!(x.len(), y.len());
+        if let Some(i) = x.iter().zip(y).position(|(a, b)| a.to_bits() != b.to_bits()) {
+            panic!("word {i}: {:#x} vs {:#x}", x[i].to_bits(), y[i].to_bits());
+        }
+    }
+
+    #[test]
+    fn split_estimate_matches_the_plain_loop_bits() {
+        for &(nb, delay) in &[(3usize, 2usize), (5, 4), (33, 4), (1025, 12), (7, 3), (4, 1)] {
+            for &(hop_decay, rest_decay, beta, amount) in &[
+                (0.9f32, 0.3f32, 0.5f32, 1.0f32),
+                (0.0, 0.0, 1.0, 0.0),
+                (1.0, 1.0, 0.0, 2.0),
+                (f32::MIN_POSITIVE, 1e-30, 0.999, 0.5),
+            ] {
+                let mut a = make_late(nb, delay, hop_decay, rest_decay, beta, amount);
+                let mut b = make_late(nb, delay, hop_decay, rest_decay, beta, amount);
+                let mut seed = 7u32;
+                for frame in 0..2 * delay + 5 {
+                    let mut bins = vec![Complex::new(0.0, 0.0); nb];
+                    for (k, bin) in bins.iter_mut().enumerate() {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        let u = (seed >> 8) as f32 / 16_777_216.0;
+                        *bin = match (frame + k) % 17 {
+                            0 => Complex::new(f32::NAN, 0.0),
+                            1 => Complex::new(f32::INFINITY, -f32::INFINITY),
+                            2 => Complex::new(1e10, 1e10),
+                            3 => Complex::new(0.0, -0.0),
+                            _ => Complex::new((u - 0.5) * 2.0, (u * 0.7 - 0.3) * 2.0),
+                        };
+                    }
+                    let mut la = vec![0.0f32; nb];
+                    let mut lb = vec![0.0f32; nb];
+                    a.estimate(frame % 2, &bins, &mut la);
+                    plain_estimate(&mut b, frame % 2, &bins, &mut lb);
+                    same(&la, &lb);
+                    for ch in 0..2 {
+                        same(&a.ch[ch].power, &b.ch[ch].power);
+                        same(&a.ch[ch].reverb, &b.ch[ch].reverb);
+                        assert_eq!(a.ch[ch].at, b.ch[ch].at);
+                    }
+                    if frame == delay {
+                        // Reset, as Dereverb::reset clears the late state.
+                        for ch in 0..2 {
+                            a.ch[ch].power.fill(0.0);
+                            a.ch[ch].reverb.fill(0.0);
+                            a.ch[ch].at = 0;
+                            b.ch[ch].power.fill(0.0);
+                            b.ch[ch].reverb.fill(0.0);
+                            b.ch[ch].at = 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

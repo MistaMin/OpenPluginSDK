@@ -491,6 +491,121 @@ pub(crate) struct Core {
     hop: usize,
 }
 
+/// The gain of every bin from its power, its noise and its last clean power,
+/// into `raw`; what it lets through goes to `prev_clean`.
+fn rule_gains(
+    pw: &[f32],
+    n: &[f32],
+    prev_clean: &mut [f32],
+    raw: &mut [f32],
+    g_floor: f32,
+    gain: impl Fn(f32, f32, f32) -> f32,
+) {
+    for (((pw, n), prev), raw) in pw.iter().zip(n).zip(prev_clean).zip(raw) {
+        let g = gain(*pw, *n, *prev);
+        *prev = g * g * pw;
+        *raw = if g.is_finite() { g.clamp(g_floor, 1.0) } else { 1.0 };
+    }
+}
+
+/// The a-posteriori SNR of every bin into `gamma` and `xi / (1 + xi) * gamma` into `v`.
+#[inline(never)]
+fn mmse_snr(
+    p: &RepairParams,
+    xi_min: f32,
+    pw: &[f32],
+    n: &[f32],
+    prev_clean: &[f32],
+    gamma: &mut [f32],
+    v: &mut [f32],
+) {
+    let nb = pw.len();
+    let (n, prev, gamma, v) = (&n[..nb], &prev_clean[..nb], &mut gamma[..nb], &mut v[..nb]);
+    let (alpha, dd, a, two_step) = (p.over_subtraction, p.decision_directed, p.dd_alpha, p.two_step_snr);
+    for k in 0..nb {
+        let an = alpha * n[k];
+        let g = pw[k] / an;
+        let ml = (g - 1.0).max(0.0);
+        let xi = if dd { a * prev[k] / an + (1.0 - a) * ml } else { ml }.clamp(xi_min, XI_MAX);
+        let g1 = xi / (1.0 + xi);
+        let xi = if two_step { (g1 * g1 * g).clamp(xi_min, XI_MAX) } else { xi };
+        gamma[k] = g;
+        v[k] = xi / (1.0 + xi) * g;
+    }
+}
+
+/// The rest of the rule and what follows it; `w.ratio` holds `exp(-v / 2)` where [`i0e`] uses it.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn mmse_gains(
+    p: &RepairParams,
+    legacy: bool,
+    use_mask: bool,
+    g_floor: f32,
+    pw: &[f32],
+    n: &[f32],
+    w: &LsaScratch,
+    prev_clean: &mut [f32],
+    raw: &mut [f32],
+) {
+    let nb = pw.len();
+    let (n, gamma, v, e, mask) = (&n[..nb], &w.gamma[..nb], &w.xi[..nb], &w.ratio[..nb], &w.floor[..nb]);
+    let (prev, raw) = (&mut prev_clean[..nb], &mut raw[..nb]);
+    let (beta, knee) = (p.spectral_floor, p.soft_knee);
+    for k in 0..nb {
+        let v = v[k];
+        let (i0, i1) = i0e_i1e(0.5 * v, e[k]);
+        let g = 0.886_226_9 * v.sqrt() / gamma[k] * ((1.0 + v) * i0 + v * i1);
+        let g = g.max((beta * n[k] / pw[k]).sqrt()).min(1.0);
+        let g = if legacy {
+            g
+        } else {
+            let g = if knee { (g * g + g_floor * g_floor).sqrt() } else { g };
+            let m = if use_mask { (mask[k] / n[k]).sqrt().clamp(g_floor, 1.0) } else { g_floor };
+            g.clamp(g_floor, 1.0).max(m).min(1.0)
+        };
+        let g = if pw[k] <= TINY { 1.0 } else { g };
+        prev[k] = g * g * pw[k];
+        raw[k] = if g.is_finite() { g.clamp(g_floor, 1.0) } else { 1.0 };
+    }
+}
+
+/// The mean over `r` bins to each side, fewer at the ends. Each sum takes its
+/// bins in rising order; away from the ends all sums grow side by side.
+fn smooth_bins(raw: &[f32], sm: &mut [f32], r: usize) {
+    let nb = raw.len();
+    if r == 0 {
+        sm.copy_from_slice(raw);
+        return;
+    }
+    let edge = r.min(nb);
+    for k in (0..edge).chain(edge.max(nb.saturating_sub(r))..nb) {
+        let window = &raw[k.saturating_sub(r)..(k + r + 1).min(nb)];
+        sm[k] = window.iter().fold(0.0, |a, v| a + v) / window.len() as f32;
+    }
+    if nb > 2 * r {
+        let mid = &mut sm[r..nb - r];
+        mid.fill(0.0);
+        for j in 0..=2 * r {
+            for (m, v) in mid.iter_mut().zip(&raw[j..]) {
+                *m += v;
+            }
+        }
+        for m in mid {
+            *m /= (2 * r + 1) as f32;
+        }
+    }
+}
+
+/// Attack and release over time, kept in `gain` and copied to `out`.
+fn smooth_time(target: &[f32], gain: &mut [f32], out: &mut [f32], att: f32, rel: f32, g_floor: f32) {
+    for ((target, cur), out) in target.iter().zip(gain).zip(out) {
+        let c = if *target > *cur { att } else { rel };
+        *cur = (c * *cur + (1.0 - c) * target).clamp(g_floor, 1.0);
+        *out = *cur;
+    }
+}
+
 impl Core {
     fn apply_params(&mut self, p: RepairParams) {
         let d = self.params;
@@ -697,65 +812,75 @@ impl Core {
         let mut lin_sum = 0.0f32;
         let mut cnt = 0usize;
 
-        for k in 0..nb {
+        if !tracked {
+            let profile = if use_ms { &s.profile_ms[..nb] } else { &s.profile[..nb] };
+            for ((pw, n), (x, v)) in
+                self.pw_buf.iter_mut().zip(&mut self.n_buf).zip(bins.iter().zip(profile))
+            {
+                *pw = x.re * x.re + x.im * x.im;
+                *n = v.max(1e-20);
+            }
+        }
+        for k in 0..if tracked { nb } else { 0 } {
             let x = bins[k];
             let pw = x.re * x.re + x.im * x.im;
             self.pw_buf[k] = pw;
-            let n = if tracked {
-                if fresh {
-                    // Start from the profile if there is one, else from this frame.
-                    let init = if s.profile_frames > 0 {
-                        if use_ms {
-                            s.profile_ms[k]
-                        } else {
-                            s.profile[k]
-                        }
+            self.n_buf[k] = if fresh {
+                // Start from the profile if there is one, else from this frame.
+                let init = if s.profile_frames > 0 {
+                    if use_ms {
+                        s.profile_ms[k]
                     } else {
-                        pw
+                        s.profile[k]
                     }
-                    .max(TINY);
-                    s.track[k] = init;
-                    s.track_smooth[k] = init;
-                    init
                 } else {
-                    let n_prev = s.track[k].max(TINY);
-                    let gamma = pw / n_prev;
-                    let ml = (gamma - 1.0).max(0.0);
-                    let xi = if p.decision_directed {
-                        track_alpha * s.prev_clean[k] / n_prev + (1.0 - track_alpha) * ml
-                    } else {
-                        ml
-                    }
-                    .clamp(XI_MIN, XI_MAX);
-                    let presence = speech_presence(xi, gamma);
-                    let n_new = (presence * n_prev + (1.0 - presence) * pw).max(TINY);
-                    s.track[k] = if n_new.is_finite() { n_new } else { n_prev };
-                    let smooth = s.track_smooth[k];
-                    s.track_smooth[k] = smooth_coef * smooth + (1.0 - smooth_coef) * s.track[k];
-                    if s.finalized as usize == TRACK_SLOTS {
-                        let hist = &s.min_hist[k * TRACK_SLOTS..(k + 1) * TRACK_SLOTS];
-                        hist.iter().copied().fold(f32::INFINITY, f32::min) * TRACK_BIAS
-                    } else {
-                        s.track_smooth[k]
-                    }
+                    pw
                 }
-            } else if use_ms {
-                s.profile_ms[k].max(1e-20)
+                .max(TINY);
+                s.track[k] = init;
+                s.track_smooth[k] = init;
+                init
             } else {
-                s.profile[k].max(1e-20)
+                let n_prev = s.track[k].max(TINY);
+                let gamma = pw / n_prev;
+                let ml = (gamma - 1.0).max(0.0);
+                let xi = if p.decision_directed {
+                    track_alpha * s.prev_clean[k] / n_prev + (1.0 - track_alpha) * ml
+                } else {
+                    ml
+                }
+                .clamp(XI_MIN, XI_MAX);
+                let presence = speech_presence(xi, gamma);
+                let n_new = (presence * n_prev + (1.0 - presence) * pw).max(TINY);
+                s.track[k] = if n_new.is_finite() { n_new } else { n_prev };
+                let smooth = s.track_smooth[k];
+                s.track_smooth[k] = smooth_coef * smooth + (1.0 - smooth_coef) * s.track[k];
+                if s.finalized as usize == TRACK_SLOTS {
+                    // The same fold, taken when the slot was written.
+                    s.min_cache[k] * TRACK_BIAS
+                } else {
+                    s.track_smooth[k]
+                }
             };
-            self.n_buf[k] = n;
-            if tracked {
-                s.sub_sum[k] += s.track_smooth[k];
+            s.sub_sum[k] += s.track_smooth[k];
+        }
+        if p.transient_preserve {
+            let (num, den) = (&mut self.lsa.gamma[..nb], &mut self.lsa.xi[..nb]);
+            let (pw, n, prev) = (&self.pw_buf[..nb], &self.n_buf[..nb], &s.prev_pw[..nb]);
+            for k in 0..nb {
+                let mag = pw[k].sqrt();
+                num[k] = (mag - prev[k].sqrt()).max(0.0);
+                den[k] = mag + n[k].sqrt();
             }
+        }
+        for k in 0..if legacy { 0 } else { nb } {
             if p.transient_preserve && k >= k_300 {
-                let mag = pw.sqrt();
-                let prev_mag = s.prev_pw[k].sqrt();
-                flux_num += (mag - prev_mag).max(0.0);
-                flux_den += mag + n.sqrt();
+                flux_num += self.lsa.gamma[k];
+                flux_den += self.lsa.xi[k];
             }
             if use_mask {
-                bark_e[self.bin_band[k]] += (pw - n).max(0.0);
+                let pw = self.pw_buf[k];
+                bark_e[self.bin_band[k]] += (pw - self.n_buf[k]).max(0.0);
                 if k > 0 {
                     let v = pw.max(TINY);
                     log_sum += v.ln();
@@ -807,7 +932,59 @@ impl Core {
         }
 
         // Pass 2: gain rule, Virag perceptual masking floor, and soft-knee floor.
-        for k in 0..nb {
+        // Without a music feature the simple rules run as loops without branches.
+        let (pw, n) = (&self.pw_buf[..nb], &self.n_buf[..nb]);
+        let floored = |g: f32, pw: f32, n: f32| {
+            let g = g.max((beta * n / pw).sqrt()).min(1.0);
+            if pw <= TINY { 1.0 } else { g }
+        };
+        let straight = legacy
+            && match (p.mode, p.rule) {
+                (RepairMode::Gate, _) => {
+                    rule_gains(pw, n, &mut s.prev_clean, &mut self.raw, g_floor, |pw, n, _| {
+                        if pw >= n * thr { 1.0 } else { g_floor }
+                    });
+                    true
+                }
+                (_, GainRule::SpectralSubtraction) => {
+                    rule_gains(pw, n, &mut s.prev_clean, &mut self.raw, g_floor, |pw, n, _| {
+                        floored(((pw - alpha * n) / pw).max(0.0).sqrt(), pw, n)
+                    });
+                    true
+                }
+                (_, GainRule::Wiener) => {
+                    let (xi_min, dd, a) = (self.xi_min, p.decision_directed, p.dd_alpha);
+                    rule_gains(pw, n, &mut s.prev_clean, &mut self.raw, g_floor, |pw, n, prev| {
+                        let an = alpha * n;
+                        let ml = (pw / an - 1.0).max(0.0);
+                        let xi = if dd { a * prev / an + (1.0 - a) * ml } else { ml }.clamp(xi_min, XI_MAX);
+                        floored(xi / (1.0 + xi), pw, n)
+                    });
+                    true
+                }
+                _ => false,
+            };
+        // An onset frame opens bins one by one, below; the others share the MMSE loops.
+        let straight = straight
+            || p.mode == RepairMode::Reduce && p.rule == GainRule::MmseStsa && !is_onset && {
+                let w = &mut self.lsa;
+                mmse_snr(&p, self.xi_min, pw, n, &s.prev_clean, &mut w.gamma, &mut w.xi);
+                for (e, v) in w.ratio.iter_mut().zip(&w.xi) {
+                    let h = 0.5 * v;
+                    *e = if h < 3.75 { (-h).exp() } else { 0.0 };
+                }
+                if use_mask {
+                    for (m, b) in w.floor.iter_mut().zip(&self.bin_band) {
+                        *m = mask_t[*b];
+                    }
+                }
+                mmse_gains(&p, legacy, use_mask, g_floor, pw, n, w, &mut s.prev_clean, &mut self.raw);
+                if p.transient_preserve {
+                    s.prev_pw.copy_from_slice(pw);
+                }
+                true
+            };
+        for k in 0..if straight { 0 } else { nb } {
             let pw = self.pw_buf[k];
             let n = self.n_buf[k];
             let g_mask = if use_mask {
@@ -883,25 +1060,16 @@ impl Core {
             self.raw[k] = if g.is_finite() { g.clamp(g_floor, 1.0) } else { 1.0 };
         }
         // Frequency smoothing.
-        let r = p.freq_smooth_bins;
-        if r == 0 {
-            self.sm[..nb].copy_from_slice(&self.raw[..nb]);
-        } else {
-            for k in 0..nb {
-                let lo = k.saturating_sub(r);
-                let hi = (k + r).min(nb - 1);
-                let mut acc = 0.0f32;
-                for v in &self.raw[lo..=hi] {
-                    acc += *v;
-                }
-                self.sm[k] = acc / (hi - lo + 1) as f32;
-            }
+        smooth_bins(&self.raw[..nb], &mut self.sm[..nb], p.freq_smooth_bins);
+        if !p.transient_preserve {
+            smooth_time(&self.sm[..nb], &mut s.gain, &mut self.out_gain, self.att, self.rel, g_floor);
+            return true;
         }
         // Time smoothing into `out_gain` with per-bin transient hold.
         for k in 0..nb {
             let target = self.sm[k];
             let cur = s.gain[k];
-            let held = p.transient_preserve && s.bin_hold[k] > 0;
+            let held = s.bin_hold[k] > 0;
             let c = if target > cur {
                 if held { 0.0 } else { self.att }
             } else if held {
@@ -1038,48 +1206,44 @@ impl StereoSpectralProcessor for Core {
 
 /// Exponentially scaled `exp(-x) I0(x)`, `x >= 0` (Abramowitz and Stegun 9.8.1, 9.8.2).
 fn i0e(x: f32) -> f32 {
-    if x < 3.75 {
-        let t = x / 3.75;
-        let y = t * t;
-        let p = 1.0
-            + y * (3.515_622_9
-                + y * (3.089_942_4
-                    + y * (1.206_749_2 + y * (0.265_973_2 + y * (0.036_076_8 + y * 0.004_581_3)))));
-        p * (-x).exp()
-    } else {
-        let t = 3.75 / x;
-        let p = 0.398_942_28
-            + t * (0.013_285_92
-                + t * (0.002_253_19
-                    + t * (-0.001_575_65
-                        + t * (0.009_162_81
-                            + t * (-0.020_577_06
-                                + t * (0.026_355_37 + t * (-0.016_476_33 + t * 0.003_923_77)))))));
-        p / x.sqrt()
-    }
+    i0e_i1e(x, (-x).exp()).0
 }
 
 /// Exponentially scaled `exp(-x) I1(x)`, `x >= 0` (A&S 9.8.3, 9.8.4).
 fn i1e(x: f32) -> f32 {
-    if x < 3.75 {
-        let t = x / 3.75;
-        let y = t * t;
-        let p = 0.5
-            + y * (0.878_905_94
-                + y * (0.514_988_69
-                    + y * (0.150_849_34 + y * (0.026_587_33 + y * (0.003_015_32 + y * 0.000_324_11)))));
-        x * p * (-x).exp()
-    } else {
-        let t = 3.75 / x;
-        let p = 0.398_942_28
-            + t * (-0.039_880_24
-                + t * (-0.003_620_18
-                    + t * (0.001_638_01
-                        + t * (-0.010_315_55
-                            + t * (0.022_829_67
-                                + t * (-0.028_953_12 + t * (0.017_876_54 + t * -0.004_200_59)))))));
-        p / x.sqrt()
-    }
+    i0e_i1e(x, (-x).exp()).1
+}
+
+/// [`i0e`] and [`i1e`] of one argument; `e` is `exp(-x)`, used where `x < 3.75` only.
+#[inline(always)]
+fn i0e_i1e(x: f32, e: f32) -> (f32, f32) {
+    let t = x / 3.75;
+    let y = t * t;
+    let p0 = 1.0
+        + y * (3.515_622_9
+            + y * (3.089_942_4
+                + y * (1.206_749_2 + y * (0.265_973_2 + y * (0.036_076_8 + y * 0.004_581_3)))));
+    let p1 = 0.5
+        + y * (0.878_905_94
+            + y * (0.514_988_69
+                + y * (0.150_849_34 + y * (0.026_587_33 + y * (0.003_015_32 + y * 0.000_324_11)))));
+    let small = (p0 * e, x * p1 * e);
+    let (t, root) = (3.75 / x, x.sqrt());
+    let p0 = 0.398_942_28
+        + t * (0.013_285_92
+            + t * (0.002_253_19
+                + t * (-0.001_575_65
+                    + t * (0.009_162_81
+                        + t * (-0.020_577_06
+                            + t * (0.026_355_37 + t * (-0.016_476_33 + t * 0.003_923_77)))))));
+    let p1 = 0.398_942_28
+        + t * (-0.039_880_24
+            + t * (-0.003_620_18
+                + t * (0.001_638_01
+                    + t * (-0.010_315_55
+                        + t * (0.022_829_67
+                            + t * (-0.028_953_12 + t * (0.017_876_54 + t * -0.004_200_59)))))));
+    if x < 3.75 { small } else { (p0 / root, p1 / root) }
 }
 
 /// Speech presence probability with a prior of one half, from the a-priori
@@ -1771,29 +1935,9 @@ impl Core {
                 s.min_phase = (s.min_phase + 1) % sub_len as u32;
             }
             // Frequency smoothing.
-            let r = p.freq_smooth_bins;
-            if r == 0 {
-                self.sm[..nb].copy_from_slice(&self.raw[..nb]);
-            } else {
-                for k in 0..nb {
-                    let lo = k.saturating_sub(r);
-                    let hi = (k + r).min(nb - 1);
-                    let mut acc = 0.0f32;
-                    for v in &self.raw[lo..=hi] {
-                        acc += *v;
-                    }
-                    self.sm[k] = acc / (hi - lo + 1) as f32;
-                }
-            }
+            smooth_bins(&self.raw[..nb], &mut self.sm[..nb], p.freq_smooth_bins);
             // Time smoothing and application.
-            for k in 0..nb {
-                let target = self.sm[k];
-                let cur = s.gain[k];
-                let c = if target > cur { self.att } else { self.rel };
-                let g = (c * cur + (1.0 - c) * target).clamp(g_floor, 1.0);
-                s.gain[k] = g;
-                self.out_gain[k] = g;
-            }
+            smooth_time(&self.sm[..nb], &mut s.gain, &mut self.out_gain, self.att, self.rel, g_floor);
             true
         }
 }
@@ -2502,6 +2646,518 @@ mod tests {
         for k in (0..nb).filter(|k| *k != masker) {
             let (got, want) = (r.core.out_gain[k] as f64, want[band(k)]);
             assert!((got - want).abs() <= 1e-3 * want + 1e-7, "bin {k}: {got} against {want}");
+        }
+    }
+
+    use super::reference;
+
+    fn ref_params(p: RepairParams) -> reference::RepairParams {
+        use reference::{GainRule as RG, NoiseSource as RN, RepairMode as RM, StereoLink as RS};
+        reference::RepairParams {
+            enabled: p.enabled,
+            mode: match p.mode {
+                RepairMode::Gate => RM::Gate,
+                RepairMode::Reduce => RM::Reduce,
+            },
+            amount_db: p.amount_db,
+            listen_removed: p.listen_removed,
+            threshold_db: p.threshold_db,
+            rule: match p.rule {
+                GainRule::SpectralSubtraction => RG::SpectralSubtraction,
+                GainRule::Wiener => RG::Wiener,
+                GainRule::MmseStsa => RG::MmseStsa,
+                GainRule::LogSpectralAmplitude => RG::LogSpectralAmplitude,
+                GainRule::OmLsa => RG::OmLsa,
+            },
+            over_subtraction: p.over_subtraction,
+            spectral_floor: p.spectral_floor,
+            decision_directed: p.decision_directed,
+            dd_alpha: p.dd_alpha,
+            attack_ms: p.attack_ms,
+            release_ms: p.release_ms,
+            freq_smooth_bins: p.freq_smooth_bins,
+            noise_source: match p.noise_source {
+                NoiseSource::Learned => RN::Learned,
+                NoiseSource::Tracked => RN::Tracked,
+            },
+            track_window_ms: p.track_window_ms,
+            track_limit_db: p.track_limit_db,
+            stereo_link: match p.stereo_link {
+                StereoLink::Independent => RS::Independent,
+                StereoLink::LinkedMax => RS::LinkedMax,
+                StereoLink::MidSide => RS::MidSide,
+            },
+            transient_preserve: p.transient_preserve,
+            transient_hold_ms: p.transient_hold_ms,
+            transient_sensitivity: p.transient_sensitivity,
+            masking_strength: p.masking_strength,
+            soft_knee: p.soft_knee,
+            two_step_snr: p.two_step_snr,
+            xi_min_db: p.xi_min_db,
+        }
+    }
+
+    /// The optimised module and the frozen reference, fed the same frames.
+    struct Pair {
+        a: SpectralRepair,
+        b: reference::SpectralRepair,
+        seed: u32,
+        saw_partial: bool,
+        saw_full: bool,
+        saw_hold: bool,
+    }
+
+    impl Pair {
+        fn new(cfg: RepairConfig) -> Self {
+            let mut a = SpectralRepair::new(cfg).unwrap();
+            let mut b = reference::SpectralRepair::new(reference::RepairConfig {
+                sample_rate: cfg.sample_rate,
+                channels: cfg.channels,
+                frame: cfg.frame,
+                hop: cfg.hop,
+            })
+            .unwrap();
+            for c in 0..a.channels() {
+                let pw: Vec<f32> =
+                    (0..a.bins()).map(|k| 0.001 + 0.01 * ((k * 7 + c * 3) % 11) as f32).collect();
+                assert!(a.set_profile(c, &pw));
+                assert!(b.set_profile(c, &pw));
+            }
+            Self { a, b, seed: 1, saw_partial: false, saw_full: false, saw_hold: false }
+        }
+
+        fn flat_profile(&mut self, p: f32) {
+            let pw = vec![p; self.a.bins()];
+            for c in 0..self.a.channels() {
+                assert!(self.a.set_profile(c, &pw));
+                assert!(self.b.set_profile(c, &pw));
+            }
+        }
+
+        fn set(&mut self, p: RepairParams) {
+            self.a.set_params(p);
+            self.b.set_params(ref_params(p));
+        }
+
+        fn reset(&mut self) {
+            self.a.reset();
+            self.b.reset();
+        }
+
+        fn noise(&mut self, len: usize, hostile: bool) -> Vec<f32> {
+            (0..len)
+                .map(|i| {
+                    self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let u = (self.seed >> 8) as f32 / 16_777_216.0;
+                    if hostile && i % 11 == 3 {
+                        [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, -f32::MAX, 0.0, 1e-40]
+                            [(i / 11) % 7]
+                    } else {
+                        (u - 0.5) * 1.2
+                    }
+                })
+                .collect()
+        }
+
+        fn same(x: &[f32], y: &[f32]) {
+            assert_eq!(x.len(), y.len());
+            if let Some(i) = x.iter().zip(y).position(|(a, b)| a.to_bits() != b.to_bits()) {
+                panic!("sample {i}: {:#x} vs {:#x}", x[i].to_bits(), y[i].to_bits());
+            }
+        }
+
+        /// The cached minimum is the fold the reference does per bin.
+        fn check_cache(&mut self) {
+            assert_eq!(self.a.save_profile(), self.b.save_profile());
+            if self.a.core.ch.iter().any(|s| s.bin_hold.iter().any(|&h| h > 0)) {
+                self.saw_hold = true;
+            }
+            for (i, s) in self.a.core.ch.iter().enumerate() {
+                if s.finalized as usize == TRACK_SLOTS {
+                    self.saw_full = true;
+                    for k in 0..self.a.core.bins {
+                        let hist = &s.min_hist[k * TRACK_SLOTS..(k + 1) * TRACK_SLOTS];
+                        let want = hist.iter().copied().fold(f32::INFINITY, f32::min);
+                        assert_eq!(s.min_cache[k].to_bits(), want.to_bits(), "ch {i} bin {k}");
+                    }
+                } else if s.finalized > 0 {
+                    self.saw_partial = true;
+                }
+            }
+        }
+
+        fn feed(&mut self, l: &[f32], r: &[f32]) {
+            let (mut la, mut lb) = (l.to_vec(), l.to_vec());
+            let (mut ra, mut rb) = (r.to_vec(), r.to_vec());
+            self.a.process_stereo(&mut la, &mut ra);
+            self.b.process_stereo(&mut lb, &mut rb);
+            Self::same(&la, &lb);
+            Self::same(&ra, &rb);
+            self.check_cache();
+        }
+
+        /// Silence long enough for the flux average to settle, then a loud burst.
+        fn onset(&mut self, hop: usize) {
+            let silence = vec![0.0f32; hop];
+            for _ in 0..80 {
+                self.feed(&silence, &silence);
+            }
+            let burst: Vec<f32> = (0..hop).map(|i| if i % 2 == 0 { 0.9 } else { -0.9 }).collect();
+            for _ in 0..4 {
+                self.feed(&burst, &burst);
+            }
+            for _ in 0..4 {
+                self.stereo(hop, false);
+            }
+        }
+
+        fn mono_bins(&mut self, bins: &mut [Complex<f32>]) {
+            let mut b = bins.to_vec();
+            crate::stft::SpectralProcessor::process_frame(&mut self.a.core, 0, bins);
+            super::reference_stft::SpectralProcessor::process_frame(&mut self.b.core, 0, &mut b);
+            for (i, (x, y)) in bins.iter().zip(&b).enumerate() {
+                assert_eq!(x.re.to_bits(), y.re.to_bits(), "bin {i} re");
+                assert_eq!(x.im.to_bits(), y.im.to_bits(), "bin {i} im");
+            }
+            self.check_cache();
+        }
+
+        fn mono(&mut self, len: usize, hostile: bool) {
+            let x = self.noise(len, hostile);
+            let (mut ya, mut yb) = (x.clone(), x);
+            self.a.process_in_place(0, &mut ya);
+            self.b.process_in_place(0, &mut yb);
+            Self::same(&ya, &yb);
+            self.check_cache();
+        }
+
+        fn stereo(&mut self, len: usize, hostile: bool) {
+            let l = self.noise(len, hostile);
+            let r = self.noise(len, hostile);
+            let (mut la, mut lb) = (l.clone(), l);
+            let (mut ra, mut rb) = (r.clone(), r);
+            self.a.process_stereo(&mut la, &mut ra);
+            self.b.process_stereo(&mut lb, &mut rb);
+            Self::same(&la, &lb);
+            Self::same(&ra, &rb);
+            self.check_cache();
+        }
+    }
+
+    #[test]
+    fn tracked_minimum_cache_matches_the_reference_after_events() {
+        let mut t = Pair::new(RepairConfig { sample_rate: 48_000.0, channels: 2, frame: 64, hop: 16 });
+        let tracked = RepairParams {
+            noise_source: NoiseSource::Tracked,
+            track_window_ms: 100.0,
+            rule: GainRule::Wiener,
+            decision_directed: true,
+            amount_db: 12.0,
+            ..RepairParams::default()
+        };
+        t.set(tracked);
+        // 16 sub-blocks of 18 frames fill the history.
+        for _ in 0..400 {
+            t.stereo(16, false);
+        }
+        assert!(t.saw_full);
+        t.reset();
+        for _ in 0..400 {
+            t.stereo(16, false);
+        }
+        // A new window restarts the tracker.
+        t.set(RepairParams { track_window_ms: 200.0, ..tracked });
+        for _ in 0..700 {
+            t.stereo(16, false);
+        }
+        // Both noise sources, the mid/side domain, profiles and learning.
+        t.set(RepairParams { noise_source: NoiseSource::Learned, ..tracked });
+        for _ in 0..50 {
+            t.stereo(16, false);
+        }
+        t.set(tracked);
+        for _ in 0..400 {
+            t.stereo(16, false);
+        }
+        t.set(RepairParams { stereo_link: StereoLink::MidSide, ..tracked });
+        for _ in 0..400 {
+            t.stereo(16, false);
+        }
+        let pw: Vec<f32> = (0..t.a.bins()).map(|k| 0.002 + 0.03 * (k % 7) as f32).collect();
+        assert!(t.a.set_profile(0, &pw));
+        assert!(t.b.set_profile(0, &pw));
+        for _ in 0..400 {
+            t.stereo(16, false);
+        }
+        let bytes = t.a.save_profile();
+        assert_eq!(bytes, t.b.save_profile());
+        assert!(t.a.load_profile(&bytes).is_ok());
+        assert!(t.b.load_profile(&bytes).is_ok());
+        for _ in 0..400 {
+            t.stereo(16, false);
+        }
+        t.a.clear_profile();
+        t.b.clear_profile();
+        for _ in 0..20 {
+            t.stereo(16, false);
+        }
+        assert!(t.a.set_profile(0, &pw));
+        assert!(t.b.set_profile(0, &pw));
+        assert!(t.a.set_profile(1, &pw));
+        assert!(t.b.set_profile(1, &pw));
+        for _ in 0..400 {
+            t.stereo(16, false);
+        }
+        t.a.start_learning();
+        t.b.start_learning();
+        for _ in 0..20 {
+            t.stereo(16, false);
+        }
+        assert_eq!(t.a.stop_learning(), t.b.stop_learning());
+        for _ in 0..400 {
+            t.stereo(16, false);
+        }
+        // A fresh instance with another frame and hop.
+        let mut u = Pair::new(RepairConfig { sample_rate: 48_000.0, channels: 1, frame: 32, hop: 8 });
+        u.set(tracked);
+        for _ in 0..700 {
+            u.mono(8, false);
+        }
+        assert!(u.saw_full);
+    }
+
+    #[test]
+    fn straight_spectral_subtraction_matches_the_reference_bits() {
+        let mut t = Pair::new(RepairConfig { sample_rate: 48_000.0, channels: 2, frame: 64, hop: 16 });
+        let d = RepairParams::default();
+        t.set(d);
+        for _ in 0..8 {
+            t.stereo(16, false);
+        }
+        let changes = [
+            RepairParams { amount_db: 0.0, ..d },
+            RepairParams { amount_db: 3.0, ..d },
+            RepairParams { amount_db: 96.0, ..d },
+            RepairParams { over_subtraction: 0.1, ..d },
+            RepairParams { over_subtraction: 10.0, ..d },
+            RepairParams { spectral_floor: 0.0, ..d },
+            RepairParams { spectral_floor: 1.0, ..d },
+            RepairParams { attack_ms: 0.0, ..d },
+            RepairParams { attack_ms: 2000.0, ..d },
+            RepairParams { release_ms: 0.0, ..d },
+            RepairParams { release_ms: 2000.0, ..d },
+            RepairParams { freq_smooth_bins: 0, ..d },
+            RepairParams { freq_smooth_bins: 3, ..d },
+            RepairParams { freq_smooth_bins: 32, ..d },
+            RepairParams { listen_removed: true, ..d },
+            RepairParams { enabled: false, ..d },
+            RepairParams { stereo_link: StereoLink::LinkedMax, ..d },
+            RepairParams { stereo_link: StereoLink::MidSide, ..d },
+            RepairParams { noise_source: NoiseSource::Tracked, ..d },
+            d,
+            RepairParams { decision_directed: true, ..d },
+            d,
+            RepairParams { mode: RepairMode::Gate, ..d },
+            d,
+            RepairParams { rule: GainRule::Wiener, ..d },
+            d,
+            RepairParams { rule: GainRule::MmseStsa, ..d },
+            d,
+            RepairParams { rule: GainRule::LogSpectralAmplitude, ..d },
+            d,
+            RepairParams { rule: GainRule::OmLsa, ..d },
+            d,
+            RepairParams { soft_knee: true, ..d },
+            d,
+            RepairParams { masking_strength: 1.0, ..d },
+            d,
+            RepairParams { two_step_snr: true, ..d },
+            d,
+            RepairParams { transient_preserve: true, ..d },
+            d,
+            RepairParams { threshold_db: 60.0, ..d },
+            RepairParams { dd_alpha: 0.5, ..d },
+            RepairParams { track_window_ms: 100.0, ..d },
+            RepairParams { track_limit_db: 96.0, ..d },
+            RepairParams { xi_min_db: -5.0, ..d },
+            RepairParams { transient_hold_ms: 0.0, transient_sensitivity: 10.0, ..d },
+            d,
+        ];
+        for p in changes {
+            t.set(p);
+            for _ in 0..4 {
+                t.stereo(16, false);
+            }
+        }
+        t.reset();
+        for _ in 0..4 {
+            t.stereo(16, true);
+        }
+        t.a.start_learning();
+        t.b.start_learning();
+        for _ in 0..4 {
+            t.stereo(16, false);
+        }
+        assert_eq!(t.a.stop_learning(), t.b.stop_learning());
+        for _ in 0..4 {
+            t.stereo(16, false);
+        }
+        let bytes = t.a.save_profile();
+        assert_eq!(bytes, t.b.save_profile());
+        t.a.clear_profile();
+        t.b.clear_profile();
+        for _ in 0..4 {
+            t.stereo(16, false);
+        }
+        assert!(t.a.load_profile(&bytes).is_ok());
+        assert!(t.b.load_profile(&bytes).is_ok());
+        for _ in 0..4 {
+            t.stereo(16, false);
+        }
+        // Small frames: the boundary sums and `nb <= 2 * r`.
+        for &(frame, hop, r) in &[(8usize, 2usize, 4usize), (4, 1, 32), (16, 4, 1), (256, 64, 4)] {
+            let mut u = Pair::new(RepairConfig { sample_rate: 48_000.0, channels: 1, frame, hop });
+            for &rr in &[r, 0] {
+                u.set(RepairParams { freq_smooth_bins: rr, ..d });
+                for _ in 0..4 {
+                    u.mono(hop, false);
+                }
+            }
+            u.set(d);
+            u.reset();
+            for _ in 0..4 {
+                u.mono(hop, true);
+            }
+        }
+    }
+
+    #[test]
+    fn rules_music_onsets_and_tracker_match_the_reference_bits() {
+        let mut t = Pair::new(RepairConfig { sample_rate: 48_000.0, channels: 2, frame: 64, hop: 16 });
+        let d = RepairParams::default();
+        let gate = RepairParams { mode: RepairMode::Gate, ..d };
+        let wiener = RepairParams { rule: GainRule::Wiener, ..d };
+        let mmse = RepairParams { rule: GainRule::MmseStsa, ..d };
+        let music = RepairParams::music();
+        let seq = [
+            gate,
+            RepairParams { rule: GainRule::Wiener, decision_directed: true, ..gate },
+            RepairParams { masking_strength: 1.0, ..gate },
+            RepairParams { soft_knee: true, ..gate },
+            wiener,
+            RepairParams { decision_directed: true, ..wiener },
+            RepairParams { xi_min_db: -50.0, ..wiener },
+            RepairParams { decision_directed: true, xi_min_db: -5.0, ..wiener },
+            RepairParams { two_step_snr: true, ..wiener },
+            mmse,
+            RepairParams { decision_directed: true, ..mmse },
+            RepairParams { xi_min_db: -50.0, ..mmse },
+            RepairParams { decision_directed: true, xi_min_db: -5.0, ..mmse },
+            RepairParams { soft_knee: true, ..mmse },
+            RepairParams { masking_strength: 1.0, ..mmse },
+            RepairParams { two_step_snr: true, ..mmse },
+            RepairParams { transient_preserve: true, ..mmse },
+            RepairParams { transient_preserve: true, transient_hold_ms: 0.0, ..mmse },
+            RepairParams { soft_knee: true, masking_strength: 1.0, ..mmse },
+            RepairParams {
+                soft_knee: true,
+                masking_strength: 1.0,
+                two_step_snr: true,
+                transient_preserve: true,
+                ..mmse
+            },
+            music,
+            RepairParams { stereo_link: StereoLink::Independent, ..music },
+            RepairParams { stereo_link: StereoLink::LinkedMax, ..music },
+            RepairParams { stereo_link: StereoLink::MidSide, ..music },
+            RepairParams { soft_knee: true, ..d },
+            RepairParams { masking_strength: 1.0, ..d },
+            RepairParams { two_step_snr: true, ..d },
+            RepairParams { transient_preserve: true, ..d },
+            RepairParams { rule: GainRule::LogSpectralAmplitude, ..d },
+            RepairParams { rule: GainRule::OmLsa, ..d },
+            RepairParams { rule: GainRule::LogSpectralAmplitude, soft_knee: true, ..d },
+            RepairParams { rule: GainRule::OmLsa, masking_strength: 1.0, ..d },
+            d,
+        ];
+        for p in seq {
+            t.set(p);
+            for _ in 0..6 {
+                t.stereo(16, false);
+            }
+            if p.transient_preserve {
+                t.saw_hold = false;
+                t.onset(16);
+                assert!(t.saw_hold, "no onset hold with {p:?}");
+            }
+        }
+        // Tracked, with the slots filling and then full, for the straight and
+        // music loops.
+        let tracked = RepairParams {
+            noise_source: NoiseSource::Tracked,
+            track_window_ms: 100.0,
+            ..d
+        };
+        let tracked_seq = [
+            RepairParams { rule: GainRule::Wiener, decision_directed: true, ..tracked },
+            RepairParams { rule: GainRule::MmseStsa, ..tracked },
+            RepairParams { rule: GainRule::MmseStsa, decision_directed: true, ..tracked },
+            RepairParams {
+                rule: GainRule::MmseStsa,
+                soft_knee: true,
+                masking_strength: 1.0,
+                two_step_snr: true,
+                ..tracked
+            },
+            RepairParams { noise_source: NoiseSource::Tracked, track_window_ms: 100.0, ..music },
+            RepairParams {
+                noise_source: NoiseSource::Tracked,
+                track_window_ms: 100.0,
+                stereo_link: StereoLink::Independent,
+                ..music
+            },
+            RepairParams { mode: RepairMode::Gate, ..tracked },
+            RepairParams { rule: GainRule::SpectralSubtraction, ..tracked },
+            tracked,
+        ];
+        let mut u = Pair::new(RepairConfig { sample_rate: 48_000.0, channels: 2, frame: 64, hop: 16 });
+        for p in tracked_seq {
+            u.reset();
+            u.saw_partial = false;
+            u.saw_full = false;
+            u.set(p);
+            for _ in 0..420 {
+                u.stereo(16, false);
+            }
+            assert!(u.saw_partial, "slots never filling for {p:?}");
+            assert!(u.saw_full, "slots never full for {p:?}");
+            if p.transient_preserve {
+                u.saw_hold = false;
+                u.onset(16);
+                assert!(u.saw_hold, "no tracked onset hold with {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn mmse_mask_floor_matches_the_reference_bits() {
+        let mut t = Pair::new(RepairConfig { sample_rate: 48_000.0, channels: 1, frame: 2048, hop: 512 });
+        t.flat_profile(1.0);
+        t.set(RepairParams {
+            rule: GainRule::MmseStsa,
+            masking_strength: 1.0,
+            over_subtraction: 1.0,
+            spectral_floor: 0.0,
+            amount_db: 96.0,
+            attack_ms: 0.0,
+            release_ms: 0.0,
+            freq_smooth_bins: 0,
+            ..RepairParams::default()
+        });
+        let mut bins = vec![Complex::new(1.0, 0.0); t.a.bins()];
+        bins[43] = Complex::new(10.0, 0.0);
+        for _ in 0..4 {
+            t.mono_bins(&mut bins);
         }
     }
 }
