@@ -282,6 +282,32 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     ((acc[0] + acc[4]) + (acc[1] + acc[5])) + ((acc[2] + acc[6]) + (acc[3] + acc[7])) + tail
 }
 
+/// [`dot`] for four outputs at once: the same eight sums and the same order per output.
+#[inline(always)]
+fn dot4(w: &[[f32; 4]], x: &[f32], y: &mut [f32]) {
+    let mut acc = [[0.0f32; 4]; 8];
+    let mut cw = w.chunks_exact(8);
+    let mut cx = x.chunks_exact(8);
+    for (w, x) in (&mut cw).zip(&mut cx) {
+        for k in 0..8 {
+            for l in 0..4 {
+                acc[k][l] += w[k][l] * x[k];
+            }
+        }
+    }
+    let mut tail = [0.0f32; 4];
+    for (w, x) in cw.remainder().iter().zip(cx.remainder()) {
+        for l in 0..4 {
+            tail[l] += w[l] * x;
+        }
+    }
+    for l in 0..4 {
+        y[l] += ((acc[0][l] + acc[4][l]) + (acc[1][l] + acc[5][l]))
+            + ((acc[2][l] + acc[6][l]) + (acc[3][l] + acc[7][l]))
+            + tail[l];
+    }
+}
+
 /// A weight matrix stored transposed (column after column) so that a
 /// matrix-vector product is a sequence of contiguous `out += w_col * x[c]`
 /// passes: pure vertical multiply-adds, no horizontal reductions.
@@ -313,11 +339,26 @@ impl Mat {
     #[inline(always)]
     fn add_rows(&self, r0: usize, r1: usize, x: &[f32], out: &mut [f32]) {
         let out = &mut out[..r1 - r0];
+        for (col, &xc) in self.t.chunks_exact(self.rows).zip(&x[..self.cols]) {
+            for (o, w) in out.iter_mut().zip(&col[r0..r1]) {
+                *o += w * xc;
+            }
+        }
+    }
+
+    /// Eight columns per pass, for matrices with at least eight columns.
+    #[inline(always)]
+    fn add_rows_wide(&self, r0: usize, r1: usize, x: &[f32], out: &mut [f32]) {
+        let out = &mut out[..r1 - r0];
         let n = out.len();
         let x = &x[..self.cols];
         let mut c = 0;
         while c + 8 <= x.len() {
-            let w: [&[f32]; 8] = std::array::from_fn(|k| &self.t[(c + k) * self.rows + r0..][..n]);
+            let base = c * self.rows + r0;
+            // `self.t` is `rows * cols` values and every caller has `r1 <= rows`.
+            let w: [&[f32]; 8] = std::array::from_fn(|k| unsafe {
+                self.t.get_unchecked(base + k * self.rows..base + k * self.rows + n)
+            });
             let xc: [f32; 8] = x[c..c + 8].try_into().unwrap();
             for r in 0..n {
                 let mut o = out[r];
@@ -333,9 +374,9 @@ impl Mat {
             }
             c += 8;
         }
-        for c in c..x.len() {
-            for (o, w) in out.iter_mut().zip(&self.t[c * self.rows + r0..][..n]) {
-                *o += w * x[c];
+        for (col, &xc) in self.t[c * self.rows..].chunks_exact(self.rows).zip(&x[c..]) {
+            for (o, w) in out.iter_mut().zip(&col[r0..r1]) {
+                *o += w * xc;
             }
         }
     }
@@ -405,6 +446,18 @@ impl Dense {
         Ok(Self { inputs, outputs, act, w: Mat::new(weights, outputs, inputs), b: bias })
     }
 
+    #[inline(always)]
+    fn process_wide(&mut self, x: &[f32], y: &mut [f32], fast: bool) {
+        let y = &mut y[..self.outputs];
+        y.copy_from_slice(&self.b);
+        if self.inputs >= 8 {
+            self.w.add_rows_wide(0, self.outputs, &x[..self.inputs], y);
+        } else {
+            self.w.add_rows(0, self.outputs, &x[..self.inputs], y);
+        }
+        self.act.apply_with(y, fast);
+    }
+
     #[inline]
     fn process(&mut self, x: &[f32], y: &mut [f32], fast: bool) {
         let y = &mut y[..self.outputs];
@@ -467,6 +520,47 @@ impl Gru {
             pre: vec![0.0; 3 * hidden],
             rh: vec![0.0; hidden],
         })
+    }
+
+    #[inline(never)]
+    fn process_wide(&mut self, x: &[f32], y: &mut [f32], fast: bool) {
+        let h = self.hidden;
+        let x = &x[..self.inputs];
+        self.pre.copy_from_slice(&self.b);
+        // z and r: rows 0..2h see the input and the previous state.
+        if self.inputs >= 8 {
+            self.wx.add_rows_wide(0, 2 * h, x, &mut self.pre[..2 * h]);
+        } else {
+            self.wx.add_rows(0, 2 * h, x, &mut self.pre[..2 * h]);
+        }
+        if self.hidden >= 8 {
+            self.wh.add_rows_wide(0, 2 * h, &self.h, &mut self.pre[..2 * h]);
+        } else {
+            self.wh.add_rows(0, 2 * h, &self.h, &mut self.pre[..2 * h]);
+        }
+        for v in &mut self.pre[..2 * h] {
+            *v = sigmoid_of(fast, *v);
+        }
+        for k in 0..h {
+            self.rh[k] = self.pre[h + k] * self.h[k];
+        }
+        // Candidate: input part plus U (r . h).
+        let (zr, n) = self.pre.split_at_mut(2 * h);
+        if self.inputs >= 8 {
+            self.wx.add_rows_wide(2 * h, 3 * h, x, n);
+        } else {
+            self.wx.add_rows(2 * h, 3 * h, x, n);
+        }
+        if self.hidden >= 8 {
+            self.wh.add_rows_wide(2 * h, 3 * h, &self.rh, n);
+        } else {
+            self.wh.add_rows(2 * h, 3 * h, &self.rh, n);
+        }
+        for k in 0..h {
+            let z = zr[k];
+            self.h[k] = flush(z * self.h[k] + (1.0 - z) * tanh_of(fast, n[k]));
+        }
+        y[..h].copy_from_slice(&self.h);
     }
 
     #[inline]
@@ -554,6 +648,44 @@ impl Lstm {
         })
     }
 
+    #[inline(never)]
+    fn process_wide(&mut self, x: &[f32], y: &mut [f32], fast: bool) {
+        let h = self.hidden;
+        self.pre.copy_from_slice(&self.b);
+        if self.inputs >= 8 {
+            self.wx.add_rows_wide(0, 4 * h, &x[..self.inputs], &mut self.pre);
+        } else {
+            self.wx.add_rows(0, 4 * h, &x[..self.inputs], &mut self.pre);
+        }
+        if self.hidden >= 8 {
+            self.wh.add_rows_wide(0, 4 * h, &self.h, &mut self.pre);
+        } else {
+            self.wh.add_rows(0, 4 * h, &self.h, &mut self.pre);
+        }
+        let (i, rest) = self.pre.split_at_mut(h);
+        let (f, rest) = rest.split_at_mut(h);
+        let (g, o) = rest.split_at_mut(h);
+        if fast {
+            let (c, hh) = (&mut self.c[..h], &mut self.h[..h]);
+            let (i, f, g, o) = (&i[..h], &f[..h], &g[..h], &o[..h]);
+            for k in 0..h {
+                let v = sigmoid_of(true, f[k]) * c[k]
+                    + sigmoid_of(true, i[k]) * tanh_of(true, g[k]);
+                c[k] = flush(v);
+                hh[k] = flush(sigmoid_of(true, o[k]) * tanh_of(true, v));
+            }
+            y[..h].copy_from_slice(&self.h);
+            return;
+        }
+        for k in 0..h {
+            let c = sigmoid_of(fast, f[k]) * self.c[k]
+                + sigmoid_of(fast, i[k]) * tanh_of(fast, g[k]);
+            self.c[k] = flush(c);
+            self.h[k] = flush(sigmoid_of(fast, o[k]) * tanh_of(fast, c));
+        }
+        y[..h].copy_from_slice(&self.h);
+    }
+
     #[inline]
     fn process(&mut self, x: &[f32], y: &mut [f32], fast: bool) {
         let h = self.hidden;
@@ -596,6 +728,8 @@ pub struct Conv1d {
     dilation: usize,
     act: Activation,
     w: Vec<f32>,
+    /// The same weights, four outputs side by side: `[tap][output / 4][input]`.
+    w4: Vec<[f32; 4]>,
     b: Vec<f32>,
     /// Ring of past input frames, `cap` frames of `inputs` values.
     hist: Vec<f32>,
@@ -629,12 +763,41 @@ impl Conv1d {
         check_data("conv1d bias", &bias, outputs)?;
         let cap = (kernel - 1) * dilation + 1;
         let hist = vec![0.0; mul(cap, inputs)?];
-        Ok(Self { inputs, outputs, kernel, dilation, act, w: weights, b: bias, hist, cap, pos: 0 })
+        let mut w4 = Vec::new();
+        if outputs % 4 == 0 {
+            for j in 0..kernel {
+                for o in 0..outputs / 4 {
+                    for i in 0..inputs {
+                        w4.push(std::array::from_fn(|l| weights[(o * 4 + l) * taps + j * inputs + i]));
+                    }
+                }
+            }
+        }
+        Ok(Self { inputs, outputs, kernel, dilation, act, w: weights, w4, b: bias, hist, cap, pos: 0 })
     }
 
     /// Samples of past input the layer looks at, `(kernel - 1) * dilation`.
     pub fn receptive_past(&self) -> usize {
         self.cap - 1
+    }
+
+    #[inline(never)]
+    fn process_wide(&mut self, x: &[f32], y: &mut [f32], fast: bool) {
+        let n = self.inputs;
+        self.pos = if self.pos + 1 == self.cap { 0 } else { self.pos + 1 };
+        self.hist[self.pos * n..(self.pos + 1) * n].copy_from_slice(&x[..n]);
+        let y = &mut y[..self.outputs];
+        y.copy_from_slice(&self.b);
+        let quads = self.outputs / 4;
+        for j in 0..self.kernel {
+            let back = j * self.dilation;
+            let idx = if back <= self.pos { self.pos - back } else { self.pos + self.cap - back };
+            let frame = &self.hist[idx * n..(idx + 1) * n];
+            for (o, yo) in y.chunks_exact_mut(4).enumerate() {
+                dot4(&self.w4[(j * quads + o) * n..][..n], frame, yo);
+            }
+        }
+        self.act.apply_with(y, fast);
     }
 
     #[inline]
@@ -696,6 +859,35 @@ impl Layer {
         }
     }
 
+    fn is_wide(&self) -> bool {
+        match self {
+            Self::Dense(l) => l.inputs >= 8,
+            Self::Gru(l) => l.inputs >= 8 || l.hidden >= 8,
+            Self::Lstm(l) => l.inputs >= 8 || l.hidden >= 8,
+            Self::Conv1d(l) => l.outputs >= 4 && l.outputs % 4 == 0,
+        }
+    }
+
+    /// Multiply-adds per sample; small models stay on the plain path.
+    fn work(&self) -> usize {
+        match self {
+            Self::Dense(l) => l.inputs * l.outputs,
+            Self::Gru(l) => 3 * l.hidden * (l.inputs + l.hidden),
+            Self::Lstm(l) => 4 * l.hidden * (l.inputs + l.hidden),
+            Self::Conv1d(l) => l.outputs * l.kernel * l.inputs,
+        }
+    }
+
+    #[inline(always)]
+    fn process_wide(&mut self, x: &[f32], y: &mut [f32], fast: bool) {
+        match self {
+            Self::Dense(l) => l.process_wide(x, y, fast),
+            Self::Gru(l) => l.process_wide(x, y, fast),
+            Self::Lstm(l) => l.process_wide(x, y, fast),
+            Self::Conv1d(l) => l.process_wide(x, y, fast),
+        }
+    }
+
     #[inline]
     fn process(&mut self, x: &[f32], y: &mut [f32], fast: bool) {
         match self {
@@ -750,6 +942,7 @@ pub struct Model {
     sample_rate: f32,
     residual: bool,
     fast: bool,
+    wide: bool,
     a: Vec<f32>,
     b: Vec<f32>,
 }
@@ -797,12 +990,18 @@ impl Model {
             return Err(ModelError::Chain(format!("last layer gives {width} values, need 1")));
         }
         let max = layers.iter().map(|l| l.sizes().1).max().unwrap_or(1).max(input_size);
+        // Below this many multiply-adds per sample, the per-layer wide calls
+        // cost more than the eight-column pass saves.
+        let wide = layers.iter().any(Layer::is_wide)
+            && layers.iter().all(|l| !matches!(l, Layer::Conv1d(c) if c.outputs % 4 != 0))
+            && layers.iter().fold(0usize, |t, l| t.saturating_add(l.work())) >= 280;
         Ok(Self {
             layers,
             input_size,
             sample_rate,
             residual,
             fast: false,
+            wide,
             a: vec![0.0; max],
             b: vec![0.0; max],
         })
@@ -890,10 +1089,8 @@ impl Model {
         self.layers.iter_mut().for_each(Layer::reset);
     }
 
-    /// One sample. `cond` is used only when `input_size()` is 2. Non-finite
-    /// input is treated as 0. Allocation-free.
     #[inline]
-    pub fn process_sample(&mut self, x: f32, cond: f32) -> f32 {
+    fn process_sample_narrow(&mut self, x: f32, cond: f32) -> f32 {
         let x = if x.is_finite() { x } else { 0.0 };
         let cond = if cond.is_finite() { cond } else { 0.0 };
         self.a[0] = x;
@@ -913,10 +1110,60 @@ impl Model {
         }
     }
 
+    #[inline(always)]
+    fn process_sample_wide_inner(&mut self, x: f32, cond: f32) -> f32 {
+        let x = if x.is_finite() { x } else { 0.0 };
+        let cond = if cond.is_finite() { cond } else { 0.0 };
+        self.a[0] = x;
+        if self.input_size == 2 {
+            self.a[1] = cond;
+        }
+        let (mut cur, mut next) = (&mut self.a, &mut self.b);
+        for l in self.layers.iter_mut() {
+            l.process_wide(cur, next, self.fast);
+            std::mem::swap(&mut cur, &mut next);
+        }
+        let y = cur[0] + if self.residual { x } else { 0.0 };
+        if y.is_finite() {
+            flush(y)
+        } else {
+            0.0
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn process_sample_wide(&mut self, x: f32, cond: f32) -> f32 {
+        self.process_sample_wide_inner(x, cond)
+    }
+
+    /// One sample. `cond` is used only when `input_size()` is 2. Non-finite
+    /// input is treated as 0. Allocation-free.
+    #[inline]
+    pub fn process_sample(&mut self, x: f32, cond: f32) -> f32 {
+        if self.wide {
+            self.process_sample_wide(x, cond)
+        } else {
+            self.process_sample_narrow(x, cond)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn process_block_wide(&mut self, buf: &mut [f32], cond: f32) {
+        for s in buf.iter_mut() {
+            *s = self.process_sample_wide_inner(*s, cond);
+        }
+    }
+
     /// Run a block in place with a constant conditioning value.
     pub fn process_block(&mut self, buf: &mut [f32], cond: f32) {
+        if self.wide {
+            self.process_block_wide(buf, cond);
+            return;
+        }
         for s in buf.iter_mut() {
-            *s = self.process_sample(*s, cond);
+            *s = self.process_sample_narrow(*s, cond);
         }
     }
 }
@@ -1025,5 +1272,119 @@ fn parse_layer(v: &serde_json::Value, k: usize) -> Result<Layer, ModelError> {
         other => Err(ModelError::Field(format!(
             "{what}.type \"{other}\" is not dense, gru, lstm or conv1d"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The blocked loops add in the same order as the plain ones, bit for bit.
+    #[test]
+    fn blocked_loops_match_the_plain_ones() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f32 / (1u64 << 53) as f32 * 2.0 - 1.0
+        };
+        for rows in 1..=12 {
+            for cols in 0..=20 {
+                let data: Vec<f32> = (0..rows * cols).map(|_| next()).collect();
+                let m = Mat::new(data, rows, cols);
+                let x: Vec<f32> = (0..cols).map(|_| next()).collect();
+                for (r0, r1) in [(0, rows), (0, rows / 2 + 1), (rows / 2, rows)] {
+                    if r0 >= r1 {
+                        continue;
+                    }
+                    let init: Vec<f32> = (0..r1 - r0).map(|_| next()).collect();
+                    let mut got = init.clone();
+                    m.add_rows_wide(r0, r1, &x, &mut got);
+                    let mut want = init;
+                    for (col, &xc) in m.t.chunks_exact(m.rows).zip(&x[..cols]) {
+                        for (o, w) in want.iter_mut().zip(&col[r0..r1]) {
+                            *o += w * xc;
+                        }
+                    }
+                    assert_eq!(got, want, "rows {rows} cols {cols} {r0}..{r1}");
+                }
+            }
+        }
+        for n in 0..=17 {
+            let w: Vec<[f32; 4]> = (0..n).map(|_| std::array::from_fn(|_| next())).collect();
+            let x: Vec<f32> = (0..n).map(|_| next()).collect();
+            let init: [f32; 4] = std::array::from_fn(|_| next());
+            let mut got = init;
+            dot4(&w, &x, &mut got);
+            let mut want = init;
+            for (l, out) in want.iter_mut().enumerate() {
+                let row: Vec<f32> = w.iter().map(|v| v[l]).collect();
+                *out += dot(&row, &x);
+            }
+            assert_eq!(got, want, "dot4 n {n}");
+        }
+    }
+
+    /// The wide path gives the same bits as the plain path, also after reset and a toggle.
+    #[test]
+    fn wide_path_matches_the_plain_path() {
+        let dense_wide = || vec![
+            Layer::Dense(Dense::new(1, 16, Activation::Relu, vec![0.1; 16], vec![0.01; 16]).unwrap()),
+            Layer::Dense(Dense::new(16, 16, Activation::Identity, vec![0.02; 256], vec![0.0; 16]).unwrap()),
+            Layer::Dense(Dense::new(16, 1, Activation::Identity, vec![0.02; 16], vec![0.0]).unwrap()),
+        ];
+        let gru_wide = || vec![
+            Layer::Gru(Gru::new(1, 16, vec![0.1; 48], vec![0.01; 768], vec![0.01; 48]).unwrap()),
+            Layer::Dense(Dense::new(16, 1, Activation::Identity, vec![0.02; 16], vec![0.0]).unwrap()),
+        ];
+        let lstm_wide = || vec![
+            Layer::Lstm(Lstm::new(1, 8, vec![0.1; 32], vec![0.02; 256], vec![0.01; 32]).unwrap()),
+            Layer::Dense(Dense::new(8, 1, Activation::Identity, vec![0.02; 8], vec![0.0]).unwrap()),
+        ];
+        let conv_wide = || {
+            let mut v = vec![Layer::Conv1d(
+                Conv1d::new(1, 8, 3, 1, Activation::Tanh, vec![0.05; 24], vec![0.0; 8]).unwrap(),
+            )];
+            for k in 1..8 {
+                v.push(Layer::Conv1d(
+                    Conv1d::new(8, 8, 3, 1 << k, Activation::Tanh, vec![0.02; 192], vec![0.0; 8])
+                        .unwrap(),
+                ));
+            }
+            v.push(Layer::Dense(Dense::new(8, 1, Activation::Identity, vec![0.02; 8], vec![0.0]).unwrap()));
+            v
+        };
+        let xs: Vec<f32> = (0..300).map(|k| ((k as f32) * 0.07).sin() * 0.8).collect();
+        let makers: [fn() -> Vec<Layer>; 4] = [dense_wide, gru_wide, lstm_wide, conv_wide];
+        for make in makers {
+            for fast in [false, true] {
+                let mut wide = Model::new(1, 48_000.0, true, make()).unwrap();
+                wide.set_fast_activations(fast);
+                assert!(wide.wide);
+                let mut plain = wide.clone();
+                plain.wide = false;
+                for &x in &xs {
+                    let (a, b) = (wide.process_sample(x, 0.3), plain.process_sample(x, 0.3));
+                    assert_eq!(a.to_bits(), b.to_bits());
+                }
+                wide.reset();
+                plain.reset();
+                let (mut wb, mut pb) = (xs.clone(), xs.clone());
+                for (a, b) in wb.chunks_mut(7).zip(pb.chunks_mut(7)) {
+                    wide.process_block(a, 0.3);
+                    plain.process_block(b, 0.3);
+                }
+                assert_eq!(wb, pb);
+                wide.reset();
+                plain.reset();
+                wide.set_fast_activations(!fast);
+                plain.set_fast_activations(!fast);
+                for &x in &xs {
+                    let (a, b) = (wide.process_sample(x, 0.3), plain.process_sample(x, 0.3));
+                    assert_eq!(a.to_bits(), b.to_bits());
+                }
+            }
+        }
     }
 }
