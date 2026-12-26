@@ -622,7 +622,7 @@ mod tests {
         let at = r.iter().position(|&p| p >= 1.0).unwrap();
         assert_eq!(at, DELAY);
         let mut hostile = vec![f32::NAN, f32::INFINITY, -f32::INFINITY, 1.0e30, -1.0e30, 1.0e-42];
-        hostile.extend(std::iter::repeat(0.0).take(60));
+        hostile.extend(std::iter::repeat_n(0.0, 60));
         assert!(raw_readings(&hostile).iter().all(|p| !p.is_nan()));
         let mut det = InterSample::new(2);
         let mut out = [0.0f32; 4];
@@ -656,7 +656,7 @@ mod tests {
         ];
         let mut best = 0.0f64;
         for (p, pattern) in patterns.iter().enumerate() {
-            let x: Vec<f32> = (0..600).map(|n| pattern(n)).collect();
+            let x: Vec<f32> = (0..600).map(pattern).collect();
             let peak = raw_readings(&x).iter().cloned().fold(0.0f64, f64::max);
             assert!(peak <= f64::from(target), "pattern {p}: {peak} above the target {target}");
             best = best.max(peak);

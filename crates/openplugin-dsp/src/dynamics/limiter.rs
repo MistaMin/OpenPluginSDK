@@ -358,7 +358,7 @@ impl Limiter {
             let mut k = 0;
             while k < len {
                 if unity && self.at_unity() {
-                    let run = peaks[k..].iter().position(|p| !(*p <= target)).unwrap_or(len - k);
+                    let run = peaks[k..].iter().position(|&p| p > target || p.is_nan()).unwrap_or(len - k);
                     if run > 0 {
                         self.unity_frames(channels, nc, start + k, run);
                         k += run;
