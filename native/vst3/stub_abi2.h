@@ -30,9 +30,14 @@ uint32_t op_shell_layout(uint32_t index, OpLayout* out) {
     std::strcpy(out->name, "Stereo");
     return 1;
 }
-uint32_t op_shell_set_layout(void*, uint32_t index) { return index == 0; }
 uint32_t op_shell_layout_selected(void*) { return 0; }
+#ifndef OP_STUB_OWN_PREPARE
+uint32_t op_shell_set_layout(void*, uint32_t index) { return index == 0; }
 void op_shell_set_offline(void*, uint32_t) {}
+// ABI 13: these stand-ins have nothing to prepare.
+void* op_shell_create_unprepared(double rate, uint32_t max_block, uint32_t channels) { return op_shell_create(rate, max_block, channels); }
+uint32_t op_shell_prepare(void* instance) { return instance != nullptr; }
+#endif
 #ifndef OP_STUB_OWN_TRACK
 uint32_t op_shell_set_track_info(void*, const char*, uint32_t, uint32_t) { return 1; }
 #endif

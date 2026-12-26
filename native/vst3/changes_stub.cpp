@@ -18,7 +18,11 @@
 //     a plugin's Plugin::max_latency declares it. op_stub_changes_declare_max(0)
 //     makes engines made after it declare none (the largest is then the
 //     latency), as a plugin without the declaration: the negative control of
-//     the bypass that follows the latency.
+//     the bypass that follows the latency;
+//   - every prepare is noted (op_stub_changes_prepared): how many the newest engine
+//     had, and the value and the offline mode of the last one. As in the Rust library,
+//     op_shell_create and op_shell_set_layout prepare, op_shell_create_unprepared does
+//     not, and op_shell_prepare does it with the values stored so far.
 // op_stub_changes_* are test hooks: the proof reads which threads called
 // op_shell_take_changes and op_shell_latency.
 #include "op_shell.h"
@@ -35,6 +39,7 @@
 
 #define OP_STUB_OWN_CHANGES 1
 #define OP_STUB_OWN_ABI9 1
+#define OP_STUB_OWN_PREPARE 1
 
 namespace {
 constexpr double kMaxLookahead = 256.0;
@@ -46,6 +51,18 @@ struct Stub {
     std::atomic<bool> renamed{false};
     bool declaresMax = true;
     float level = 1.0f;
+    bool ready = true;  // false until op_shell_prepare, for op_shell_create_unprepared
+    bool offline = false;
+    uint32_t prepares = 0;
+    float preparedValue = -1.0f;
+    bool preparedOffline = false;
+    void prepare() {
+        apply();
+        ready = true;
+        ++prepares;
+        preparedValue = value.load();
+        preparedOffline = offline;
+    }
     void apply() {
         const float v = value.load();
         const uint32_t next = static_cast<uint32_t>(std::lround(std::fmin(std::fmax(v, 0.0f), 1.0f) * kMaxLookahead));
@@ -111,6 +128,16 @@ OP_STUB_EXPORT uint32_t op_stub_changes_engines(void) { return gCreated.load(); 
 // The parameter's value at the last op_shell_reset of any engine.
 OP_STUB_EXPORT float op_stub_changes_reset_value(void) { return gResetValue.load(); }
 
+// The newest engine: its prepares so far, and the value and mode of the last one. 0 when there is none.
+OP_STUB_EXPORT uint32_t op_stub_changes_prepared(uint32_t* prepares, float* value, uint32_t* offline) {
+    Stub* stub = gLast.load();
+    if (!stub || !prepares || !value || !offline) return 0;
+    *prepares = stub->prepares;
+    *value = stub->preparedValue;
+    *offline = stub->preparedOffline ? 1 : 0;
+    return 1;
+}
+
 uint32_t op_shell_take_changes(void* instance) {
     if (!instance) return 0;
     (pthread_main_np() ? gTakesMain : gTakesOther).fetch_add(1);
@@ -148,9 +175,10 @@ uint32_t op_shell_param(uint32_t index, OpParamDesc* out) {
 }
 double op_shell_to_plain(uint32_t, double normalized) { return normalized; }
 double op_shell_to_normalized(uint32_t, double plain) { return plain; }
-void* op_shell_create(double, uint32_t, uint32_t) {
+void* op_shell_create_unprepared(double, uint32_t, uint32_t) {
     Stub* stub = new (std::nothrow) Stub;
     if (stub) {
+        stub->ready = false;
         stub->declaresMax = gDeclareMax.load();
         {
             std::lock_guard<std::mutex> lock(gLiveLock);
@@ -160,6 +188,24 @@ void* op_shell_create(double, uint32_t, uint32_t) {
         gCreated.fetch_add(1);
     }
     return stub;
+}
+void* op_shell_create(double rate, uint32_t max_block, uint32_t channels) {
+    Stub* stub = static_cast<Stub*>(op_shell_create_unprepared(rate, max_block, channels));
+    if (stub) stub->prepare();
+    return stub;
+}
+uint32_t op_shell_prepare(void* instance) {
+    if (!instance) return 0;
+    if (!static_cast<Stub*>(instance)->ready) static_cast<Stub*>(instance)->prepare();
+    return 1;
+}
+uint32_t op_shell_set_layout(void* instance, uint32_t index) {
+    if (!instance || index != 0) return 0;
+    if (static_cast<Stub*>(instance)->ready) static_cast<Stub*>(instance)->prepare();
+    return 1;
+}
+void op_shell_set_offline(void* instance, uint32_t offline) {
+    if (instance) static_cast<Stub*>(instance)->offline = offline != 0;
 }
 void op_shell_destroy(void* instance) {
     Stub* stub = static_cast<Stub*>(instance);
@@ -194,6 +240,7 @@ float op_shell_get_normalized(void* instance, uint32_t index) { return op_shell_
 uint32_t op_shell_process(void* instance, const float* in_left, const float* in_right, float* out_left, float* out_right, uint32_t frames) {
     if (!instance || !in_left || !out_left) return 0;
     Stub& stub = *static_cast<Stub*>(instance);
+    if (!stub.ready) return 0;
     stub.apply();
     for (uint32_t i = 0; i < frames; ++i) out_left[i] = in_left[i] * stub.level;
     if (in_right && out_right)
