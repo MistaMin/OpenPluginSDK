@@ -1,0 +1,4641 @@
+{
+  "slice": "examples",
+  "nodes": [
+    {
+      "id": "openplugin_core::Plugin",
+      "kind": "trait",
+      "file": "crates/openplugin-core/src/plugin.rs",
+      "line": 104
+    },
+    {
+      "id": "openplugin_core::Editor",
+      "kind": "trait",
+      "file": "crates/openplugin-core/src/editor/mod.rs",
+      "line": 110
+    },
+    {
+      "id": "example_ara",
+      "kind": "crate",
+      "file": "examples/ara/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "example_ara::encode_peak",
+      "kind": "fn",
+      "file": "examples/ara/src/lib.rs",
+      "line": 42
+    },
+    {
+      "id": "example_ara::decode_peak",
+      "kind": "fn",
+      "file": "examples/ara/src/lib.rs",
+      "line": 50
+    },
+    {
+      "id": "example_ara::encode_count",
+      "kind": "fn",
+      "file": "examples/ara/src/lib.rs",
+      "line": 59
+    },
+    {
+      "id": "example_ara::decode_count",
+      "kind": "fn",
+      "file": "examples/ara/src/lib.rs",
+      "line": 66
+    },
+    {
+      "id": "example_ara::MAX_FRAMES",
+      "kind": "const",
+      "file": "examples/ara/src/lib.rs",
+      "line": 74
+    },
+    {
+      "id": "example_ara::QUEUE",
+      "kind": "const",
+      "file": "examples/ara/src/lib.rs",
+      "line": 77
+    },
+    {
+      "id": "example_ara::Clip",
+      "kind": "struct",
+      "file": "examples/ara/src/lib.rs",
+      "line": 80
+    },
+    {
+      "id": "example_ara::Clips",
+      "kind": "type",
+      "file": "examples/ara/src/lib.rs",
+      "line": 87
+    },
+    {
+      "id": "example_ara::Table",
+      "kind": "struct",
+      "file": "examples/ara/src/lib.rs",
+      "line": 101
+    },
+    {
+      "id": "example_ara::analyse",
+      "kind": "fn",
+      "file": "examples/ara/src/lib.rs",
+      "line": 108
+    },
+    {
+      "id": "example_ara::table",
+      "kind": "fn",
+      "file": "examples/ara/src/lib.rs",
+      "line": 148
+    },
+    {
+      "id": "example_ara::Main",
+      "kind": "struct",
+      "file": "examples/ara/src/lib.rs",
+      "line": 165
+    },
+    {
+      "id": "example_ara::AraExample",
+      "kind": "struct",
+      "file": "examples/ara/src/lib.rs",
+      "line": 208
+    },
+    {
+      "id": "example_ara::report",
+      "kind": "fn",
+      "file": "examples/ara/src/lib.rs",
+      "line": 330
+    },
+    {
+      "id": "example_ara::op_stub_ara_report",
+      "kind": "fn",
+      "file": "examples/ara/src/lib.rs",
+      "line": 363
+    },
+    {
+      "id": "example_compressor",
+      "kind": "crate",
+      "file": "examples/compressor/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "example_compressor::index",
+      "kind": "fn",
+      "file": "examples/compressor/src/lib.rs",
+      "line": 30
+    },
+    {
+      "id": "example_compressor::gain",
+      "kind": "fn",
+      "file": "examples/compressor/src/lib.rs",
+      "line": 33
+    },
+    {
+      "id": "example_compressor::compress",
+      "kind": "fn",
+      "file": "examples/compressor/src/lib.rs",
+      "line": 38
+    },
+    {
+      "id": "example_compressor::Compressor",
+      "kind": "struct",
+      "file": "examples/compressor/src/lib.rs",
+      "line": 50
+    },
+    {
+      "id": "example_compressor::curve",
+      "kind": "fn",
+      "file": "examples/compressor/src/lib.rs",
+      "line": 134
+    },
+    {
+      "id": "example_compressor::make_editor",
+      "kind": "fn",
+      "file": "examples/compressor/src/lib.rs",
+      "line": 138
+    },
+    {
+      "id": "example_console_eq",
+      "kind": "crate",
+      "file": "examples/console_eq/src/main.rs",
+      "line": 1
+    },
+    {
+      "id": "example_console_eq::ConsoleEqPlugin",
+      "kind": "struct",
+      "file": "examples/console_eq/src/main.rs",
+      "line": 23
+    },
+    {
+      "id": "example_console_eq::ConsoleEqPlugin::update_filters",
+      "kind": "fn",
+      "file": "examples/console_eq/src/main.rs",
+      "line": 48
+    },
+    {
+      "id": "example_console_eq::ConsoleEqPlugin::render_gui",
+      "kind": "fn",
+      "file": "examples/console_eq/src/main.rs",
+      "line": 58
+    },
+    {
+      "id": "example_console_eq::main",
+      "kind": "fn",
+      "file": "examples/console_eq/src/main.rs",
+      "line": 149
+    },
+    {
+      "id": "example_cpp_bridge",
+      "kind": "crate",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "example_cpp_bridge::ffi",
+      "kind": "module",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 23
+    },
+    {
+      "id": "example_cpp_bridge::ffi::OnePoleGain",
+      "kind": "type",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 27
+    },
+    {
+      "id": "example_cpp_bridge::ffi::new_dsp",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 29
+    },
+    {
+      "id": "example_cpp_bridge::ffi::prepare",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 30
+    },
+    {
+      "id": "example_cpp_bridge::ffi::reset",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 31
+    },
+    {
+      "id": "example_cpp_bridge::ffi::set_cutoff_hz",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 32
+    },
+    {
+      "id": "example_cpp_bridge::ffi::set_gain_db",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 33
+    },
+    {
+      "id": "example_cpp_bridge::ffi::cutoff_hz",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 34
+    },
+    {
+      "id": "example_cpp_bridge::ffi::gain_db",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 35
+    },
+    {
+      "id": "example_cpp_bridge::ffi::process",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 36
+    },
+    {
+      "id": "example_cpp_bridge::ffi::save_state",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 37
+    },
+    {
+      "id": "example_cpp_bridge::ffi::load_state",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 38
+    },
+    {
+      "id": "example_cpp_bridge::ffi::set_fault",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 39
+    },
+    {
+      "id": "example_cpp_bridge::Fault",
+      "kind": "enum",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 67
+    },
+    {
+      "id": "example_cpp_bridge::CppBridge",
+      "kind": "struct",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 83
+    },
+    {
+      "id": "example_cpp_bridge::CppBridge::last_error",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 111
+    },
+    {
+      "id": "example_cpp_bridge::CppBridge::is_ready",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 116
+    },
+    {
+      "id": "example_cpp_bridge::CppBridge::inject_fault",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 121
+    },
+    {
+      "id": "example_cpp_bridge::CppBridge::run_dsp",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 134
+    },
+    {
+      "id": "example_cpp_bridge::counted_new",
+      "kind": "module",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 230
+    },
+    {
+      "id": "example_cpp_bridge::counted_new::HEADER",
+      "kind": "const",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 232
+    },
+    {
+      "id": "example_cpp_bridge::counted_new::opb_rust_alloc",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 237
+    },
+    {
+      "id": "example_cpp_bridge::counted_new::opb_rust_free",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/lib.rs",
+      "line": 252
+    },
+    {
+      "id": "example_design_editor",
+      "kind": "crate",
+      "file": "examples/design_editor/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "example_design_editor::INFO",
+      "kind": "const",
+      "file": "examples/design_editor/src/lib.rs",
+      "line": 22
+    },
+    {
+      "id": "example_design_editor::DESIGN",
+      "kind": "const",
+      "file": "examples/design_editor/src/lib.rs",
+      "line": 34
+    },
+    {
+      "id": "example_design_editor::DesignDemo",
+      "kind": "struct",
+      "file": "examples/design_editor/src/lib.rs",
+      "line": 37
+    },
+    {
+      "id": "example_design_editor::make_editor",
+      "kind": "fn",
+      "file": "examples/design_editor/src/lib.rs",
+      "line": 122
+    },
+    {
+      "id": "example_design_editor::bin::snapshot::main",
+      "kind": "fn",
+      "file": "examples/design_editor/src/bin/snapshot.rs",
+      "line": 5
+    },
+    {
+      "id": "example_editor",
+      "kind": "crate",
+      "file": "examples/editor/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "example_editor::INFO",
+      "kind": "const",
+      "file": "examples/editor/src/lib.rs",
+      "line": 43
+    },
+    {
+      "id": "example_editor::files",
+      "kind": "module",
+      "file": "examples/editor/src/lib.rs",
+      "line": 54
+    },
+    {
+      "id": "example_editor::presets",
+      "kind": "fn",
+      "file": "examples/editor/src/lib.rs",
+      "line": 59
+    },
+    {
+      "id": "example_editor::Shared",
+      "kind": "struct",
+      "file": "examples/editor/src/lib.rs",
+      "line": 65
+    },
+    {
+      "id": "example_editor::EditorGain",
+      "kind": "struct",
+      "file": "examples/editor/src/lib.rs",
+      "line": 82
+    },
+    {
+      "id": "example_editor::WIDTH",
+      "kind": "const",
+      "file": "examples/editor/src/lib.rs",
+      "line": 159
+    },
+    {
+      "id": "example_editor::HEIGHT",
+      "kind": "const",
+      "file": "examples/editor/src/lib.rs",
+      "line": 160
+    },
+    {
+      "id": "example_editor::MIN_SIZE",
+      "kind": "const",
+      "file": "examples/editor/src/lib.rs",
+      "line": 162
+    },
+    {
+      "id": "example_editor::MAX_SIZE",
+      "kind": "const",
+      "file": "examples/editor/src/lib.rs",
+      "line": 163
+    },
+    {
+      "id": "example_editor::LARGE_SIZE",
+      "kind": "const",
+      "file": "examples/editor/src/lib.rs",
+      "line": 165
+    },
+    {
+      "id": "example_editor::KNOB",
+      "kind": "const",
+      "file": "examples/editor/src/lib.rs",
+      "line": 167
+    },
+    {
+      "id": "example_editor::SWITCH",
+      "kind": "const",
+      "file": "examples/editor/src/lib.rs",
+      "line": 168
+    },
+    {
+      "id": "example_editor::METER",
+      "kind": "const",
+      "file": "examples/editor/src/lib.rs",
+      "line": 169
+    },
+    {
+      "id": "example_editor::DRAG_RANGE",
+      "kind": "const",
+      "file": "examples/editor/src/lib.rs",
+      "line": 171
+    },
+    {
+      "id": "example_editor::Layout",
+      "kind": "struct",
+      "file": "examples/editor/src/lib.rs",
+      "line": 176
+    },
+    {
+      "id": "example_editor::layout",
+      "kind": "fn",
+      "file": "examples/editor/src/lib.rs",
+      "line": 187
+    },
+    {
+      "id": "example_editor::controls_for",
+      "kind": "fn",
+      "file": "examples/editor/src/lib.rs",
+      "line": 202
+    },
+    {
+      "id": "example_editor::rect",
+      "kind": "fn",
+      "file": "examples/editor/src/lib.rs",
+      "line": 208
+    },
+    {
+      "id": "example_editor::GainEditor",
+      "kind": "struct",
+      "file": "examples/editor/src/lib.rs",
+      "line": 214
+    },
+    {
+      "id": "example_editor::KNOB_REACH",
+      "kind": "const",
+      "file": "examples/editor/src/lib.rs",
+      "line": 236
+    },
+    {
+      "id": "example_editor::RING_REACH",
+      "kind": "const",
+      "file": "examples/editor/src/lib.rs",
+      "line": 238
+    },
+    {
+      "id": "example_editor::LEGEND_REACH",
+      "kind": "const",
+      "file": "examples/editor/src/lib.rs",
+      "line": 240
+    },
+    {
+      "id": "example_editor::METER_REACH",
+      "kind": "const",
+      "file": "examples/editor/src/lib.rs",
+      "line": 242
+    },
+    {
+      "id": "example_editor::ladder_picture",
+      "kind": "fn",
+      "file": "examples/editor/src/lib.rs",
+      "line": 247
+    },
+    {
+      "id": "example_editor::make_editor",
+      "kind": "fn",
+      "file": "examples/editor/src/lib.rs",
+      "line": 333
+    },
+    {
+      "id": "example_editor::Shared::take_peak",
+      "kind": "fn",
+      "file": "examples/editor/src/lib.rs",
+      "line": 77
+    },
+    {
+      "id": "example_editor::GainEditor::new",
+      "kind": "fn",
+      "file": "examples/editor/src/lib.rs",
+      "line": 259
+    },
+    {
+      "id": "example_editor::GainEditor::level_db",
+      "kind": "fn",
+      "file": "examples/editor/src/lib.rs",
+      "line": 277
+    },
+    {
+      "id": "example_editor::GainEditor::reach",
+      "kind": "fn",
+      "file": "examples/editor/src/lib.rs",
+      "line": 282
+    },
+    {
+      "id": "example_editor::GainEditor::collect_damage",
+      "kind": "fn",
+      "file": "examples/editor/src/lib.rs",
+      "line": 297
+    },
+    {
+      "id": "example_editor::GainEditor::values",
+      "kind": "fn",
+      "file": "examples/editor/src/lib.rs",
+      "line": 311
+    },
+    {
+      "id": "example_editor::GainEditor::last_file",
+      "kind": "fn",
+      "file": "examples/editor/src/lib.rs",
+      "line": 317
+    },
+    {
+      "id": "example_editor::GainEditor::remember",
+      "kind": "fn",
+      "file": "examples/editor/src/lib.rs",
+      "line": 321
+    },
+    {
+      "id": "example_editor::GainEditor::is_bound",
+      "kind": "fn",
+      "file": "examples/editor/src/lib.rs",
+      "line": 327
+    },
+    {
+      "id": "example_editor::bin::frames::view_frame",
+      "kind": "fn",
+      "file": "examples/editor/src/bin/frames.rs",
+      "line": 17
+    },
+    {
+      "id": "example_editor::bin::frames::run",
+      "kind": "fn",
+      "file": "examples/editor/src/bin/frames.rs",
+      "line": 26
+    },
+    {
+      "id": "example_editor::bin::frames::main",
+      "kind": "fn",
+      "file": "examples/editor/src/bin/frames.rs",
+      "line": 42
+    },
+    {
+      "id": "example_editor::bin::window::main",
+      "kind": "fn",
+      "file": "examples/editor/src/bin/window.rs",
+      "line": 6
+    },
+    {
+      "id": "example_editor::bin::snapshot::main",
+      "kind": "fn",
+      "file": "examples/editor/src/bin/snapshot.rs",
+      "line": 6
+    },
+    {
+      "id": "example_editor::bin::lv2_ttl::main",
+      "kind": "fn",
+      "file": "examples/editor/src/bin/lv2_ttl.rs",
+      "line": 5
+    },
+    {
+      "id": "example_expression_synth",
+      "kind": "crate",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "example_expression_synth::VOICES",
+      "kind": "const",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 41
+    },
+    {
+      "id": "example_expression_synth::GAIN",
+      "kind": "const",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 43
+    },
+    {
+      "id": "example_expression_synth::TONE",
+      "kind": "const",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 44
+    },
+    {
+      "id": "example_expression_synth::INFO",
+      "kind": "const",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 54
+    },
+    {
+      "id": "example_expression_synth::VoiceSnapshot",
+      "kind": "struct",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 67
+    },
+    {
+      "id": "example_expression_synth::FIELDS",
+      "kind": "const",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 82
+    },
+    {
+      "id": "example_expression_synth::VoiceView",
+      "kind": "struct",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 86
+    },
+    {
+      "id": "example_expression_synth::Osc",
+      "kind": "struct",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 151
+    },
+    {
+      "id": "example_expression_synth::ATTACK_S",
+      "kind": "const",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 157
+    },
+    {
+      "id": "example_expression_synth::RELEASE_S",
+      "kind": "const",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 158
+    },
+    {
+      "id": "example_expression_synth::VIBRATO_HZ",
+      "kind": "const",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 159
+    },
+    {
+      "id": "example_expression_synth::ExpressionSynth",
+      "kind": "struct",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 161
+    },
+    {
+      "id": "example_expression_synth::db",
+      "kind": "fn",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 184
+    },
+    {
+      "id": "example_expression_synth::VoiceView::store",
+      "kind": "fn",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 99
+    },
+    {
+      "id": "example_expression_synth::VoiceView::voice",
+      "kind": "fn",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 118
+    },
+    {
+      "id": "example_expression_synth::VoiceView::active",
+      "kind": "fn",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 135
+    },
+    {
+      "id": "example_expression_synth::VoiceView::find",
+      "kind": "fn",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 140
+    },
+    {
+      "id": "example_expression_synth::VoiceView::blocks",
+      "kind": "fn",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 144
+    },
+    {
+      "id": "example_expression_synth::ExpressionSynth::publish",
+      "kind": "fn",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 189
+    },
+    {
+      "id": "example_expression_synth::ExpressionSynth::sample",
+      "kind": "fn",
+      "file": "examples/expression_synth/src/lib.rs",
+      "line": 213
+    },
+    {
+      "id": "example_gain",
+      "kind": "crate",
+      "file": "examples/gain/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "example_gain::GainPlugin",
+      "kind": "struct",
+      "file": "examples/gain/src/lib.rs",
+      "line": 20
+    },
+    {
+      "id": "example_gain::bin::main",
+      "kind": "fn",
+      "file": "examples/gain/src/main.rs",
+      "line": 4
+    },
+    {
+      "id": "perf_guide",
+      "kind": "crate",
+      "file": "examples/perf_guide/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "perf_guide::approx",
+      "kind": "module",
+      "file": "examples/perf_guide/src/lib.rs",
+      "line": 20
+    },
+    {
+      "id": "perf_guide::kernels",
+      "kind": "module",
+      "file": "examples/perf_guide/src/lib.rs",
+      "line": 21
+    },
+    {
+      "id": "perf_guide::stability",
+      "kind": "module",
+      "file": "examples/perf_guide/src/lib.rs",
+      "line": 22
+    },
+    {
+      "id": "perf_guide::stable_filter",
+      "kind": "module",
+      "file": "examples/perf_guide/src/lib.rs",
+      "line": 23
+    },
+    {
+      "id": "perf_guide::Kernel",
+      "kind": "trait",
+      "file": "examples/perf_guide/src/lib.rs",
+      "line": 26
+    },
+    {
+      "id": "perf_guide::INFO",
+      "kind": "const",
+      "file": "examples/perf_guide/src/lib.rs",
+      "line": 44
+    },
+    {
+      "id": "perf_guide::Rig",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/lib.rs",
+      "line": 57
+    },
+    {
+      "id": "perf_guide::approx::fast_tanh",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/approx.rs",
+      "line": 15
+    },
+    {
+      "id": "perf_guide::approx::fast_tanh_cheap",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/approx.rs",
+      "line": 27
+    },
+    {
+      "id": "perf_guide::approx::fast_exp",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/approx.rs",
+      "line": 37
+    },
+    {
+      "id": "perf_guide::approx::fast_sin",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/approx.rs",
+      "line": 52
+    },
+    {
+      "id": "perf_guide::approx::ErrorReport",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/approx.rs",
+      "line": 67
+    },
+    {
+      "id": "perf_guide::approx::scan",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/approx.rs",
+      "line": 76
+    },
+    {
+      "id": "perf_guide::approx::measure_errors",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/approx.rs",
+      "line": 102
+    },
+    {
+      "id": "perf_guide::kernels::AllocPerBlock",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 18
+    },
+    {
+      "id": "perf_guide::kernels::Preallocated",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 34
+    },
+    {
+      "id": "perf_guide::kernels::Decay",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 60
+    },
+    {
+      "id": "perf_guide::kernels::SweptLowpass",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 99
+    },
+    {
+      "id": "perf_guide::kernels::SweptLowpass::new",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 108
+    },
+    {
+      "id": "perf_guide::kernels::SweptLowpass::coeff_at",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 113
+    },
+    {
+      "id": "perf_guide::kernels::SmoothMode",
+      "kind": "enum",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 167
+    },
+    {
+      "id": "perf_guide::kernels::SmoothedGain",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 178
+    },
+    {
+      "id": "perf_guide::kernels::SmoothedGain::new",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 188
+    },
+    {
+      "id": "perf_guide::kernels::apply_curve",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 239
+    },
+    {
+      "id": "perf_guide::kernels::PARTIALS",
+      "kind": "const",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 253
+    },
+    {
+      "id": "perf_guide::kernels::Partial",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 256
+    },
+    {
+      "id": "perf_guide::kernels::PartialsAos",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 268
+    },
+    {
+      "id": "perf_guide::kernels::PartialsAos::new",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 273
+    },
+    {
+      "id": "perf_guide::kernels::PartialsSoa",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 298
+    },
+    {
+      "id": "perf_guide::kernels::PartialsSoa::new",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 305
+    },
+    {
+      "id": "perf_guide::kernels::curve",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 335
+    },
+    {
+      "id": "perf_guide::kernels::CurveIndexed",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 342
+    },
+    {
+      "id": "perf_guide::kernels::CurveIndexed::new",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 347
+    },
+    {
+      "id": "perf_guide::kernels::CurveZip",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 373
+    },
+    {
+      "id": "perf_guide::kernels::CurveChunks",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 394
+    },
+    {
+      "id": "perf_guide::kernels::CurveZipF64",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 423
+    },
+    {
+      "id": "perf_guide::kernels::Map",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 447
+    },
+    {
+      "id": "perf_guide::kernels::drive",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 468
+    },
+    {
+      "id": "perf_guide::kernels::Sat1x",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 473
+    },
+    {
+      "id": "perf_guide::kernels::SatIir2x",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 487
+    },
+    {
+      "id": "perf_guide::kernels::SatIir2x::new",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 493
+    },
+    {
+      "id": "perf_guide::kernels::SatLinearPhase",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 526
+    },
+    {
+      "id": "perf_guide::kernels::SatLinearPhase::new",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 533
+    },
+    {
+      "id": "perf_guide::kernels::tdf2_lowpass",
+      "kind": "macro",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 570
+    },
+    {
+      "id": "perf_guide::kernels::Tdf2F32",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 618
+    },
+    {
+      "id": "perf_guide::kernels::Tdf2F64",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 619
+    },
+    {
+      "id": "perf_guide::kernels::BiquadLowpass",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 628
+    },
+    {
+      "id": "perf_guide::kernels::BiquadLowpass::new",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 636
+    },
+    {
+      "id": "perf_guide::kernels::ToneFilter",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 674
+    },
+    {
+      "id": "perf_guide::kernels::ToneFilter::new",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/kernels.rs",
+      "line": 681
+    },
+    {
+      "id": "perf_guide::stability::rbj_lowpass",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/stability.rs",
+      "line": 12
+    },
+    {
+      "id": "perf_guide::stability::Lowpass",
+      "kind": "trait",
+      "file": "examples/perf_guide/src/stability.rs",
+      "line": 23
+    },
+    {
+      "id": "perf_guide::stability::sections",
+      "kind": "macro",
+      "file": "examples/perf_guide/src/stability.rs",
+      "line": 29
+    },
+    {
+      "id": "perf_guide::stability::Df1F32",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/stability.rs",
+      "line": 86
+    },
+    {
+      "id": "perf_guide::stability::Tdf2F32",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/stability.rs",
+      "line": 86
+    },
+    {
+      "id": "perf_guide::stability::Df1F64",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/stability.rs",
+      "line": 87
+    },
+    {
+      "id": "perf_guide::stability::Tdf2F64",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/stability.rs",
+      "line": 87
+    },
+    {
+      "id": "perf_guide::stability::SdkBiquad",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/stability.rs",
+      "line": 91
+    },
+    {
+      "id": "perf_guide::stability::SdkSvf",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/stability.rs",
+      "line": 107
+    },
+    {
+      "id": "perf_guide::stability::all_topologies",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/stability.rs",
+      "line": 122
+    },
+    {
+      "id": "perf_guide::stability::Modulated",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/stability.rs",
+      "line": 135
+    },
+    {
+      "id": "perf_guide::stability::modulation_run",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/stability.rs",
+      "line": 144
+    },
+    {
+      "id": "perf_guide::stability::sweep_run",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/stability.rs",
+      "line": 168
+    },
+    {
+      "id": "perf_guide::stability::step_settles_to",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/stability.rs",
+      "line": 188
+    },
+    {
+      "id": "perf_guide::stability::zipper",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/stability.rs",
+      "line": 200
+    },
+    {
+      "id": "perf_guide::stable_filter::CONTROL",
+      "kind": "const",
+      "file": "examples/perf_guide/src/stable_filter.rs",
+      "line": 41
+    },
+    {
+      "id": "perf_guide::stable_filter::FLUSH",
+      "kind": "const",
+      "file": "examples/perf_guide/src/stable_filter.rs",
+      "line": 43
+    },
+    {
+      "id": "perf_guide::stable_filter::StableFilter",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/stable_filter.rs",
+      "line": 45
+    },
+    {
+      "id": "perf_guide::stable_filter::StableFilter::set_rate",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/stable_filter.rs",
+      "line": 74
+    },
+    {
+      "id": "perf_guide::stable_filter::StableFilter::update",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/stable_filter.rs",
+      "line": 84
+    },
+    {
+      "id": "perf_guide::bin::RATE",
+      "kind": "const",
+      "file": "examples/perf_guide/src/main.rs",
+      "line": 23
+    },
+    {
+      "id": "perf_guide::bin::BLOCK",
+      "kind": "const",
+      "file": "examples/perf_guide/src/main.rs",
+      "line": 24
+    },
+    {
+      "id": "perf_guide::bin::RUNS",
+      "kind": "const",
+      "file": "examples/perf_guide/src/main.rs",
+      "line": 25
+    },
+    {
+      "id": "perf_guide::bin::Row",
+      "kind": "struct",
+      "file": "examples/perf_guide/src/main.rs",
+      "line": 27
+    },
+    {
+      "id": "perf_guide::bin::options",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/main.rs",
+      "line": 35
+    },
+    {
+      "id": "perf_guide::bin::measure",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/main.rs",
+      "line": 46
+    },
+    {
+      "id": "perf_guide::bin::perf",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/main.rs",
+      "line": 61
+    },
+    {
+      "id": "perf_guide::bin::stability_numbers",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/main.rs",
+      "line": 128
+    },
+    {
+      "id": "perf_guide::bin::main",
+      "kind": "fn",
+      "file": "examples/perf_guide/src/main.rs",
+      "line": 164
+    },
+    {
+      "id": "example_pinned",
+      "kind": "crate",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "example_pinned::LEVEL_ID",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 33
+    },
+    {
+      "id": "example_pinned::LEVEL_AU_ID",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 34
+    },
+    {
+      "id": "example_pinned::OFFSET_ID",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 35
+    },
+    {
+      "id": "example_pinned::INVERT_ID",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 36
+    },
+    {
+      "id": "example_pinned::DRIVE_ID",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 37
+    },
+    {
+      "id": "example_pinned::CLAP_ID",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 40
+    },
+    {
+      "id": "example_pinned::VST3_PROCESSOR",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 41
+    },
+    {
+      "id": "example_pinned::VST3_CONTROLLER",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 42
+    },
+    {
+      "id": "example_pinned::AU_IDS",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 43
+    },
+    {
+      "id": "example_pinned::AAX_IDS",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 44
+    },
+    {
+      "id": "example_pinned::LEVEL",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 46
+    },
+    {
+      "id": "example_pinned::OFFSET",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 47
+    },
+    {
+      "id": "example_pinned::INVERT",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 48
+    },
+    {
+      "id": "example_pinned::DRIVE",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 49
+    },
+    {
+      "id": "example_pinned::PIN_LEVEL",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 51
+    },
+    {
+      "id": "example_pinned::PIN_OFFSET",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 52
+    },
+    {
+      "id": "example_pinned::PIN_INVERT",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 53
+    },
+    {
+      "id": "example_pinned::PIN_DRIVE",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 54
+    },
+    {
+      "id": "example_pinned::PARAMS_PINNED_A",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 56
+    },
+    {
+      "id": "example_pinned::PARAMS_PINNED_B",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 57
+    },
+    {
+      "id": "example_pinned::PARAMS_PLAIN_A",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 58
+    },
+    {
+      "id": "example_pinned::PARAMS_PLAIN_B",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 59
+    },
+    {
+      "id": "example_pinned::info",
+      "kind": "fn",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 61
+    },
+    {
+      "id": "example_pinned::INFO_PINNED_A",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 67
+    },
+    {
+      "id": "example_pinned::INFO_PINNED_B",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 68
+    },
+    {
+      "id": "example_pinned::INFO_PLAIN_A",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 69
+    },
+    {
+      "id": "example_pinned::INFO_PLAIN_B",
+      "kind": "const",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 70
+    },
+    {
+      "id": "example_pinned::Pinned",
+      "kind": "struct",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 74
+    },
+    {
+      "id": "example_pinned::PinnedA",
+      "kind": "type",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 81
+    },
+    {
+      "id": "example_pinned::PinnedB",
+      "kind": "type",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 82
+    },
+    {
+      "id": "example_pinned::PlainA",
+      "kind": "type",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 83
+    },
+    {
+      "id": "example_pinned::PlainB",
+      "kind": "type",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 84
+    },
+    {
+      "id": "example_pinned::Pinned::shape",
+      "kind": "fn",
+      "file": "examples/pinned/src/lib.rs",
+      "line": 94
+    },
+    {
+      "id": "example_pinned_a",
+      "kind": "crate",
+      "file": "examples/pinned/builds/a/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "example_pinned_b",
+      "kind": "crate",
+      "file": "examples/pinned/builds/b/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "example_pinned_plain_a",
+      "kind": "crate",
+      "file": "examples/pinned/builds/plain_a/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "example_pinned_plain_b",
+      "kind": "crate",
+      "file": "examples/pinned/builds/plain_b/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "porting_guides",
+      "kind": "crate",
+      "file": "examples/porting_guides/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "porting_guides::guides",
+      "kind": "macro",
+      "file": "examples/porting_guides/src/lib.rs",
+      "line": 18
+    },
+    {
+      "id": "porting_guides::GUIDES",
+      "kind": "const",
+      "file": "examples/porting_guides/src/lib.rs",
+      "line": 27
+    },
+    {
+      "id": "porting_guides::code_blocks",
+      "kind": "fn",
+      "file": "examples/porting_guides/src/lib.rs",
+      "line": 47
+    },
+    {
+      "id": "recipes",
+      "kind": "crate",
+      "file": "examples/recipes/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "recipes::recipes",
+      "kind": "macro",
+      "file": "examples/recipes/src/lib.rs",
+      "line": 11
+    },
+    {
+      "id": "recipes::RECIPES",
+      "kind": "const",
+      "file": "examples/recipes/src/lib.rs",
+      "line": 20
+    },
+    {
+      "id": "recipes::fenced_blocks",
+      "kind": "fn",
+      "file": "examples/recipes/src/lib.rs",
+      "line": 37
+    },
+    {
+      "id": "example_role_tags",
+      "kind": "crate",
+      "file": "examples/role_tags/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "example_role_tags::MONO_CODE",
+      "kind": "const",
+      "file": "examples/role_tags/src/lib.rs",
+      "line": 28
+    },
+    {
+      "id": "example_role_tags::MISMATCH",
+      "kind": "const",
+      "file": "examples/role_tags/src/lib.rs",
+      "line": 31
+    },
+    {
+      "id": "example_role_tags::in_tag",
+      "kind": "fn",
+      "file": "examples/role_tags/src/lib.rs",
+      "line": 35
+    },
+    {
+      "id": "example_role_tags::out_tag",
+      "kind": "fn",
+      "file": "examples/role_tags/src/lib.rs",
+      "line": 40
+    },
+    {
+      "id": "example_role_tags::code_at",
+      "kind": "fn",
+      "file": "examples/role_tags/src/lib.rs",
+      "line": 45
+    },
+    {
+      "id": "example_role_tags::LAYOUTS",
+      "kind": "const",
+      "file": "examples/role_tags/src/lib.rs",
+      "line": 50
+    },
+    {
+      "id": "example_role_tags::same",
+      "kind": "fn",
+      "file": "examples/role_tags/src/lib.rs",
+      "line": 66
+    },
+    {
+      "id": "example_role_tags::INFO",
+      "kind": "const",
+      "file": "examples/role_tags/src/lib.rs",
+      "line": 73
+    },
+    {
+      "id": "example_role_tags::RoleTags",
+      "kind": "struct",
+      "file": "examples/role_tags/src/lib.rs",
+      "line": 83
+    },
+    {
+      "id": "example_role_tags::RoleTags::layout",
+      "kind": "fn",
+      "file": "examples/role_tags/src/lib.rs",
+      "line": 96
+    },
+    {
+      "id": "example_session_data",
+      "kind": "crate",
+      "file": "examples/session_data/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "example_session_data::INFO",
+      "kind": "const",
+      "file": "examples/session_data/src/lib.rs",
+      "line": 22
+    },
+    {
+      "id": "example_session_data::NEWEST",
+      "kind": "const",
+      "file": "examples/session_data/src/lib.rs",
+      "line": 33
+    },
+    {
+      "id": "example_session_data::FIRST_BLOCK",
+      "kind": "const",
+      "file": "examples/session_data/src/lib.rs",
+      "line": 35
+    },
+    {
+      "id": "example_session_data::ENGINES",
+      "kind": "const",
+      "file": "examples/session_data/src/lib.rs",
+      "line": 37
+    },
+    {
+      "id": "example_session_data::SessionProbe",
+      "kind": "struct",
+      "file": "examples/session_data/src/lib.rs",
+      "line": 39
+    },
+    {
+      "id": "example_session_data::newest",
+      "kind": "fn",
+      "file": "examples/session_data/src/lib.rs",
+      "line": 88
+    },
+    {
+      "id": "example_session_data::op_stub_session_set",
+      "kind": "fn",
+      "file": "examples/session_data/src/lib.rs",
+      "line": 97
+    },
+    {
+      "id": "example_session_data::op_stub_session_get",
+      "kind": "fn",
+      "file": "examples/session_data/src/lib.rs",
+      "line": 107
+    },
+    {
+      "id": "example_session_data::op_stub_session_generation",
+      "kind": "fn",
+      "file": "examples/session_data/src/lib.rs",
+      "line": 119
+    },
+    {
+      "id": "example_session_data::op_stub_session_first_block",
+      "kind": "fn",
+      "file": "examples/session_data/src/lib.rs",
+      "line": 125
+    },
+    {
+      "id": "example_session_data::op_stub_session_engines",
+      "kind": "fn",
+      "file": "examples/session_data/src/lib.rs",
+      "line": 131
+    },
+    {
+      "id": "example_cpp_bridge::bin::lv2_ttl::main",
+      "kind": "fn",
+      "file": "examples/cpp_bridge/src/bin/lv2_ttl.rs",
+      "line": 5
+    }
+  ],
+  "edges": [
+    {
+      "from": "example_ara",
+      "to": "example_ara::encode_peak",
+      "rel": "defines"
+    },
+    {
+      "from": "example_ara",
+      "to": "example_ara::decode_peak",
+      "rel": "defines"
+    },
+    {
+      "from": "example_ara",
+      "to": "example_ara::encode_count",
+      "rel": "defines"
+    },
+    {
+      "from": "example_ara",
+      "to": "example_ara::decode_count",
+      "rel": "defines"
+    },
+    {
+      "from": "example_ara",
+      "to": "example_ara::MAX_FRAMES",
+      "rel": "defines"
+    },
+    {
+      "from": "example_ara",
+      "to": "example_ara::QUEUE",
+      "rel": "defines"
+    },
+    {
+      "from": "example_ara",
+      "to": "example_ara::Clip",
+      "rel": "defines"
+    },
+    {
+      "from": "example_ara",
+      "to": "example_ara::Clips",
+      "rel": "defines"
+    },
+    {
+      "from": "example_ara",
+      "to": "example_ara::Table",
+      "rel": "defines"
+    },
+    {
+      "from": "example_ara",
+      "to": "example_ara::analyse",
+      "rel": "defines"
+    },
+    {
+      "from": "example_ara",
+      "to": "example_ara::table",
+      "rel": "defines"
+    },
+    {
+      "from": "example_ara",
+      "to": "example_ara::Main",
+      "rel": "defines"
+    },
+    {
+      "from": "example_ara",
+      "to": "example_ara::AraExample",
+      "rel": "defines"
+    },
+    {
+      "from": "example_ara",
+      "to": "example_ara::report",
+      "rel": "defines"
+    },
+    {
+      "from": "example_ara",
+      "to": "example_ara::op_stub_ara_report",
+      "rel": "defines"
+    },
+    {
+      "from": "example_ara::AraExample",
+      "to": "openplugin_core::Plugin",
+      "rel": "implements"
+    },
+    {
+      "from": "example_ara::AraExample",
+      "to": "example_ara::Table",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::AraExample",
+      "to": "example_ara::Main",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::Main",
+      "to": "example_ara::Table",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::Main",
+      "to": "example_ara::analyse",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::Main",
+      "to": "example_ara::table",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::analyse",
+      "to": "example_ara::Clip",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::analyse",
+      "to": "example_ara::MAX_FRAMES",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::analyse",
+      "to": "example_ara::encode_peak",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::analyse",
+      "to": "example_ara::decode_peak",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::analyse",
+      "to": "example_ara::encode_count",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::analyse",
+      "to": "example_ara::decode_count",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::table",
+      "to": "example_ara::Table",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::table",
+      "to": "example_ara::Clip",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::table",
+      "to": "example_ara::decode_peak",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::Table",
+      "to": "example_ara::Clip",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::Clips",
+      "to": "example_ara::Clip",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::report",
+      "to": "example_ara::decode_count",
+      "rel": "uses"
+    },
+    {
+      "from": "example_ara::op_stub_ara_report",
+      "to": "example_ara::report",
+      "rel": "uses"
+    },
+    {
+      "from": "example_compressor",
+      "to": "example_compressor::index",
+      "rel": "defines"
+    },
+    {
+      "from": "example_compressor",
+      "to": "example_compressor::gain",
+      "rel": "defines"
+    },
+    {
+      "from": "example_compressor",
+      "to": "example_compressor::compress",
+      "rel": "defines"
+    },
+    {
+      "from": "example_compressor",
+      "to": "example_compressor::Compressor",
+      "rel": "defines"
+    },
+    {
+      "from": "example_compressor",
+      "to": "example_compressor::curve",
+      "rel": "defines"
+    },
+    {
+      "from": "example_compressor",
+      "to": "example_compressor::make_editor",
+      "rel": "defines"
+    },
+    {
+      "from": "example_compressor::Compressor",
+      "to": "openplugin_core::Plugin",
+      "rel": "implements"
+    },
+    {
+      "from": "example_compressor::Compressor",
+      "to": "example_compressor::compress",
+      "rel": "uses"
+    },
+    {
+      "from": "example_compressor::Compressor",
+      "to": "example_compressor::index",
+      "rel": "uses"
+    },
+    {
+      "from": "example_compressor::Compressor",
+      "to": "example_compressor::gain",
+      "rel": "uses"
+    },
+    {
+      "from": "example_compressor::curve",
+      "to": "example_compressor::compress",
+      "rel": "uses"
+    },
+    {
+      "from": "example_compressor::make_editor",
+      "to": "example_compressor::curve",
+      "rel": "uses"
+    },
+    {
+      "from": "example_console_eq",
+      "to": "example_console_eq::ConsoleEqPlugin",
+      "rel": "defines"
+    },
+    {
+      "from": "example_console_eq",
+      "to": "example_console_eq::main",
+      "rel": "defines"
+    },
+    {
+      "from": "example_console_eq::ConsoleEqPlugin",
+      "to": "example_console_eq::ConsoleEqPlugin::update_filters",
+      "rel": "defines"
+    },
+    {
+      "from": "example_console_eq::ConsoleEqPlugin",
+      "to": "example_console_eq::ConsoleEqPlugin::render_gui",
+      "rel": "defines"
+    },
+    {
+      "from": "example_console_eq::ConsoleEqPlugin",
+      "to": "openplugin_core::Plugin",
+      "rel": "implements"
+    },
+    {
+      "from": "example_console_eq::ConsoleEqPlugin",
+      "to": "example_console_eq::ConsoleEqPlugin::update_filters",
+      "rel": "uses"
+    },
+    {
+      "from": "example_console_eq::main",
+      "to": "example_console_eq::ConsoleEqPlugin",
+      "rel": "uses"
+    },
+    {
+      "from": "example_console_eq::main",
+      "to": "example_console_eq::ConsoleEqPlugin::render_gui",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge::ffi",
+      "to": "example_cpp_bridge::ffi::OnePoleGain",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::ffi",
+      "to": "example_cpp_bridge::ffi::new_dsp",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::ffi",
+      "to": "example_cpp_bridge::ffi::prepare",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::ffi",
+      "to": "example_cpp_bridge::ffi::reset",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::ffi",
+      "to": "example_cpp_bridge::ffi::set_cutoff_hz",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::ffi",
+      "to": "example_cpp_bridge::ffi::set_gain_db",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::ffi",
+      "to": "example_cpp_bridge::ffi::cutoff_hz",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::ffi",
+      "to": "example_cpp_bridge::ffi::gain_db",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::ffi",
+      "to": "example_cpp_bridge::ffi::process",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::ffi",
+      "to": "example_cpp_bridge::ffi::save_state",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::ffi",
+      "to": "example_cpp_bridge::ffi::load_state",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::ffi",
+      "to": "example_cpp_bridge::ffi::set_fault",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge",
+      "to": "example_cpp_bridge::CppBridge::last_error",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge",
+      "to": "example_cpp_bridge::CppBridge::is_ready",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge",
+      "to": "example_cpp_bridge::CppBridge::inject_fault",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge",
+      "to": "example_cpp_bridge::CppBridge::run_dsp",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge",
+      "to": "example_cpp_bridge::ffi",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge",
+      "to": "example_cpp_bridge::Fault",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge",
+      "to": "example_cpp_bridge::CppBridge",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge",
+      "to": "example_cpp_bridge::counted_new",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::counted_new",
+      "to": "example_cpp_bridge::counted_new::HEADER",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::counted_new",
+      "to": "example_cpp_bridge::counted_new::opb_rust_alloc",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::counted_new",
+      "to": "example_cpp_bridge::counted_new::opb_rust_free",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge",
+      "to": "openplugin_core::Plugin",
+      "rel": "implements"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge",
+      "to": "example_cpp_bridge::ffi::OnePoleGain",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge",
+      "to": "example_cpp_bridge::ffi::new_dsp",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge",
+      "to": "example_cpp_bridge::ffi::prepare",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge",
+      "to": "example_cpp_bridge::ffi::reset",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge",
+      "to": "example_cpp_bridge::ffi::set_cutoff_hz",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge",
+      "to": "example_cpp_bridge::ffi::set_gain_db",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge",
+      "to": "example_cpp_bridge::ffi::cutoff_hz",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge",
+      "to": "example_cpp_bridge::ffi::gain_db",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge",
+      "to": "example_cpp_bridge::ffi::save_state",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge",
+      "to": "example_cpp_bridge::ffi::load_state",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge",
+      "to": "example_cpp_bridge::CppBridge::run_dsp",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge::inject_fault",
+      "to": "example_cpp_bridge::Fault",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge::inject_fault",
+      "to": "example_cpp_bridge::ffi::set_fault",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge::CppBridge::run_dsp",
+      "to": "example_cpp_bridge::ffi::process",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge::counted_new::opb_rust_alloc",
+      "to": "example_cpp_bridge::counted_new::HEADER",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge::counted_new::opb_rust_free",
+      "to": "example_cpp_bridge::counted_new::HEADER",
+      "rel": "uses"
+    },
+    {
+      "from": "example_design_editor",
+      "to": "example_design_editor::INFO",
+      "rel": "defines"
+    },
+    {
+      "from": "example_design_editor",
+      "to": "example_design_editor::DESIGN",
+      "rel": "defines"
+    },
+    {
+      "from": "example_design_editor",
+      "to": "example_design_editor::DesignDemo",
+      "rel": "defines"
+    },
+    {
+      "from": "example_design_editor",
+      "to": "example_design_editor::make_editor",
+      "rel": "defines"
+    },
+    {
+      "from": "example_design_editor::DesignDemo",
+      "to": "openplugin_core::Plugin",
+      "rel": "implements"
+    },
+    {
+      "from": "example_design_editor::DesignDemo",
+      "to": "example_design_editor::INFO",
+      "rel": "uses"
+    },
+    {
+      "from": "example_design_editor::make_editor",
+      "to": "example_design_editor::DESIGN",
+      "rel": "uses"
+    },
+    {
+      "from": "example_design_editor::make_editor",
+      "to": "example_design_editor::INFO",
+      "rel": "uses"
+    },
+    {
+      "from": "example_design_editor",
+      "to": "example_design_editor::bin::snapshot::main",
+      "rel": "defines"
+    },
+    {
+      "from": "example_design_editor::bin::snapshot::main",
+      "to": "example_design_editor::make_editor",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::INFO",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::files",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::presets",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::Shared",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::EditorGain",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::WIDTH",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::HEIGHT",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::MIN_SIZE",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::MAX_SIZE",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::LARGE_SIZE",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::KNOB",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::SWITCH",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::METER",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::DRAG_RANGE",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::Layout",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::layout",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::controls_for",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::rect",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::GainEditor",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::KNOB_REACH",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::RING_REACH",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::LEGEND_REACH",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::METER_REACH",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::ladder_picture",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::make_editor",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor::Shared",
+      "to": "example_editor::Shared::take_peak",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::GainEditor::new",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::GainEditor::level_db",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::GainEditor::reach",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::GainEditor::collect_damage",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::GainEditor::values",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::GainEditor::last_file",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::GainEditor::remember",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::GainEditor::is_bound",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor::EditorGain",
+      "to": "openplugin_core::Plugin",
+      "rel": "implements"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "openplugin_core::Editor",
+      "rel": "implements"
+    },
+    {
+      "from": "example_editor::EditorGain",
+      "to": "example_editor::Shared",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::EditorGain",
+      "to": "example_editor::INFO",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::EditorGain",
+      "to": "example_editor::presets",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::presets",
+      "to": "example_editor::files",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::make_editor",
+      "to": "example_editor::GainEditor",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::make_editor",
+      "to": "example_editor::GainEditor::new",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::Shared",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::Shared::take_peak",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::layout",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::controls_for",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::ladder_picture",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::rect",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::KNOB_REACH",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::RING_REACH",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::LEGEND_REACH",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::METER_REACH",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor::new",
+      "to": "example_editor::layout",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor::new",
+      "to": "example_editor::controls_for",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor::new",
+      "to": "example_editor::WIDTH",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor::new",
+      "to": "example_editor::HEIGHT",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor::collect_damage",
+      "to": "example_editor::ladder_picture",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor::collect_damage",
+      "to": "example_editor::layout",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor::collect_damage",
+      "to": "example_editor::METER_REACH",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor::reach",
+      "to": "example_editor::layout",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor::reach",
+      "to": "example_editor::KNOB_REACH",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor::reach",
+      "to": "example_editor::LEGEND_REACH",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor::reach",
+      "to": "example_editor::RING_REACH",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::layout",
+      "to": "example_editor::Layout",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::layout",
+      "to": "example_editor::WIDTH",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::layout",
+      "to": "example_editor::HEIGHT",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::layout",
+      "to": "example_editor::KNOB",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::layout",
+      "to": "example_editor::SWITCH",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::layout",
+      "to": "example_editor::METER",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::controls_for",
+      "to": "example_editor::Layout",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::controls_for",
+      "to": "example_editor::DRAG_RANGE",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::WIDTH",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::GainEditor",
+      "to": "example_editor::HEIGHT",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::bin::frames::view_frame",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::bin::frames::run",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::bin::frames::main",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::bin::window::main",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::bin::snapshot::main",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor",
+      "to": "example_editor::bin::lv2_ttl::main",
+      "rel": "defines"
+    },
+    {
+      "from": "example_editor::bin::frames::main",
+      "to": "example_editor::bin::frames::run",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::bin::frames::main",
+      "to": "example_editor::layout",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::bin::frames::main",
+      "to": "example_editor::GainEditor",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::bin::frames::main",
+      "to": "example_editor::GainEditor::new",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::bin::frames::main",
+      "to": "example_editor::EditorGain",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::bin::frames::run",
+      "to": "example_editor::bin::frames::view_frame",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::bin::frames::run",
+      "to": "example_editor::GainEditor",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::bin::frames::run",
+      "to": "example_editor::EditorGain",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::bin::frames::view_frame",
+      "to": "example_editor::GainEditor",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::bin::window::main",
+      "to": "example_editor::make_editor",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::bin::snapshot::main",
+      "to": "example_editor::make_editor",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::bin::lv2_ttl::main",
+      "to": "example_editor::EditorGain",
+      "rel": "uses"
+    },
+    {
+      "from": "example_editor::bin::lv2_ttl::main",
+      "to": "example_editor::make_editor",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth",
+      "to": "example_expression_synth::VOICES",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth",
+      "to": "example_expression_synth::GAIN",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth",
+      "to": "example_expression_synth::TONE",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth",
+      "to": "example_expression_synth::INFO",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth",
+      "to": "example_expression_synth::VoiceSnapshot",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth",
+      "to": "example_expression_synth::FIELDS",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth",
+      "to": "example_expression_synth::VoiceView",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth",
+      "to": "example_expression_synth::Osc",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth",
+      "to": "example_expression_synth::ATTACK_S",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth",
+      "to": "example_expression_synth::RELEASE_S",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth",
+      "to": "example_expression_synth::VIBRATO_HZ",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth",
+      "to": "example_expression_synth::ExpressionSynth",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth",
+      "to": "example_expression_synth::db",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth::VoiceView",
+      "to": "example_expression_synth::VoiceView::store",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth::VoiceView",
+      "to": "example_expression_synth::VoiceView::voice",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth::VoiceView",
+      "to": "example_expression_synth::VoiceView::active",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth::VoiceView",
+      "to": "example_expression_synth::VoiceView::find",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth::VoiceView",
+      "to": "example_expression_synth::VoiceView::blocks",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth",
+      "to": "example_expression_synth::ExpressionSynth::publish",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth",
+      "to": "example_expression_synth::ExpressionSynth::sample",
+      "rel": "defines"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth",
+      "to": "openplugin_core::Plugin",
+      "rel": "implements"
+    },
+    {
+      "from": "example_expression_synth::VoiceView",
+      "to": "example_expression_synth::VoiceSnapshot",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::VoiceView::store",
+      "to": "example_expression_synth::VoiceSnapshot",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::VoiceView::store",
+      "to": "example_expression_synth::FIELDS",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::VoiceView::store",
+      "to": "example_expression_synth::VOICES",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::VoiceView::voice",
+      "to": "example_expression_synth::VoiceSnapshot",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::VoiceView::active",
+      "to": "example_expression_synth::VoiceSnapshot",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::VoiceView::active",
+      "to": "example_expression_synth::VoiceView::voice",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::VoiceView::find",
+      "to": "example_expression_synth::VoiceSnapshot",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::VoiceView::find",
+      "to": "example_expression_synth::VoiceView::active",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth",
+      "to": "example_expression_synth::VoiceView",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth",
+      "to": "example_expression_synth::Osc",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth",
+      "to": "example_expression_synth::VoiceSnapshot",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth",
+      "to": "example_expression_synth::VOICES",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth",
+      "to": "example_expression_synth::GAIN",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth",
+      "to": "example_expression_synth::TONE",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth",
+      "to": "example_expression_synth::INFO",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth",
+      "to": "example_expression_synth::db",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth",
+      "to": "example_expression_synth::ATTACK_S",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth",
+      "to": "example_expression_synth::RELEASE_S",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth",
+      "to": "example_expression_synth::VIBRATO_HZ",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth::publish",
+      "to": "example_expression_synth::VoiceView",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth::publish",
+      "to": "example_expression_synth::VoiceSnapshot",
+      "rel": "uses"
+    },
+    {
+      "from": "example_expression_synth::ExpressionSynth::sample",
+      "to": "example_expression_synth::Osc",
+      "rel": "uses"
+    },
+    {
+      "from": "example_gain",
+      "to": "example_gain::GainPlugin",
+      "rel": "defines"
+    },
+    {
+      "from": "example_gain",
+      "to": "example_gain::bin::main",
+      "rel": "defines"
+    },
+    {
+      "from": "example_gain::GainPlugin",
+      "to": "openplugin_core::Plugin",
+      "rel": "implements"
+    },
+    {
+      "from": "example_gain::bin::main",
+      "to": "example_gain::GainPlugin",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide",
+      "to": "perf_guide::approx",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide",
+      "to": "perf_guide::kernels",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide",
+      "to": "perf_guide::stability",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide",
+      "to": "perf_guide::stable_filter",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide",
+      "to": "perf_guide::Kernel",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide",
+      "to": "perf_guide::INFO",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide",
+      "to": "perf_guide::Rig",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::Rig",
+      "to": "openplugin_core::Plugin",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::Rig",
+      "to": "perf_guide::Kernel",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::Rig",
+      "to": "perf_guide::INFO",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::approx",
+      "to": "perf_guide::approx::fast_tanh",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::approx",
+      "to": "perf_guide::approx::fast_tanh_cheap",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::approx",
+      "to": "perf_guide::approx::fast_exp",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::approx",
+      "to": "perf_guide::approx::fast_sin",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::approx",
+      "to": "perf_guide::approx::ErrorReport",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::approx",
+      "to": "perf_guide::approx::scan",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::approx",
+      "to": "perf_guide::approx::measure_errors",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::approx::measure_errors",
+      "to": "perf_guide::approx::scan",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::approx::measure_errors",
+      "to": "perf_guide::approx::ErrorReport",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::approx::measure_errors",
+      "to": "perf_guide::approx::fast_tanh",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::approx::measure_errors",
+      "to": "perf_guide::approx::fast_tanh_cheap",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::approx::measure_errors",
+      "to": "perf_guide::approx::fast_exp",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::approx::measure_errors",
+      "to": "perf_guide::approx::fast_sin",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::approx::scan",
+      "to": "perf_guide::approx::ErrorReport",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::AllocPerBlock",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::Preallocated",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::Decay",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::SweptLowpass",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::SweptLowpass::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::SweptLowpass::coeff_at",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::SmoothMode",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::SmoothedGain",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::SmoothedGain::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::apply_curve",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::PARTIALS",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::Partial",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::PartialsAos",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::PartialsAos::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::PartialsSoa",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::PartialsSoa::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::curve",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::CurveIndexed",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::CurveIndexed::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::CurveZip",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::CurveChunks",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::CurveZipF64",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::Map",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::drive",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::Sat1x",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::SatIir2x",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::SatIir2x::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::SatLinearPhase",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::SatLinearPhase::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::tdf2_lowpass",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::Tdf2F32",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::Tdf2F64",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::BiquadLowpass",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::BiquadLowpass::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::ToneFilter",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::kernels::ToneFilter::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels",
+      "to": "perf_guide::Kernel",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::AllocPerBlock",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::Preallocated",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::Decay",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::SweptLowpass",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::SmoothedGain",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::PartialsAos",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::PartialsSoa",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::CurveIndexed",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::CurveZip",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::CurveChunks",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::CurveZipF64",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::Map",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::Sat1x",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::SatIir2x",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::SatLinearPhase",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::Tdf2F32",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::Tdf2F64",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::BiquadLowpass",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::ToneFilter",
+      "to": "perf_guide::Kernel",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::kernels::SweptLowpass",
+      "to": "perf_guide::kernels::SweptLowpass::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels::SweptLowpass",
+      "to": "perf_guide::kernels::SweptLowpass::coeff_at",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::SmoothedGain",
+      "to": "perf_guide::kernels::SmoothedGain::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels::SmoothedGain",
+      "to": "perf_guide::kernels::SmoothMode",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::SmoothedGain",
+      "to": "perf_guide::kernels::apply_curve",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::PartialsAos",
+      "to": "perf_guide::kernels::PartialsAos::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels::PartialsAos",
+      "to": "perf_guide::kernels::Partial",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::PartialsAos",
+      "to": "perf_guide::kernels::PARTIALS",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::PartialsSoa",
+      "to": "perf_guide::kernels::PartialsSoa::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels::PartialsSoa",
+      "to": "perf_guide::kernels::PARTIALS",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::CurveIndexed",
+      "to": "perf_guide::kernels::curve",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::CurveZip",
+      "to": "perf_guide::kernels::curve",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::CurveChunks",
+      "to": "perf_guide::kernels::curve",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::CurveZipF64",
+      "to": "perf_guide::kernels::curve",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::CurveIndexed",
+      "to": "perf_guide::kernels::CurveIndexed::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels::Sat1x",
+      "to": "perf_guide::kernels::drive",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::SatIir2x",
+      "to": "perf_guide::kernels::drive",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::SatLinearPhase",
+      "to": "perf_guide::kernels::drive",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::SatIir2x",
+      "to": "perf_guide::kernels::SatIir2x::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels::SatLinearPhase",
+      "to": "perf_guide::kernels::SatLinearPhase::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels::Tdf2F32",
+      "to": "perf_guide::stability::rbj_lowpass",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::Tdf2F64",
+      "to": "perf_guide::stability::rbj_lowpass",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::tdf2_lowpass",
+      "to": "perf_guide::kernels::Tdf2F32",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels::tdf2_lowpass",
+      "to": "perf_guide::kernels::Tdf2F64",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels::BiquadLowpass",
+      "to": "perf_guide::kernels::BiquadLowpass::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::kernels::BiquadLowpass",
+      "to": "perf_guide::stability::Df1F64",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::BiquadLowpass",
+      "to": "perf_guide::stability::Lowpass",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::kernels::ToneFilter",
+      "to": "perf_guide::kernels::ToneFilter::new",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability",
+      "to": "perf_guide::stability::rbj_lowpass",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability",
+      "to": "perf_guide::stability::Lowpass",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability",
+      "to": "perf_guide::stability::sections",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability",
+      "to": "perf_guide::stability::Df1F32",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability",
+      "to": "perf_guide::stability::Tdf2F32",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability",
+      "to": "perf_guide::stability::Df1F64",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability",
+      "to": "perf_guide::stability::Tdf2F64",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability",
+      "to": "perf_guide::stability::SdkBiquad",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability",
+      "to": "perf_guide::stability::SdkSvf",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability",
+      "to": "perf_guide::stability::all_topologies",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability",
+      "to": "perf_guide::stability::Modulated",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability",
+      "to": "perf_guide::stability::modulation_run",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability",
+      "to": "perf_guide::stability::sweep_run",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability",
+      "to": "perf_guide::stability::step_settles_to",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability",
+      "to": "perf_guide::stability::zipper",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability::Df1F32",
+      "to": "perf_guide::stability::Lowpass",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::stability::Tdf2F32",
+      "to": "perf_guide::stability::Lowpass",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::stability::Df1F64",
+      "to": "perf_guide::stability::Lowpass",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::stability::Tdf2F64",
+      "to": "perf_guide::stability::Lowpass",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::stability::SdkBiquad",
+      "to": "perf_guide::stability::Lowpass",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::stability::SdkSvf",
+      "to": "perf_guide::stability::Lowpass",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::stability::Df1F32",
+      "to": "perf_guide::stability::rbj_lowpass",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stability::sections",
+      "to": "perf_guide::stability::Df1F32",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability::Tdf2F32",
+      "to": "perf_guide::stability::rbj_lowpass",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stability::sections",
+      "to": "perf_guide::stability::Tdf2F32",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability::Df1F64",
+      "to": "perf_guide::stability::rbj_lowpass",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stability::sections",
+      "to": "perf_guide::stability::Df1F64",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability::Tdf2F64",
+      "to": "perf_guide::stability::rbj_lowpass",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stability::sections",
+      "to": "perf_guide::stability::Tdf2F64",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stability::all_topologies",
+      "to": "perf_guide::stability::Lowpass",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stability::all_topologies",
+      "to": "perf_guide::stability::Df1F32",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stability::all_topologies",
+      "to": "perf_guide::stability::Tdf2F32",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stability::all_topologies",
+      "to": "perf_guide::stability::Df1F64",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stability::all_topologies",
+      "to": "perf_guide::stability::Tdf2F64",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stability::all_topologies",
+      "to": "perf_guide::stability::SdkBiquad",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stability::all_topologies",
+      "to": "perf_guide::stability::SdkSvf",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stability::modulation_run",
+      "to": "perf_guide::stability::Lowpass",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stability::modulation_run",
+      "to": "perf_guide::stability::Modulated",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stability::sweep_run",
+      "to": "perf_guide::stability::Lowpass",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stability::sweep_run",
+      "to": "perf_guide::stability::Modulated",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stability::step_settles_to",
+      "to": "perf_guide::stability::Lowpass",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stable_filter",
+      "to": "perf_guide::stable_filter::CONTROL",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stable_filter",
+      "to": "perf_guide::stable_filter::FLUSH",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stable_filter",
+      "to": "perf_guide::stable_filter::StableFilter",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stable_filter",
+      "to": "perf_guide::stable_filter::StableFilter::set_rate",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stable_filter",
+      "to": "perf_guide::stable_filter::StableFilter::update",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::stable_filter::StableFilter",
+      "to": "openplugin_core::Plugin",
+      "rel": "implements"
+    },
+    {
+      "from": "perf_guide::stable_filter::StableFilter",
+      "to": "perf_guide::stable_filter::StableFilter::set_rate",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stable_filter::StableFilter",
+      "to": "perf_guide::stable_filter::StableFilter::update",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stable_filter::StableFilter",
+      "to": "perf_guide::stable_filter::CONTROL",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stable_filter::StableFilter",
+      "to": "perf_guide::stable_filter::FLUSH",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stable_filter::StableFilter::set_rate",
+      "to": "perf_guide::stable_filter::StableFilter::update",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::stable_filter::StableFilter::update",
+      "to": "perf_guide::stability::rbj_lowpass",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide",
+      "to": "perf_guide::bin::RATE",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide",
+      "to": "perf_guide::bin::BLOCK",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide",
+      "to": "perf_guide::bin::RUNS",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide",
+      "to": "perf_guide::bin::Row",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide",
+      "to": "perf_guide::bin::options",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide",
+      "to": "perf_guide::bin::measure",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide",
+      "to": "perf_guide::bin::perf",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide",
+      "to": "perf_guide::bin::stability_numbers",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide",
+      "to": "perf_guide::bin::main",
+      "rel": "defines"
+    },
+    {
+      "from": "perf_guide::bin::options",
+      "to": "perf_guide::bin::RATE",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::options",
+      "to": "perf_guide::bin::BLOCK",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::measure",
+      "to": "perf_guide::Kernel",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::measure",
+      "to": "perf_guide::Rig",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::measure",
+      "to": "perf_guide::bin::options",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::measure",
+      "to": "perf_guide::bin::RUNS",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::bin::measure",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::bin::Row",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::AllocPerBlock",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::Preallocated",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::Decay",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::SweptLowpass",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::SmoothedGain",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::PartialsAos",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::PartialsSoa",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::CurveIndexed",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::CurveZip",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::CurveChunks",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::CurveZipF64",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::Map",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::Sat1x",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::SatIir2x",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::SatLinearPhase",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::Tdf2F32",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::Tdf2F64",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::kernels::SmoothMode",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::approx::fast_tanh",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::approx::fast_tanh_cheap",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::approx::fast_exp",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::perf",
+      "to": "perf_guide::approx::fast_sin",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::stability_numbers",
+      "to": "perf_guide::stability::all_topologies",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::stability_numbers",
+      "to": "perf_guide::stability::sweep_run",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::stability_numbers",
+      "to": "perf_guide::stability::modulation_run",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::stability_numbers",
+      "to": "perf_guide::stability::step_settles_to",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::stability_numbers",
+      "to": "perf_guide::stability::zipper",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::main",
+      "to": "perf_guide::bin::perf",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::main",
+      "to": "perf_guide::bin::stability_numbers",
+      "rel": "uses"
+    },
+    {
+      "from": "perf_guide::bin::main",
+      "to": "perf_guide::approx::measure_errors",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::LEVEL_ID",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::LEVEL_AU_ID",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::OFFSET_ID",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::INVERT_ID",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::DRIVE_ID",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::CLAP_ID",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::VST3_PROCESSOR",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::VST3_CONTROLLER",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::AU_IDS",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::AAX_IDS",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::LEVEL",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::OFFSET",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::INVERT",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::DRIVE",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::PIN_LEVEL",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::PIN_OFFSET",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::PIN_INVERT",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::PIN_DRIVE",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::PARAMS_PINNED_A",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::PARAMS_PINNED_B",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::PARAMS_PLAIN_A",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::PARAMS_PLAIN_B",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::info",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::INFO_PINNED_A",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::INFO_PINNED_B",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::INFO_PLAIN_A",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::INFO_PLAIN_B",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::Pinned",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::PinnedA",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::PinnedB",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::PlainA",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::PlainB",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned",
+      "to": "example_pinned::Pinned::shape",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned::Pinned",
+      "to": "openplugin_core::Plugin",
+      "rel": "implements"
+    },
+    {
+      "from": "example_pinned::Pinned",
+      "to": "example_pinned::Pinned::shape",
+      "rel": "defines"
+    },
+    {
+      "from": "example_pinned::PIN_LEVEL",
+      "to": "example_pinned::LEVEL",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PIN_LEVEL",
+      "to": "example_pinned::LEVEL_ID",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PIN_LEVEL",
+      "to": "example_pinned::LEVEL_AU_ID",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PIN_OFFSET",
+      "to": "example_pinned::OFFSET",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PIN_OFFSET",
+      "to": "example_pinned::OFFSET_ID",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PIN_INVERT",
+      "to": "example_pinned::INVERT",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PIN_INVERT",
+      "to": "example_pinned::INVERT_ID",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PIN_DRIVE",
+      "to": "example_pinned::DRIVE",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PIN_DRIVE",
+      "to": "example_pinned::DRIVE_ID",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PARAMS_PINNED_A",
+      "to": "example_pinned::PIN_LEVEL",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PARAMS_PINNED_A",
+      "to": "example_pinned::PIN_OFFSET",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PARAMS_PINNED_A",
+      "to": "example_pinned::PIN_INVERT",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PARAMS_PINNED_B",
+      "to": "example_pinned::PIN_INVERT",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PARAMS_PINNED_B",
+      "to": "example_pinned::PIN_DRIVE",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PARAMS_PINNED_B",
+      "to": "example_pinned::PIN_OFFSET",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PARAMS_PINNED_B",
+      "to": "example_pinned::PIN_LEVEL",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PARAMS_PLAIN_A",
+      "to": "example_pinned::LEVEL",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PARAMS_PLAIN_A",
+      "to": "example_pinned::OFFSET",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PARAMS_PLAIN_A",
+      "to": "example_pinned::INVERT",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PARAMS_PLAIN_B",
+      "to": "example_pinned::INVERT",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PARAMS_PLAIN_B",
+      "to": "example_pinned::DRIVE",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PARAMS_PLAIN_B",
+      "to": "example_pinned::OFFSET",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PARAMS_PLAIN_B",
+      "to": "example_pinned::LEVEL",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::INFO_PINNED_A",
+      "to": "example_pinned::info",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::INFO_PINNED_A",
+      "to": "example_pinned::PARAMS_PINNED_A",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::INFO_PINNED_B",
+      "to": "example_pinned::info",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::INFO_PINNED_B",
+      "to": "example_pinned::PARAMS_PINNED_B",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::INFO_PLAIN_A",
+      "to": "example_pinned::info",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::INFO_PLAIN_A",
+      "to": "example_pinned::PARAMS_PLAIN_A",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::INFO_PLAIN_B",
+      "to": "example_pinned::info",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::INFO_PLAIN_B",
+      "to": "example_pinned::PARAMS_PLAIN_B",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::Pinned",
+      "to": "example_pinned::LEVEL",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::Pinned",
+      "to": "example_pinned::OFFSET",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::Pinned",
+      "to": "example_pinned::INVERT",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::Pinned",
+      "to": "example_pinned::DRIVE",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::Pinned",
+      "to": "example_pinned::INFO_PINNED_A",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::Pinned",
+      "to": "example_pinned::INFO_PINNED_B",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::Pinned",
+      "to": "example_pinned::INFO_PLAIN_A",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::Pinned",
+      "to": "example_pinned::INFO_PLAIN_B",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::Pinned",
+      "to": "example_pinned::CLAP_ID",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::Pinned",
+      "to": "example_pinned::VST3_PROCESSOR",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::Pinned",
+      "to": "example_pinned::VST3_CONTROLLER",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::Pinned",
+      "to": "example_pinned::AU_IDS",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::Pinned",
+      "to": "example_pinned::AAX_IDS",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PinnedA",
+      "to": "example_pinned::Pinned",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PinnedB",
+      "to": "example_pinned::Pinned",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PlainA",
+      "to": "example_pinned::Pinned",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned::PlainB",
+      "to": "example_pinned::Pinned",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned_a",
+      "to": "example_pinned",
+      "rel": "depends_on"
+    },
+    {
+      "from": "example_pinned_a",
+      "to": "example_pinned::PinnedA",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned_b",
+      "to": "example_pinned",
+      "rel": "depends_on"
+    },
+    {
+      "from": "example_pinned_b",
+      "to": "example_pinned::PinnedB",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned_plain_a",
+      "to": "example_pinned",
+      "rel": "depends_on"
+    },
+    {
+      "from": "example_pinned_plain_a",
+      "to": "example_pinned::PlainA",
+      "rel": "uses"
+    },
+    {
+      "from": "example_pinned_plain_b",
+      "to": "example_pinned",
+      "rel": "depends_on"
+    },
+    {
+      "from": "example_pinned_plain_b",
+      "to": "example_pinned::PlainB",
+      "rel": "uses"
+    },
+    {
+      "from": "porting_guides",
+      "to": "porting_guides::guides",
+      "rel": "defines"
+    },
+    {
+      "from": "porting_guides",
+      "to": "porting_guides::GUIDES",
+      "rel": "defines"
+    },
+    {
+      "from": "porting_guides",
+      "to": "porting_guides::code_blocks",
+      "rel": "defines"
+    },
+    {
+      "from": "porting_guides::guides",
+      "to": "porting_guides::GUIDES",
+      "rel": "defines"
+    },
+    {
+      "from": "recipes",
+      "to": "recipes::recipes",
+      "rel": "defines"
+    },
+    {
+      "from": "recipes",
+      "to": "recipes::RECIPES",
+      "rel": "defines"
+    },
+    {
+      "from": "recipes",
+      "to": "recipes::fenced_blocks",
+      "rel": "defines"
+    },
+    {
+      "from": "recipes::recipes",
+      "to": "recipes::RECIPES",
+      "rel": "defines"
+    },
+    {
+      "from": "example_role_tags",
+      "to": "example_role_tags::MONO_CODE",
+      "rel": "defines"
+    },
+    {
+      "from": "example_role_tags",
+      "to": "example_role_tags::MISMATCH",
+      "rel": "defines"
+    },
+    {
+      "from": "example_role_tags",
+      "to": "example_role_tags::in_tag",
+      "rel": "defines"
+    },
+    {
+      "from": "example_role_tags",
+      "to": "example_role_tags::out_tag",
+      "rel": "defines"
+    },
+    {
+      "from": "example_role_tags",
+      "to": "example_role_tags::code_at",
+      "rel": "defines"
+    },
+    {
+      "from": "example_role_tags",
+      "to": "example_role_tags::LAYOUTS",
+      "rel": "defines"
+    },
+    {
+      "from": "example_role_tags",
+      "to": "example_role_tags::same",
+      "rel": "defines"
+    },
+    {
+      "from": "example_role_tags",
+      "to": "example_role_tags::INFO",
+      "rel": "defines"
+    },
+    {
+      "from": "example_role_tags",
+      "to": "example_role_tags::RoleTags",
+      "rel": "defines"
+    },
+    {
+      "from": "example_role_tags",
+      "to": "example_role_tags::RoleTags::layout",
+      "rel": "defines"
+    },
+    {
+      "from": "example_role_tags::RoleTags",
+      "to": "openplugin_core::Plugin",
+      "rel": "implements"
+    },
+    {
+      "from": "example_role_tags::RoleTags",
+      "to": "example_role_tags::RoleTags::layout",
+      "rel": "defines"
+    },
+    {
+      "from": "example_role_tags::out_tag",
+      "to": "example_role_tags::in_tag",
+      "rel": "uses"
+    },
+    {
+      "from": "example_role_tags::code_at",
+      "to": "example_role_tags::MONO_CODE",
+      "rel": "uses"
+    },
+    {
+      "from": "example_role_tags::LAYOUTS",
+      "to": "example_role_tags::same",
+      "rel": "uses"
+    },
+    {
+      "from": "example_role_tags::RoleTags",
+      "to": "example_role_tags::LAYOUTS",
+      "rel": "uses"
+    },
+    {
+      "from": "example_role_tags::RoleTags",
+      "to": "example_role_tags::INFO",
+      "rel": "uses"
+    },
+    {
+      "from": "example_role_tags::RoleTags",
+      "to": "example_role_tags::in_tag",
+      "rel": "uses"
+    },
+    {
+      "from": "example_role_tags::RoleTags",
+      "to": "example_role_tags::out_tag",
+      "rel": "uses"
+    },
+    {
+      "from": "example_role_tags::RoleTags",
+      "to": "example_role_tags::code_at",
+      "rel": "uses"
+    },
+    {
+      "from": "example_role_tags::RoleTags",
+      "to": "example_role_tags::MISMATCH",
+      "rel": "uses"
+    },
+    {
+      "from": "example_session_data",
+      "to": "example_session_data::INFO",
+      "rel": "defines"
+    },
+    {
+      "from": "example_session_data",
+      "to": "example_session_data::NEWEST",
+      "rel": "defines"
+    },
+    {
+      "from": "example_session_data",
+      "to": "example_session_data::FIRST_BLOCK",
+      "rel": "defines"
+    },
+    {
+      "from": "example_session_data",
+      "to": "example_session_data::ENGINES",
+      "rel": "defines"
+    },
+    {
+      "from": "example_session_data",
+      "to": "example_session_data::SessionProbe",
+      "rel": "defines"
+    },
+    {
+      "from": "example_session_data",
+      "to": "example_session_data::newest",
+      "rel": "defines"
+    },
+    {
+      "from": "example_session_data",
+      "to": "example_session_data::op_stub_session_set",
+      "rel": "defines"
+    },
+    {
+      "from": "example_session_data",
+      "to": "example_session_data::op_stub_session_get",
+      "rel": "defines"
+    },
+    {
+      "from": "example_session_data",
+      "to": "example_session_data::op_stub_session_generation",
+      "rel": "defines"
+    },
+    {
+      "from": "example_session_data",
+      "to": "example_session_data::op_stub_session_first_block",
+      "rel": "defines"
+    },
+    {
+      "from": "example_session_data",
+      "to": "example_session_data::op_stub_session_engines",
+      "rel": "defines"
+    },
+    {
+      "from": "example_session_data::SessionProbe",
+      "to": "openplugin_core::Plugin",
+      "rel": "implements"
+    },
+    {
+      "from": "example_session_data::SessionProbe",
+      "to": "example_session_data::INFO",
+      "rel": "uses"
+    },
+    {
+      "from": "example_session_data::SessionProbe",
+      "to": "example_session_data::NEWEST",
+      "rel": "uses"
+    },
+    {
+      "from": "example_session_data::SessionProbe",
+      "to": "example_session_data::FIRST_BLOCK",
+      "rel": "uses"
+    },
+    {
+      "from": "example_session_data::SessionProbe",
+      "to": "example_session_data::ENGINES",
+      "rel": "uses"
+    },
+    {
+      "from": "example_session_data::newest",
+      "to": "example_session_data::NEWEST",
+      "rel": "uses"
+    },
+    {
+      "from": "example_session_data::op_stub_session_set",
+      "to": "example_session_data::newest",
+      "rel": "uses"
+    },
+    {
+      "from": "example_session_data::op_stub_session_get",
+      "to": "example_session_data::newest",
+      "rel": "uses"
+    },
+    {
+      "from": "example_session_data::op_stub_session_generation",
+      "to": "example_session_data::newest",
+      "rel": "uses"
+    },
+    {
+      "from": "example_session_data::op_stub_session_first_block",
+      "to": "example_session_data::FIRST_BLOCK",
+      "rel": "uses"
+    },
+    {
+      "from": "example_session_data::op_stub_session_engines",
+      "to": "example_session_data::ENGINES",
+      "rel": "uses"
+    },
+    {
+      "from": "example_cpp_bridge",
+      "to": "example_cpp_bridge::bin::lv2_ttl::main",
+      "rel": "defines"
+    },
+    {
+      "from": "example_cpp_bridge::bin::lv2_ttl::main",
+      "to": "example_cpp_bridge::CppBridge",
+      "rel": "uses"
+    }
+  ],
+  "stats": {
+    "nodes": 275,
+    "edges": 596
+  }
+}

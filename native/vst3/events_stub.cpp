@@ -164,6 +164,9 @@ void* op_shell_create(double, uint32_t, uint32_t) {
     ++g_creates;
     return new (std::nothrow) Stub;
 }
+// ABI 13: nothing to prepare here.
+void* op_shell_create_unprepared(double rate, uint32_t max_block, uint32_t channels) { return op_shell_create(rate, max_block, channels); }
+uint32_t op_shell_prepare(void* instance) { return instance != nullptr; }
 void op_shell_destroy(void* instance) { delete static_cast<Stub*>(instance); }
 void op_shell_reset(void* instance) {
     if (instance) static_cast<Stub*>(instance)->note = -1;

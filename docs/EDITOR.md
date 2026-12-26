@@ -159,7 +159,7 @@ Per format:
 | Format | The host's menu |
 |---|---|
 | CLAP | `clap.context-menu/1` (and the draft id `clap.context-menu.draft/0`). The editor's host calls `clap_host_context_menu::can_popup` and then `popup` with a `CLAP_CONTEXT_MENU_TARGET_KIND_PARAM` target (the parameter id is its descriptor index), screen 0, and the point relative to the plugin's window. The plugin side of the extension is offered with no items of its own (`populate` succeeds, `perform` does nothing) |
-| VST3 | `IComponentHandler3::createContextMenu(view, &paramID)`, then `IContextMenu::popup(x, y)`, from the editor view. The shell reaches it through `op_editor_set_context_menu` (below); no items are added to the host's menu |
+| VST3 | `IComponentHandler3::createContextMenu(view, &paramID)`, then `IContextMenu::popup(x, y)`, from the editor view. The shell reaches it through `op_editor_set_context_menu` (below); no items are added to the host's menu. The host's menu is not followed by the SDK's own: `popup` may answer `kResultFalse` for a menu it did show (REAPER always does), so one that stayed open for 200 ms counts as shown. The host's menu runs the host's own loop, which may close the view: the editor is then freed when the click returns |
 | LV2, Audio Unit, AAX | The format has no such menu to ask (the Audio Unit and AAX shells do not set the callback, LV2 has no host call), so the SDK's own menu shows |
 
 The shell ABI addition is in `native/include/op_editor.h`, in an `OP_EDITOR_MENU` block (a shell that does not define it builds as before, and `OpEditorHost` is unchanged): `op_editor_set_context_menu(editor, context, callback)` with `uint32_t (*)(void* context, uint32_t index, int32_t x, int32_t y)` returning non-zero when the host showed a menu, and `op_editor_set_track_info(editor, name_utf8, rgba, flags)`.
@@ -200,7 +200,7 @@ The view calls `damage` after each tick and after each mouse or key call. It inv
 | LV2 | Control port writes, with `ui:touch` grabs for begin and end | `port_event` | `instance-access`, checked against this binary's instances |
 | VST3, AU, AAX | `OpEditorHost` callbacks into the C++ shell, which calls the host | `op_editor_set_plain` from the shell | `op_editor_bind`, checked against the live-instance table |
 
-Levels (`Editor::meters_changed`) take the same way as the engine binding. An LV2 host without `instance-access`, or one that runs the editor in a process of its own, shows none. One instance feeds one open editor.
+Levels (`Editor::meters_changed`) take the same way as the engine binding. An LV2 host without `instance-access`, or one that runs the editor in a process of its own, shows none. On Linux the LV2 editor is listed twice: `#ui` requires `instance-access`, because REAPER passes the handle only then, and `#ui_ports` is the same editor for hosts without it. One instance feeds one open editor.
 
 The host's parameter menu and the track have their own table above.
 

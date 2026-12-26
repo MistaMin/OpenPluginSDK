@@ -33,6 +33,7 @@
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "pluginterfaces/vst/ivstmessage.h"
+#include "public.sdk/source/common/memorystream.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
 #include "public.sdk/source/vst/hosting/parameterchanges.h"
 #include <chrono>
@@ -351,6 +352,56 @@ int main(int argc, char** argv) {
             d.block();
             CHECK(resetValue() == 0.5f);
             std::printf("VST3 changes: an edit before a stream's first block is applied by that block's reset\n");
+        }
+        // 6. A new engine is prepared once, with the values and the mode it starts with (REAPER makes
+        // one for each offline render): what only a prepare applies is in place before the first
+        // block, and the host reads the latency of those values.
+        {
+            using PreparedFn = uint32_t (*)(uint32_t*, float*, uint32_t*);
+            auto prepared = reinterpret_cast<PreparedFn>(CFBundleGetFunctionPointerForName(gBundle, CFSTR("op_stub_changes_prepared")));
+            CHECK(prepared);
+            uint32_t prepares = 0, offline = 0;
+            float value = -1.0f;
+            const auto once = [&](float wantedValue, uint32_t wantedOffline) {
+                CHECK(prepared(&prepares, &value, &offline) == 1);
+                std::printf("VST3 changes: engine %u: %u prepare(s), the last with value %.3f, %s\n", stubEngines(), prepares, static_cast<double>(value), offline ? "offline" : "real time");
+                CHECK(value == wantedValue);
+                CHECK(offline == wantedOffline);
+                CHECK(prepares == 1);
+            };
+            Instance e(factory, effectId, host);
+            e.connect();
+            e.activate();
+            once(0.0f, 0);
+            const double half = 0.5;
+            e.block(&half);
+            e.deactivate();
+            // The same instance, now for an offline render.
+            ProcessSetup setup{kOffline, kSample32, 256, 48000.0};
+            CHECK(e.processor->setupProcessing(setup) == kResultOk);
+            const uint32_t enginesBefore = stubEngines();
+            e.activate();
+            CHECK(stubEngines() == enginesBefore + 1);
+            once(0.5f, 1);
+            CHECK(e.processor->getLatencySamples() == 128);
+            e.block();
+            once(0.5f, 1);
+            // Another rate and block size, back in real time.
+            e.deactivate();
+            setup = ProcessSetup{kRealtime, kSample32, 512, 96000.0};
+            CHECK(e.processor->setupProcessing(setup) == kResultOk);
+            e.activate();
+            once(0.5f, 0);
+            // A project's state, loaded into a new instance before it is activated.
+            MemoryStream saved;
+            CHECK(e.component->getState(&saved) == kResultOk);
+            Instance f(factory, effectId, host);
+            f.connect();
+            CHECK(saved.seek(0, IBStream::kIBSeekSet, nullptr) == kResultOk && f.component->setState(&saved) == kResultOk);
+            f.activate();
+            once(0.5f, 0);
+            CHECK(f.processor->getLatencySamples() == 128);
+            std::printf("VST3 changes: every new engine is prepared once, with the values and the mode it starts with\n");
         }
     }
     CHECK(exitFn());

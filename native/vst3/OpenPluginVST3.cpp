@@ -590,6 +590,7 @@ struct TrackState {
     uint32_t rgba = 0;
     uint32_t flags = 0;
     const char* nameOrNull() const { return name.empty() ? nullptr : name.c_str(); }
+    bool operator==(const TrackState& o) const { return valid == o.valid && name == o.name && rgba == o.rgba && flags == o.flags; }
 };
 
 // Component state. The head is unchanged since version 1: int32 version (1),
@@ -797,7 +798,10 @@ public:
     }
     // Under `life_`. The new engine is made while the old one may still run a block; then the old
     // one leaves and its block drains, its state is kept, and only then does anything a block
-    // shares change (offline_, bypass and ARA buffers), before the new one is published.
+    // shares change (offline_, bypass and ARA buffers), before the new one is published. The new
+    // one is prepared last, once it has that state, the values held here and the host's mode
+    // (ABI 13): a plugin settles in `prepare` what it must not change while audio runs, and
+    // REAPER makes an engine for each offline render.
     tresult activate() {
         if (processSetup.maxSamplesPerBlock < 1) return kResultFalse;
         // The engine setState made to check a blob already holds that blob; it is
@@ -812,19 +816,24 @@ public:
         withdraw();
         keepChunk();
         retire();
-        offline_ = false;
         engine_ = next;
         // The plugin's state set while inactive, or kept from the engine that
         // just went away, goes into the new engine, then the values held here.
-        // The reset applies them, so the latency the host reads next (after a
+        // The prepare applies them, so the latency the host reads next (after a
         // kLatencyChanged restart, too) is the latency of these values. It carries
         // the session data held now, which the plugin may have set since it was kept.
         if (!adopted && !pendingBlob_.empty()) {
             const std::vector<uint8_t> kept = withSessionData(pendingBlob_);
             op_shell_load_state(engine_, kept.data(), static_cast<uint32_t>(kept.size()));
         }
-        pendingBlob_.clear();
         pushValues(engine_);
+        offline_ = processSetup.processMode == kOffline;
+        if (offline_) op_shell_set_offline(engine_, 1);
+        if (!op_shell_prepare(engine_)) {
+            retire();
+            return kResultFalse;
+        }
+        pendingBlob_.clear();
         op_shell_reset(engine_);
         prepareBypass();
         applyTrack();
@@ -1297,9 +1306,9 @@ private:
         return {processSetup.sampleRate >= 8000.0 ? processSetup.sampleRate : 48000.0,
                 processSetup.maxSamplesPerBlock >= 1 ? static_cast<uint32_t>(processSetup.maxSamplesPerBlock) : 512u, channels_, layoutIndex_};
     }
-    // A new engine on the selected layout, or null.
+    // A new engine on the selected layout, not prepared (`activate` does that), or null.
     void* makeEngine(const EngineSetup& setup) {
-        void* engine = op_shell_create(setup.rate, setup.block, setup.channels);
+        void* engine = op_shell_create_unprepared(setup.rate, setup.block, setup.channels);
         if (engine && setup.layout != kLegacyLayout && !op_shell_set_layout(engine, setup.layout)) {
             op_shell_destroy(engine);
             engine = nullptr;
@@ -2143,9 +2152,13 @@ public:
     // The host's channel: name and colour (kind is not part of VST3's channel
     // context, so the flags stay 0). A call lists what the host knows; a key
     // that is absent keeps what was said before. The processor gets it as a
-    // message (the plugin object is its engine), the open editor directly.
+    // message (the plugin object is its engine), the open editor directly. A
+    // call that changes nothing goes no further: REAPER repeats the track at
+    // the start of every render, and telling the plugin takes it from the
+    // audio thread for a moment.
     tresult PLUGIN_API setChannelContextInfos(IAttributeList* list) SMTG_OVERRIDE {
         if (!list) return kInvalidArgument;
+        const TrackState before = track_;
         TChar name[256] = {};
         if (list->getString(ChannelContext::kChannelNameKey, name, sizeof(name)) == kResultTrue) track_.name = utf16_to_utf8(name);
         int64 color = 0;
@@ -2156,7 +2169,7 @@ public:
             track_.flags |= OP_TRACK_HAS_COLOUR;
         }
         track_.valid = true;
-        sendTrack();
+        if (!(track_ == before)) sendTrack();
         return kResultOk;
     }
     // A host may tell the track before it connects the two halves.
@@ -2283,7 +2296,7 @@ public:
             if (read_all(stream, raw)) {
                 std::vector<double> loaded(count_);
                 bool ok = false;
-                if (void* scratch = op_shell_create(48000.0, 512, 2)) {
+                if (void* scratch = op_shell_create_unprepared(48000.0, 512, 2)) {
                     ok = op_shell_load_foreign_state(scratch, OP_FOREIGN_VST3_COMPONENT, raw.data(), static_cast<uint32_t>(raw.size())) != 0;
                     for (uint32_t i = 0; ok && i < count_; ++i) loaded[i] = static_cast<double>(op_shell_get_normalized(scratch, i));
                     op_shell_destroy(scratch);
@@ -2391,7 +2404,11 @@ public:
     void* editor() const { return editor_; }
     // The editor asks for the host's context menu on parameter `index`: the
     // host's IComponentHandler3 builds it (automation, MIDI learn) and pops
-    // it up at (x, y) in `view`. False when the host has none or cannot show it.
+    // it up at (x, y) in `view`. False when the host has none or cannot show it:
+    // the editor then opens its own. REAPER answers kResultFalse for every menu, also
+    // when the user chose an item, so the answer alone does not tell the two apart;
+    // a menu that was open for a moment was shown. The host may close the editor
+    // from the menu's own loop, and then nothing is left to open.
     bool popupHostMenu(IPlugView* view, ParamID index, int32 x, int32 y) {
         if (!componentHandler || !view) return false;
         FUnknownPtr<IComponentHandler3> handler(componentHandler);
@@ -2400,9 +2417,10 @@ public:
         ParamID id = ids_.id(index);
         IContextMenu* menu = handler->createContextMenu(view, &id);
         if (!menu) return false;
+        const auto opened = std::chrono::steady_clock::now();
         const tresult shown = menu->popup(x, y);
         menu->release();
-        return shown == kResultOk;
+        return shown == kResultOk || !editor_ || std::chrono::steady_clock::now() - opened >= std::chrono::milliseconds(200);
     }
     // The editor belongs to the view that opened it last. A host that opens a
     // second view replaces the first view's editor, so the first view must not

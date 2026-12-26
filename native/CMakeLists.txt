@@ -437,6 +437,7 @@ if(OP_BUILD_VST3)
       MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/vst3-changes-Info.plist")
     target_link_libraries(OpenPluginVST3Changes PRIVATE sdk "-framework CoreFoundation")
     add_executable(VST3ChangesProof vst3/changes.cpp
+      "${OP_VST3_SDK}/public.sdk/source/common/memorystream.cpp"
       "${OP_VST3_SDK}/public.sdk/source/vst/hosting/hostclasses.cpp"
       "${OP_VST3_SDK}/public.sdk/source/vst/hosting/pluginterfacesupport.cpp"
       "${OP_VST3_SDK}/public.sdk/source/vst/hosting/parameterchanges.cpp")

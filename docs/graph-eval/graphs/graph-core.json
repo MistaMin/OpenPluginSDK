@@ -1,0 +1,6781 @@
+{
+  "slice": "core",
+  "nodes": [
+    {
+      "id": "openplugin-core",
+      "kind": "crate",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 1
+    },
+    {
+      "id": "openplugin-core::ara",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 47
+    },
+    {
+      "id": "openplugin-core::ara::entry",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 697
+    },
+    {
+      "id": "openplugin-core::automation",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 51
+    },
+    {
+      "id": "openplugin-core::build",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 52
+    },
+    {
+      "id": "openplugin-core::channels",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 53
+    },
+    {
+      "id": "openplugin-core::control_grid",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 54
+    },
+    {
+      "id": "openplugin-core::denormal",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 55
+    },
+    {
+      "id": "openplugin-core::denormal::host_mode",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/denormal.rs",
+      "line": 285
+    },
+    {
+      "id": "openplugin-core::editor::a11y",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/editor/mod.rs",
+      "line": 33
+    },
+    {
+      "id": "openplugin-core::editor::bridge",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/editor/mod.rs",
+      "line": 34
+    },
+    {
+      "id": "openplugin-core::editor::damage",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/editor/mod.rs",
+      "line": 35
+    },
+    {
+      "id": "openplugin-core::editor::host",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/editor/mod.rs",
+      "line": 36
+    },
+    {
+      "id": "openplugin-core::editor::input",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/editor/mod.rs",
+      "line": 37
+    },
+    {
+      "id": "openplugin-core::editor",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 56
+    },
+    {
+      "id": "openplugin-core::editor::requests",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/editor/mod.rs",
+      "line": 38
+    },
+    {
+      "id": "openplugin-core::editor::undo",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/editor/mod.rs",
+      "line": 39
+    },
+    {
+      "id": "openplugin-core::expression",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 57
+    },
+    {
+      "id": "openplugin-core::f64_path",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 63
+    },
+    {
+      "id": "openplugin-core::foreign_state::bytes",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/foreign_state/mod.rs",
+      "line": 57
+    },
+    {
+      "id": "openplugin-core::foreign_state::chunk",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/foreign_state/mod.rs",
+      "line": 59
+    },
+    {
+      "id": "openplugin-core::foreign_state::import",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/foreign_state/mod.rs",
+      "line": 61
+    },
+    {
+      "id": "openplugin-core::foreign_state::kv",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/foreign_state/mod.rs",
+      "line": 63
+    },
+    {
+      "id": "openplugin-core::foreign_state",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 58
+    },
+    {
+      "id": "openplugin-core::foreign_state::plist",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/foreign_state/mod.rs",
+      "line": 65
+    },
+    {
+      "id": "openplugin-core::foreign_state::xml",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/foreign_state/mod.rs",
+      "line": 67
+    },
+    {
+      "id": "openplugin-core::gate",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 65
+    },
+    {
+      "id": "openplugin-core::groups",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 66
+    },
+    {
+      "id": "openplugin-core::identity",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 67
+    },
+    {
+      "id": "openplugin-core::info",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 68
+    },
+    {
+      "id": "openplugin-core::layout",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 69
+    },
+    {
+      "id": "openplugin-core::midi",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 71
+    },
+    {
+      "id": "openplugin-core::mpe",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 72
+    },
+    {
+      "id": "openplugin-core::notify",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 73
+    },
+    {
+      "id": "openplugin-core::plane",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 75
+    },
+    {
+      "id": "openplugin-core::preset",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 77
+    },
+    {
+      "id": "openplugin-core::ramp",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 78
+    },
+    {
+      "id": "openplugin-core::seqlock",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 79
+    },
+    {
+      "id": "openplugin-core::session_data",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 80
+    },
+    {
+      "id": "openplugin-core::smooth",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 82
+    },
+    {
+      "id": "openplugin-core::spsc",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 83
+    },
+    {
+      "id": "openplugin-core::state",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 84
+    },
+    {
+      "id": "openplugin-core::worker",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 86
+    },
+    {
+      "id": "openplugin-core::meters",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 70
+    },
+    {
+      "id": "openplugin-core::param",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 74
+    },
+    {
+      "id": "openplugin-core::plugin",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 76
+    },
+    {
+      "id": "openplugin-core::shared_cache",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 81
+    },
+    {
+      "id": "openplugin-core::transport",
+      "kind": "module",
+      "file": "crates/openplugin-core/src/lib.rs",
+      "line": 85
+    },
+    {
+      "id": "openplugin-core::ara::DocumentKey",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 76
+    },
+    {
+      "id": "openplugin-core::ara::SourceKey",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 82
+    },
+    {
+      "id": "openplugin-core::ara::RegionKey",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 87
+    },
+    {
+      "id": "openplugin-core::ara::SequenceKey",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 92
+    },
+    {
+      "id": "openplugin-core::ara::sample_at",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 98
+    },
+    {
+      "id": "openplugin-core::ara::Source",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 107
+    },
+    {
+      "id": "openplugin-core::ara::Region",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 145
+    },
+    {
+      "id": "openplugin-core::ara::Role",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 208
+    },
+    {
+      "id": "openplugin-core::ara::Roles",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 245
+    },
+    {
+      "id": "openplugin-core::ara::Event",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 283
+    },
+    {
+      "id": "openplugin-core::ara::Document",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 321
+    },
+    {
+      "id": "openplugin-core::ara::MAX_ARCHIVE",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 390
+    },
+    {
+      "id": "openplugin-core::ara::MAX_DATA",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 394
+    },
+    {
+      "id": "openplugin-core::ara::Link",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 410
+    },
+    {
+      "id": "openplugin-core::ara::entry::Host",
+      "kind": "trait",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 701
+    },
+    {
+      "id": "openplugin-core::ara::entry::SourceFields",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 712
+    },
+    {
+      "id": "openplugin-core::ara::entry::RegionFields",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 733
+    },
+    {
+      "id": "openplugin-core::ara::entry::open",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 761
+    },
+    {
+      "id": "openplugin-core::ara::entry::close",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 768
+    },
+    {
+      "id": "openplugin-core::ara::entry::editing",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 779
+    },
+    {
+      "id": "openplugin-core::ara::entry::source_set",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 789
+    },
+    {
+      "id": "openplugin-core::ara::entry::source_samples",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 824
+    },
+    {
+      "id": "openplugin-core::ara::entry::source_remove",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 839
+    },
+    {
+      "id": "openplugin-core::ara::entry::region_set",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 852
+    },
+    {
+      "id": "openplugin-core::ara::entry::region_remove",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 887
+    },
+    {
+      "id": "openplugin-core::ara::entry::link_new",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 900
+    },
+    {
+      "id": "openplugin-core::ara::entry::link_free",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 919
+    },
+    {
+      "id": "openplugin-core::ara::entry::link",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 929
+    },
+    {
+      "id": "openplugin-core::ara::entry::link_bind",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 935
+    },
+    {
+      "id": "openplugin-core::ara::entry::link_assign",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 950
+    },
+    {
+      "id": "openplugin-core::ara::entry::store",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 974
+    },
+    {
+      "id": "openplugin-core::ara::entry::restore",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 1007
+    },
+    {
+      "id": "openplugin-core::automation::AutomationMode",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/automation.rs",
+      "line": 26
+    },
+    {
+      "id": "openplugin-core::automation::AutomationInterpolation",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/automation.rs",
+      "line": 44
+    },
+    {
+      "id": "openplugin-core::automation::AutomationLane",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/automation.rs",
+      "line": 53
+    },
+    {
+      "id": "openplugin-core::build::embed_files",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/build.rs",
+      "line": 42
+    },
+    {
+      "id": "openplugin-core::channels::ChannelsMut",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/channels.rs",
+      "line": 21
+    },
+    {
+      "id": "openplugin-core::channels::Channels",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/channels.rs",
+      "line": 54
+    },
+    {
+      "id": "openplugin-core::control_grid::ControlGrid",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/control_grid.rs",
+      "line": 31
+    },
+    {
+      "id": "openplugin-core::denormal::DenormalGuard",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/denormal.rs",
+      "line": 68
+    },
+    {
+      "id": "openplugin-core::denormal::host_mode::control",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/denormal.rs",
+      "line": 290
+    },
+    {
+      "id": "openplugin-core::denormal::host_mode::set",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/denormal.rs",
+      "line": 299
+    },
+    {
+      "id": "openplugin-core::denormal::host_mode::hosts",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/denormal.rs",
+      "line": 310
+    },
+    {
+      "id": "openplugin-core::editor::a11y::AccessRole",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/editor/a11y.rs",
+      "line": 8
+    },
+    {
+      "id": "openplugin-core::editor::a11y::AccessAction",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/editor/a11y.rs",
+      "line": 20
+    },
+    {
+      "id": "openplugin-core::editor::a11y::AccessNode",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/a11y.rs",
+      "line": 33
+    },
+    {
+      "id": "openplugin-core::editor::a11y::AccessRange",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/a11y.rs",
+      "line": 54
+    },
+    {
+      "id": "openplugin-core::editor::bridge::ValueMirror",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/bridge.rs",
+      "line": 10
+    },
+    {
+      "id": "openplugin-core::editor::bridge::GestureQueue",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/bridge.rs",
+      "line": 48
+    },
+    {
+      "id": "openplugin-core::editor::damage::DamageRect",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/damage.rs",
+      "line": 15
+    },
+    {
+      "id": "openplugin-core::editor::damage::DamageTracker",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/damage.rs",
+      "line": 85
+    },
+    {
+      "id": "openplugin-core::editor::damage::SizeRange",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/damage.rs",
+      "line": 167
+    },
+    {
+      "id": "openplugin-core::editor::host::Gesture",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/editor/host.rs",
+      "line": 10
+    },
+    {
+      "id": "openplugin-core::editor::host::EditorHost",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/host.rs",
+      "line": 35
+    },
+    {
+      "id": "openplugin-core::editor::input::Modifiers",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/input.rs",
+      "line": 7
+    },
+    {
+      "id": "openplugin-core::editor::input::Key",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/editor/input.rs",
+      "line": 34
+    },
+    {
+      "id": "openplugin-core::editor::EditorState",
+      "kind": "type",
+      "file": "crates/openplugin-core/src/editor/mod.rs",
+      "line": 53
+    },
+    {
+      "id": "openplugin-core::editor::Frame",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/mod.rs",
+      "line": 59
+    },
+    {
+      "id": "openplugin-core::editor::Editor",
+      "kind": "trait",
+      "file": "crates/openplugin-core/src/editor/mod.rs",
+      "line": 110
+    },
+    {
+      "id": "openplugin-core::editor::EditorFactory",
+      "kind": "type",
+      "file": "crates/openplugin-core/src/editor/mod.rs",
+      "line": 349
+    },
+    {
+      "id": "openplugin-core::editor::requests::TextEdit",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/requests.rs",
+      "line": 8
+    },
+    {
+      "id": "openplugin-core::editor::requests::Tooltip",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/requests.rs",
+      "line": 19
+    },
+    {
+      "id": "openplugin-core::editor::requests::FileDialog",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/requests.rs",
+      "line": 28
+    },
+    {
+      "id": "openplugin-core::editor::requests::FolderDialog",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/requests.rs",
+      "line": 42
+    },
+    {
+      "id": "openplugin-core::editor::requests::ParamMenuAction",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/editor/requests.rs",
+      "line": 53
+    },
+    {
+      "id": "openplugin-core::editor::requests::ParamMenu",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/requests.rs",
+      "line": 67
+    },
+    {
+      "id": "openplugin-core::editor::undo::ParamEdit",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/undo.rs",
+      "line": 8
+    },
+    {
+      "id": "openplugin-core::editor::undo::UndoHistory",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/undo.rs",
+      "line": 47
+    },
+    {
+      "id": "openplugin-core::expression::NoteRef",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/expression.rs",
+      "line": 40
+    },
+    {
+      "id": "openplugin-core::expression::Expression",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/expression.rs",
+      "line": 131
+    },
+    {
+      "id": "openplugin-core::expression::ExpressionSet",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/expression.rs",
+      "line": 340
+    },
+    {
+      "id": "openplugin-core::expression::VoiceInfo",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/expression.rs",
+      "line": 394
+    },
+    {
+      "id": "openplugin-core::f64_path::process_via_f32",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/f64_path.rs",
+      "line": 51
+    },
+    {
+      "id": "openplugin-core::foreign_state::bytes::Endian",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/foreign_state/bytes.rs",
+      "line": 10
+    },
+    {
+      "id": "openplugin-core::foreign_state::bytes::LenWidth",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/foreign_state/bytes.rs",
+      "line": 19
+    },
+    {
+      "id": "openplugin-core::foreign_state::bytes::Reader",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/bytes.rs",
+      "line": 59
+    },
+    {
+      "id": "openplugin-core::foreign_state::chunk::ChunkLayout",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/chunk.rs",
+      "line": 29
+    },
+    {
+      "id": "openplugin-core::foreign_state::chunk::Chunk",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/chunk.rs",
+      "line": 44
+    },
+    {
+      "id": "openplugin-core::foreign_state::chunk::has_magic",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/foreign_state/chunk.rs",
+      "line": 52
+    },
+    {
+      "id": "openplugin-core::foreign_state::chunk::read_chunk",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/foreign_state/chunk.rs",
+      "line": 59
+    },
+    {
+      "id": "openplugin-core::foreign_state::chunk::read_exact",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/foreign_state/chunk.rs",
+      "line": 80
+    },
+    {
+      "id": "openplugin-core::foreign_state::chunk::TaggedChunks",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/chunk.rs",
+      "line": 99
+    },
+    {
+      "id": "openplugin-core::foreign_state::import::ForeignId",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/foreign_state/import.rs",
+      "line": 52
+    },
+    {
+      "id": "openplugin-core::foreign_state::import::ValueKind",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/foreign_state/import.rs",
+      "line": 74
+    },
+    {
+      "id": "openplugin-core::foreign_state::import::ImportedParam",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/import.rs",
+      "line": 84
+    },
+    {
+      "id": "openplugin-core::foreign_state::import::ImportedState",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/import.rs",
+      "line": 95
+    },
+    {
+      "id": "openplugin-core::foreign_state::import::StateFormat",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/import.rs",
+      "line": 125
+    },
+    {
+      "id": "openplugin-core::foreign_state::import::import",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/foreign_state/import.rs",
+      "line": 139
+    },
+    {
+      "id": "openplugin-core::foreign_state::import::ParamMap",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/import.rs",
+      "line": 151
+    },
+    {
+      "id": "openplugin-core::foreign_state::import::Applied",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/import.rs",
+      "line": 157
+    },
+    {
+      "id": "openplugin-core::foreign_state::kv::Layout",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/kv.rs",
+      "line": 25
+    },
+    {
+      "id": "openplugin-core::foreign_state::kv::Pairs",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/kv.rs",
+      "line": 39
+    },
+    {
+      "id": "openplugin-core::foreign_state::kv::read_pairs",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/foreign_state/kv.rs",
+      "line": 48
+    },
+    {
+      "id": "openplugin-core::foreign_state::Limits",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/mod.rs",
+      "line": 81
+    },
+    {
+      "id": "openplugin-core::foreign_state::ErrorKind",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/foreign_state/mod.rs",
+      "line": 109
+    },
+    {
+      "id": "openplugin-core::foreign_state::ForeignError",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/mod.rs",
+      "line": 126
+    },
+    {
+      "id": "openplugin-core::foreign_state::Result",
+      "kind": "type",
+      "file": "crates/openplugin-core/src/foreign_state/mod.rs",
+      "line": 151
+    },
+    {
+      "id": "openplugin-core::foreign_state::ForeignStateKind",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/foreign_state/mod.rs",
+      "line": 156
+    },
+    {
+      "id": "openplugin-core::foreign_state::plist::Value",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/foreign_state/plist.rs",
+      "line": 40
+    },
+    {
+      "id": "openplugin-core::foreign_state::plist::is_binary",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/foreign_state/plist.rs",
+      "line": 134
+    },
+    {
+      "id": "openplugin-core::foreign_state::plist::parse",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/foreign_state/plist.rs",
+      "line": 139
+    },
+    {
+      "id": "openplugin-core::foreign_state::plist::parse_with",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/foreign_state/plist.rs",
+      "line": 144
+    },
+    {
+      "id": "openplugin-core::foreign_state::plist::parse_binary",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/foreign_state/plist.rs",
+      "line": 163
+    },
+    {
+      "id": "openplugin-core::foreign_state::plist::parse_xml",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/foreign_state/plist.rs",
+      "line": 352
+    },
+    {
+      "id": "openplugin-core::foreign_state::plist::BINARY_ENDIAN",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/foreign_state/plist.rs",
+      "line": 506
+    },
+    {
+      "id": "openplugin-core::foreign_state::xml::Node",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/foreign_state/xml.rs",
+      "line": 30
+    },
+    {
+      "id": "openplugin-core::foreign_state::xml::Element",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/xml.rs",
+      "line": 48
+    },
+    {
+      "id": "openplugin-core::foreign_state::xml::parse",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/foreign_state/xml.rs",
+      "line": 94
+    },
+    {
+      "id": "openplugin-core::foreign_state::xml::parse_with",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/foreign_state/xml.rs",
+      "line": 100
+    },
+    {
+      "id": "openplugin-core::gate::AUDIO_SPIN",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/gate.rs",
+      "line": 91
+    },
+    {
+      "id": "openplugin-core::gate::GAP_WAIT",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/gate.rs",
+      "line": 99
+    },
+    {
+      "id": "openplugin-core::gate::OFFLINE_WAIT",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/gate.rs",
+      "line": 106
+    },
+    {
+      "id": "openplugin-core::gate::PluginGate",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/gate.rs",
+      "line": 189
+    },
+    {
+      "id": "openplugin-core::gate::AudioHold",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/gate.rs",
+      "line": 199
+    },
+    {
+      "id": "openplugin-core::gate::StateHold",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/gate.rs",
+      "line": 216
+    },
+    {
+      "id": "openplugin-core::gate::has_state_chunk",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/gate.rs",
+      "line": 406
+    },
+    {
+      "id": "openplugin-core::groups::GROUP_SEPARATOR",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/groups.rs",
+      "line": 6
+    },
+    {
+      "id": "openplugin-core::groups::GROUP_MAX_BYTES",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/groups.rs",
+      "line": 8
+    },
+    {
+      "id": "openplugin-core::groups::GroupError",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/groups.rs",
+      "line": 13
+    },
+    {
+      "id": "openplugin-core::groups::check_group",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/groups.rs",
+      "line": 28
+    },
+    {
+      "id": "openplugin-core::groups::groups_valid",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/groups.rs",
+      "line": 66
+    },
+    {
+      "id": "openplugin-core::groups::group_paths",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/groups.rs",
+      "line": 82
+    },
+    {
+      "id": "openplugin-core::groups::group_parent",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/groups.rs",
+      "line": 101
+    },
+    {
+      "id": "openplugin-core::groups::group_name",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/groups.rs",
+      "line": 106
+    },
+    {
+      "id": "openplugin-core::identity::ParamPins",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 36
+    },
+    {
+      "id": "openplugin-core::identity::PinFormat",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 69
+    },
+    {
+      "id": "openplugin-core::identity::CLAP_INVALID_PARAM_ID",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 93
+    },
+    {
+      "id": "openplugin-core::identity::VST3_MAX_PARAM_ID",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 96
+    },
+    {
+      "id": "openplugin-core::identity::VST3_BYPASS_PARAM_ID",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 98
+    },
+    {
+      "id": "openplugin-core::identity::VST3_MIDI_PARAM_BASE",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 100
+    },
+    {
+      "id": "openplugin-core::identity::VST3_MIDI_PARAM_COUNT",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 103
+    },
+    {
+      "id": "openplugin-core::identity::AAX_PARAM_ID_MAX",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 105
+    },
+    {
+      "id": "openplugin-core::identity::AAX_BYPASS_PARAM_ID",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 108
+    },
+    {
+      "id": "openplugin-core::identity::PinError",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 114
+    },
+    {
+      "id": "openplugin-core::identity::params_pinned",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 198
+    },
+    {
+      "id": "openplugin-core::identity::param_host_ids",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 212
+    },
+    {
+      "id": "openplugin-core::identity::param_aax_ids",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 241
+    },
+    {
+      "id": "openplugin-core::identity::state_is_keyed",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 263
+    },
+    {
+      "id": "openplugin-core::identity::ParamIdMap",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 296
+    },
+    {
+      "id": "openplugin-core::identity::Vst3Ids",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 373
+    },
+    {
+      "id": "openplugin-core::identity::AuIds",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 443
+    },
+    {
+      "id": "openplugin-core::identity::clap_id_valid",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 459
+    },
+    {
+      "id": "openplugin-core::identity::check_pins",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/identity.rs",
+      "line": 487
+    },
+    {
+      "id": "openplugin-core::info::Category",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/info.rs",
+      "line": 8
+    },
+    {
+      "id": "openplugin-core::info::PluginInfo",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/info.rs",
+      "line": 48
+    },
+    {
+      "id": "openplugin-core::info::AaxIds",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/info.rs",
+      "line": 125
+    },
+    {
+      "id": "openplugin-core::layout::MAX_AUDIO_CHANNELS",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 9
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_FL",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 13
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_FR",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 15
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_FC",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 17
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_LFE",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 19
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_BL",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 21
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_BR",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 23
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_FLC",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 25
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_FRC",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 27
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_BC",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 29
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_SL",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 31
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_SR",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 33
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_TC",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 35
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_TFL",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 37
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_TFC",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 39
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_TFR",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 41
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_TBL",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 43
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_TBC",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 45
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_TBR",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 47
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_TSL",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 54
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_TSR",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 56
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_FLW",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 58
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_FRW",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 60
+    },
+    {
+      "id": "openplugin-core::layout::CLAP_SURROUND_MAX",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 62
+    },
+    {
+      "id": "openplugin-core::layout::SURROUND_ROLE_COUNT",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 64
+    },
+    {
+      "id": "openplugin-core::layout::partner_role",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 67
+    },
+    {
+      "id": "openplugin-core::layout::is_left_role",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 90
+    },
+    {
+      "id": "openplugin-core::layout::PortKind",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 209
+    },
+    {
+      "id": "openplugin-core::layout::SpeakerLayout",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 237
+    },
+    {
+      "id": "openplugin-core::layout::IoConfig",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 492
+    },
+    {
+      "id": "openplugin-core::layout::STEREO_LAYOUTS",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 502
+    },
+    {
+      "id": "openplugin-core::layout::Tail",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 583
+    },
+    {
+      "id": "openplugin-core::layout::NotePorts",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 627
+    },
+    {
+      "id": "openplugin-core::layout::ParamFlags",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 659
+    },
+    {
+      "id": "openplugin-core::layout::BUS_METER_CHANNELS",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 713
+    },
+    {
+      "id": "openplugin-core::layout::BusMeters",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/layout.rs",
+      "line": 725
+    },
+    {
+      "id": "openplugin-core::meters::MeterFrame",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/meters.rs",
+      "line": 18
+    },
+    {
+      "id": "openplugin-core::meters::Levels",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/meters.rs",
+      "line": 86
+    },
+    {
+      "id": "openplugin-core::meters::MeterRelay",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/meters.rs",
+      "line": 165
+    },
+    {
+      "id": "openplugin-core::midi::U7",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/midi.rs",
+      "line": 25
+    },
+    {
+      "id": "openplugin-core::midi::Channel",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/midi.rs",
+      "line": 51
+    },
+    {
+      "id": "openplugin-core::midi::PITCH_BEND_CENTER",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/midi.rs",
+      "line": 82
+    },
+    {
+      "id": "openplugin-core::midi::Message",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/midi.rs",
+      "line": 99
+    },
+    {
+      "id": "openplugin-core::midi::MidiError",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/midi.rs",
+      "line": 195
+    },
+    {
+      "id": "openplugin-core::midi::Parser",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/midi.rs",
+      "line": 208
+    },
+    {
+      "id": "openplugin-core::midi::deliver",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/midi.rs",
+      "line": 462
+    },
+    {
+      "id": "openplugin-core::mpe::MpeZones",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/mpe.rs",
+      "line": 84
+    },
+    {
+      "id": "openplugin-core::mpe::Zone",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/mpe.rs",
+      "line": 151
+    },
+    {
+      "id": "openplugin-core::mpe::ZoneChannel",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/mpe.rs",
+      "line": 177
+    },
+    {
+      "id": "openplugin-core::mpe::MpeEvent",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/mpe.rs",
+      "line": 187
+    },
+    {
+      "id": "openplugin-core::mpe::MEMBER_BEND_RANGE",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/mpe.rs",
+      "line": 217
+    },
+    {
+      "id": "openplugin-core::mpe::MASTER_BEND_RANGE",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/mpe.rs",
+      "line": 219
+    },
+    {
+      "id": "openplugin-core::mpe::MAX_BEND_RANGE",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/mpe.rs",
+      "line": 221
+    },
+    {
+      "id": "openplugin-core::mpe::TIMBRE_REST",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/mpe.rs",
+      "line": 223
+    },
+    {
+      "id": "openplugin-core::mpe::MpeReceiver",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/mpe.rs",
+      "line": 244
+    },
+    {
+      "id": "openplugin-core::mpe::bend_unit",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/mpe.rs",
+      "line": 260
+    },
+    {
+      "id": "openplugin-core::mpe::deliver",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/mpe.rs",
+      "line": 554
+    },
+    {
+      "id": "openplugin-core::mpe::receive_into",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/mpe.rs",
+      "line": 564
+    },
+    {
+      "id": "openplugin-core::mpe::receive_note_into",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/mpe.rs",
+      "line": 569
+    },
+    {
+      "id": "openplugin-core::notify::HostNotifier",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/notify.rs",
+      "line": 59
+    },
+    {
+      "id": "openplugin-core::param::Unit",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/param.rs",
+      "line": 12
+    },
+    {
+      "id": "openplugin-core::param::Taper",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/param.rs",
+      "line": 40
+    },
+    {
+      "id": "openplugin-core::param::Skew",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/param.rs",
+      "line": 61
+    },
+    {
+      "id": "openplugin-core::param::HostSpace",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/param.rs",
+      "line": 93
+    },
+    {
+      "id": "openplugin-core::param::ParamText",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/param.rs",
+      "line": 134
+    },
+    {
+      "id": "openplugin-core::param::ParamInfo",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/param.rs",
+      "line": 158
+    },
+    {
+      "id": "openplugin-core::plane::ParamPlane",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/plane.rs",
+      "line": 27
+    },
+    {
+      "id": "openplugin-core::plane::ParamCursor",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/plane.rs",
+      "line": 153
+    },
+    {
+      "id": "openplugin-core::plugin::MIN_SAMPLE_RATE",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/plugin.rs",
+      "line": 21
+    },
+    {
+      "id": "openplugin-core::plugin::MAX_SAMPLE_RATE",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/plugin.rs",
+      "line": 26
+    },
+    {
+      "id": "openplugin-core::plugin::sample_rate_supported",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/plugin.rs",
+      "line": 37
+    },
+    {
+      "id": "openplugin-core::plugin::Plugin",
+      "kind": "trait",
+      "file": "crates/openplugin-core/src/plugin.rs",
+      "line": 104
+    },
+    {
+      "id": "openplugin-core::plugin::release_momentary",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/plugin.rs",
+      "line": 579
+    },
+    {
+      "id": "openplugin-core::preset::Preset",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/preset.rs",
+      "line": 46
+    },
+    {
+      "id": "openplugin-core::preset::PresetError",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/preset.rs",
+      "line": 57
+    },
+    {
+      "id": "openplugin-core::preset::param_index",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/preset.rs",
+      "line": 107
+    },
+    {
+      "id": "openplugin-core::preset::parse",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/preset.rs",
+      "line": 120
+    },
+    {
+      "id": "openplugin-core::preset::write",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/preset.rs",
+      "line": 153
+    },
+    {
+      "id": "openplugin-core::preset::PresetBank",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/preset.rs",
+      "line": 185
+    },
+    {
+      "id": "openplugin-core::ramp::SampleRamp",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ramp.rs",
+      "line": 23
+    },
+    {
+      "id": "openplugin-core::seqlock::Seqlock",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/seqlock.rs",
+      "line": 34
+    },
+    {
+      "id": "openplugin-core::session_data::MAX_SESSION_DATA",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/session_data.rs",
+      "line": 33
+    },
+    {
+      "id": "openplugin-core::session_data::RECORD_MAGIC",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/session_data.rs",
+      "line": 36
+    },
+    {
+      "id": "openplugin-core::session_data::RECORD_VERSION",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/session_data.rs",
+      "line": 38
+    },
+    {
+      "id": "openplugin-core::session_data::encode_record",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/session_data.rs",
+      "line": 44
+    },
+    {
+      "id": "openplugin-core::session_data::decode_record",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/session_data.rs",
+      "line": 59
+    },
+    {
+      "id": "openplugin-core::session_data::OnLoad",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/session_data.rs",
+      "line": 93
+    },
+    {
+      "id": "openplugin-core::session_data::SessionData",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/session_data.rs",
+      "line": 128
+    },
+    {
+      "id": "openplugin-core::shared_cache::SharedCache",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/shared_cache.rs",
+      "line": 21
+    },
+    {
+      "id": "openplugin-core::smooth::OnePole",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/smooth.rs",
+      "line": 20
+    },
+    {
+      "id": "openplugin-core::spsc::Producer",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/spsc.rs",
+      "line": 26
+    },
+    {
+      "id": "openplugin-core::spsc::Consumer",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/spsc.rs",
+      "line": 28
+    },
+    {
+      "id": "openplugin-core::spsc::channel",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/spsc.rs",
+      "line": 46
+    },
+    {
+      "id": "openplugin-core::state::SNAPSHOT_MAGIC",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/state.rs",
+      "line": 15
+    },
+    {
+      "id": "openplugin-core::state::SNAPSHOT_VERSION",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/state.rs",
+      "line": 17
+    },
+    {
+      "id": "openplugin-core::state::SNAPSHOT_VERSION_KEYED",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/state.rs",
+      "line": 20
+    },
+    {
+      "id": "openplugin-core::state::encode_params",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/state.rs",
+      "line": 26
+    },
+    {
+      "id": "openplugin-core::state::decode_params",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/state.rs",
+      "line": 61
+    },
+    {
+      "id": "openplugin-core::state::SESSION_MAGIC",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/state.rs",
+      "line": 150
+    },
+    {
+      "id": "openplugin-core::state::SESSION_VERSION",
+      "kind": "const",
+      "file": "crates/openplugin-core/src/state.rs",
+      "line": 152
+    },
+    {
+      "id": "openplugin-core::state::Session",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/state.rs",
+      "line": 173
+    },
+    {
+      "id": "openplugin-core::state::encode_session",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/state.rs",
+      "line": 181
+    },
+    {
+      "id": "openplugin-core::state::join_session",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/state.rs",
+      "line": 186
+    },
+    {
+      "id": "openplugin-core::state::split_session",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/state.rs",
+      "line": 200
+    },
+    {
+      "id": "openplugin-core::state::decode_session",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/state.rs",
+      "line": 218
+    },
+    {
+      "id": "openplugin-core::state::restore_params",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/state.rs",
+      "line": 254
+    },
+    {
+      "id": "openplugin-core::state::AbCompare",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/state.rs",
+      "line": 310
+    },
+    {
+      "id": "openplugin-core::transport::Transport",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/transport.rs",
+      "line": 7
+    },
+    {
+      "id": "openplugin-core::transport::TrackInfo",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/transport.rs",
+      "line": 47
+    },
+    {
+      "id": "openplugin-core::worker::QueueFull",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/worker.rs",
+      "line": 79
+    },
+    {
+      "id": "openplugin-core::worker::Step",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/worker.rs",
+      "line": 93
+    },
+    {
+      "id": "openplugin-core::worker::Task",
+      "kind": "trait",
+      "file": "crates/openplugin-core/src/worker.rs",
+      "line": 104
+    },
+    {
+      "id": "openplugin-core::worker::Waker",
+      "kind": "trait",
+      "file": "crates/openplugin-core/src/worker.rs",
+      "line": 113
+    },
+    {
+      "id": "openplugin-core::worker::Executor",
+      "kind": "trait",
+      "file": "crates/openplugin-core/src/worker.rs",
+      "line": 154
+    },
+    {
+      "id": "openplugin-core::worker::with_executor",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/worker.rs",
+      "line": 165
+    },
+    {
+      "id": "openplugin-core::worker::Loader",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/worker.rs",
+      "line": 195
+    },
+    {
+      "id": "openplugin-core::worker::Slot",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/worker.rs",
+      "line": 208
+    },
+    {
+      "id": "openplugin-core::worker::loader",
+      "kind": "fn",
+      "file": "crates/openplugin-core/src/worker.rs",
+      "line": 230
+    },
+    {
+      "id": "openplugin-core::worker::Core",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/worker.rs",
+      "line": 278
+    },
+    {
+      "id": "openplugin-core::worker::Backend",
+      "kind": "enum",
+      "file": "crates/openplugin-core/src/worker.rs",
+      "line": 201
+    },
+    {
+      "id": "openplugin-core::worker::Counters",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/worker.rs",
+      "line": 182
+    },
+    {
+      "id": "openplugin-core::ara::LinkShared",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 398
+    },
+    {
+      "id": "openplugin-core::ara::Registry",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 583
+    },
+    {
+      "id": "openplugin-core::ara::DocEntry",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 559
+    },
+    {
+      "id": "openplugin-core::ara::LinkEntry",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 573
+    },
+    {
+      "id": "openplugin-core::ara::Assigned",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 568
+    },
+    {
+      "id": "openplugin-core::ara::DocState",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/ara.rs",
+      "line": 326
+    },
+    {
+      "id": "openplugin-core::session_data::Shared",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/session_data.rs",
+      "line": 78
+    },
+    {
+      "id": "openplugin-core::gate::Rhythm",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/gate.rs",
+      "line": 124
+    },
+    {
+      "id": "openplugin-core::editor::undo::Change",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/editor/undo.rs",
+      "line": 16
+    },
+    {
+      "id": "openplugin-core::foreign_state::plist::Bin",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/plist.rs",
+      "line": 150
+    },
+    {
+      "id": "openplugin-core::foreign_state::xml::Parser",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/xml.rs",
+      "line": 110
+    },
+    {
+      "id": "openplugin-core::foreign_state::import::MapEntry",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/foreign_state/import.rs",
+      "line": 143
+    },
+    {
+      "id": "openplugin-core::editor::host::ContextMenuFn",
+      "kind": "type",
+      "file": "crates/openplugin-core/src/editor/host.rs",
+      "line": 19
+    },
+    {
+      "id": "openplugin-core::spsc::Ring",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/spsc.rs",
+      "line": 14
+    },
+    {
+      "id": "openplugin-core::mpe::ChannelState",
+      "kind": "struct",
+      "file": "crates/openplugin-core/src/mpe.rs",
+      "line": 228
+    }
+  ],
+  "edges": [
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::ara",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::entry",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::automation",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::build",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::channels",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::control_grid",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::denormal",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::denormal",
+      "to": "openplugin-core::denormal::host_mode",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::a11y",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::bridge",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::damage",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::host",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::input",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::editor",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::requests",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::undo",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::expression",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::f64_path",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state",
+      "to": "openplugin-core::foreign_state::bytes",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state",
+      "to": "openplugin-core::foreign_state::chunk",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state",
+      "to": "openplugin-core::foreign_state::import",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state",
+      "to": "openplugin-core::foreign_state::kv",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::foreign_state",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state",
+      "to": "openplugin-core::foreign_state::plist",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state",
+      "to": "openplugin-core::foreign_state::xml",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::gate",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::groups",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::identity",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::info",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::layout",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::midi",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::mpe",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::notify",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::plane",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::preset",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::ramp",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::seqlock",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::session_data",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::smooth",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::spsc",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::state",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::worker",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::meters",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::param",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::plugin",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::shared_cache",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::transport",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::DocumentKey",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::SourceKey",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::RegionKey",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::SequenceKey",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::sample_at",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::Source",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::Region",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::Role",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::Roles",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::Event",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::Document",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::MAX_ARCHIVE",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::MAX_DATA",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::Link",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::Host",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::SourceFields",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::RegionFields",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::open",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::close",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::editing",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::source_set",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::source_samples",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::source_remove",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::region_set",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::region_remove",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::link_new",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::link_free",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::link",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::link_bind",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::link_assign",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::store",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara::entry",
+      "to": "openplugin-core::ara::entry::restore",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::automation",
+      "to": "openplugin-core::automation::AutomationMode",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::automation",
+      "to": "openplugin-core::automation::AutomationInterpolation",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::automation",
+      "to": "openplugin-core::automation::AutomationLane",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::build",
+      "to": "openplugin-core::build::embed_files",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::channels",
+      "to": "openplugin-core::channels::ChannelsMut",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::channels",
+      "to": "openplugin-core::channels::Channels",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::control_grid",
+      "to": "openplugin-core::control_grid::ControlGrid",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::denormal",
+      "to": "openplugin-core::denormal::DenormalGuard",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::denormal::host_mode",
+      "to": "openplugin-core::denormal::host_mode::control",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::denormal::host_mode",
+      "to": "openplugin-core::denormal::host_mode::set",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::denormal::host_mode",
+      "to": "openplugin-core::denormal::host_mode::hosts",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::a11y",
+      "to": "openplugin-core::editor::a11y::AccessRole",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::a11y",
+      "to": "openplugin-core::editor::a11y::AccessAction",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::a11y",
+      "to": "openplugin-core::editor::a11y::AccessNode",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::a11y",
+      "to": "openplugin-core::editor::a11y::AccessRange",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::bridge",
+      "to": "openplugin-core::editor::bridge::ValueMirror",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::bridge",
+      "to": "openplugin-core::editor::bridge::GestureQueue",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::damage",
+      "to": "openplugin-core::editor::damage::DamageRect",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::damage",
+      "to": "openplugin-core::editor::damage::DamageTracker",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::damage",
+      "to": "openplugin-core::editor::damage::SizeRange",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::host",
+      "to": "openplugin-core::editor::host::Gesture",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::host",
+      "to": "openplugin-core::editor::host::EditorHost",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::input",
+      "to": "openplugin-core::editor::input::Modifiers",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::input",
+      "to": "openplugin-core::editor::input::Key",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::EditorState",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::Frame",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::Editor",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::EditorFactory",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::requests",
+      "to": "openplugin-core::editor::requests::TextEdit",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::requests",
+      "to": "openplugin-core::editor::requests::Tooltip",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::requests",
+      "to": "openplugin-core::editor::requests::FileDialog",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::requests",
+      "to": "openplugin-core::editor::requests::FolderDialog",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::requests",
+      "to": "openplugin-core::editor::requests::ParamMenuAction",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::requests",
+      "to": "openplugin-core::editor::requests::ParamMenu",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::undo",
+      "to": "openplugin-core::editor::undo::ParamEdit",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::undo",
+      "to": "openplugin-core::editor::undo::UndoHistory",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::expression",
+      "to": "openplugin-core::expression::NoteRef",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::expression",
+      "to": "openplugin-core::expression::Expression",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::expression",
+      "to": "openplugin-core::expression::ExpressionSet",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::expression",
+      "to": "openplugin-core::expression::VoiceInfo",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::f64_path",
+      "to": "openplugin-core::f64_path::process_via_f32",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::bytes",
+      "to": "openplugin-core::foreign_state::bytes::Endian",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::bytes",
+      "to": "openplugin-core::foreign_state::bytes::LenWidth",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::bytes",
+      "to": "openplugin-core::foreign_state::bytes::Reader",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk",
+      "to": "openplugin-core::foreign_state::chunk::ChunkLayout",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk",
+      "to": "openplugin-core::foreign_state::chunk::Chunk",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk",
+      "to": "openplugin-core::foreign_state::chunk::has_magic",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk",
+      "to": "openplugin-core::foreign_state::chunk::read_chunk",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk",
+      "to": "openplugin-core::foreign_state::chunk::read_exact",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk",
+      "to": "openplugin-core::foreign_state::chunk::TaggedChunks",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import",
+      "to": "openplugin-core::foreign_state::import::ForeignId",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import",
+      "to": "openplugin-core::foreign_state::import::ValueKind",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import",
+      "to": "openplugin-core::foreign_state::import::ImportedParam",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import",
+      "to": "openplugin-core::foreign_state::import::ImportedState",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import",
+      "to": "openplugin-core::foreign_state::import::StateFormat",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import",
+      "to": "openplugin-core::foreign_state::import::import",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import",
+      "to": "openplugin-core::foreign_state::import::ParamMap",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import",
+      "to": "openplugin-core::foreign_state::import::Applied",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::kv",
+      "to": "openplugin-core::foreign_state::kv::Layout",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::kv",
+      "to": "openplugin-core::foreign_state::kv::Pairs",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::kv",
+      "to": "openplugin-core::foreign_state::kv::read_pairs",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state",
+      "to": "openplugin-core::foreign_state::Limits",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state",
+      "to": "openplugin-core::foreign_state::ErrorKind",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state",
+      "to": "openplugin-core::foreign_state::ForeignError",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state",
+      "to": "openplugin-core::foreign_state::Result",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state",
+      "to": "openplugin-core::foreign_state::ForeignStateKind",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist",
+      "to": "openplugin-core::foreign_state::plist::Value",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist",
+      "to": "openplugin-core::foreign_state::plist::is_binary",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist",
+      "to": "openplugin-core::foreign_state::plist::parse",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist",
+      "to": "openplugin-core::foreign_state::plist::parse_with",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist",
+      "to": "openplugin-core::foreign_state::plist::parse_binary",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist",
+      "to": "openplugin-core::foreign_state::plist::parse_xml",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist",
+      "to": "openplugin-core::foreign_state::plist::BINARY_ENDIAN",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml",
+      "to": "openplugin-core::foreign_state::xml::Node",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml",
+      "to": "openplugin-core::foreign_state::xml::Element",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml",
+      "to": "openplugin-core::foreign_state::xml::parse",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml",
+      "to": "openplugin-core::foreign_state::xml::parse_with",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::gate",
+      "to": "openplugin-core::gate::AUDIO_SPIN",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::gate",
+      "to": "openplugin-core::gate::GAP_WAIT",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::gate",
+      "to": "openplugin-core::gate::OFFLINE_WAIT",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::gate",
+      "to": "openplugin-core::gate::PluginGate",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::gate",
+      "to": "openplugin-core::gate::AudioHold",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::gate",
+      "to": "openplugin-core::gate::StateHold",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::gate",
+      "to": "openplugin-core::gate::has_state_chunk",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::groups",
+      "to": "openplugin-core::groups::GROUP_SEPARATOR",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::groups",
+      "to": "openplugin-core::groups::GROUP_MAX_BYTES",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::groups",
+      "to": "openplugin-core::groups::GroupError",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::groups",
+      "to": "openplugin-core::groups::check_group",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::groups",
+      "to": "openplugin-core::groups::groups_valid",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::groups",
+      "to": "openplugin-core::groups::group_paths",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::groups",
+      "to": "openplugin-core::groups::group_parent",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::groups",
+      "to": "openplugin-core::groups::group_name",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::ParamPins",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::PinFormat",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::CLAP_INVALID_PARAM_ID",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::VST3_MAX_PARAM_ID",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::VST3_BYPASS_PARAM_ID",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::VST3_MIDI_PARAM_BASE",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::VST3_MIDI_PARAM_COUNT",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::AAX_PARAM_ID_MAX",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::AAX_BYPASS_PARAM_ID",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::PinError",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::params_pinned",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::param_host_ids",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::param_aax_ids",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::state_is_keyed",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::ParamIdMap",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::Vst3Ids",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::AuIds",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::clap_id_valid",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::identity::check_pins",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::info",
+      "to": "openplugin-core::info::Category",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::info",
+      "to": "openplugin-core::info::PluginInfo",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::info",
+      "to": "openplugin-core::info::AaxIds",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::MAX_AUDIO_CHANNELS",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_FL",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_FR",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_FC",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_LFE",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_BL",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_BR",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_FLC",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_FRC",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_BC",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_SL",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_SR",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_TC",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_TFL",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_TFC",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_TFR",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_TBL",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_TBC",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_TBR",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_TSL",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_TSR",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_FLW",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_FRW",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::CLAP_SURROUND_MAX",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SURROUND_ROLE_COUNT",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::partner_role",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::is_left_role",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::PortKind",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::SpeakerLayout",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::IoConfig",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::STEREO_LAYOUTS",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::Tail",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::NotePorts",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::ParamFlags",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::BUS_METER_CHANNELS",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::layout",
+      "to": "openplugin-core::layout::BusMeters",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::meters",
+      "to": "openplugin-core::meters::MeterFrame",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::meters",
+      "to": "openplugin-core::meters::Levels",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::meters",
+      "to": "openplugin-core::meters::MeterRelay",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::midi",
+      "to": "openplugin-core::midi::U7",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::midi",
+      "to": "openplugin-core::midi::Channel",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::midi",
+      "to": "openplugin-core::midi::PITCH_BEND_CENTER",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::midi",
+      "to": "openplugin-core::midi::Message",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::midi",
+      "to": "openplugin-core::midi::MidiError",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::midi",
+      "to": "openplugin-core::midi::Parser",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::midi",
+      "to": "openplugin-core::midi::deliver",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::mpe",
+      "to": "openplugin-core::mpe::MpeZones",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::mpe",
+      "to": "openplugin-core::mpe::Zone",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::mpe",
+      "to": "openplugin-core::mpe::ZoneChannel",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::mpe",
+      "to": "openplugin-core::mpe::MpeEvent",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::mpe",
+      "to": "openplugin-core::mpe::MEMBER_BEND_RANGE",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::mpe",
+      "to": "openplugin-core::mpe::MASTER_BEND_RANGE",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::mpe",
+      "to": "openplugin-core::mpe::MAX_BEND_RANGE",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::mpe",
+      "to": "openplugin-core::mpe::TIMBRE_REST",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::mpe",
+      "to": "openplugin-core::mpe::MpeReceiver",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::mpe",
+      "to": "openplugin-core::mpe::bend_unit",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::mpe",
+      "to": "openplugin-core::mpe::deliver",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::mpe",
+      "to": "openplugin-core::mpe::receive_into",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::mpe",
+      "to": "openplugin-core::mpe::receive_note_into",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::notify",
+      "to": "openplugin-core::notify::HostNotifier",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::param",
+      "to": "openplugin-core::param::Unit",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::param",
+      "to": "openplugin-core::param::Taper",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::param",
+      "to": "openplugin-core::param::Skew",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::param",
+      "to": "openplugin-core::param::HostSpace",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::param",
+      "to": "openplugin-core::param::ParamText",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::param",
+      "to": "openplugin-core::param::ParamInfo",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::plane",
+      "to": "openplugin-core::plane::ParamPlane",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::plane",
+      "to": "openplugin-core::plane::ParamCursor",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::plugin::MIN_SAMPLE_RATE",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::plugin::MAX_SAMPLE_RATE",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::plugin::sample_rate_supported",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::plugin::Plugin",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::plugin::release_momentary",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::preset",
+      "to": "openplugin-core::preset::Preset",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::preset",
+      "to": "openplugin-core::preset::PresetError",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::preset",
+      "to": "openplugin-core::preset::param_index",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::preset",
+      "to": "openplugin-core::preset::parse",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::preset",
+      "to": "openplugin-core::preset::write",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::preset",
+      "to": "openplugin-core::preset::PresetBank",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ramp",
+      "to": "openplugin-core::ramp::SampleRamp",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::seqlock",
+      "to": "openplugin-core::seqlock::Seqlock",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::session_data",
+      "to": "openplugin-core::session_data::MAX_SESSION_DATA",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::session_data",
+      "to": "openplugin-core::session_data::RECORD_MAGIC",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::session_data",
+      "to": "openplugin-core::session_data::RECORD_VERSION",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::session_data",
+      "to": "openplugin-core::session_data::encode_record",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::session_data",
+      "to": "openplugin-core::session_data::decode_record",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::session_data",
+      "to": "openplugin-core::session_data::OnLoad",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::session_data",
+      "to": "openplugin-core::session_data::SessionData",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::shared_cache",
+      "to": "openplugin-core::shared_cache::SharedCache",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::smooth",
+      "to": "openplugin-core::smooth::OnePole",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::spsc",
+      "to": "openplugin-core::spsc::Producer",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::spsc",
+      "to": "openplugin-core::spsc::Consumer",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::spsc",
+      "to": "openplugin-core::spsc::channel",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::state::SNAPSHOT_MAGIC",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::state::SNAPSHOT_VERSION",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::state::SNAPSHOT_VERSION_KEYED",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::state::encode_params",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::state::decode_params",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::state::SESSION_MAGIC",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::state::SESSION_VERSION",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::state::Session",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::state::encode_session",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::state::join_session",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::state::split_session",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::state::decode_session",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::state::restore_params",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::state::AbCompare",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::transport",
+      "to": "openplugin-core::transport::Transport",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::transport",
+      "to": "openplugin-core::transport::TrackInfo",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::worker",
+      "to": "openplugin-core::worker::QueueFull",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::worker",
+      "to": "openplugin-core::worker::Step",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::worker",
+      "to": "openplugin-core::worker::Task",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::worker",
+      "to": "openplugin-core::worker::Waker",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::worker",
+      "to": "openplugin-core::worker::Executor",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::worker",
+      "to": "openplugin-core::worker::with_executor",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::worker",
+      "to": "openplugin-core::worker::Loader",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::worker",
+      "to": "openplugin-core::worker::Slot",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::worker",
+      "to": "openplugin-core::worker::loader",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::worker",
+      "to": "openplugin-core::worker::Core",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::worker",
+      "to": "openplugin-core::worker::Backend",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::worker",
+      "to": "openplugin-core::worker::Counters",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::LinkShared",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::Registry",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::DocEntry",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::LinkEntry",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::Assigned",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::ara",
+      "to": "openplugin-core::ara::DocState",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::session_data",
+      "to": "openplugin-core::session_data::Shared",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::gate",
+      "to": "openplugin-core::gate::Rhythm",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::undo",
+      "to": "openplugin-core::editor::undo::Change",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist",
+      "to": "openplugin-core::foreign_state::plist::Bin",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml",
+      "to": "openplugin-core::foreign_state::xml::Parser",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import",
+      "to": "openplugin-core::foreign_state::import::MapEntry",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor::host",
+      "to": "openplugin-core::editor::host::ContextMenuFn",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::spsc",
+      "to": "openplugin-core::spsc::Ring",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::mpe",
+      "to": "openplugin-core::mpe::ChannelState",
+      "rel": "defines"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::a11y::AccessAction",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::a11y::AccessNode",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::a11y::AccessRange",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::a11y::AccessRole",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::bridge::GestureQueue",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::bridge::ValueMirror",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::damage::DamageRect",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::damage::DamageTracker",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::damage::SizeRange",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::host::EditorHost",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::host::Gesture",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::input::Key",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::input::Modifiers",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::requests::FileDialog",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::requests::FolderDialog",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::requests::ParamMenu",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::requests::ParamMenuAction",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::requests::TextEdit",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::requests::Tooltip",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::undo::ParamEdit",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::undo::UndoHistory",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::channels::Channels",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::channels::ChannelsMut",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::control_grid::ControlGrid",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::denormal::DenormalGuard",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::automation::AutomationInterpolation",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::automation::AutomationLane",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::automation::AutomationMode",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::layout::BusMeters",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::layout::IoConfig",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::layout::NotePorts",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::layout::ParamFlags",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::layout::PortKind",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::layout::SpeakerLayout",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::layout::Tail",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::layout::STEREO_LAYOUTS",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::layout::BUS_METER_CHANNELS",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::layout::MAX_AUDIO_CHANNELS",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::editor::Editor",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::editor::EditorFactory",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::editor::host::EditorHost",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::editor::EditorState",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::editor::Frame",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::editor::host::Gesture",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::editor::requests::ParamMenu",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::editor::requests::ParamMenuAction",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::editor::bridge::GestureQueue",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::editor::bridge::ValueMirror",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::gate::has_state_chunk",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::gate::AudioHold",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::gate::PluginGate",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::gate::StateHold",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::expression::Expression",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::expression::ExpressionSet",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::expression::NoteRef",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::expression::VoiceInfo",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::groups::check_group",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::groups::group_name",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::groups::group_parent",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::groups::group_paths",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::groups::groups_valid",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::groups::GroupError",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::groups::GROUP_MAX_BYTES",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::groups::GROUP_SEPARATOR",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::identity::AuIds",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::identity::ParamIdMap",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::identity::ParamPins",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::identity::PinError",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::identity::PinFormat",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::identity::Vst3Ids",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::info::AaxIds",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::info::Category",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::info::PluginInfo",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::meters::Levels",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::meters::MeterFrame",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::meters::MeterRelay",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::mpe::MpeReceiver",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::mpe::MpeZones",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::notify::HostNotifier",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::param::HostSpace",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::param::ParamInfo",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::param::ParamText",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::param::Skew",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::param::Taper",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::param::Unit",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::plane::ParamCursor",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::plane::ParamPlane",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::plugin::release_momentary",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::plugin::sample_rate_supported",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::plugin::Plugin",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::plugin::MAX_SAMPLE_RATE",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::plugin::MIN_SAMPLE_RATE",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::preset::Preset",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::preset::PresetBank",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::preset::PresetError",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::ramp::SampleRamp",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::seqlock::Seqlock",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::session_data::OnLoad",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::session_data::SessionData",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::shared_cache::SharedCache",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::smooth::OnePole",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::state::decode_params",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::state::decode_session",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::state::encode_params",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::state::encode_session",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::state::join_session",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::state::restore_params",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::state::split_session",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::state::AbCompare",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::state::Session",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::state::SESSION_MAGIC",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::state::SESSION_VERSION",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::state::SNAPSHOT_MAGIC",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::state::SNAPSHOT_VERSION",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::state::SNAPSHOT_VERSION_KEYED",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::transport::TrackInfo",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core",
+      "to": "openplugin-core::transport::Transport",
+      "rel": "reexports"
+    },
+    {
+      "from": "openplugin-core::worker::Core",
+      "to": "openplugin-core::worker::Task",
+      "rel": "implements"
+    },
+    {
+      "from": "openplugin-core::ara::Source",
+      "to": "openplugin-core::ara::SourceKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Region",
+      "to": "openplugin-core::ara::RegionKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Region",
+      "to": "openplugin-core::ara::SequenceKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Region",
+      "to": "openplugin-core::ara::SourceKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Region",
+      "to": "openplugin-core::ara::sample_at",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Roles",
+      "to": "openplugin-core::ara::Role",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Event",
+      "to": "openplugin-core::ara::Region",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Event",
+      "to": "openplugin-core::ara::RegionKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Event",
+      "to": "openplugin-core::ara::Role",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Event",
+      "to": "openplugin-core::ara::Source",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Event",
+      "to": "openplugin-core::ara::SourceKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Document",
+      "to": "openplugin-core::ara::DocState",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Document",
+      "to": "openplugin-core::ara::DocumentKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Document",
+      "to": "openplugin-core::ara::Region",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Document",
+      "to": "openplugin-core::ara::RegionKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Document",
+      "to": "openplugin-core::ara::Source",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Document",
+      "to": "openplugin-core::ara::SourceKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Link",
+      "to": "openplugin-core::ara::Document",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Link",
+      "to": "openplugin-core::ara::Event",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Link",
+      "to": "openplugin-core::ara::LinkShared",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Link",
+      "to": "openplugin-core::ara::MAX_DATA",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Link",
+      "to": "openplugin-core::ara::Region",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Link",
+      "to": "openplugin-core::ara::Role",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Link",
+      "to": "openplugin-core::ara::Roles",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Link",
+      "to": "openplugin-core::ara::SourceKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::Host",
+      "to": "openplugin-core::ara::SourceKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::open",
+      "to": "openplugin-core::ara::DocEntry",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::open",
+      "to": "openplugin-core::ara::DocState",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::open",
+      "to": "openplugin-core::ara::DocumentKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::open",
+      "to": "openplugin-core::ara::entry::Host",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::close",
+      "to": "openplugin-core::ara::DocumentKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::close",
+      "to": "openplugin-core::ara::Event",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::editing",
+      "to": "openplugin-core::ara::DocumentKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::editing",
+      "to": "openplugin-core::ara::Event",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::source_set",
+      "to": "openplugin-core::ara::DocumentKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::source_set",
+      "to": "openplugin-core::ara::Event",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::source_set",
+      "to": "openplugin-core::ara::Source",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::source_set",
+      "to": "openplugin-core::ara::SourceKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::source_set",
+      "to": "openplugin-core::ara::entry::SourceFields",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::source_samples",
+      "to": "openplugin-core::ara::DocumentKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::source_samples",
+      "to": "openplugin-core::ara::Event",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::source_samples",
+      "to": "openplugin-core::ara::SourceKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::source_remove",
+      "to": "openplugin-core::ara::DocumentKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::source_remove",
+      "to": "openplugin-core::ara::Event",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::region_set",
+      "to": "openplugin-core::ara::DocumentKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::region_set",
+      "to": "openplugin-core::ara::Event",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::region_set",
+      "to": "openplugin-core::ara::Region",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::region_set",
+      "to": "openplugin-core::ara::RegionKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::region_set",
+      "to": "openplugin-core::ara::SequenceKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::region_set",
+      "to": "openplugin-core::ara::SourceKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::region_set",
+      "to": "openplugin-core::ara::entry::RegionFields",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::region_remove",
+      "to": "openplugin-core::ara::DocumentKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::region_remove",
+      "to": "openplugin-core::ara::Event",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::link_new",
+      "to": "openplugin-core::ara::Link",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::link_new",
+      "to": "openplugin-core::ara::LinkEntry",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::link_new",
+      "to": "openplugin-core::ara::LinkShared",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::link_new",
+      "to": "openplugin-core::ara::Roles",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::link",
+      "to": "openplugin-core::ara::Link",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::link_bind",
+      "to": "openplugin-core::ara::DocumentKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::link_bind",
+      "to": "openplugin-core::ara::Event",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::link_bind",
+      "to": "openplugin-core::ara::Roles",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::link_assign",
+      "to": "openplugin-core::ara::Event",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::link_assign",
+      "to": "openplugin-core::ara::RegionKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::link_assign",
+      "to": "openplugin-core::ara::Role",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::link_assign",
+      "to": "openplugin-core::ara::SequenceKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::store",
+      "to": "openplugin-core::ara::DocumentKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::store",
+      "to": "openplugin-core::ara::SourceKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::restore",
+      "to": "openplugin-core::ara::DocumentKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::restore",
+      "to": "openplugin-core::ara::Event",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::entry::restore",
+      "to": "openplugin-core::ara::SourceKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::automation::AutomationLane",
+      "to": "openplugin-core::automation::AutomationInterpolation",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::automation::AutomationLane",
+      "to": "openplugin-core::automation::AutomationMode",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::channels::ChannelsMut",
+      "to": "openplugin-core::layout::MAX_AUDIO_CHANNELS",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::channels::Channels",
+      "to": "openplugin-core::layout::MAX_AUDIO_CHANNELS",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::denormal::host_mode::hosts",
+      "to": "openplugin-core::denormal::host_mode::control",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::a11y::AccessNode",
+      "to": "openplugin-core::editor::a11y::AccessRole",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::a11y::AccessNode",
+      "to": "openplugin-core::editor::damage::DamageRect",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::bridge::ValueMirror",
+      "to": "openplugin-core::editor::Editor",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::bridge::GestureQueue",
+      "to": "openplugin-core::editor::host::Gesture",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::damage::DamageTracker",
+      "to": "openplugin-core::editor::damage::DamageRect",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::host::EditorHost",
+      "to": "openplugin-core::editor::damage::SizeRange",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::host::EditorHost",
+      "to": "openplugin-core::editor::host::ContextMenuFn",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::host::EditorHost",
+      "to": "openplugin-core::editor::host::Gesture",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::editor::EditorState",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::editor::Frame",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::editor::a11y::AccessAction",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::editor::a11y::AccessNode",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::editor::a11y::AccessRange",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::editor::damage::DamageRect",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::editor::damage::SizeRange",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::editor::input::Key",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::editor::input::Modifiers",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::editor::requests::FileDialog",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::editor::requests::FolderDialog",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::editor::requests::ParamMenu",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::editor::requests::ParamMenuAction",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::editor::requests::TextEdit",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::editor::requests::Tooltip",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::meters::MeterFrame",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::Editor",
+      "to": "openplugin-core::transport::TrackInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::EditorFactory",
+      "to": "openplugin-core::editor::Editor",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::EditorFactory",
+      "to": "openplugin-core::editor::host::EditorHost",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::requests::TextEdit",
+      "to": "openplugin-core::editor::damage::DamageRect",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::requests::Tooltip",
+      "to": "openplugin-core::editor::damage::DamageRect",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::undo::UndoHistory",
+      "to": "openplugin-core::editor::undo::Change",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::editor::undo::UndoHistory",
+      "to": "openplugin-core::editor::undo::ParamEdit",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::expression::ExpressionSet",
+      "to": "openplugin-core::expression::Expression",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::f64_path::process_via_f32",
+      "to": "openplugin-core::layout::MAX_AUDIO_CHANNELS",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::f64_path::process_via_f32",
+      "to": "openplugin-core::plugin::Plugin",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::bytes::Reader",
+      "to": "openplugin-core::foreign_state::ErrorKind",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::bytes::Reader",
+      "to": "openplugin-core::foreign_state::ForeignError",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::bytes::Reader",
+      "to": "openplugin-core::foreign_state::Result",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::bytes::Reader",
+      "to": "openplugin-core::foreign_state::bytes::Endian",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::bytes::Reader",
+      "to": "openplugin-core::foreign_state::bytes::LenWidth",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::ChunkLayout",
+      "to": "openplugin-core::foreign_state::bytes::Endian",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::ChunkLayout",
+      "to": "openplugin-core::foreign_state::bytes::LenWidth",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::read_chunk",
+      "to": "openplugin-core::foreign_state::ErrorKind",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::read_chunk",
+      "to": "openplugin-core::foreign_state::ForeignError",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::read_chunk",
+      "to": "openplugin-core::foreign_state::Result",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::read_chunk",
+      "to": "openplugin-core::foreign_state::bytes::Reader",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::read_chunk",
+      "to": "openplugin-core::foreign_state::chunk::Chunk",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::read_chunk",
+      "to": "openplugin-core::foreign_state::chunk::ChunkLayout",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::read_exact",
+      "to": "openplugin-core::foreign_state::ErrorKind",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::read_exact",
+      "to": "openplugin-core::foreign_state::ForeignError",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::read_exact",
+      "to": "openplugin-core::foreign_state::Result",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::read_exact",
+      "to": "openplugin-core::foreign_state::chunk::Chunk",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::read_exact",
+      "to": "openplugin-core::foreign_state::chunk::ChunkLayout",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::read_exact",
+      "to": "openplugin-core::foreign_state::chunk::read_chunk",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::TaggedChunks",
+      "to": "openplugin-core::foreign_state::Result",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::TaggedChunks",
+      "to": "openplugin-core::foreign_state::bytes::Endian",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::TaggedChunks",
+      "to": "openplugin-core::foreign_state::bytes::LenWidth",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk::TaggedChunks",
+      "to": "openplugin-core::foreign_state::bytes::Reader",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::ImportedParam",
+      "to": "openplugin-core::foreign_state::import::ForeignId",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::ImportedParam",
+      "to": "openplugin-core::foreign_state::import::ValueKind",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::ImportedState",
+      "to": "openplugin-core::foreign_state::import::ForeignId",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::ImportedState",
+      "to": "openplugin-core::foreign_state::import::ImportedParam",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::ImportedState",
+      "to": "openplugin-core::foreign_state::import::ValueKind",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::StateFormat",
+      "to": "openplugin-core::foreign_state::Result",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::StateFormat",
+      "to": "openplugin-core::foreign_state::import::ImportedState",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::import",
+      "to": "openplugin-core::foreign_state::Result",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::import",
+      "to": "openplugin-core::foreign_state::import::ImportedState",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::import",
+      "to": "openplugin-core::foreign_state::import::StateFormat",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::ParamMap",
+      "to": "openplugin-core::foreign_state::import::Applied",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::ParamMap",
+      "to": "openplugin-core::foreign_state::import::ForeignId",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::ParamMap",
+      "to": "openplugin-core::foreign_state::import::ImportedState",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::ParamMap",
+      "to": "openplugin-core::foreign_state::import::MapEntry",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::ParamMap",
+      "to": "openplugin-core::foreign_state::import::ValueKind",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::ParamMap",
+      "to": "openplugin-core::param::ParamInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::Applied",
+      "to": "openplugin-core::foreign_state::import::ForeignId",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::kv::Layout",
+      "to": "openplugin-core::foreign_state::bytes::Endian",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::kv::Layout",
+      "to": "openplugin-core::foreign_state::bytes::LenWidth",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::kv::Pairs",
+      "to": "openplugin-core::foreign_state::bytes::Endian",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::kv::Pairs",
+      "to": "openplugin-core::foreign_state::bytes::Reader",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::kv::read_pairs",
+      "to": "openplugin-core::foreign_state::ErrorKind",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::kv::read_pairs",
+      "to": "openplugin-core::foreign_state::ForeignError",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::kv::read_pairs",
+      "to": "openplugin-core::foreign_state::Limits",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::kv::read_pairs",
+      "to": "openplugin-core::foreign_state::Result",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::kv::read_pairs",
+      "to": "openplugin-core::foreign_state::bytes::Reader",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::kv::read_pairs",
+      "to": "openplugin-core::foreign_state::kv::Layout",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::kv::read_pairs",
+      "to": "openplugin-core::foreign_state::kv::Pairs",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::ForeignError",
+      "to": "openplugin-core::foreign_state::ErrorKind",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::Result",
+      "to": "openplugin-core::foreign_state::ForeignError",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse",
+      "to": "openplugin-core::foreign_state::Limits",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse",
+      "to": "openplugin-core::foreign_state::Result",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse",
+      "to": "openplugin-core::foreign_state::plist::Value",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse",
+      "to": "openplugin-core::foreign_state::plist::parse_with",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_with",
+      "to": "openplugin-core::foreign_state::Limits",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_with",
+      "to": "openplugin-core::foreign_state::Result",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_with",
+      "to": "openplugin-core::foreign_state::plist::Value",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_with",
+      "to": "openplugin-core::foreign_state::plist::is_binary",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_with",
+      "to": "openplugin-core::foreign_state::plist::parse_binary",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_with",
+      "to": "openplugin-core::foreign_state::plist::parse_xml",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_binary",
+      "to": "openplugin-core::foreign_state::ErrorKind",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_binary",
+      "to": "openplugin-core::foreign_state::ForeignError",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_binary",
+      "to": "openplugin-core::foreign_state::Limits",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_binary",
+      "to": "openplugin-core::foreign_state::Result",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_binary",
+      "to": "openplugin-core::foreign_state::bytes::Reader",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_binary",
+      "to": "openplugin-core::foreign_state::plist::Bin",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_binary",
+      "to": "openplugin-core::foreign_state::plist::Value",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_binary",
+      "to": "openplugin-core::foreign_state::plist::is_binary",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_xml",
+      "to": "openplugin-core::foreign_state::ErrorKind",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_xml",
+      "to": "openplugin-core::foreign_state::ForeignError",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_xml",
+      "to": "openplugin-core::foreign_state::Limits",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_xml",
+      "to": "openplugin-core::foreign_state::Result",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_xml",
+      "to": "openplugin-core::foreign_state::plist::Value",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::parse_xml",
+      "to": "openplugin-core::foreign_state::xml::parse_with",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::BINARY_ENDIAN",
+      "to": "openplugin-core::foreign_state::bytes::Endian",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::Node",
+      "to": "openplugin-core::foreign_state::xml::Element",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::Element",
+      "to": "openplugin-core::foreign_state::xml::Node",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::parse",
+      "to": "openplugin-core::foreign_state::Limits",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::parse",
+      "to": "openplugin-core::foreign_state::Result",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::parse",
+      "to": "openplugin-core::foreign_state::xml::Element",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::parse",
+      "to": "openplugin-core::foreign_state::xml::parse_with",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::parse_with",
+      "to": "openplugin-core::foreign_state::ErrorKind",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::parse_with",
+      "to": "openplugin-core::foreign_state::ForeignError",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::parse_with",
+      "to": "openplugin-core::foreign_state::Limits",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::parse_with",
+      "to": "openplugin-core::foreign_state::Result",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::parse_with",
+      "to": "openplugin-core::foreign_state::xml::Element",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::parse_with",
+      "to": "openplugin-core::foreign_state::xml::Parser",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::gate::PluginGate",
+      "to": "openplugin-core::gate::AUDIO_SPIN",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::gate::PluginGate",
+      "to": "openplugin-core::gate::AudioHold",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::gate::PluginGate",
+      "to": "openplugin-core::gate::GAP_WAIT",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::gate::PluginGate",
+      "to": "openplugin-core::gate::OFFLINE_WAIT",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::gate::PluginGate",
+      "to": "openplugin-core::gate::Rhythm",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::gate::PluginGate",
+      "to": "openplugin-core::gate::StateHold",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::gate::AudioHold",
+      "to": "openplugin-core::gate::Rhythm",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::gate::has_state_chunk",
+      "to": "openplugin-core::plugin::Plugin",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::groups::check_group",
+      "to": "openplugin-core::groups::GROUP_MAX_BYTES",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::groups::check_group",
+      "to": "openplugin-core::groups::GroupError",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::groups::groups_valid",
+      "to": "openplugin-core::groups::check_group",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::groups::groups_valid",
+      "to": "openplugin-core::param::ParamInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::groups::group_paths",
+      "to": "openplugin-core::groups::GROUP_SEPARATOR",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::groups::group_paths",
+      "to": "openplugin-core::param::ParamInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::groups::group_parent",
+      "to": "openplugin-core::groups::GROUP_SEPARATOR",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::groups::group_name",
+      "to": "openplugin-core::groups::GROUP_SEPARATOR",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::ParamPins",
+      "to": "openplugin-core::identity::PinFormat",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::PinError",
+      "to": "openplugin-core::identity::PinFormat",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::params_pinned",
+      "to": "openplugin-core::param::ParamInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::param_host_ids",
+      "to": "openplugin-core::identity::PinError",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::param_host_ids",
+      "to": "openplugin-core::identity::PinFormat",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::param_host_ids",
+      "to": "openplugin-core::param::ParamInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::param_aax_ids",
+      "to": "openplugin-core::identity::PinError",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::param_aax_ids",
+      "to": "openplugin-core::param::ParamInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::state_is_keyed",
+      "to": "openplugin-core::identity::params_pinned",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::state_is_keyed",
+      "to": "openplugin-core::param::ParamInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::ParamIdMap",
+      "to": "openplugin-core::identity::PinFormat",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::ParamIdMap",
+      "to": "openplugin-core::identity::param_host_ids",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::ParamIdMap",
+      "to": "openplugin-core::param::ParamInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::check_pins",
+      "to": "openplugin-core::identity::PinError",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::check_pins",
+      "to": "openplugin-core::identity::PinFormat",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::check_pins",
+      "to": "openplugin-core::identity::clap_id_valid",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::check_pins",
+      "to": "openplugin-core::identity::param_aax_ids",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::check_pins",
+      "to": "openplugin-core::identity::param_host_ids",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::check_pins",
+      "to": "openplugin-core::identity::params_pinned",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::identity::check_pins",
+      "to": "openplugin-core::plugin::Plugin",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::info::PluginInfo",
+      "to": "openplugin-core::info::Category",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::info::PluginInfo",
+      "to": "openplugin-core::param::ParamInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::CLAP_SURROUND_MAX",
+      "to": "openplugin-core::layout::SURROUND_TBR",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::partner_role",
+      "to": "openplugin-core::layout::SURROUND_BL",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::partner_role",
+      "to": "openplugin-core::layout::SURROUND_BR",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::partner_role",
+      "to": "openplugin-core::layout::SURROUND_FL",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::partner_role",
+      "to": "openplugin-core::layout::SURROUND_FLC",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::partner_role",
+      "to": "openplugin-core::layout::SURROUND_FLW",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::partner_role",
+      "to": "openplugin-core::layout::SURROUND_FR",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::partner_role",
+      "to": "openplugin-core::layout::SURROUND_FRC",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::partner_role",
+      "to": "openplugin-core::layout::SURROUND_FRW",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::partner_role",
+      "to": "openplugin-core::layout::SURROUND_SL",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::partner_role",
+      "to": "openplugin-core::layout::SURROUND_SR",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::partner_role",
+      "to": "openplugin-core::layout::SURROUND_TBL",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::partner_role",
+      "to": "openplugin-core::layout::SURROUND_TBR",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::partner_role",
+      "to": "openplugin-core::layout::SURROUND_TFL",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::partner_role",
+      "to": "openplugin-core::layout::SURROUND_TFR",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::partner_role",
+      "to": "openplugin-core::layout::SURROUND_TSL",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::partner_role",
+      "to": "openplugin-core::layout::SURROUND_TSR",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::is_left_role",
+      "to": "openplugin-core::layout::SURROUND_BL",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::is_left_role",
+      "to": "openplugin-core::layout::SURROUND_FL",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::is_left_role",
+      "to": "openplugin-core::layout::SURROUND_FLC",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::is_left_role",
+      "to": "openplugin-core::layout::SURROUND_FLW",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::is_left_role",
+      "to": "openplugin-core::layout::SURROUND_SL",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::is_left_role",
+      "to": "openplugin-core::layout::SURROUND_TBL",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::is_left_role",
+      "to": "openplugin-core::layout::SURROUND_TFL",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::is_left_role",
+      "to": "openplugin-core::layout::SURROUND_TSL",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::SpeakerLayout",
+      "to": "openplugin-core::layout::CLAP_SURROUND_MAX",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::SpeakerLayout",
+      "to": "openplugin-core::layout::MAX_AUDIO_CHANNELS",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::SpeakerLayout",
+      "to": "openplugin-core::layout::PortKind",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::SpeakerLayout",
+      "to": "openplugin-core::layout::SURROUND_LFE",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::SpeakerLayout",
+      "to": "openplugin-core::layout::is_left_role",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::SpeakerLayout",
+      "to": "openplugin-core::layout::partner_role",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::IoConfig",
+      "to": "openplugin-core::layout::SpeakerLayout",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::STEREO_LAYOUTS",
+      "to": "openplugin-core::layout::IoConfig",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::layout::BusMeters",
+      "to": "openplugin-core::layout::BUS_METER_CHANNELS",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::meters::Levels",
+      "to": "openplugin-core::meters::MeterFrame",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::meters::MeterRelay",
+      "to": "openplugin-core::editor::Editor",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::meters::MeterRelay",
+      "to": "openplugin-core::meters::MeterFrame",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::meters::MeterRelay",
+      "to": "openplugin-core::seqlock::Seqlock",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::midi::Message",
+      "to": "openplugin-core::midi::Channel",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::midi::Parser",
+      "to": "openplugin-core::midi::Message",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::midi::Parser",
+      "to": "openplugin-core::midi::MidiError",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::midi::deliver",
+      "to": "openplugin-core::midi::Message",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::midi::deliver",
+      "to": "openplugin-core::plugin::Plugin",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::MpeZones",
+      "to": "openplugin-core::mpe::Zone",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::MpeZones",
+      "to": "openplugin-core::mpe::ZoneChannel",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::ZoneChannel",
+      "to": "openplugin-core::mpe::Zone",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::MpeEvent",
+      "to": "openplugin-core::expression::Expression",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::MpeEvent",
+      "to": "openplugin-core::expression::NoteRef",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::MpeReceiver",
+      "to": "openplugin-core::expression::Expression",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::MpeReceiver",
+      "to": "openplugin-core::expression::NoteRef",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::MpeReceiver",
+      "to": "openplugin-core::mpe::ChannelState",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::MpeReceiver",
+      "to": "openplugin-core::mpe::MASTER_BEND_RANGE",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::MpeReceiver",
+      "to": "openplugin-core::mpe::MAX_BEND_RANGE",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::MpeReceiver",
+      "to": "openplugin-core::mpe::MEMBER_BEND_RANGE",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::MpeReceiver",
+      "to": "openplugin-core::mpe::MpeEvent",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::MpeReceiver",
+      "to": "openplugin-core::mpe::MpeZones",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::MpeReceiver",
+      "to": "openplugin-core::mpe::TIMBRE_REST",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::MpeReceiver",
+      "to": "openplugin-core::mpe::Zone",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::MpeReceiver",
+      "to": "openplugin-core::mpe::bend_unit",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::MpeReceiver",
+      "to": "openplugin-core::plugin::Plugin",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::deliver",
+      "to": "openplugin-core::mpe::MpeEvent",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::deliver",
+      "to": "openplugin-core::plugin::Plugin",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::receive_into",
+      "to": "openplugin-core::mpe::MpeReceiver",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::receive_into",
+      "to": "openplugin-core::plugin::Plugin",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::receive_note_into",
+      "to": "openplugin-core::mpe::MpeReceiver",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::receive_note_into",
+      "to": "openplugin-core::plugin::Plugin",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::param::Taper",
+      "to": "openplugin-core::param::Skew",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::param::ParamInfo",
+      "to": "openplugin-core::groups::GROUP_SEPARATOR",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::param::ParamInfo",
+      "to": "openplugin-core::groups::check_group",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::param::ParamInfo",
+      "to": "openplugin-core::identity::ParamPins",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::param::ParamInfo",
+      "to": "openplugin-core::layout::ParamFlags",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::param::ParamInfo",
+      "to": "openplugin-core::param::HostSpace",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::param::ParamInfo",
+      "to": "openplugin-core::param::ParamText",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::param::ParamInfo",
+      "to": "openplugin-core::param::Taper",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::param::ParamInfo",
+      "to": "openplugin-core::param::Unit",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plane::ParamPlane",
+      "to": "openplugin-core::info::PluginInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plane::ParamPlane",
+      "to": "openplugin-core::param::ParamInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plane::ParamPlane",
+      "to": "openplugin-core::plugin::Plugin",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plane::ParamCursor",
+      "to": "openplugin-core::plane::ParamPlane",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plane::ParamCursor",
+      "to": "openplugin-core::plugin::Plugin",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::sample_rate_supported",
+      "to": "openplugin-core::plugin::MAX_SAMPLE_RATE",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::sample_rate_supported",
+      "to": "openplugin-core::plugin::MIN_SAMPLE_RATE",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::ara::Link",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::editor::EditorState",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::expression::Expression",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::expression::ExpressionSet",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::expression::NoteRef",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::expression::VoiceInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::f64_path::process_via_f32",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::foreign_state::ForeignStateKind",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::identity::AuIds",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::identity::Vst3Ids",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::info::AaxIds",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::info::PluginInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::layout::BusMeters",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::layout::IoConfig",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::layout::MAX_AUDIO_CHANNELS",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::layout::NotePorts",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::layout::STEREO_LAYOUTS",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::layout::Tail",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::meters::MeterFrame",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::mpe::MpeZones",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::notify::HostNotifier",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::plugin::sample_rate_supported",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::session_data::SessionData",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::transport::TrackInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::Plugin",
+      "to": "openplugin-core::transport::Transport",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::release_momentary",
+      "to": "openplugin-core::layout::ParamFlags",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::plugin::release_momentary",
+      "to": "openplugin-core::plugin::Plugin",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::preset::param_index",
+      "to": "openplugin-core::info::PluginInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::preset::parse",
+      "to": "openplugin-core::info::PluginInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::preset::parse",
+      "to": "openplugin-core::preset::Preset",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::preset::parse",
+      "to": "openplugin-core::preset::PresetError",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::preset::parse",
+      "to": "openplugin-core::preset::param_index",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::preset::write",
+      "to": "openplugin-core::info::PluginInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::preset::write",
+      "to": "openplugin-core::preset::Preset",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::preset::PresetBank",
+      "to": "openplugin-core::info::PluginInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::preset::PresetBank",
+      "to": "openplugin-core::preset::parse",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::session_data::encode_record",
+      "to": "openplugin-core::session_data::RECORD_MAGIC",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::session_data::encode_record",
+      "to": "openplugin-core::session_data::RECORD_VERSION",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::session_data::decode_record",
+      "to": "openplugin-core::session_data::MAX_SESSION_DATA",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::session_data::decode_record",
+      "to": "openplugin-core::session_data::RECORD_MAGIC",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::session_data::decode_record",
+      "to": "openplugin-core::session_data::RECORD_VERSION",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::session_data::OnLoad",
+      "to": "openplugin-core::session_data::Shared",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::session_data::SessionData",
+      "to": "openplugin-core::session_data::MAX_SESSION_DATA",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::session_data::SessionData",
+      "to": "openplugin-core::session_data::OnLoad",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::session_data::SessionData",
+      "to": "openplugin-core::session_data::Shared",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::session_data::SessionData",
+      "to": "openplugin-core::session_data::encode_record",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::spsc::Producer",
+      "to": "openplugin-core::spsc::Ring",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::spsc::Consumer",
+      "to": "openplugin-core::spsc::Ring",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::spsc::channel",
+      "to": "openplugin-core::spsc::Consumer",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::spsc::channel",
+      "to": "openplugin-core::spsc::Producer",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::spsc::channel",
+      "to": "openplugin-core::spsc::Ring",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::encode_params",
+      "to": "openplugin-core::identity::state_is_keyed",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::encode_params",
+      "to": "openplugin-core::info::PluginInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::encode_params",
+      "to": "openplugin-core::state::SNAPSHOT_MAGIC",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::encode_params",
+      "to": "openplugin-core::state::SNAPSHOT_VERSION",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::encode_params",
+      "to": "openplugin-core::state::SNAPSHOT_VERSION_KEYED",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::decode_params",
+      "to": "openplugin-core::identity::state_is_keyed",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::decode_params",
+      "to": "openplugin-core::info::PluginInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::decode_params",
+      "to": "openplugin-core::state::SNAPSHOT_MAGIC",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::decode_params",
+      "to": "openplugin-core::state::SNAPSHOT_VERSION",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::decode_params",
+      "to": "openplugin-core::state::SNAPSHOT_VERSION_KEYED",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::encode_session",
+      "to": "openplugin-core::info::PluginInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::encode_session",
+      "to": "openplugin-core::state::encode_params",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::encode_session",
+      "to": "openplugin-core::state::join_session",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::join_session",
+      "to": "openplugin-core::state::SESSION_MAGIC",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::join_session",
+      "to": "openplugin-core::state::SESSION_VERSION",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::split_session",
+      "to": "openplugin-core::state::SESSION_MAGIC",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::split_session",
+      "to": "openplugin-core::state::SESSION_VERSION",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::split_session",
+      "to": "openplugin-core::state::SNAPSHOT_MAGIC",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::decode_session",
+      "to": "openplugin-core::info::PluginInfo",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::decode_session",
+      "to": "openplugin-core::state::SESSION_MAGIC",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::decode_session",
+      "to": "openplugin-core::state::SESSION_VERSION",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::decode_session",
+      "to": "openplugin-core::state::SNAPSHOT_MAGIC",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::decode_session",
+      "to": "openplugin-core::state::Session",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::decode_session",
+      "to": "openplugin-core::state::decode_params",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::restore_params",
+      "to": "openplugin-core::plugin::Plugin",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::state::AbCompare",
+      "to": "openplugin-core::plugin::Plugin",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Task",
+      "to": "openplugin-core::worker::Step",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Executor",
+      "to": "openplugin-core::worker::Task",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Executor",
+      "to": "openplugin-core::worker::Waker",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::with_executor",
+      "to": "openplugin-core::worker::Executor",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Loader",
+      "to": "openplugin-core::spsc::Producer",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Loader",
+      "to": "openplugin-core::worker::Backend",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Loader",
+      "to": "openplugin-core::worker::Counters",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Loader",
+      "to": "openplugin-core::worker::QueueFull",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Slot",
+      "to": "openplugin-core::spsc::Consumer",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Slot",
+      "to": "openplugin-core::spsc::Producer",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Slot",
+      "to": "openplugin-core::worker::Counters",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Slot",
+      "to": "openplugin-core::worker::Waker",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::loader",
+      "to": "openplugin-core::spsc::channel",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::loader",
+      "to": "openplugin-core::worker::Backend",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::loader",
+      "to": "openplugin-core::worker::Core",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::loader",
+      "to": "openplugin-core::worker::Counters",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::loader",
+      "to": "openplugin-core::worker::Loader",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::loader",
+      "to": "openplugin-core::worker::Slot",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::loader",
+      "to": "openplugin-core::worker::Task",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Core",
+      "to": "openplugin-core::spsc::Consumer",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Core",
+      "to": "openplugin-core::spsc::Producer",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Core",
+      "to": "openplugin-core::worker::Counters",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Core",
+      "to": "openplugin-core::worker::Step",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Core",
+      "to": "openplugin-core::worker::Task",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::worker::Backend",
+      "to": "openplugin-core::worker::Waker",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Registry",
+      "to": "openplugin-core::ara::DocEntry",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Registry",
+      "to": "openplugin-core::ara::DocumentKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Registry",
+      "to": "openplugin-core::ara::LinkEntry",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Registry",
+      "to": "openplugin-core::ara::LinkShared",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::DocEntry",
+      "to": "openplugin-core::ara::DocState",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::DocEntry",
+      "to": "openplugin-core::ara::entry::Host",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::LinkEntry",
+      "to": "openplugin-core::ara::Assigned",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::LinkEntry",
+      "to": "openplugin-core::ara::DocumentKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::LinkEntry",
+      "to": "openplugin-core::ara::Link",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::LinkEntry",
+      "to": "openplugin-core::ara::LinkShared",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::LinkEntry",
+      "to": "openplugin-core::ara::Roles",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Assigned",
+      "to": "openplugin-core::ara::RegionKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::Assigned",
+      "to": "openplugin-core::ara::SequenceKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::DocState",
+      "to": "openplugin-core::ara::DocumentKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::DocState",
+      "to": "openplugin-core::ara::Region",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::DocState",
+      "to": "openplugin-core::ara::Source",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::ara::DocState",
+      "to": "openplugin-core::ara::SourceKey",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::Bin",
+      "to": "openplugin-core::foreign_state::ErrorKind",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::Bin",
+      "to": "openplugin-core::foreign_state::ForeignError",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::Bin",
+      "to": "openplugin-core::foreign_state::Limits",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::Bin",
+      "to": "openplugin-core::foreign_state::Result",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::Bin",
+      "to": "openplugin-core::foreign_state::bytes::Reader",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist::Bin",
+      "to": "openplugin-core::foreign_state::plist::Value",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::Parser",
+      "to": "openplugin-core::foreign_state::ErrorKind",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::Parser",
+      "to": "openplugin-core::foreign_state::ForeignError",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::Parser",
+      "to": "openplugin-core::foreign_state::Limits",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::Parser",
+      "to": "openplugin-core::foreign_state::Result",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::Parser",
+      "to": "openplugin-core::foreign_state::xml::Element",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml::Parser",
+      "to": "openplugin-core::foreign_state::xml::Node",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import::MapEntry",
+      "to": "openplugin-core::foreign_state::import::ForeignId",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::mpe::ChannelState",
+      "to": "openplugin-core::mpe::TIMBRE_REST",
+      "rel": "uses"
+    },
+    {
+      "from": "openplugin-core::channels",
+      "to": "openplugin-core::layout",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::editor::a11y",
+      "to": "openplugin-core::editor::damage",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::editor::bridge",
+      "to": "openplugin-core::editor",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::editor::bridge",
+      "to": "openplugin-core::editor::host",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::editor::host",
+      "to": "openplugin-core::editor::damage",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::a11y",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::bridge",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::damage",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::host",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::input",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::requests",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::editor",
+      "to": "openplugin-core::editor::undo",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::editor::requests",
+      "to": "openplugin-core::editor::damage",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::f64_path",
+      "to": "openplugin-core::plugin",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::f64_path",
+      "to": "openplugin-core::layout",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::foreign_state::bytes",
+      "to": "openplugin-core::foreign_state",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk",
+      "to": "openplugin-core::foreign_state::bytes",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::foreign_state::chunk",
+      "to": "openplugin-core::foreign_state",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import",
+      "to": "openplugin-core::foreign_state",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::foreign_state::import",
+      "to": "openplugin-core::param",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::foreign_state::kv",
+      "to": "openplugin-core::foreign_state::bytes",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::foreign_state::kv",
+      "to": "openplugin-core::foreign_state",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist",
+      "to": "openplugin-core::foreign_state::bytes",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist",
+      "to": "openplugin-core::foreign_state::xml",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::foreign_state::plist",
+      "to": "openplugin-core::foreign_state",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::foreign_state::xml",
+      "to": "openplugin-core::foreign_state",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::gate",
+      "to": "openplugin-core::plugin",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::groups",
+      "to": "openplugin-core::param",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::param",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::identity",
+      "to": "openplugin-core::plugin",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::info",
+      "to": "openplugin-core::param",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::meters",
+      "to": "openplugin-core::editor",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::meters",
+      "to": "openplugin-core::seqlock",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::midi",
+      "to": "openplugin-core::plugin",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::mpe",
+      "to": "openplugin-core::expression",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::mpe",
+      "to": "openplugin-core::plugin",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::param",
+      "to": "openplugin-core::groups",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::param",
+      "to": "openplugin-core::identity",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::param",
+      "to": "openplugin-core::layout",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::plane",
+      "to": "openplugin-core::param",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::plane",
+      "to": "openplugin-core::plugin",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::plane",
+      "to": "openplugin-core::info",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::editor",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::expression",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::foreign_state",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::identity",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::layout",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::mpe",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::notify",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::ara",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::info",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::meters",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::session_data",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::plugin",
+      "to": "openplugin-core::transport",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::preset",
+      "to": "openplugin-core::info",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::identity",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::plugin",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::state",
+      "to": "openplugin-core::info",
+      "rel": "depends_on"
+    },
+    {
+      "from": "openplugin-core::worker",
+      "to": "openplugin-core::spsc",
+      "rel": "depends_on"
+    }
+  ],
+  "stats": {
+    "nodes": 330,
+    "edges": 958
+  }
+}

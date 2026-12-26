@@ -269,10 +269,20 @@ struct Instance {
     host: *const clap_host,
     /// The latency the host was last told (`latency.changed` in `activate`).
     reported_latency: u32,
+    /// The latency the host last read (`latency.get`), or was told since. It can differ from
+    /// `reported_latency`: REAPER reads it at both ends of a render without having been told.
+    read_latency: AtomicU32,
     /// The plugin's [`HostNotifier`] (a clone of the one it was given).
     notifier: HostNotifier,
     /// `request_restart` was called for a latency change; cleared by `activate`.
     restart_requested: AtomicBool,
+    /// A block saw the latency move and asked for that restart, so the plugin already runs with
+    /// the new one; cleared by `activate`.
+    latency_moved: AtomicBool,
+    /// The host renders offline (`render.set`): no restart is asked for until it is over.
+    offline: AtomicBool,
+    /// The rate, block size and layout of the last `prepare_layout`.
+    prepared: Option<(f32, usize, IoConfig)>,
     /// `request_callback` was called for pending changes; cleared by `on_main_thread`.
     callback_requested: AtomicBool,
     /// The instance's session data ([`Plugin::set_session_data`]), saved in the state of a
@@ -905,12 +915,23 @@ unsafe extern "C" fn plugin_activate(plugin: *const clap_plugin, sample_rate: f6
         let layout = selected_layout(instance);
         let main = layout.main_channels().clamp(1, MAX_AUDIO_CHANNELS);
         let side = layout.sidechain_channels().min(MAX_AUDIO_CHANNELS);
-        instance.sample_rate = rate;
-        instance.max_block = max_block;
-        instance.buffers = vec![vec![0.0; max_block]; main];
-        instance.sidechain = vec![vec![0.0; max_block]; side];
-        instance.inner.prepare_layout(rate, max_block, layout);
-        instance.cursor.invalidate();
+        // The answer to our own request after a block saw the latency move: the plugin runs with the
+        // new latency already and only the host has to read it. Preparing it again would clear its
+        // delay lines, and take long enough (180 ms in one plugin) for a host whose audio goes on
+        // meanwhile to play the input past it.
+        let answered = instance.restart_requested.load(Ordering::Acquire) && instance.latency_moved.load(Ordering::Acquire);
+        let configuration = Some((rate, max_block, layout));
+        if !answered || instance.prepared != configuration || instance.poisoned.load(Ordering::Acquire) {
+            instance.sample_rate = rate;
+            instance.max_block = max_block;
+            instance.buffers = vec![vec![0.0; max_block]; main];
+            instance.sidechain = vec![vec![0.0; max_block]; side];
+            // Stays `None` when `prepare_layout` panics.
+            instance.prepared = None;
+            instance.inner.prepare_layout(rate, max_block, layout);
+            instance.prepared = configuration;
+            instance.cursor.invalidate();
+        }
         instance.cursor.pull(&instance.plane, instance.inner.as_mut());
         sync_bypass(instance);
         // `latency.changed` is allowed here only; it reports whatever moved, whether
@@ -919,6 +940,7 @@ unsafe extern "C" fn plugin_activate(plugin: *const clap_plugin, sample_rate: f6
         notify_latency(instance);
         #[cfg(target_os = "macos")]
         ara_activate(instance, f64::from(rate), main, max_block);
+        instance.latency_moved.store(false, Ordering::Release);
         instance.restart_requested.store(false, Ordering::Release);
         instance.poisoned.store(false, Ordering::Release);
         instance.activated = true;
@@ -1336,7 +1358,10 @@ static NOTE_PORTS: clap_plugin_note_ports = clap_plugin_note_ports {
 
 unsafe extern "C" fn latency_get(plugin: *const clap_plugin) -> u32 {
     guarded(std::ptr::null(), 0, || {
-        instance(plugin).map(|instance| instance.inner.latency() as u32).unwrap_or(0)
+        let Some(instance) = instance(plugin) else { return 0 };
+        let now = instance.inner.latency().min(u32::MAX as usize) as u32;
+        instance.read_latency.store(now, Ordering::Release);
+        now
     })
 }
 
@@ -1752,11 +1777,14 @@ fn request_restart(host: *const clap_host) {
     }
 }
 
-fn notify_latency(instance: &mut Instance) {
+/// The latency, when it is not both what the host was told and what it last read.
+fn news_of_latency(instance: &Instance) -> Option<u32> {
     let now = instance.inner.latency().min(u32::MAX as usize) as u32;
-    if now == instance.reported_latency {
-        return;
-    }
+    (now != instance.reported_latency || now != instance.read_latency.load(Ordering::Acquire)).then_some(now)
+}
+
+fn notify_latency(instance: &mut Instance) {
+    let Some(now) = news_of_latency(instance) else { return };
     let ext = host_call(instance.host, EXT_LATENCY) as *const clap_host_latency;
     if !ext.is_null() {
         unsafe {
@@ -1766,18 +1794,26 @@ fn notify_latency(instance: &mut Instance) {
         }
     }
     instance.reported_latency = now;
+    // Also for a host that does not read it again: it is asked once per change.
+    instance.read_latency.store(now, Ordering::Release);
 }
 
 /// After every block (audio thread): a latency that moved asks the host for a restart, once
 /// until the next `activate` reports it; other pending changes ask for a main-thread
 /// callback, once until `on_main_thread` takes them. Nothing here allocates or locks;
 /// `request_restart` and `request_callback` are thread-safe in CLAP.
+///
+/// An offline render asks for no restart: a host may answer on another thread while the render
+/// goes on (REAPER does), and the file then holds the input for as long as the plugin is away.
+/// The first block after the render compares again and asks if the latency still differs.
 fn watch_latency(instance: &mut Instance) {
-    let now = instance.inner.latency().min(u32::MAX as usize) as u32;
-    // The comparison below is what an explicit `latency_changed` asks for.
-    instance.notifier.take_some(HostNotifier::LATENCY);
-    if instance.activated && now != instance.reported_latency {
-        ask_restart(instance.host, &instance.restart_requested);
+    if !instance.offline.load(Ordering::Acquire) {
+        // The comparison below is what an explicit `latency_changed` asks for.
+        instance.notifier.take_some(HostNotifier::LATENCY);
+        if instance.activated && news_of_latency(instance).is_some() {
+            instance.latency_moved.store(true, Ordering::Release);
+            ask_restart(instance.host, &instance.restart_requested);
+        }
     }
     if instance.notifier.pending() & HostNotifier::PARAM_INFO != 0 {
         ask_callback(instance.host, &instance.callback_requested);
@@ -1805,13 +1841,15 @@ fn ask_callback(host: *const clap_host, requested: &AtomicBool) {
 /// active asks for a restart (CLAP lets `latency.changed` run only inside `activate`, which
 /// reports it); while inactive the next `activate` reports it. Parameter info is rescanned
 /// now: names and flags (`INFO`), value text (`TEXT`) and values (`VALUES`), which CLAP
-/// lets change while active. Works through field pointers, like the state calls, so it
+/// lets change while active. During an offline render a latency change stays pending, as in
+/// [`watch_latency`]. Works through field pointers, like the state calls, so it
 /// never forms a reference to the instance the audio thread is using.
 unsafe fn main_thread_changes(raw: *mut Instance) {
     let notifier = unsafe { &*std::ptr::addr_of!((*raw).notifier) };
     let host = unsafe { (*raw).host };
     let activated = unsafe { (*raw).activated };
-    let flags = notifier.take();
+    let offline = unsafe { &*std::ptr::addr_of!((*raw).offline) }.load(Ordering::Acquire);
+    let flags = notifier.take_some(if offline && activated { HostNotifier::PARAM_INFO } else { HostNotifier::ALL });
     if flags & HostNotifier::LATENCY != 0 && activated {
         ask_restart(host, unsafe { &*std::ptr::addr_of!((*raw).restart_requested) });
     }
@@ -2213,6 +2251,7 @@ unsafe extern "C" fn render_set(plugin: *const clap_plugin, mode: u32) -> bool {
         let Some(_held) = gate.enter_state(STATE_WAIT) else { return false };
         // Offline a block waits for a state call instead of passing dry.
         gate.set_offline(offline);
+        unsafe { &*std::ptr::addr_of!((*raw).offline) }.store(offline, Ordering::Release);
         // Only the plugin object and the atomic parameter plane: a refused block may meanwhile
         // use the rest of the instance (its event queue).
         let (plane, inner) = unsafe { (&*std::ptr::addr_of!((*raw).plane), &mut *std::ptr::addr_of_mut!((*raw).inner)) };
@@ -2558,8 +2597,12 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
         max_block: 0,
         host,
         reported_latency,
+        read_latency: AtomicU32::new(reported_latency),
         notifier,
         restart_requested: AtomicBool::new(false),
+        latency_moved: AtomicBool::new(false),
+        offline: AtomicBool::new(false),
+        prepared: None,
         callback_requested: AtomicBool::new(false),
         session_data,
         session_host,
