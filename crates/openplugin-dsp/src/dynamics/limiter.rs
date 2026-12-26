@@ -148,6 +148,9 @@ pub struct Limiter {
     avg_count: usize,
     // Frames in a row whose smoothed gain was 1 (see `at_unity`).
     ones: usize,
+    // Per channel: how many of the newest inputs in its delay line are +0.0, at most
+    // `delay`. The line is all +0.0 once that reaches `delay` (see `zero_block`).
+    zeros: Vec<usize>,
     release_state: f64,
     n: u64,
     gain: f32,
@@ -210,6 +213,7 @@ impl Limiter {
             avg_sum: lookahead as f64,
             avg_count: 0,
             ones: 0,
+            zeros: vec![delay; channels],
             release_state: 1.0,
             n: 0,
             gain: 1.0,
@@ -310,6 +314,7 @@ impl Limiter {
         self.avg_sum = self.lookahead as f64;
         self.avg_count = 0;
         self.ones = 0;
+        self.zeros.fill(self.delay);
         self.release_state = 1.0;
         self.n = 0;
         self.gain = 1.0;
@@ -330,19 +335,33 @@ impl Limiter {
         let mut start = 0;
         while start < frames {
             let len = (frames - start).min(intersample::CHUNK);
+            if !self.true_peak && self.zero_block(&channels[..nc], start, len) {
+                for ch in channels[..nc].iter_mut() {
+                    ch[start..start + len].fill(0.0);
+                }
+                self.unity_run(len);
+                self.audio_pos = (self.audio_pos + len) % self.delay;
+                start += len;
+                continue;
+            }
             let (peaks, gains, inputs) = (&mut peaks[..len], &mut gains[..len], &mut inputs[..len]);
             // 1. The peak of each frame: the detector's true peak, or the sample peak.
-            let target = if self.true_peak {
+            //    `below`: no frame of the block is over the target. (Peaks are never NaN,
+            //    so the largest one decides it.)
+            let (target, below) = if self.true_peak {
                 let target = self.ceiling * self.margin;
                 peaks.fill(0.0);
                 self.detector.read(&channels[..nc], start, target, peaks);
-                target
+                (target, peaks.iter().fold(0.0f32, |m, &p| m.max(p)) <= target)
             } else {
-                self.sample_peaks(&channels[..nc], start, peaks);
-                self.ceiling
+                let below = self.sample_max(&channels[..nc], start, len) <= self.ceiling;
+                // A block that is below the target from a unity state needs no peaks: `block_gains` takes it whole.
+                if !(below && self.at_unity()) {
+                    self.sample_peaks(&channels[..nc], start, peaks);
+                }
+                (self.ceiling, below)
             };
-            // 2. to 5. The gain of each frame. `below`: no frame of the block is over the target.
-            let below = !peaks.iter().fold(false, |a, &p| a | over(p, target));
+            // 2. to 5. The gain of each frame.
             self.block_gains(peaks, target, below, gains);
             // 6. The audio: delayed by `delay` frames and multiplied by the gains.
             self.block_audio(channels, nc, start, gains, inputs);
@@ -373,6 +392,36 @@ impl Limiter {
                 fold_abs_finite(&mut peaks[intersample::DELAY..], &ch[start..start + len - intersample::DELAY]);
             }
         }
+    }
+
+    /// Whether a block of the first `nc` channels is +0.0 bit for bit, with every
+    /// delay line all +0.0 (see `zeros`), from a unity state. Then the block's
+    /// output is +0.0 and the unity state moves on, and nothing else changes.
+    fn zero_block(&self, channels: &[&mut [f32]], start: usize, len: usize) -> bool {
+        self.at_unity()
+            && self.zeros[..channels.len()].iter().all(|&z| z >= self.delay)
+            && channels.iter().all(|ch| ch[start..start + len].iter().fold(0u32, |a, &x| a | x.to_bits()) == 0)
+    }
+
+    /// The largest of the block's sample peaks, which `sample_peaks` gives frame by frame.
+    fn sample_max(&self, channels: &[&mut [f32]], start: usize, len: usize) -> f32 {
+        let head = len.min(intersample::DELAY);
+        let delay = self.delay;
+        let mut at = self.audio_pos + self.lookahead;
+        if at >= delay {
+            at -= delay;
+        }
+        let mut top = 0.0f32;
+        for (c, ch) in channels.iter().enumerate() {
+            let line = &self.audio[c * delay..(c + 1) * delay];
+            let s1 = head.min(delay - at);
+            top = line[at..at + s1].iter().fold(top, |m, &x| m.max(x.abs()));
+            top = line[..head - s1].iter().fold(top, |m, &x| m.max(x.abs()));
+            if len > intersample::DELAY {
+                top = ch[start..start + len - intersample::DELAY].iter().fold(top, |m, &x| m.max(if x.is_finite() { x.abs() } else { 0.0 }));
+            }
+        }
+        top
     }
 
     /// The gains of a block's frames (steps 2 to 5 of the module docs). A run of
@@ -512,6 +561,12 @@ impl Limiter {
             }
             line[p0..p0 + t1].copy_from_slice(&inputs[base..base + t1]);
             line[..m - t1].copy_from_slice(&inputs[base + t1..len]);
+            // The newest +0.0 inputs of the line (see `zeros`).
+            self.zeros[c] = if inputs[..len].iter().fold(0u32, |a, &x| a | x.to_bits()) == 0 {
+                (self.zeros[c] + len).min(delay)
+            } else {
+                inputs[..len].iter().rev().take_while(|x| x.to_bits() == 0).count().min(delay)
+            };
         }
         self.audio_pos = (pos + len) % delay;
     }
@@ -550,11 +605,22 @@ mod tests {
                     .map(|i| {
                         let s = (i as u64 * 2654435761 + seed * 40503 + c as u64 * 977).wrapping_mul(6364136223846793005);
                         let u = ((s >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0;
-                        let level = [0.0f32, 0.03, 0.3, 1.2, 1.0e-35, 0.8][(i / 250) % 6];
+                        let seg = (i / 250) % 6;
+                        let level = [0.0f32, 0.03, 0.3, 1.2, 1.0e-35, 0.0][seg];
                         match i % 401 {
                             7 => f32::NAN,
                             200 => f32::NEG_INFINITY,
-                            _ => u * level,
+                            _ => match seg {
+                                0 => 0.0,
+                                5 => {
+                                    if u < 0.0 {
+                                        -0.0
+                                    } else {
+                                        0.0
+                                    }
+                                }
+                                _ => u * level,
+                            },
                         }
                     })
                     .collect()
@@ -649,6 +715,47 @@ mod tests {
                     }
                     at += len;
                 }
+            }
+        }
+    }
+
+    /// Runs of exact +0.0 (the zero path of `process`), of -0.0 and NaN, and
+    /// bursts between them, match the plain frames bit for bit.
+    #[test]
+    fn zero_runs_match_the_plain_frames_bit_for_bit() {
+        for (lookahead, true_peak) in [(0.1f32, false), (1.0, false), (5.0, false), (50.0, false), (1.0, true)] {
+            // A 1 ms release gets back to unity between the bursts, so the zero path runs again after them.
+            let mut fast = Limiter::prepare(48_000.0, 2, lookahead, 1.0);
+            fast.set_true_peak(true_peak);
+            let mut plain = fast.clone();
+            let (mut at, lens) = (0usize, [4000usize, 333, 64, 2500]);
+            for round in 0..12 {
+                let len = lens[round % lens.len()];
+                let mut a: Vec<Vec<f32>> = (0..2)
+                    .map(|c| {
+                        (at..at + len)
+                            .map(|t| match (t / 700) % 4 {
+                                0 => 0.0,
+                                1 => 1.5 * (0.05 * t as f32 + c as f32).sin(),
+                                2 => match t % 500 {
+                                    3 => f32::NAN,
+                                    _ if t % 211 == 5 => -0.0,
+                                    _ => 0.0,
+                                },
+                                _ => 1.0e-38,
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let mut b = a.clone();
+                let mut fa: Vec<&mut [f32]> = a.iter_mut().map(|v| v.as_mut_slice()).collect();
+                let mut pb: Vec<&mut [f32]> = b.iter_mut().map(|v| v.as_mut_slice()).collect();
+                fast.process(&mut fa);
+                plain.process_reference(&mut pb);
+                for (x, y) in a.iter().flatten().zip(b.iter().flatten()) {
+                    assert_eq!(x.to_bits(), y.to_bits(), "lookahead {lookahead}, true peak {true_peak}, block {round} at frame {at}");
+                }
+                at += len;
             }
         }
     }

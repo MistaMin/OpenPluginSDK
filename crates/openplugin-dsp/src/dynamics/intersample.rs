@@ -411,7 +411,7 @@ impl InterSample {
 /// Whether no sample of `block` is loud: above `thr` in magnitude and finite
 /// (a non-finite one reads as 0, and so does a tiny one, both at most `thr`).
 fn all_quiet(block: &[f32], thr: f32) -> bool {
-    !block.iter().fold(false, |loud, &x| loud | ((x.abs() > thr) & (x.abs() < f32::INFINITY)))
+    block.iter().fold(0.0f32, |m, &x| m.max(if x.is_finite() { x.abs() } else { 0.0 })) <= thr
 }
 
 /// Writes `frames` into a channel's double ring of `2 N` at `pos`, mirrored; the
