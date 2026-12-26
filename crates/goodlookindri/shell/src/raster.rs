@@ -492,7 +492,13 @@ impl Framebuffer {
         }
     }
 
-    #[inline]
+    /// [`Self::fill_row`] for each row of a rectangle that every clip covers.
+    #[inline(never)]
+    fn fill_rows(&mut self, x0: usize, y0: usize, x1: usize, y1: usize, fill: &Fill) {
+        for yi in y0..y1 { self.fill_row(yi, x0, x1, yi as f32 + 0.5, fill); }
+    }
+
+    #[inline(always)]
     fn paint_fill(&mut self, clips: &[Clip], no_clip: bool, x: usize, y: usize, cov: f32, fill: &Fill) {
         let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
         let cc = clip_factor(clips, no_clip, px, py);
@@ -522,9 +528,9 @@ impl Framebuffer {
             self.draw(clips, bb, |px, py| sd_ellipse(px, py, cx, cy, a, b), fill);
             return;
         }
-        // Small and clipped ellipses keep the pixel loop, which is cheaper for them.
-        if w < 8.0 || h < 8.0 || !clips.is_empty() { return self.paint_fill_ellipse_pixels(clips, r, fill); }
+        // Small ellipses, and those a clip cuts, keep the pixel loop; inside a covering clip the runs need no clip test.
         let (x0, y0, x1, y1) = self.area(clips, bb);
+        if w < 8.0 || h < 8.0 || !clips_cover(clips, x0, y0, x1, y1) { return self.paint_fill_ellipse_pixels(clips, r, (x0, y0, x1, y1), fill); }
         let (ea, eb) = (a.max(1e-3) as f64, b.max(1e-3) as f64);
         let m = ea.min(eb);
         let r_out = 1.0 + (0.5 + AA_GUARD) / m;
@@ -556,12 +562,11 @@ impl Framebuffer {
     }
 
     /// [`Self::paint_fill_ellipse`] for a small or clipped ellipse: every pixel measured, as before.
-    fn paint_fill_ellipse_pixels(&mut self, clips: &[Clip], r: Rect, fill: &Fill) {
+    fn paint_fill_ellipse_pixels(&mut self, clips: &[Clip], r: Rect, area: (usize, usize, usize, usize), fill: &Fill) {
         let (x, y, w, h) = (r.x, r.y, r.w, r.h);
         let (a, b) = (w * 0.5, h * 0.5);
         let (cx, cy) = (x + a, y + b);
-        let bb = [x, y, x + w, y + h];
-        let (x0, y0, x1, y1) = self.area(clips, bb);
+        let (x0, y0, x1, y1) = area;
         let no_clip = clips_cover(clips, x0, y0, x1, y1);
         let (ea, eb) = (a.max(1e-3) as f64, b.max(1e-3) as f64);
         let m = ea.min(eb);
@@ -743,7 +748,7 @@ impl Framebuffer {
         let (x0, y0, x1, y1) = (x0.max(cx0), y0.max(cy0), x1.min(cx1), y1.min(cy1));
         // Wide rectangles inside every clip are filled row by row; the rest keep the pixel loop, which is cheaper for them.
         if x1 >= x0 + 8 && clips_cover(clips, x0, y0, x1, y1) {
-            for yi in y0..y1 { self.fill_row(yi, x0, x1, yi as f32 + 0.5, fill); }
+            self.fill_rows(x0, y0, x1, y1, fill);
             return true;
         }
         for yi in y0..y1 {
@@ -1334,7 +1339,7 @@ mod tests {
         ];
         let back = Color(0xff5a6b7c);
         for cmd in cmds {
-            for s in [1.0f32, 2.0] {
+            for s in [1.0f32, 1.5, 2.0] {
                 let draw = |area: Option<(Rect, f32)>| {
                     let (mut fb, mut sc) = (Framebuffer::new(180, 150), Scene::new());
                     fb.clear(back);
