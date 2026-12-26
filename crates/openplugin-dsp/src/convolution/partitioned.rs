@@ -404,10 +404,16 @@ impl ConvolverConfig {
             }
             stages.push(IrStage { routes });
         }
+        let finite = stages
+            .iter()
+            .flat_map(|s: &IrStage| &s.routes)
+            .flat_map(|r| &r.data)
+            .all(|z| z.is_finite());
         Ok(ConvolutionIr {
             config: self.clone(),
             head,
             stages,
+            finite,
         })
     }
 }
@@ -433,6 +439,8 @@ pub struct ConvolutionIr {
     /// Per impulse, the first `N1` taps reversed (oldest sample first).
     head: Vec<Vec<f32>>,
     stages: Vec<IrStage>,
+    /// False if a spectrum overflowed: zero input is then NaN, not zero.
+    finite: bool,
 }
 
 impl ConvolutionIr {
@@ -774,8 +782,9 @@ impl LongConvolver {
         }
         let frames = buffers.iter().map(|b| b.len()).min().unwrap_or(0);
         // Exactly zero for longer than every spectrum, tail and window lives: all state is zero and stays zero, so
-        // the output is zero for any impulse. Only the phase moves.
-        let silent = frames >= SILENT_MIN && buffers.iter().all(|b| is_zero(&b[..frames]));
+        // the output is zero for any impulse. Only the phase moves, and the stages are marked done (below).
+        // shortcut: calls under 16 frames never skip and reset the count, upgrade if a host sends only tiny silent calls.
+        let silent = frames >= SILENT_MIN && ir.finite && buffers.iter().all(|b| is_zero(&b[..frames]));
         let skip = silent && self.quiet >= self.quiet_limit;
         self.quiet = if silent { self.quiet.saturating_add(frames) } else { 0 };
         if skip {
@@ -783,6 +792,11 @@ impl LongConvolver {
                 b[..frames].fill(0.0);
             }
             self.phase = (self.phase + frames) % self.n_last;
+            // Every spectrum is zero, so the rest of this block has nothing to accumulate: without this the first call
+            // after the silence would catch up on all of it at once. `update` starts the next block afresh.
+            for s in &mut self.stages {
+                s.done = usize::MAX;
+            }
             return;
         }
         let h = self.head_len;
@@ -982,6 +996,38 @@ mod tests {
         }
     }
 
+    /// The skipped blocks must not leave accumulation behind that the first call after the silence has to catch up on.
+    #[test]
+    fn silence_skip_leaves_no_work_behind() {
+        for config in configs() {
+            let ir = make_ir(&config, 1);
+            let mut c = config.build().unwrap();
+            let l = c.quiet_limit;
+            for frames in [300, l.div_ceil(64) * 64, 64 * 7] {
+                for _ in 0..frames.div_ceil(64) {
+                    let x = if frames == 300 { 0.5 } else { 0.0 };
+                    run(&mut c, &ir, &mut vec![vec![x; 64]; config.layout().channels()]);
+                }
+            }
+            assert!(c.quiet > c.quiet_limit);
+            assert!(c.stages.iter().all(|s| s.done == usize::MAX));
+        }
+    }
+
+    /// Finite taps whose spectrum overflows: the plain path answers zero input with NaN, so nothing may be skipped.
+    #[test]
+    fn silence_skip_is_off_for_an_overflowing_impulse() {
+        let config = ConvolverConfig::new(Layout::Mono, 4000);
+        let ir = config.build_ir(&[&[3.0e38; 200]]).unwrap();
+        let mut c = config.build().unwrap();
+        let mut last = [0.0f32; 512];
+        for _ in 0..4 * c.quiet_limit / 512 {
+            last = [0.0; 512];
+            c.process_mono(&ir, &mut last);
+        }
+        assert!(last.iter().any(|x| x.is_nan()));
+    }
+
     #[test]
     fn silence_skip_at_every_call_length() {
         for config in configs() {
@@ -989,6 +1035,38 @@ mod tests {
             for chunk in [16, 17, 33, 100, 513] {
                 let steps = [Signal(300), Silence(3 * l + 4 * chunk + 7), Signal(50)];
                 assert!(check(&config, &steps, &[chunk]) > 0, "call of {chunk} frames");
+            }
+        }
+    }
+
+    /// One channel is silent for longer than the limit while the other plays. The skip must wait for every channel:
+    /// a copy that looks at one channel only zeroes the other one, whichever channel it looks at.
+    #[test]
+    fn silence_skip_needs_every_channel_silent() {
+        for config in configs().into_iter().filter(|c| c.layout().channels() > 1) {
+            let ir = make_ir(&config, 5);
+            let channels = config.layout().channels();
+            let l = config.build().unwrap().quiet_limit;
+            for mute in 0..channels {
+                // Calls are cut every 64 frames from 0. The silence starts and ends on a call boundary and lasts past the
+                // limit by four calls, so the skip is reached inside it.
+                let (start, quiet) = (640, l + 256);
+                let frames = start + quiet + 640;
+                let mut x = segment(channels, false, frames, 7);
+                for (i, s) in x[mute][start..start + quiet].iter_mut().enumerate() {
+                    *s = if i % 3 == 0 { -0.0 } else { 0.0 };
+                }
+                let mut plain = config.build().unwrap();
+                plain.quiet_limit = usize::MAX;
+                let mut fast = config.build().unwrap();
+                for at in (0..frames).step_by(64) {
+                    let n = 64.min(frames - at);
+                    let mut a: Vec<Vec<f32>> = x.iter().map(|c| c[at..at + n].to_vec()).collect();
+                    let mut b = a.clone();
+                    run(&mut plain, &ir, &mut a);
+                    run(&mut fast, &ir, &mut b);
+                    assert_eq!(bits(&a), bits(&b), "channel {mute} silent, frame {at}");
+                }
             }
         }
     }
