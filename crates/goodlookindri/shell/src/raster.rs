@@ -683,8 +683,18 @@ impl Framebuffer {
         let y1 = (((y + h) as i64).max(0) as usize).min(self.height);
         let (cx0, cy0, cx1, cy1) = clip_box(clips, self.width, self.height);
         let (x0, y0, x1, y1) = (x0.max(cx0), y0.max(cy0), x1.min(cx1), y1.min(cy1));
+        if x0 >= x1 || y0 >= y1 { return true; }
+        // Inside every clip the coverage is exactly 1, and a solid or vertical gradient has one colour per row.
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let rows_flat = !matches!(fill, Fill::Grad { vertical: false, .. });
         for yi in y0..y1 {
             let py = yi as f32 + 0.5;
+            if no_clip && rows_flat {
+                let col = fill.at(0.0, py);
+                let row = &mut self.pixels[yi * self.width + x0..yi * self.width + x1];
+                if col.a() == 255 { row.fill(col.0 & 0x00ff_ffff); } else { blend_run(row, col, 1.0); }
+                continue;
+            }
             for xi in x0..x1 {
                 let px = xi as f32 + 0.5;
                 let cov = clip_coverage(clips, px, py);
@@ -730,12 +740,17 @@ fn clip_coverage(clips: &[Clip], px: f32, py: f32) -> f32 {
 }
 
 /// Source-over blend of `col` at `cov` into one opaque pixel.
-fn blend(dst: &mut u32, col: Color, cov: f32) {
+fn blend(dst: &mut u32, col: Color, cov: f32) { blend_run(std::slice::from_mut(dst), col, cov) }
+
+/// [`blend`] of one colour into a run of pixels: the alpha is worked out once for the whole run.
+fn blend_run(run: &mut [u32], col: Color, cov: f32) {
     let a = col.alpha_f() * cov;
     if a <= 0.0 { return; }
     let mix = |s: u8, d: u32| (d as f32 + (s as f32 - d as f32) * a).round() as u32;
-    let (dr, dg, db) = ((*dst >> 16) & 255, (*dst >> 8) & 255, *dst & 255);
-    *dst = (mix(col.r(), dr) << 16) | (mix(col.g(), dg) << 8) | mix(col.b(), db);
+    for dst in run {
+        let (dr, dg, db) = ((*dst >> 16) & 255, (*dst >> 8) & 255, *dst & 255);
+        *dst = (mix(col.r(), dr) << 16) | (mix(col.g(), dg) << 8) | mix(col.b(), db);
+    }
 }
 
 /// [`blend`] for [`Blend::Over`]; `Add` and `Screen` only brighten.
@@ -1192,6 +1207,32 @@ mod tests {
                 plain_draw(fb, clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| poly_dist(&pts, false, px, py) - hw, &Fill::Solid(clear));
             });
         }
+    }
+
+    /// A run of one colour equals the same pixels blended one by one, for every alpha and coverage.
+    #[test]
+    fn a_run_blend_equals_the_pixel_blend() {
+        let run: Vec<u32> = (0..37u32).map(|i| i.wrapping_mul(0x0107_0f1d) & 0x00ff_ffff).collect();
+        for col in [Color(0x00000000), Color(0x00ffffff), Color(0x01c08040), Color(0x80204060), Color(0xfe102030), Color(0xff204060)] {
+            for cov in [0.0f32, 0.25, 0.5, 0.999, 1.0] {
+                let (mut one, mut each) = (run.clone(), run.clone());
+                blend_run(&mut one, col, cov);
+                for dst in each.iter_mut() { blend(dst, col, cov); }
+                assert!(one == each, "{col:?} at {cov}");
+            }
+        }
+    }
+
+    /// A rectangle beside its clip's box draws nothing and does not panic.
+    #[test]
+    fn a_rectangle_outside_its_clip_box_draws_nothing() {
+        let mut fb = Framebuffer::new(64, 64);
+        fb.clear(Color(0xff000000));
+        let mut sc = Scene::new();
+        sc.clip_round(Rect::new(0.0, 0.0, 10.0, 10.0), 0.0);
+        sc.fill_rect(Rect::new(40.0, 40.0, 10.0, 10.0), Color(0xffffffff), Color(0xffffffff), true);
+        fb.replay(&sc, 1.0);
+        assert!(fb.pixels.iter().all(|p| *p == 0));
     }
 
     /// One changed area replayed alone, for every command: the full frame's pixels inside it, the old ones outside.
