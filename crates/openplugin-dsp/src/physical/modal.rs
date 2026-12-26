@@ -427,20 +427,27 @@ impl ModalBank {
             self.flush_in = FLUSH_EVERY - ((FLUSH_EVERY - self.flush_in + step) % FLUSH_EVERY);
             return;
         }
-        // Small blocks and banks under 4 modes lose to the 2.6 KB stack setup in `process_block`.
-        let min_block = if n >= 16 { 4 } else if n >= 8 { 8 } else { 16 };
-        if n < 4 || io.len() < min_block {
+        // Shorter blocks lose to the 2.6 KB stack setup in `process_block`; 1, 2, 3 and 5 modes always do.
+        let min_block = match n {
+            1..=3 | 5 => usize::MAX,
+            4..=7 => 32,
+            8..=11 => 12,
+            12..=15 => 8,
+            16..=23 => 6,
+            _ => 4,
+        };
+        if io.len() < min_block {
             for s in io {
                 *s = self.next(*s);
             }
             return;
         }
-        self.process_block(io);
+        self.process_block(io, min_block);
     }
 
     // Separate frame keeps the 2.6 KB stack buffers off 1..3-frame calls.
     #[inline(never)]
-    fn process_block(&mut self, io: &mut [f32]) {
+    fn process_block(&mut self, io: &mut [f32], min_block: usize) {
         const B: usize = 64;
         let n = self.count;
         let mut rest = io;
@@ -448,6 +455,11 @@ impl ModalBank {
             let take = rest.len().min(self.flush_in as usize).min(B);
             let (now, later) = rest.split_at_mut(take);
             rest = later;
+            if take < min_block {
+                // A piece cut short by the flush, or the end of the block: `process` runs `next` on it.
+                self.process(now);
+                continue;
+            }
             let mut x = [0.0f64; B];
             for (d, s) in x.iter_mut().zip(now.iter()) {
                 *d = if s.is_finite() { f64::from(*s) } else { 0.0 };
@@ -488,18 +500,11 @@ impl ModalBank {
                 }
                 i += 4;
             }
-            while i < n {
-                let (a1, a2, b) = (self.a1[i], self.a2[i], self.b[i]);
-                let (mut s1, mut s2) = (self.y1[i], self.y2[i]);
-                for (&xs, a) in x.iter().zip(acc.iter_mut()) {
-                    let y = a1 * s1 - a2 * s2 + b * xs;
-                    s2 = s1;
-                    s1 = y;
-                    a[0] += y;
-                }
-                self.y1[i] = s1;
-                self.y2[i] = s2;
-                i += 1;
+            match n - i {
+                1 => self.run_rest::<1>(i, x, acc),
+                2 => self.run_rest::<2>(i, x, acc),
+                3 => self.run_rest::<3>(i, x, acc),
+                _ => {}
             }
             self.flush_in -= take as u32;
             if self.flush_in == 0 {
@@ -510,6 +515,24 @@ impl ModalBank {
                 *o = ((a[0] + a[1]) + (a[2] + a[3])) as f32;
             }
         }
+    }
+
+    // The last 1 to 3 modes in one pass; as in `next` they all add to `acc[0]`.
+    #[inline]
+    fn run_rest<const M: usize>(&mut self, at: usize, x: &[f64], acc: &mut [[f64; 4]]) {
+        let get = |v: &[f64]| -> [f64; M] { v[at..at + M].try_into().unwrap() };
+        let (a1, a2, b) = (get(&self.a1), get(&self.a2), get(&self.b));
+        let (mut s1, mut s2) = (get(&self.y1), get(&self.y2));
+        for (&x, a) in x.iter().zip(acc) {
+            for k in 0..M {
+                let y = a1[k] * s1[k] - a2[k] * s2[k] + b[k] * x;
+                s2[k] = s1[k];
+                s1[k] = y;
+                a[0] += y;
+            }
+        }
+        self.y1[at..at + M].copy_from_slice(&s1);
+        self.y2[at..at + M].copy_from_slice(&s2);
     }
 
     // 16/12/8/4-mode chunks minimize sequential passes over the block (each pass carries
@@ -753,6 +776,11 @@ mod tests {
                 ref_b.set_len(modes);
                 if modes > 1 {
                     ref_b.set_mode(1, f32::NAN, 1.0, 1.0);
+                }
+                if modes > 3 {
+                    // Two loud modes that cancel: another order of the additions shows in the output.
+                    ref_b.set_mode(modes - 2, 500.0, 1.0, 1e12);
+                    ref_b.set_mode(modes - 1, 500.0, 1.0, -1e12);
                 }
                 let mut blk_b = ref_b.clone();
                 let mut empty = [];
