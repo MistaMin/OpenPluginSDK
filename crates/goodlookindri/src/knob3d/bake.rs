@@ -244,3 +244,29 @@ impl KnobBake {
         self.grid.get().map_or(0, |g| g.bytes()) + 40_000
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::knob3d::{preset, PRESETS};
+
+    /// The ray march skips every lookup beyond the bound plus one pixel: the analytic field and the
+    /// baked grid must both give exactly 0 there.
+    #[test]
+    fn height_is_exactly_zero_beyond_the_far_circle() {
+        for code in PRESETS.iter().step_by(8) {
+            let bake = KnobBake::build(&preset(code).unwrap(), &Rig::studio(), 30.0, Color(0xffc9_6f4a));
+            let (field, grid) = (&bake.field, bake.grid());
+            let far = field.bound() + 1.0;
+            for i in 0..=300 {
+                for j in 0..=300 {
+                    let (x, y) = (-far - 3.0 + i as f32 * (2.0 * far + 6.0) / 300.0, -far - 3.0 + j as f32 * (2.0 * far + 6.0) / 300.0);
+                    if x * x + y * y > far * far {
+                        assert_eq!(field.height(x, y).to_bits(), 0.0f32.to_bits(), "{code} field at {x},{y}");
+                        assert_eq!(grid.height(x, y).to_bits(), 0.0f32.to_bits(), "{code} grid at {x},{y}");
+                    }
+                }
+            }
+        }
+    }
+}
