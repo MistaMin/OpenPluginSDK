@@ -371,7 +371,8 @@ impl Framebuffer {
                     let sh = Sdf::new(*shape, s);
                     let sg = (sigma * s).max(0.3);
                     let k = std::f32::consts::FRAC_1_SQRT_2 / sg;
-                    if sh.ellipse {
+                    let (x0, _, x1, _) = self.area(&clips, sh.bb(sg * 3.5));
+                    if sh.ellipse || x1 - x0 < ROW_MIN {
                         self.shade(&clips, sh.bb(sg * 3.5), |dst, px, py, cc| darken(dst, *color, 0.5 * erfc(sh.dist(px, py) * k) * cc));
                     } else {
                         self.shadow_rows(&clips, &sh, sg * 3.5, k, *color);
@@ -381,7 +382,8 @@ impl Framebuffer {
                     let sh = Sdf::new(*shape, s);
                     let moved = Sdf::new(shape.translated(*offset), s);
                     let k = std::f32::consts::FRAC_1_SQRT_2 / (sigma * s).max(0.3);
-                    if sh.ellipse {
+                    let (x0, _, x1, _) = self.area(&clips, sh.bb(0.0));
+                    if sh.ellipse || x1 - x0 < ROW_MIN {
                         self.shade(&clips, sh.bb(0.0), |dst, px, py, cc| {
                             let mask = (0.5 - sh.dist(px, py)).clamp(0.0, 1.0) * cc;
                             if mask > 0.0 { darken(dst, *color, mask * 0.5 * erfc(-moved.dist(px, py) * k)); }
@@ -412,12 +414,14 @@ impl Framebuffer {
 
     /// A feathered fill (or an ellipse's anti-aliased edge), a row at a time, over the [`fill_span`] of each row. The arithmetic
     /// per pixel is the plain pass's; the pixels the span leaves out have coverage zero and would not be composed.
+    #[inline(never)] // inlined into replay, this cost the knob pages about 1% more instructions
     fn fill_rows(&mut self, clips: &[Clip], sh: &Sdf, f: f32, shader: &Shader, mode: Blend) {
         let (x0, y0, x1, y1) = self.area(clips, sh.bb(0.0));
         let lim = if f > 1.0 { 0.0 } else { 0.5 };
+        let short = x1 - x0 < ROW_MIN || y1 - y0 < ROW_MIN; // the span search costs more than it skips on pictures this small
         for y in y0..y1 {
             let py = y as f32 + 0.5;
-            let (l, h) = fill_span(sh, py, lim, x0, x1);
+            let (l, h) = if short { (x0, x1) } else { fill_span(sh, py, lim, x0, x1) };
             for x in l..h {
                 let px = x as f32 + 0.5;
                 let cc = clip_coverage(clips, px, py);
@@ -431,6 +435,7 @@ impl Framebuffer {
 
     /// A drop shadow of a rounded rectangle, a row at a time; ellipses take the plain pass. Exact, for two reasons: a run of pixels at one distance shares one `erfc` value
     /// (the argument's bits decide it), and a pixel at `z` or farther moves each channel by under half a level (see [`cut_z`]).
+    #[inline(never)]
     fn shadow_rows(&mut self, clips: &[Clip], sh: &Sdf, pad: f32, k: f32, color: Color) {
         let (x0, y0, x1, y1) = self.area(clips, sh.bb(pad));
         let no_clip = clips_cover(clips, x0, y0, x1, y1);
@@ -458,6 +463,7 @@ impl Framebuffer {
     /// `inset >= corner radius`, every side term of `sd_round` is at most `-inset`), so its `0.5 * erfc(-moved.dist * k)` is at
     /// most `0.5 * erfc(z)` and it moves by under half a level (see [`cut_z`]). Every other pixel gets the plain pass's
     /// `mask * 0.5 * erfc(-moved.dist * k)`, through [`erfc_row`] and [`darken_run`].
+    #[inline(never)]
     fn inner_rows(&mut self, clips: &[Clip], sh: &Sdf, moved: &Sdf, k: f32, color: Color) {
         let (x0, y0, x1, y1) = self.area(clips, sh.bb(0.0));
         let no_clip = clips_cover(clips, x0, y0, x1, y1);
@@ -902,6 +908,10 @@ fn cut_z(alpha: f32) -> f32 {
     while z < 20.0 && 0.5 * erfc(z) * alpha * 255.0 > 0.49 { z += 0.05; }
     z
 }
+
+/// A shadow whose area is narrower than this, or a fill whose area is narrower or shorter, takes the plain pass: there the row
+/// code's set-up costs more than it saves (measured on one-pixel-wide pictures).
+const ROW_MIN: usize = 16;
 
 /// `erfc` of each shadow argument in `arg`, in place, with one `erfc` for a run of equal arguments. An argument of `z` or more
 /// becomes 0: that pixel moves each channel by under half a level (see [`cut_z`]).
