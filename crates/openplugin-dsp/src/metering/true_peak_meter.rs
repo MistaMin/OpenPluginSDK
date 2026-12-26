@@ -19,8 +19,8 @@
 //! [`TruePeakMeter`] keeps, per channel, the running maximum since the last
 //! [`TruePeakMeter::reset`] and a peak with hold: the held value stays for
 //! `hold_ms` (default 2000 ms; infinite with [`TruePeakMeter::set_hold_ms`]`(f32::INFINITY)`)
-//! and then falls at 20 dB/s (a typical bar-graph release). The filter state
-//! and history are allocated in `new`; `process` does not allocate.
+//! and then falls at 20 dB/s (a typical bar-graph release). The channels are
+//! allocated in `new`; `process` does not allocate.
 
 use crate::windows::bessel_i0;
 use std::f64::consts::PI;
@@ -30,21 +30,26 @@ const MAX_FACTOR: usize = 4;
 const FLOOR_DB: f32 = -120.0;
 /// Inputs per filter pass: the taps run outside and these samples inside.
 const FIR_BLOCK: usize = 64;
+/// Calls with fewer samples than this take `short_call`; the block route's set-up costs more below it.
+const SHORT: usize = 24;
 /// Room for the rounding of the filter's sums (under 5e-6 for 25 taps), on top of the sum of the absolute taps.
 const GAIN_MARGIN: f32 = 1.0001;
 /// Room for the rounding of tiny (subnormal or flushed) products and sums, which is under 1e-36 in all.
 const TINY: f32 = 1.0e-30;
 
-/// Polyphase interpolator for one factor: `phases[p][k]` multiplies `x[n-k]`.
+/// Polyphase interpolator for one factor: `phases[p][k]` multiplies `x[n-k]`, and `lanes[k][p]` is the same
+/// tap with the phases side by side.
 #[derive(Clone, Debug)]
 struct Interpolator {
     factor: usize,
     phases: [[f32; TAPS_PER_PHASE]; MAX_FACTOR],
+    lanes: [[f32; MAX_FACTOR]; TAPS_PER_PHASE],
 }
 
 impl Interpolator {
     fn new(factor: usize) -> Self {
         let mut phases = [[0.0f32; TAPS_PER_PHASE]; MAX_FACTOR];
+        let mut lanes = [[0.0f32; MAX_FACTOR]; TAPS_PER_PHASE];
         if factor > 1 {
             let half = 12 * factor; // 97 taps at 4x, 49 at 2x
             let n = 2 * half + 1;
@@ -55,10 +60,12 @@ impl Interpolator {
                 let sinc = if t == 0.0 { 1.0 } else { (PI * t).sin() / (PI * t) };
                 let r = (j as f64 - half as f64) / half as f64;
                 let w = bessel_i0(beta * (1.0 - r * r).max(0.0).sqrt()) / norm;
-                phases[j % factor][j / factor] = (sinc * w) as f32;
+                let tap = (sinc * w) as f32;
+                phases[j % factor][j / factor] = tap;
+                lanes[j / factor][j % factor] = tap;
             }
         }
-        Self { factor, phases }
+        Self { factor, phases, lanes }
     }
 }
 
@@ -71,7 +78,7 @@ pub(crate) fn interpolator_4x() -> [[f32; TAPS_PER_PHASE]; MAX_FACTOR] {
 
 #[derive(Clone, Debug)]
 struct Channel {
-    /// The last `TAPS_PER_PHASE` inputs, oldest first.
+    /// The last `TAPS_PER_PHASE` inputs, oldest first; kept only when the filter runs (2x and 4x).
     history: [f32; TAPS_PER_PHASE],
     max: f32,
     held: f32,
@@ -110,6 +117,44 @@ fn fir(x: &[f32], c: &[f32; TAPS_PER_PHASE], out: &mut [f32]) {
 fn quiet(gain: f32, decay: f32, ch: &Channel, loudest: f32) -> bool {
     let bound = loudest * gain + TINY;
     bound < ch.held * decay && bound <= ch.max
+}
+
+/// Folds one sample's peak into the running maximum and the held reading, and counts the hold down.
+#[inline]
+fn track(ch: &mut Channel, peak: f32, hold: u32, release: f32) {
+    if peak > ch.max {
+        ch.max = peak;
+    }
+    if peak >= ch.held {
+        ch.held = peak;
+        ch.hold_left = hold;
+    } else if ch.hold_left > 0 {
+        if ch.hold_left != u32::MAX {
+            ch.hold_left -= 1;
+        }
+    } else {
+        ch.held *= release;
+    }
+}
+
+/// A call of fewer than `SHORT` samples, one sample at a time with the `P` phases as lanes. Each sum adds its
+/// taps in the order of `fir`, so it equals the block route's sum bit for bit.
+fn short_call<const P: usize>(ch: &mut Channel, lanes: &[[f32; MAX_FACTOR]; TAPS_PER_PHASE], hold: u32, release: f32, samples: &[f32]) {
+    let mut buf = [0.0f32; TAPS_PER_PHASE + SHORT];
+    buf[..TAPS_PER_PHASE].copy_from_slice(&ch.history);
+    for (i, &s) in samples.iter().enumerate() {
+        buf[TAPS_PER_PHASE + i] = if s.is_finite() { s } else { 0.0 };
+        let mut acc = [0.0f32; P];
+        // The newest input comes first: tap 0 multiplies it.
+        for (&h, tap) in buf[i + 1..TAPS_PER_PHASE + i + 1].iter().rev().zip(lanes) {
+            for (a, &c) in acc.iter_mut().zip(tap) {
+                *a += h * c;
+            }
+        }
+        let peak = acc.iter().fold(buf[TAPS_PER_PHASE + i].abs(), |m, a| m.max(a.abs()));
+        track(ch, peak, hold, release);
+    }
+    ch.history.copy_from_slice(&buf[samples.len()..][..TAPS_PER_PHASE]);
 }
 
 /// Multichannel true-peak meter with hold. See the module documentation.
@@ -219,6 +264,22 @@ impl TruePeakMeter {
     pub fn process(&mut self, channel: usize, samples: &[f32]) {
         let Some(ch) = self.channels.get_mut(channel) else { return };
         let factor = self.interp.factor;
+        let (hold, release) = (self.hold_samples, self.release_per_sample);
+        if factor == 1 {
+            // No taps at 1x, so the history is never read and is not kept.
+            for &s in samples {
+                track(ch, if s.is_finite() { s.abs() } else { 0.0 }, hold, release);
+            }
+            return;
+        }
+        if samples.len() < SHORT {
+            if factor == 4 {
+                short_call::<4>(ch, &self.interp.lanes, hold, release, samples);
+            } else {
+                short_call::<2>(ch, &self.interp.lanes, hold, release, samples);
+            }
+            return;
+        }
         for block in samples.chunks(FIR_BLOCK) {
             let n = block.len();
             // The channel's last inputs, then this block; a non-finite input counts as 0.
@@ -234,7 +295,7 @@ impl TruePeakMeter {
             }
             let loudest = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
             // Silence after silence gives exact zeros, and so does a quiet block (see `quiet`).
-            if factor > 1 && loudest != 0.0 && !quiet(self.gain, self.block_decay, ch, loudest) {
+            if loudest != 0.0 && !quiet(self.gain, self.block_decay, ch, loudest) {
                 let mut y = [0.0f32; FIR_BLOCK];
                 for phase in &self.interp.phases[..factor] {
                     fir(x, phase, &mut y[..n]);
@@ -247,19 +308,7 @@ impl TruePeakMeter {
                 }
             }
             for &peak in &peaks[..n] {
-                if peak > ch.max {
-                    ch.max = peak;
-                }
-                if peak >= ch.held {
-                    ch.held = peak;
-                    ch.hold_left = self.hold_samples;
-                } else if ch.hold_left > 0 {
-                    if ch.hold_left != u32::MAX {
-                        ch.hold_left -= 1;
-                    }
-                } else {
-                    ch.held *= self.release_per_sample;
-                }
+                track(ch, peak, hold, release);
             }
             ch.history.copy_from_slice(&x[n..]);
         }
@@ -483,8 +532,10 @@ mod tests {
         assert_eq!(ch.max.to_bits(), plain.max.to_bits(), "max");
         assert_eq!(ch.held.to_bits(), plain.held.to_bits(), "held");
         assert_eq!(ch.hold_left, plain.hold_left, "hold");
-        for (k, v) in plain.recent.iter().enumerate() {
-            assert_eq!(ch.history[TAPS_PER_PHASE - 1 - k].to_bits(), v.to_bits(), "history");
+        if m.interp.factor > 1 {
+            for (k, v) in plain.recent.iter().enumerate() {
+                assert_eq!(ch.history[TAPS_PER_PHASE - 1 - k].to_bits(), v.to_bits(), "history");
+            }
         }
     }
 
@@ -494,14 +545,14 @@ mod tests {
         }
     }
 
+    fn lcg(seed: &mut u32) -> u32 {
+        *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *seed >> 8
+    }
+
     /// Deterministic noise in `[-amp, amp)`.
     fn noise(n: usize, amp: f32, seed: &mut u32) -> Vec<f32> {
-        (0..n)
-            .map(|_| {
-                *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                amp * ((*seed >> 8) as f32 / 8_388_608.0 - 1.0)
-            })
-            .collect()
+        (0..n).map(|_| amp * (lcg(seed) as f32 / 8_388_608.0 - 1.0)).collect()
     }
 
     /// A block whose output at its last sample is `loudest` times the sum of the absolute taps of phase 0,
@@ -568,6 +619,28 @@ mod tests {
         plain = [Plain::new(), Plain::new()];
         for block in [&loud, &zeros, &soft, &zeros] {
             feed_all(&mut m, &mut plain, block);
+        }
+    }
+
+    /// Calls on both sides of `SHORT` and `FIR_BLOCK`, in a mixed order, at each factor, with silence, soft and
+    /// loud input: the state is the plain filter's, bit for bit.
+    #[test]
+    fn short_and_block_calls_match_the_plain_filter() {
+        const LENGTHS: [usize; 19] = [1, 2, 3, 4, 8, 12, 15, 16, 17, 23, 24, 25, 31, 32, 63, 64, 65, 100, 512];
+        let mut seed = 17u32;
+        for rate in [44_100.0, 96_000.0, 192_000.0] {
+            let mut m = TruePeakMeter::new(rate, 2);
+            m.set_hold_ms(50.0);
+            let mut plain = [Plain::new(), Plain::new()];
+            // The switch at the limit, both ways.
+            for len in [SHORT - 1, SHORT, SHORT - 1, SHORT, SHORT + 1] {
+                feed_all(&mut m, &mut plain, &noise(len, 0.9, &mut seed));
+            }
+            for _ in 0..300 {
+                let len = LENGTHS[lcg(&mut seed) as usize % LENGTHS.len()];
+                let amp = [0.0, 0.02, 0.9][lcg(&mut seed) as usize % 3];
+                feed_all(&mut m, &mut plain, &noise(len, amp, &mut seed));
+            }
         }
     }
 }
