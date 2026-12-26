@@ -642,6 +642,64 @@ impl Core {
         let alpha = p.over_subtraction;
         let beta = p.spectral_floor;
         let use_mask = p.masking_strength > 0.0 && p.mode == RepairMode::Reduce;
+        if legacy0
+            && !tracked
+            && p.mode == RepairMode::Reduce
+            && !p.decision_directed
+            && p.rule == GainRule::SpectralSubtraction
+        {
+            // The dereverb's fixed settings: no tracker, gate, decision-directed
+            // state or music feature, so the per-bin branches drop out.
+            let (att, rel) = (self.att, self.rel);
+            let s = &mut self.ch[channel];
+            let profile = if use_ms { &s.profile_ms[..nb] } else { &s.profile[..nb] };
+            let (bins, raw, sm) = (&bins[..nb], &mut self.raw[..nb], &mut self.sm[..nb]);
+            for k in 0..nb {
+                let x = bins[k];
+                let pw = x.re * x.re + x.im * x.im;
+                let n = profile[k].max(1e-20);
+                let g = ((pw - alpha * n) / pw).max(0.0).sqrt().max((beta * n / pw).sqrt()).min(1.0);
+                let g = if pw <= TINY { 1.0 } else { g };
+                s.prev_clean[k] = g * g * pw;
+                raw[k] = if g.is_finite() { g.clamp(g_floor, 1.0) } else { 1.0 };
+            }
+            // Frequency smoothing, same sums in the same order.
+            let r = p.freq_smooth_bins;
+            if r == 0 {
+                sm.copy_from_slice(raw);
+            } else if nb <= 2 * r {
+                for k in 0..nb {
+                    let (lo, hi) = (k.saturating_sub(r), (k + r).min(nb - 1));
+                    let acc = raw[lo..=hi].iter().fold(0.0f32, |a, v| a + *v);
+                    sm[k] = acc / (hi - lo + 1) as f32;
+                }
+            } else {
+                for k in (0..r).chain(nb - r..nb) {
+                    let (lo, hi) = (k.saturating_sub(r), (k + r).min(nb - 1));
+                    sm[k] = raw[lo..=hi].iter().fold(0.0f32, |a, v| a + *v) / (hi - lo + 1) as f32;
+                }
+                let mid = &mut sm[r..nb - r];
+                mid.fill(0.0);
+                for j in 0..=2 * r {
+                    for (m, v) in mid.iter_mut().zip(&raw[j..]) {
+                        *m += *v;
+                    }
+                }
+                let width = (2 * r + 1) as f32;
+                for m in mid {
+                    *m /= width;
+                }
+            }
+            let (gain, out) = (&mut s.gain[..nb], &mut self.out_gain[..nb]);
+            for k in 0..nb {
+                let (target, cur) = (sm[k], gain[k]);
+                let c = if target > cur { att } else { rel };
+                let g = (c * cur + (1.0 - c) * target).clamp(g_floor, 1.0);
+                gain[k] = g;
+                out[k] = g;
+            }
+            return true;
+        }
         // No music feature on: the decision-directed state and the tracker's
         // weight are the ones from before those features, bit for bit.
         let legacy = !(p.soft_knee
@@ -733,8 +791,8 @@ impl Core {
                     let smooth = s.track_smooth[k];
                     s.track_smooth[k] = smooth_coef * smooth + (1.0 - smooth_coef) * s.track[k];
                     if s.finalized as usize == TRACK_SLOTS {
-                        let hist = &s.min_hist[k * TRACK_SLOTS..(k + 1) * TRACK_SLOTS];
-                        hist.iter().copied().fold(f32::INFINITY, f32::min) * TRACK_BIAS
+                        // The same fold, taken when the slot was written.
+                        s.min_cache[k] * TRACK_BIAS
                     } else {
                         s.track_smooth[k]
                     }
@@ -2502,6 +2560,337 @@ mod tests {
         for k in (0..nb).filter(|k| *k != masker) {
             let (got, want) = (r.core.out_gain[k] as f64, want[band(k)]);
             assert!((got - want).abs() <= 1e-3 * want + 1e-7, "bin {k}: {got} against {want}");
+        }
+    }
+
+    use super::reference;
+
+    fn ref_params(p: RepairParams) -> reference::RepairParams {
+        use reference::{GainRule as RG, NoiseSource as RN, RepairMode as RM, StereoLink as RS};
+        reference::RepairParams {
+            enabled: p.enabled,
+            mode: match p.mode {
+                RepairMode::Gate => RM::Gate,
+                RepairMode::Reduce => RM::Reduce,
+            },
+            amount_db: p.amount_db,
+            listen_removed: p.listen_removed,
+            threshold_db: p.threshold_db,
+            rule: match p.rule {
+                GainRule::SpectralSubtraction => RG::SpectralSubtraction,
+                GainRule::Wiener => RG::Wiener,
+                GainRule::MmseStsa => RG::MmseStsa,
+                GainRule::LogSpectralAmplitude => RG::LogSpectralAmplitude,
+                GainRule::OmLsa => RG::OmLsa,
+            },
+            over_subtraction: p.over_subtraction,
+            spectral_floor: p.spectral_floor,
+            decision_directed: p.decision_directed,
+            dd_alpha: p.dd_alpha,
+            attack_ms: p.attack_ms,
+            release_ms: p.release_ms,
+            freq_smooth_bins: p.freq_smooth_bins,
+            noise_source: match p.noise_source {
+                NoiseSource::Learned => RN::Learned,
+                NoiseSource::Tracked => RN::Tracked,
+            },
+            track_window_ms: p.track_window_ms,
+            track_limit_db: p.track_limit_db,
+            stereo_link: match p.stereo_link {
+                StereoLink::Independent => RS::Independent,
+                StereoLink::LinkedMax => RS::LinkedMax,
+                StereoLink::MidSide => RS::MidSide,
+            },
+            transient_preserve: p.transient_preserve,
+            transient_hold_ms: p.transient_hold_ms,
+            transient_sensitivity: p.transient_sensitivity,
+            masking_strength: p.masking_strength,
+            soft_knee: p.soft_knee,
+            two_step_snr: p.two_step_snr,
+            xi_min_db: p.xi_min_db,
+        }
+    }
+
+    /// The optimised module and the frozen reference, fed the same frames.
+    struct Pair {
+        a: SpectralRepair,
+        b: reference::SpectralRepair,
+        seed: u32,
+        saw_full: bool,
+    }
+
+    impl Pair {
+        fn new(cfg: RepairConfig) -> Self {
+            let mut a = SpectralRepair::new(cfg).unwrap();
+            let mut b = reference::SpectralRepair::new(reference::RepairConfig {
+                sample_rate: cfg.sample_rate,
+                channels: cfg.channels,
+                frame: cfg.frame,
+                hop: cfg.hop,
+            })
+            .unwrap();
+            for c in 0..a.channels() {
+                let pw: Vec<f32> =
+                    (0..a.bins()).map(|k| 0.001 + 0.01 * ((k * 7 + c * 3) % 11) as f32).collect();
+                assert!(a.set_profile(c, &pw));
+                assert!(b.set_profile(c, &pw));
+            }
+            Self { a, b, seed: 1, saw_full: false }
+        }
+
+        fn set(&mut self, p: RepairParams) {
+            self.a.set_params(p);
+            self.b.set_params(ref_params(p));
+        }
+
+        fn reset(&mut self) {
+            self.a.reset();
+            self.b.reset();
+        }
+
+        fn noise(&mut self, len: usize, hostile: bool) -> Vec<f32> {
+            (0..len)
+                .map(|i| {
+                    self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let u = (self.seed >> 8) as f32 / 16_777_216.0;
+                    if hostile && i % 11 == 3 {
+                        [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, -f32::MAX, 0.0, 1e-40]
+                            [(i / 11) % 7]
+                    } else {
+                        (u - 0.5) * 1.2
+                    }
+                })
+                .collect()
+        }
+
+        fn same(x: &[f32], y: &[f32]) {
+            assert_eq!(x.len(), y.len());
+            if let Some(i) = x.iter().zip(y).position(|(a, b)| a.to_bits() != b.to_bits()) {
+                panic!("sample {i}: {:#x} vs {:#x}", x[i].to_bits(), y[i].to_bits());
+            }
+        }
+
+        /// The cached minimum is the fold the reference does per bin.
+        fn check_cache(&mut self) {
+            assert_eq!(self.a.save_profile(), self.b.save_profile());
+            for (i, s) in self.a.core.ch.iter().enumerate() {
+                if s.finalized as usize == TRACK_SLOTS {
+                    self.saw_full = true;
+                    for k in 0..self.a.core.bins {
+                        let hist = &s.min_hist[k * TRACK_SLOTS..(k + 1) * TRACK_SLOTS];
+                        let want = hist.iter().copied().fold(f32::INFINITY, f32::min);
+                        assert_eq!(s.min_cache[k].to_bits(), want.to_bits(), "ch {i} bin {k}");
+                    }
+                }
+            }
+        }
+
+        fn mono(&mut self, len: usize, hostile: bool) {
+            let x = self.noise(len, hostile);
+            let (mut ya, mut yb) = (x.clone(), x);
+            self.a.process_in_place(0, &mut ya);
+            self.b.process_in_place(0, &mut yb);
+            Self::same(&ya, &yb);
+            self.check_cache();
+        }
+
+        fn stereo(&mut self, len: usize, hostile: bool) {
+            let l = self.noise(len, hostile);
+            let r = self.noise(len, hostile);
+            let (mut la, mut lb) = (l.clone(), l);
+            let (mut ra, mut rb) = (r.clone(), r);
+            self.a.process_stereo(&mut la, &mut ra);
+            self.b.process_stereo(&mut lb, &mut rb);
+            Self::same(&la, &lb);
+            Self::same(&ra, &rb);
+            self.check_cache();
+        }
+    }
+
+    #[test]
+    fn tracked_minimum_cache_matches_the_reference_after_events() {
+        let mut t = Pair::new(RepairConfig { sample_rate: 48_000.0, channels: 2, frame: 64, hop: 16 });
+        let tracked = RepairParams {
+            noise_source: NoiseSource::Tracked,
+            track_window_ms: 100.0,
+            rule: GainRule::Wiener,
+            decision_directed: true,
+            amount_db: 12.0,
+            ..RepairParams::default()
+        };
+        t.set(tracked);
+        // 16 sub-blocks of 18 frames fill the history.
+        for _ in 0..400 {
+            t.stereo(16, false);
+        }
+        assert!(t.saw_full);
+        t.reset();
+        for _ in 0..400 {
+            t.stereo(16, false);
+        }
+        // A new window restarts the tracker.
+        t.set(RepairParams { track_window_ms: 200.0, ..tracked });
+        for _ in 0..700 {
+            t.stereo(16, false);
+        }
+        // Both noise sources, the mid/side domain, profiles and learning.
+        t.set(RepairParams { noise_source: NoiseSource::Learned, ..tracked });
+        for _ in 0..50 {
+            t.stereo(16, false);
+        }
+        t.set(tracked);
+        for _ in 0..400 {
+            t.stereo(16, false);
+        }
+        t.set(RepairParams { stereo_link: StereoLink::MidSide, ..tracked });
+        for _ in 0..400 {
+            t.stereo(16, false);
+        }
+        let pw: Vec<f32> = (0..t.a.bins()).map(|k| 0.002 + 0.03 * (k % 7) as f32).collect();
+        assert!(t.a.set_profile(0, &pw));
+        assert!(t.b.set_profile(0, &pw));
+        for _ in 0..400 {
+            t.stereo(16, false);
+        }
+        let bytes = t.a.save_profile();
+        assert_eq!(bytes, t.b.save_profile());
+        assert!(t.a.load_profile(&bytes).is_ok());
+        assert!(t.b.load_profile(&bytes).is_ok());
+        for _ in 0..400 {
+            t.stereo(16, false);
+        }
+        t.a.clear_profile();
+        t.b.clear_profile();
+        for _ in 0..20 {
+            t.stereo(16, false);
+        }
+        assert!(t.a.set_profile(0, &pw));
+        assert!(t.b.set_profile(0, &pw));
+        assert!(t.a.set_profile(1, &pw));
+        assert!(t.b.set_profile(1, &pw));
+        for _ in 0..400 {
+            t.stereo(16, false);
+        }
+        t.a.start_learning();
+        t.b.start_learning();
+        for _ in 0..20 {
+            t.stereo(16, false);
+        }
+        assert_eq!(t.a.stop_learning(), t.b.stop_learning());
+        for _ in 0..400 {
+            t.stereo(16, false);
+        }
+        // A fresh instance with another frame and hop.
+        let mut u = Pair::new(RepairConfig { sample_rate: 48_000.0, channels: 1, frame: 32, hop: 8 });
+        u.set(tracked);
+        for _ in 0..700 {
+            u.mono(8, false);
+        }
+        assert!(u.saw_full);
+    }
+
+    #[test]
+    fn straight_spectral_subtraction_matches_the_reference_bits() {
+        let mut t = Pair::new(RepairConfig { sample_rate: 48_000.0, channels: 2, frame: 64, hop: 16 });
+        let d = RepairParams::default();
+        t.set(d);
+        for _ in 0..8 {
+            t.stereo(16, false);
+        }
+        let changes = [
+            RepairParams { amount_db: 0.0, ..d },
+            RepairParams { amount_db: 3.0, ..d },
+            RepairParams { amount_db: 96.0, ..d },
+            RepairParams { over_subtraction: 0.1, ..d },
+            RepairParams { over_subtraction: 10.0, ..d },
+            RepairParams { spectral_floor: 0.0, ..d },
+            RepairParams { spectral_floor: 1.0, ..d },
+            RepairParams { attack_ms: 0.0, ..d },
+            RepairParams { attack_ms: 2000.0, ..d },
+            RepairParams { release_ms: 0.0, ..d },
+            RepairParams { release_ms: 2000.0, ..d },
+            RepairParams { freq_smooth_bins: 0, ..d },
+            RepairParams { freq_smooth_bins: 3, ..d },
+            RepairParams { freq_smooth_bins: 32, ..d },
+            RepairParams { listen_removed: true, ..d },
+            RepairParams { enabled: false, ..d },
+            RepairParams { stereo_link: StereoLink::LinkedMax, ..d },
+            RepairParams { stereo_link: StereoLink::MidSide, ..d },
+            RepairParams { noise_source: NoiseSource::Tracked, ..d },
+            d,
+            RepairParams { decision_directed: true, ..d },
+            d,
+            RepairParams { mode: RepairMode::Gate, ..d },
+            d,
+            RepairParams { rule: GainRule::Wiener, ..d },
+            d,
+            RepairParams { rule: GainRule::MmseStsa, ..d },
+            d,
+            RepairParams { rule: GainRule::LogSpectralAmplitude, ..d },
+            d,
+            RepairParams { rule: GainRule::OmLsa, ..d },
+            d,
+            RepairParams { soft_knee: true, ..d },
+            d,
+            RepairParams { masking_strength: 1.0, ..d },
+            d,
+            RepairParams { two_step_snr: true, ..d },
+            d,
+            RepairParams { transient_preserve: true, ..d },
+            d,
+            RepairParams { threshold_db: 60.0, ..d },
+            RepairParams { dd_alpha: 0.5, ..d },
+            RepairParams { track_window_ms: 100.0, ..d },
+            RepairParams { track_limit_db: 96.0, ..d },
+            RepairParams { xi_min_db: -5.0, ..d },
+            RepairParams { transient_hold_ms: 0.0, transient_sensitivity: 10.0, ..d },
+            d,
+        ];
+        for p in changes {
+            t.set(p);
+            for _ in 0..4 {
+                t.stereo(16, false);
+            }
+        }
+        t.reset();
+        for _ in 0..4 {
+            t.stereo(16, true);
+        }
+        t.a.start_learning();
+        t.b.start_learning();
+        for _ in 0..4 {
+            t.stereo(16, false);
+        }
+        assert_eq!(t.a.stop_learning(), t.b.stop_learning());
+        for _ in 0..4 {
+            t.stereo(16, false);
+        }
+        let bytes = t.a.save_profile();
+        assert_eq!(bytes, t.b.save_profile());
+        t.a.clear_profile();
+        t.b.clear_profile();
+        for _ in 0..4 {
+            t.stereo(16, false);
+        }
+        assert!(t.a.load_profile(&bytes).is_ok());
+        assert!(t.b.load_profile(&bytes).is_ok());
+        for _ in 0..4 {
+            t.stereo(16, false);
+        }
+        // Small frames: the boundary sums and `nb <= 2 * r`.
+        for &(frame, hop, r) in &[(8usize, 2usize, 4usize), (4, 1, 32), (16, 4, 1), (256, 64, 4)] {
+            let mut u = Pair::new(RepairConfig { sample_rate: 48_000.0, channels: 1, frame, hop });
+            for &rr in &[r, 0] {
+                u.set(RepairParams { freq_smooth_bins: rr, ..d });
+                for _ in 0..4 {
+                    u.mono(hop, false);
+                }
+            }
+            u.set(d);
+            u.reset();
+            for _ in 0..4 {
+                u.mono(hop, true);
+            }
         }
     }
 }
