@@ -26,9 +26,13 @@
 //! a latency that changes inside `process` reaches the host without a call.
 //! [`HostNotifier::latency_changed`] is for a change made elsewhere (a state
 //! load, a main-thread call, an editor): CLAP then asks its host for a restart
-//! at once, even if no block runs; the shells report a latency once a block, a
-//! reset or a state load has read the new value, and never one the host has
-//! already read.
+//! at once, even if no block runs (after an offline render, if one is running);
+//! the shells report a latency once a block, a reset or a state load has read
+//! the new value, and never one the host has already read.
+//!
+//! The plugin plays with the new latency from the moment it reports it. No
+//! format promises a `prepare` after the change: LV2 has none, and the CLAP
+//! entry leaves it out of the restart it asked for, so that the sound goes on.
 //!
 //! Parameter info means names, units and value text. They come from
 //! [`crate::Plugin::info`]: a plugin that changes them returns another
