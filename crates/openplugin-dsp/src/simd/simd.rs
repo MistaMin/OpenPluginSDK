@@ -727,22 +727,19 @@ mod generic {
         );
     }
 
+    /// `R` vectors of outputs at a time, from output `i` on; returns the first output left over.
     #[inline(always)]
-    pub(super) unsafe fn fir<V: Vf>(out: &mut [f32], x: &[f32], taps: &[f32]) {
-        let n = out.len();
-        let t = taps.len();
-        let (po, px, ph) = (out.as_mut_ptr(), x.as_ptr(), taps.as_ptr());
+    unsafe fn fir_rows<V: Vf, const R: usize>(out: &mut [f32], x: &[f32], taps: &[f32], mut i: usize) -> usize {
+        let (po, px) = (out.as_mut_ptr(), x.as_ptr());
         let l = V::LANES;
-        let mut i = 0;
         // SAFETY: the caller guarantees x.len() >= n + t - 1, so for output
         // index i + j (< n) and tap k (< t) the load at i + k + m*l reads
-        // elements up to i + k + 4*l - 1 <= n - 1 + t - 1.
+        // elements up to i + k + R*l - 1 <= n - 1 + t - 1.
         unsafe {
-            while i + 4 * l <= n {
-                let z = V::splat(0.0);
-                let mut a = [z; 4];
-                for k in 0..t {
-                    let hk = V::splat(*ph.add(k));
+            while i + R * l <= out.len() {
+                let mut a = [V::splat(0.0); R];
+                for (k, h) in taps.iter().enumerate() {
+                    let hk = V::splat(*h);
                     for (m, am) in a.iter_mut().enumerate() {
                         *am = V::fma(V::load(px.add(i + k + m * l)), hk, *am);
                     }
@@ -750,25 +747,29 @@ mod generic {
                 for (m, am) in a.iter().enumerate() {
                     V::store(po.add(i + m * l), *am);
                 }
-                i += 4 * l;
-            }
-            while i + l <= n {
-                let mut a = V::splat(0.0);
-                for k in 0..t {
-                    a = V::fma(V::load(px.add(i + k)), V::splat(*ph.add(k)), a);
-                }
-                V::store(po.add(i), a);
-                i += l;
+                i += R * l;
             }
         }
+        i
+    }
+
+    #[inline(always)]
+    pub(super) unsafe fn fir<V: Vf>(out: &mut [f32], x: &[f32], taps: &[f32]) {
+        // Enough sums at once to hide the latency of the addition, as many as the registers hold.
+        const WIDE: usize = if cfg!(target_arch = "aarch64") { 16 } else { 8 };
+        // SAFETY: the bounds are the caller's.
+        let done = unsafe {
+            let i = fir_rows::<V, WIDE>(out, x, taps, 0);
+            let i = fir_rows::<V, 4>(out, x, taps, i);
+            fir_rows::<V, 1>(out, x, taps, i)
+        };
         // Scalar tail, same order of additions.
-        while i < n {
+        for (i, o) in out.iter_mut().enumerate().skip(done) {
             let mut acc = 0.0_f32;
             for (k, h) in taps.iter().enumerate() {
                 acc += *h * x[i + k];
             }
-            out[i] = acc;
-            i += 1;
+            *o = acc;
         }
     }
 
@@ -1463,7 +1464,8 @@ mod tests {
         let mut r = Rng(5);
         for k in Kernels::available() {
             for taps in [1usize, 2, 3, 7, 16, 33, 255] {
-                for &n in &[1usize, 3, 7, 40, 129, 1023] {
+                // 128..=255 covers every rest after a full wide pass up to 128 outputs (AVX-512).
+                for n in [1usize, 3, 7, 40, 1023].into_iter().chain(128..=255) {
                     for off in [0usize, 1] {
                         let xs = r.vec(n + taps - 1 + off);
                         let x = &xs[off..];
@@ -1489,22 +1491,26 @@ mod tests {
     #[test]
     fn fir_is_a_convolution_with_the_history_buffer() {
         // h = [1, 2, 3] applied to a ramp, with two samples of history.
-        let k = Kernels::detect();
         let h = [1.0_f32, 2.0, 3.0];
         let taps_rev = [3.0_f32, 2.0, 1.0];
-        let x = [0.0_f32, 0.0, 1.0, 2.0, 3.0, 4.0]; // two history zeros, block 1..4
-        let mut y = [0.0; 4];
-        k.fir(&mut y, &x, &taps_rev);
-        // y[n] = sum_j h[j] * block[n - j]
-        let block = [1.0_f32, 2.0, 3.0, 4.0];
-        for n in 0..4 {
-            let mut want = 0.0;
-            for j in 0..3 {
-                if n >= j {
-                    want += h[j] * block[n - j];
+        for k in Kernels::available() {
+            for n in [4usize, 65, 128, 129, 257] {
+                let block: Vec<f32> = (0..n).map(|i| (i + 1) as f32).collect();
+                let mut x = vec![0.0_f32; n + 2]; // two history zeros
+                x[2..].copy_from_slice(&block);
+                let mut y = vec![0.0_f32; n];
+                k.fir(&mut y, &x, &taps_rev);
+                // y[n] = sum_j h[j] * block[n - j]
+                for i in 0..n {
+                    let mut want = 0.0;
+                    for j in 0..3 {
+                        if i >= j {
+                            want += h[j] * block[i - j];
+                        }
+                    }
+                    assert_eq!(y[i], want, "n {n} index {i}");
                 }
             }
-            assert_eq!(y[n], want);
         }
     }
 
@@ -1766,7 +1772,8 @@ mod tests {
                 }
             }
             for taps in [1usize, 5, 33] {
-                for n in [1usize, 7, 31, 32, 33, 100] {
+                // 128..=255 covers the wide pass and every rest for an eight-lane vector.
+                for n in [1usize, 7, 31, 32, 33, 100].into_iter().chain(128..=255) {
                     let x = r.vec(n + taps - 1);
                     let h = r.vec(taps);
                     let (mut w, mut g) = (vec![0.0; n], vec![0.0; n]);
