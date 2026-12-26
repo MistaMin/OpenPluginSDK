@@ -417,9 +417,10 @@ impl HostSession {
     /// [`MAX_EVENTS`] events, more than [`MAX_AUDIO_CHANNELS`] channels in
     /// any bus, or a block longer than the prepared size. An individual event
     /// with an offset at or past `frames`, an unknown kind or an out-of-range
-    /// value is ignored. A state call holding the gate makes the block dry
-    /// and still returns true: its parameter events reach the plane, and its
-    /// notes and MIDI are delivered at offset 0 of the next block.
+    /// value is ignored. A state call that holds the plugin for longer than the
+    /// gate waits makes the block dry and still returns true: its parameter
+    /// events reach the plane, and its notes and MIDI are delivered at offset 0
+    /// of the next block.
     ///
     /// # Safety
     /// Every pointer in `args` is null (where allowed) or valid for the count

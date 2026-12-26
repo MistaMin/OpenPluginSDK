@@ -590,6 +590,7 @@ struct TrackState {
     uint32_t rgba = 0;
     uint32_t flags = 0;
     const char* nameOrNull() const { return name.empty() ? nullptr : name.c_str(); }
+    bool operator==(const TrackState& o) const { return valid == o.valid && name == o.name && rgba == o.rgba && flags == o.flags; }
 };
 
 // Component state. The head is unchanged since version 1: int32 version (1),
@@ -2143,9 +2144,13 @@ public:
     // The host's channel: name and colour (kind is not part of VST3's channel
     // context, so the flags stay 0). A call lists what the host knows; a key
     // that is absent keeps what was said before. The processor gets it as a
-    // message (the plugin object is its engine), the open editor directly.
+    // message (the plugin object is its engine), the open editor directly. A
+    // call that changes nothing goes no further: REAPER repeats the track at
+    // the start of every render, and telling the plugin takes it from the
+    // audio thread for a moment.
     tresult PLUGIN_API setChannelContextInfos(IAttributeList* list) SMTG_OVERRIDE {
         if (!list) return kInvalidArgument;
+        const TrackState before = track_;
         TChar name[256] = {};
         if (list->getString(ChannelContext::kChannelNameKey, name, sizeof(name)) == kResultTrue) track_.name = utf16_to_utf8(name);
         int64 color = 0;
@@ -2156,7 +2161,7 @@ public:
             track_.flags |= OP_TRACK_HAS_COLOUR;
         }
         track_.valid = true;
-        sendTrack();
+        if (!(track_ == before)) sendTrack();
         return kResultOk;
     }
     // A host may tell the track before it connects the two halves.
