@@ -103,19 +103,13 @@ impl Sdf {
     fn bb(&self, pad: f32) -> [f32; 4] { [self.cx - self.hx - pad, self.cy - self.hy - pad, self.cx + self.hx + pad, self.cy + self.hy + pad] }
     /// The corner radius as `sd_round` clamps it.
     fn corner(&self) -> f32 { self.r.min(self.hx).min(self.hy).max(0.0) }
-    /// Per column `x0..x1` for [`Sdf::dists`]: a rounded rectangle's side offset and its distance where a side is nearest;
-    /// an ellipse's squared x offset.
+    /// Per column `x0..x1` for [`Sdf::dists`] of a rounded rectangle: the side offset, and the distance where a side is nearest.
     fn cols(&self, x0: usize, x1: usize) -> Vec<(f32, f32)> {
+        let rc = self.corner();
         (x0..x1).map(|x| {
             let px = x as f32 + 0.5;
-            if self.ellipse {
-                let dx = (px - self.cx) / self.hx.max(1e-3);
-                (dx * dx, 0.0)
-            } else {
-                let rc = self.corner();
-                let a = (px - self.cx).abs() - (self.hx - rc);
-                (a, ((a.max(0.0) * a.max(0.0)).sqrt() + a.min(0.0)) - rc)
-            }
+            let a = (px - self.cx).abs() - (self.hx - rc);
+            (a, ((a.max(0.0) * a.max(0.0)).sqrt() + a.min(0.0)) - rc)
         }).collect()
     }
     /// [`Sdf::dist`] of the pixels `lo..lo + out.len()` in row `py`, with `cols` their [`Sdf::cols`]. Where a rounded rectangle's
@@ -124,10 +118,6 @@ impl Sdf {
     fn dists(&self, cols: &[(f32, f32)], lo: usize, py: f32, out: &mut [f32]) {
         if ![self.cx, self.cy, self.hx, self.hy, self.r].iter().all(|v| v.is_finite()) {
             for (i, o) in out.iter_mut().enumerate() { *o = self.dist((lo + i) as f32 + 0.5, py); }
-        } else if self.ellipse {
-            let (a, b) = (self.hx.max(1e-3), self.hy.max(1e-3));
-            let dy = (py - self.cy) / b;
-            for (o, c) in out.iter_mut().zip(cols) { *o = ((c.0 + dy * dy).sqrt() - 1.0) * a.min(b); }
         } else {
             // `b` is the row's offset past the straight edges; a column is on a side where `a >= b`, see `cols`.
             let b = (py - self.cy).abs() - (self.hy - self.corner());
@@ -380,12 +370,25 @@ impl Framebuffer {
                 Cmd::Shadow { shape, sigma, color } => {
                     let sh = Sdf::new(*shape, s);
                     let sg = (sigma * s).max(0.3);
-                    self.shadow_rows(&clips, &sh, sg * 3.5, std::f32::consts::FRAC_1_SQRT_2 / sg, *color);
+                    let k = std::f32::consts::FRAC_1_SQRT_2 / sg;
+                    if sh.ellipse {
+                        self.shade(&clips, sh.bb(sg * 3.5), |dst, px, py, cc| darken(dst, *color, 0.5 * erfc(sh.dist(px, py) * k) * cc));
+                    } else {
+                        self.shadow_rows(&clips, &sh, sg * 3.5, k, *color);
+                    }
                 }
                 Cmd::InnerShadow { shape, offset, sigma, color } => {
                     let sh = Sdf::new(*shape, s);
                     let moved = Sdf::new(shape.translated(*offset), s);
-                    self.inner_rows(&clips, &sh, &moved, std::f32::consts::FRAC_1_SQRT_2 / (sigma * s).max(0.3), *color);
+                    let k = std::f32::consts::FRAC_1_SQRT_2 / (sigma * s).max(0.3);
+                    if sh.ellipse {
+                        self.shade(&clips, sh.bb(0.0), |dst, px, py, cc| {
+                            let mask = (0.5 - sh.dist(px, py)).clamp(0.0, 1.0) * cc;
+                            if mask > 0.0 { darken(dst, *color, mask * 0.5 * erfc(-moved.dist(px, py) * k)); }
+                        });
+                    } else {
+                        self.inner_rows(&clips, &sh, &moved, k, *color);
+                    }
                 }
                 Cmd::Image { img, dest, opacity } => self.image(&clips, img, *dest, *opacity, s),
                 _ => {}
@@ -426,7 +429,7 @@ impl Framebuffer {
         }
     }
 
-    /// A drop shadow, a row at a time. Exact, for two reasons: a run of pixels at one distance shares one `erfc` value
+    /// A drop shadow of a rounded rectangle, a row at a time; ellipses take the plain pass. Exact, for two reasons: a run of pixels at one distance shares one `erfc` value
     /// (the argument's bits decide it), and a pixel at `z` or farther moves each channel by under half a level (see [`cut_z`]).
     fn shadow_rows(&mut self, clips: &[Clip], sh: &Sdf, pad: f32, k: f32, color: Color) {
         let (x0, y0, x1, y1) = self.area(clips, sh.bb(pad));
@@ -437,16 +440,9 @@ impl Framebuffer {
         for y in y0..y1 {
             let py = y as f32 + 0.5;
             sh.dists(&cols, x0, py, &mut cov);
-            let mut last: Option<(f32, f32)> = None;
-            for c in cov.iter_mut() {
-                let x = *c * k;
-                if x >= z { *c = 0.0; continue; }
-                let e = match last {
-                    Some((lx, le)) if lx.to_bits() == x.to_bits() => le,
-                    _ => { let e = erfc(x); last = Some((x, e)); e }
-                };
-                *c = 0.5 * e;
-            }
+            for c in cov.iter_mut() { *c *= k; }
+            erfc_row(&mut cov, z);
+            for c in cov.iter_mut() { *c = 0.5 * *c; }
             if !no_clip {
                 for (i, c) in cov.iter_mut().enumerate() {
                     let cc = clip_coverage(clips, (x0 + i) as f32 + 0.5, py);
@@ -457,22 +453,35 @@ impl Framebuffer {
         }
     }
 
-    /// An inner shadow, a row at a time. Pixels in the still box are left alone: a pixel `inset` or more inside the moved shape
-    /// has `moved.dist <= -inset` (with `inset >= corner radius`, every side term of `sd_round` is at most `-inset`), so its
-    /// `0.5 * erfc(-moved.dist * k)` is at most `0.5 * erfc(z)` and it moves by under half a level (see [`cut_z`]).
+    /// An inner shadow of a rounded rectangle, a row at a time, from the distance rows of the shape and of the moved shape.
+    /// Pixels in the still box are left alone: a pixel `inset` or more inside the moved shape has `moved.dist <= -inset` (with
+    /// `inset >= corner radius`, every side term of `sd_round` is at most `-inset`), so its `0.5 * erfc(-moved.dist * k)` is at
+    /// most `0.5 * erfc(z)` and it moves by under half a level (see [`cut_z`]). Every other pixel gets the plain pass's
+    /// `mask * 0.5 * erfc(-moved.dist * k)`, through [`erfc_row`] and [`darken_run`].
     fn inner_rows(&mut self, clips: &[Clip], sh: &Sdf, moved: &Sdf, k: f32, color: Color) {
         let (x0, y0, x1, y1) = self.area(clips, sh.bb(0.0));
-        let inset = (cut_z(color.alpha_f()) / k).max(moved.corner()) + 0.5;
-        let still = if moved.ellipse { None } else { even_columns(moved.cx, moved.hx, inset, x0, x1) };
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let z = cut_z(color.alpha_f());
+        let inset = (z / k).max(moved.corner()) + 0.5;
+        let still = even_columns(moved.cx, moved.hx, inset, x0, x1);
+        let (cs, cm) = (sh.cols(x0, x1), moved.cols(x0, x1));
+        let (mut mask, mut arg) = (vec![0.0f32; x1 - x0], vec![0.0f32; x1 - x0]);
         for y in y0..y1 {
             let py = y as f32 + 0.5;
             let (gl, gh) = match still { Some((l, h)) if (py - moved.cy).abs() <= moved.hy - inset => (l, h), _ => (x1, x1) };
-            for x in (x0..gl).chain(gh..x1) {
-                let px = x as f32 + 0.5;
-                let cc = clip_coverage(clips, px, py);
-                if cc <= 0.0 { continue; }
-                let mask = (0.5 - sh.dist(px, py)).clamp(0.0, 1.0) * cc;
-                if mask > 0.0 { darken(&mut self.pixels[y * self.width + x], color, mask * 0.5 * erfc(-moved.dist(px, py) * k)); }
+            for (lo, hi) in [(x0, gl), (gh, x1)] {
+                if lo >= hi { continue; }
+                let (a, b) = (lo - x0, hi - x0);
+                sh.dists(&cs[a..b], lo, py, &mut mask[a..b]);
+                moved.dists(&cm[a..b], lo, py, &mut arg[a..b]);
+                for i in a..b {
+                    let cc = if no_clip { 1.0 } else { clip_coverage(clips, (x0 + i) as f32 + 0.5, py) };
+                    mask[i] = (0.5 - mask[i]).clamp(0.0, 1.0) * cc;
+                    arg[i] = -arg[i] * k;
+                }
+                erfc_row(&mut arg[a..b], z);
+                for i in a..b { arg[i] = if mask[i] > 0.0 { mask[i] * 0.5 * arg[i] } else { 0.0 }; }
+                darken_run(&mut self.pixels[y * self.width + lo..y * self.width + hi], color, &arg[a..b]);
             }
         }
     }
@@ -894,6 +903,21 @@ fn cut_z(alpha: f32) -> f32 {
     z
 }
 
+/// `erfc` of each shadow argument in `arg`, in place, with one `erfc` for a run of equal arguments. An argument of `z` or more
+/// becomes 0: that pixel moves each channel by under half a level (see [`cut_z`]).
+fn erfc_row(arg: &mut [f32], z: f32) {
+    let mut last: Option<(f32, f32)> = None;
+    for a in arg.iter_mut() {
+        let x = *a;
+        *a = if x >= z { 0.0 } else {
+            match last {
+                Some((lx, le)) if lx.to_bits() == x.to_bits() => le,
+                _ => { let e = erfc(x); last = Some((x, e)); e }
+            }
+        };
+    }
+}
+
 /// Multiplies each pixel of `run` toward `col` by its coverage in `cov` times the alpha of `col`: black darkens evenly and
 /// keeps the hue underneath; a tinted shadow filters like coloured glass. A coverage of 0 changes nothing, since every
 /// channel is multiplied by 1 and rounds back to itself, so no branch is needed.
@@ -1253,7 +1277,7 @@ mod tests {
 
     #[test]
     fn distance_rows_equal_the_per_pixel_distance() {
-        for shape in shapes() {
+        for shape in shapes().into_iter().filter(|s| matches!(s, Shape::Round(..))) {
             for s in [1.0f32, 2.0] {
                 let sh = Sdf::new(shape, s);
                 for (lo, hi) in [(0usize, 64usize), (7, 8), (30, 50)] {
@@ -1349,6 +1373,21 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// `erfc_row` against the plain `erfc`: runs of equal arguments, values around the cut, and non-finite ones.
+    #[test]
+    fn erfc_row_is_the_plain_erfc() {
+        let z = cut_z(0.5);
+        let mut xs = vec![0.0f32, 0.3, -0.3, 1.0, 1.0, 1.0, 2.5, 7.0, -9.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, f32::NAN];
+        xs.extend((0..200).map(|i| z + (i as f32 - 100.0) * 1e-4));
+        xs.extend([z, z - 1e-6, z + 1e-6, 2.0 * z]);
+        let mut row = xs.clone();
+        erfc_row(&mut row, z);
+        for (x, got) in xs.iter().zip(&row) {
+            let want = if *x >= z { 0.0 } else { erfc(*x) };
+            assert_eq!(got.to_bits(), want.to_bits(), "argument {x}");
         }
     }
 
