@@ -351,8 +351,6 @@ pub struct Declick {
     monitor: f32,
     monitor_step: f32,
     scratch: Scratch,
-    #[cfg(test)]
-    skip_silent: bool,
 }
 
 impl Declick {
@@ -431,8 +429,6 @@ impl Declick {
             monitor: 0.0,
             monitor_step: 1.0 / (GLIDE_S * 48_000.0 * ratio),
             scratch,
-            #[cfg(test)]
-            skip_silent: true,
         }
     }
 
@@ -565,6 +561,10 @@ impl Declick {
         self.done = 0;
         self.early_stop = false;
         self.stages = self.tuning.rounds * (CHANNEL_STAGES * self.channels.len() + 1);
+        // Nothing can be flagged in a silent block: its stages have nothing to do.
+        if self.channels.iter().all(|c| c.fixed.iter().all(|v| *v == 0.0)) {
+            self.done = self.stages;
+        }
     }
 
     fn stage(&mut self, stage: usize) {
@@ -573,15 +573,6 @@ impl Declick {
         let round = stage / per_round;
         let k = stage % per_round;
         let prep_stages = (FIT_CHUNKS + SCORE_CHUNKS) * count;
-        #[cfg(test)]
-        let skip = self.skip_silent;
-        #[cfg(not(test))]
-        let skip = true;
-        // Nothing can be flagged in a silent block: end it as `decide` does when it finds nothing.
-        if stage == 0 && skip && self.channels.iter().all(|c| c.fixed.iter().all(|v| *v == 0.0)) {
-            self.done = self.stages.saturating_sub(1);
-            return;
-        }
         if k == prep_stages {
             let (any, stop) = self.decide();
             self.early_stop = stop;
@@ -1661,7 +1652,6 @@ mod tests {
     ) {
         let mut fast = Declick::new(config);
         let mut plain = Declick::new(config);
-        plain.skip_silent = false;
         fast.set_params(initial);
         plain.set_params(initial);
         for (bi, block) in blocks.iter().enumerate() {
@@ -1680,6 +1670,8 @@ mod tests {
             let mut ib: Vec<&mut [f32]> = b.iter_mut().map(|c| &mut c[..]).collect();
             fast.process(&mut ia, frames);
             plain.process(&mut ib, frames);
+            // Whole steps: the next block is taken in and not begun. Take back the skip.
+            plain.done = 0;
             for (ci, (ca, cb)) in a.iter().zip(&b).enumerate() {
                 for (k, (x, y)) in ca.iter().zip(cb).enumerate() {
                     assert_eq!(x.to_bits(), y.to_bits(), "block {bi} channel {ci} sample {k}");
@@ -1693,7 +1685,7 @@ mod tests {
         let clicks = DeclickParams { sensitivity: 0.5, mode: DeclickMode::Clicks, monitor_removed: false };
         let crackle = DeclickParams { sensitivity: 0.9, mode: DeclickMode::Crackle, monitor_removed: true };
         for &(rate, channels) in &[(48_000.0f32, 2usize), (96_000.0, 1), (8_000.0, 3), (120_000.0, 2)] {
-            let n = 768;
+            let n = Sizes::new(rate).hop;
             let silence = vec![vec![0.0f32; n]; channels];
             let hostile: Vec<Vec<f32>> = (0..channels)
                 .map(|c| {
@@ -1709,11 +1701,16 @@ mod tests {
                 })
                 .collect();
             let music = noisy_block(n, channels, 1, true);
+            // Far below any audible level, and still not silence.
+            let quiet: Vec<Vec<f32>> = music.iter().map(|c| c.iter().map(|v| v * 1.0e-3).collect()).collect();
             let mut one_side = vec![vec![0.0f32; n]; channels];
             one_side[channels - 1] = noisy_block(n, 1, 2, true).remove(0);
             let blocks = vec![
                 silence.clone(),
                 music.clone(),
+                silence.clone(),
+                quiet.clone(),
+                quiet,
                 silence.clone(),
                 hostile,
                 music.clone(),
@@ -1726,8 +1723,8 @@ mod tests {
                 DeclickConfig::new(rate, channels),
                 clicks,
                 &blocks,
-                &[2, 5],
-                &[(3, crackle), (6, clicks)],
+                &[2, 8],
+                &[(6, crackle), (9, clicks)],
             );
         }
     }
