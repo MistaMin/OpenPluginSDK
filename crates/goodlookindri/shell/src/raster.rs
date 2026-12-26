@@ -1173,7 +1173,7 @@ impl Framebuffer {
         if x0 >= x1 || y0 >= y1 { return; }
         // A box a few pixels wide costs less measured whole; past 65536 the rounding of `seg_dist` can exceed AA_GUARD.
         let limit = EXACT / 64.0;
-        if (x1 - x0 <= 5 && pts.len() <= 4) || !pts.iter().all(|p| p.x.abs() <= limit && p.y.abs() <= limit) { return self.draw(clips, bb, |px, py| poly_signed(pts, px, py), fill); }
+        if (x1 - x0 <= 5 && pts.len() <= 4) || !pts.iter().all(|p| p.x.abs() <= limit && p.y.abs() <= limit) || !clips.iter().all(|c| [c.cx, c.cy, c.hx, c.hy].iter().all(|v| v.abs() <= limit)) { return self.draw(clips, bb, |px, py| poly_signed(pts, px, py), fill); }
         let no_clip = clips_cover(clips, x0, y0, x1, y1);
         // Runs take boxes 64 px wide or more, with a solid or vertical fill: a diagonal gradient measured 15% slower as runs.
         if x1 - x0 >= 64 && !matches!(fill, Fill::Grad { vertical: false, .. }) { self.poly_rows::<true>(clips, pts, [x0, y0, x1, y1], no_clip, fill) } else { self.poly_rows::<false>(clips, pts, [x0, y0, x1, y1], no_clip, fill) }
@@ -2462,7 +2462,7 @@ mod tests {
         ];
         let (top, bottom) = (Color(0xff204060), Color(0xffc08040));
         for pts in &polys {
-            for (s, clip) in [(1.0f32, None), (2.0, None), (1.5, Some(Rect::new(30.0, 25.0, 90.0, 70.0)))] {
+            for (s, clip) in [(1.0f32, None), (2.0, None), (1.5, Some(Rect::new(30.0, 25.0, 90.0, 70.0))), (1.0, Some(Rect::new(20.0, 30.0, f32::INFINITY, 60.5)))] {
                 for diagonal in [false, true] {
                     let mut sc = Scene::new();
                     if let Some(r) = clip { sc.clip_round(r, 6.0); }
