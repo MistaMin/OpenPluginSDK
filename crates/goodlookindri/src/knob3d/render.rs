@@ -57,7 +57,10 @@ impl<S: Surface> Ctx<'_, S> {
         let lh = (k.x * k.x + k.y * k.y).sqrt().max(1e-4);
         let (dx, dy) = (k.x / lh, k.y / lh);
         let rise = k.z / lh;
-        // one pixel past the bound: the baked grid's bilinear corners then all lie outside it too
+        // Field::height is 0 past the bound. A baked cell is at most 1/1.5 px wide (grid k >= 1.5), so the
+        // four corners of a cell lie within sqrt(2)/1.5 = 0.95 px of any point in it. A point beyond the bound
+        // plus 1 px therefore has all four corners past the bound, and its bilinear height is exactly 0.
+
         let far = f.bound() + 1.0;
         Ctx {
             f,

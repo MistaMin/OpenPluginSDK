@@ -5,7 +5,7 @@ use std::f32::consts::PI;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::bake::KnobBake;
-use super::model::{Bits, KnobModel, Rig, Sprite};
+use super::model::{KnobModel, Rig, Sprite};
 use super::presets::preset;
 use super::shade::Lights;
 use crate::color::Color;
@@ -16,8 +16,8 @@ const SWEEP: f32 = 1.6 * PI;
 const DEFAULT_BYTES: usize = 64 << 20;
 const MAX_BAKES: usize = 24;
 
-type SpriteKey = (Bits, Bits, u32, i32, u32);
-type BakeKey = (Bits, u32, u32);
+type SpriteKey = (u64, u64, u32, i32, u32);
+type BakeKey = (u64, u32, u32);
 
 #[derive(Default)]
 struct Inner {
@@ -65,10 +65,13 @@ impl KnobCache {
     pub fn get(&self, model: &KnobModel, rig: &Rig, radius_px: f32, angle: f32, accent: Color, floor: Color) -> Arc<Sprite> {
         let rig = Rig { floor, ..*rig };
         let (radius, angle) = Self::quantise(radius_px, angle);
+        let (mf, rf) = (model.fingerprint(), rig.fingerprint());
         let r2 = (radius * 2.0) as u32;
         let aq = (angle / (SWEEP / ANGLE_STEPS as f32)).round() as i32;
-        let key: SpriteKey = (model.fingerprint(), rig.fingerprint(), r2, aq, accent.0);
-        let (bake, bkey) = {
+        let key: SpriteKey = (mf, rf, r2, aq, accent.0);
+        // the bake holds no lighting, so one serves every panel colour
+        let bkey: BakeKey = (mf, r2, accent.0);
+        let bake = {
             let mut g = self.inner.lock().unwrap();
             g.tick += 1;
             let tick = g.tick;
@@ -76,16 +79,14 @@ impl KnobCache {
                 e.1 = tick;
                 return e.0.clone();
             }
-            // the bake holds no lighting, so one serves every panel colour: the rig stays out of its key
-            let bkey: BakeKey = (key.0.clone(), r2, accent.0);
             if g.bakes.len() >= MAX_BAKES && !g.bakes.contains_key(&bkey) {
-                if let Some(old) = g.bakes.iter().min_by_key(|e| e.1 .1).map(|e| e.0.clone()) {
+                if let Some(old) = g.bakes.iter().min_by_key(|e| e.1 .1).map(|e| *e.0) {
                     g.bakes.remove(&old);
                 }
             }
-            let e = g.bakes.entry(bkey.clone()).or_insert_with(|| (Arc::new(KnobBake::build(model, &rig, radius, accent)), tick));
+            let e = g.bakes.entry(bkey).or_insert_with(|| (Arc::new(KnobBake::build(model, &rig, radius, accent)), tick));
             e.1 = tick;
-            (e.0.clone(), bkey)
+            e.0.clone()
         };
         // render outside the lock
         let sprite = Arc::new(bake.frame_lit(&Lights::new(&rig), angle));
@@ -95,17 +96,17 @@ impl KnobCache {
             return e.0.clone(); // another thread got there first
         }
         g.bytes += sprite_bytes(&sprite);
-        g.sprites.insert(key.clone(), (sprite.clone(), tick));
+        g.sprites.insert(key, (sprite.clone(), tick));
         // bakes are the bulk of the memory: keep them to half the budget, oldest out first
         let mut bake_bytes: usize = g.bakes.values().map(|b| b.0.bytes()).sum();
         while bake_bytes > self.cap / 2 && g.bakes.len() > 1 {
-            let Some(old) = g.bakes.iter().filter(|e| *e.0 != bkey).min_by_key(|e| e.1 .1).map(|e| e.0.clone()) else { break };
+            let Some(old) = g.bakes.iter().filter(|e| *e.0 != bkey).min_by_key(|e| e.1 .1).map(|e| *e.0) else { break };
             if let Some((b, _)) = g.bakes.remove(&old) {
                 bake_bytes -= b.bytes();
             }
         }
         while g.bytes + bake_bytes > self.cap && g.sprites.len() > 1 {
-            let Some(old) = g.sprites.iter().filter(|e| *e.0 != key).min_by_key(|e| e.1 .1).map(|e| e.0.clone()) else { break };
+            let Some(old) = g.sprites.iter().filter(|e| *e.0 != key).min_by_key(|e| e.1 .1).map(|e| *e.0) else { break };
             if let Some((s, _)) = g.sprites.remove(&old) {
                 g.bytes -= sprite_bytes(&s);
             }

@@ -1,5 +1,7 @@
 //! Public description of a knob: radial profile, angular detail, materials, light rig.
 
+use std::hash::Hasher;
+
 use crate::color::Color;
 use super::vec::to_linear;
 
@@ -545,19 +547,21 @@ impl KnobModel {
         }
         (0.5 * (up - down), wide.max(0.5 * (up + down)))
     }
-    /// Exact identity of the model for cache keys: two models give the same words only when equal.
-    pub(crate) fn fingerprint(&self) -> Bits {
-        let mut v = Vec::with_capacity(320);
-        put_model(&mut v, self);
-        v
+    /// Cache identity of the model: a 64-bit hash of the bits of every field, the same certainty
+    /// as the Debug-text hash it replaces. Every struct is taken apart in full, so a field added
+    /// later is a compile error here instead of a key that silently ignores it.
+    pub(crate) fn fingerprint(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        put_model(&mut h, self);
+        h.finish()
     }
 }
 
 impl Rig {
-    pub(crate) fn fingerprint(&self) -> Bits {
-        let mut v = Vec::with_capacity(13);
-        put_rig(&mut v, self);
-        v
+    pub(crate) fn fingerprint(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        put_rig(&mut h, self);
+        h.finish()
     }
     /// Identity of everything but the panel colour (what the environment maps depend on).
     pub(crate) fn env_fingerprint(&self) -> u64 {
@@ -565,105 +569,134 @@ impl Rig {
     }
 }
 
-/// Cache identity: the bits of every field. Vectors carry their length, options and enums a tag,
-/// so the words of two values are the same only when the values are.
-pub(crate) type Bits = Vec<u32>;
-
-fn put_f(v: &mut Bits, xs: &[f32]) {
-    v.extend(xs.iter().map(|x| x.to_bits()));
-}
-
-fn put_material(v: &mut Bits, m: &Material) {
-    put_f(v, &m.base);
-    put_f(v, &[m.metallic, m.roughness, m.f0, m.anisotropy, m.clear_coat, m.grain, m.accent, m.accent_shade, m.rings, m.wood, m.sheen, m.translucency]);
-}
-
-fn put_segments(v: &mut Bits, s: &[Segment]) {
-    v.push(s.len() as u32);
-    for g in s {
-        put_f(v, &[g.r0, g.r1, g.h0, g.h1]);
-        v.push(g.shape as u32);
-        put_material(v, &g.material);
+fn put_f<H: Hasher>(h: &mut H, xs: &[f32]) {
+    for x in xs {
+        h.write_u32(x.to_bits());
     }
 }
 
-fn put_pointer(v: &mut Bits, p: &Pointer) {
-    v.push(p.kind as u32);
-    put_f(v, &[p.r0, p.r1, p.width, p.depth]);
-    put_material(v, &p.material);
+fn put_material<H: Hasher>(h: &mut H, m: &Material) {
+    let Material { base, metallic, roughness, f0, anisotropy, clear_coat, grain, accent, accent_shade, rings, wood, sheen, translucency } = *m;
+    put_f(h, &base);
+    put_f(h, &[metallic, roughness, f0, anisotropy, clear_coat, grain, accent, accent_shade, rings, wood, sheen, translucency]);
 }
 
-fn put_angular(v: &mut Bits, a: &[Angular]) {
-    v.push(a.len() as u32);
+fn shape_tag(s: Shape) -> u32 {
+    match s {
+        Shape::Flat => 0,
+        Shape::Line => 1,
+        Shape::Dome => 2,
+        Shape::Fillet => 3,
+    }
+}
+
+fn pointer_kind_tag(k: PointerKind) -> u32 {
+    match k {
+        PointerKind::Line => 0,
+        PointerKind::Groove => 1,
+        PointerKind::Dot => 2,
+        PointerKind::Ridge => 3,
+    }
+}
+
+// Every writer below takes its struct apart in full and writes lengths before lists and tags before
+// options and variants, so the stream of writes tells two values apart exactly.
+
+fn put_segments<H: Hasher>(h: &mut H, s: &[Segment]) {
+    h.write_usize(s.len());
+    for g in s {
+        let Segment { r0, r1, h0, h1, shape, material } = *g;
+        put_f(h, &[r0, r1, h0, h1]);
+        h.write_u32(shape_tag(shape));
+        put_material(h, &material);
+    }
+}
+
+fn put_pointer<H: Hasher>(h: &mut H, p: &Pointer) {
+    let Pointer { kind, r0, r1, width, depth, material } = *p;
+    h.write_u32(pointer_kind_tag(kind));
+    put_f(h, &[r0, r1, width, depth]);
+    put_material(h, &material);
+}
+
+fn put_angular<H: Hasher>(h: &mut H, a: &[Angular]) {
+    h.write_usize(a.len());
     for g in a {
-        match g.kind {
-            AngularKind::Knurl => v.push(0),
-            AngularKind::Flutes => v.push(1),
-            AngularKind::Scallops => v.push(2),
+        let Angular { kind, count, depth, r_in, r_out } = *g;
+        match kind {
+            AngularKind::Knurl => h.write_u32(0),
+            AngularKind::Flutes => h.write_u32(1),
+            AngularKind::Scallops => h.write_u32(2),
             AngularKind::Teeth { duty } => {
-                v.push(3);
-                put_f(v, &[duty]);
+                h.write_u32(3);
+                put_f(h, &[duty]);
             }
             AngularKind::Bar { tip_width, tail_width, tail } => {
-                v.push(4);
-                put_f(v, &[tip_width, tail_width, tail]);
+                h.write_u32(4);
+                put_f(h, &[tip_width, tail_width, tail]);
             }
         }
-        v.push(g.count);
-        put_f(v, &[g.depth, g.r_in, g.r_out]);
+        h.write_u32(count);
+        put_f(h, &[depth, r_in, r_out]);
     }
 }
 
-fn put_plan(v: &mut Bits, p: &Plan) {
+fn put_plan<H: Hasher>(h: &mut H, p: &Plan) {
     match *p {
-        Plan::Round => v.push(0),
+        Plan::Round => h.write_u32(0),
         Plan::Polygon { sides, rounding } => {
-            v.push(1);
-            v.push(sides);
-            put_f(v, &[rounding]);
+            h.write_u32(1);
+            h.write_u32(sides);
+            put_f(h, &[rounding]);
         }
         Plan::Bar { tip, tail, tip_width, tail_width, rounding } => {
-            v.push(2);
-            put_f(v, &[tip, tail, tip_width, tail_width, rounding]);
+            h.write_u32(2);
+            put_f(h, &[tip, tail, tip_width, tail_width, rounding]);
         }
     }
 }
 
-fn put_model(v: &mut Bits, m: &KnobModel) {
-    put_segments(v, &m.profile);
-    put_segments(v, &m.under);
-    put_angular(v, &m.angular);
-    v.push(m.pointer.is_some() as u32);
-    if let Some(p) = &m.pointer {
-        put_pointer(v, p);
+fn put_model<H: Hasher>(h: &mut H, m: &KnobModel) {
+    let KnobModel { profile, under, angular, pointer, height, edge, plan, parts, marks, insert, screw } = m;
+    put_segments(h, profile);
+    put_segments(h, under);
+    put_angular(h, angular);
+    h.write_u32(pointer.is_some() as u32);
+    if let Some(p) = pointer {
+        put_pointer(h, p);
     }
-    put_f(v, &[m.height, m.edge]);
-    put_plan(v, &m.plan);
-    v.push(m.parts.len() as u32);
-    for p in &m.parts {
-        put_segments(v, &p.profile);
-        put_plan(v, &p.plan);
-        put_angular(v, &p.angular);
+    put_f(h, &[*height, *edge]);
+    put_plan(h, plan);
+    h.write_usize(parts.len());
+    for p in parts {
+        let Part { profile, plan, angular } = p;
+        put_segments(h, profile);
+        put_plan(h, plan);
+        put_angular(h, angular);
     }
-    v.push(m.marks.len() as u32);
-    for p in &m.marks {
-        put_pointer(v, p);
+    h.write_usize(marks.len());
+    for p in marks {
+        put_pointer(h, p);
     }
-    v.push(m.insert.is_some() as u32);
-    if let Some(i) = &m.insert {
-        put_f(v, &[i.r, i.depth]);
-        put_material(v, &i.material);
+    h.write_u32(insert.is_some() as u32);
+    if let Some(i) = insert {
+        let Insert { r, depth, material } = *i;
+        put_f(h, &[r, depth]);
+        put_material(h, &material);
     }
-    v.push(m.screw.is_some() as u32);
-    if let Some(s) = &m.screw {
-        put_f(v, &[s.angle, s.height, s.radius]);
+    h.write_u32(screw.is_some() as u32);
+    if let Some(s) = screw {
+        let SetScrew { angle, height, radius } = *s;
+        put_f(h, &[angle, height, radius]);
     }
 }
 
-fn put_rig(v: &mut Bits, r: &Rig) {
-    put_f(v, &[r.key_azimuth, r.key_elevation, r.key_intensity, r.key_size, r.shadow_softness, r.ambient, r.environment]);
-    v.push(r.floor.0);
-    put_f(v, &[r.tilt, r.shadow, r.occlusion, r.rim]);
+fn put_rig<H: Hasher>(h: &mut H, r: &Rig) {
+    let Rig { key_azimuth, key_elevation, key_intensity, key_size, shadow_softness, ambient, environment, floor, tilt, shadow, occlusion, rim } = *r;
+    put_f(h, &[key_azimuth, key_elevation, key_intensity, key_size, shadow_softness, ambient, environment]);
+    let Color(floor) = floor;
+    h.write_u32(floor);
+    put_f(h, &[tilt, shadow, occlusion, rim]);
 }
 
 fn hash_debug<T: std::fmt::Debug>(v: &T) -> u64 {
@@ -684,7 +717,7 @@ mod tests {
     fn cache_keys_tell_models_and_rigs_apart_exactly() {
         let models: Vec<KnobModel> = PRESETS.iter().filter_map(|c| preset(c)).chain(STYLE_CODES.iter().filter_map(|c| style_model(c))).collect();
         assert!(models.len() > 15);
-        let keys: Vec<Bits> = models.iter().map(KnobModel::fingerprint).collect();
+        let keys: Vec<u64> = models.iter().map(KnobModel::fingerprint).collect();
         for i in 0..models.len() {
             for j in 0..models.len() {
                 assert_eq!(keys[i] == keys[j], models[i] == models[j], "models {i} and {j}");
