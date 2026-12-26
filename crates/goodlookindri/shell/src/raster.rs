@@ -144,6 +144,28 @@ impl Shader {
             Shader::Conic { stops, cx, cy, start } => stops.at(((py - cy).atan2(px - cx) - start).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU),
         }
     }
+    /// The colour `stops.at(t)` gives, the piece of the gradient `t` falls in, and whether every channel
+    /// is clear of a rounding boundary by 0.001 before it is rounded (the arithmetic of `Color::mix` is off
+    /// by under 0.0001 at 255, so between two such points of one piece with one colour no channel can
+    /// round another way).
+    fn stop_colour(stops: &Stops, t: f32) -> (Color, usize, bool) {
+        let n = stops.len();
+        if !(t > stops.get(0).0) { return (stops.at(t), 0, true); }
+        for i in 1..n {
+            let (p1, c1) = stops.get(i);
+            if t <= p1 {
+                let (p0, c0) = stops.get(i - 1);
+                let span = p1 - p0;
+                let tt = (if span > 0.0 { (t - p0) / span } else { 1.0 }).clamp(0.0, 1.0);
+                let clear = [(c0.r(), c1.r()), (c0.g(), c1.g()), (c0.b(), c1.b()), (c0.a(), c1.a())].iter().all(|&(a, b)| {
+                    let v = a as f32 * (1.0 - tt) + b as f32 * tt;
+                    ((v - v.floor()) - 0.5).abs() > 1.0e-3
+                });
+                return (c0.mix(c1, tt), i, clear);
+            }
+        }
+        (stops.at(t), n, true)
+    }
 }
 
 /// erfc for the shadow falloff (Abramowitz and Stegun 7.1.27, error under 5e-4, no `exp`).
@@ -425,13 +447,294 @@ impl Framebuffer {
     }
 
     fn shade_round(&mut self, clips: &[Clip], sh: &Sdf, shader: &Shader, mode: Blend) {
-        self.round_rows(clips, sh, None, |run, x, py, cov| {
-            let run = run.iter_mut().enumerate().map(|(i, dst)| (dst, (x + i) as f32 + 0.5));
-            match (shader, mode) {
-                (Shader::Linear { stops, ox, oy, dx, dy }, Blend::Over) => { let k = (py - oy) * dy; run.for_each(|(dst, px)| blend(dst, stops.at((px - ox) * dx + k), cov)) }
-                (_, Blend::Over) => run.for_each(|(dst, px)| blend(dst, shader.at(px, py), cov)),
-                _ => run.for_each(|(dst, px)| compose(dst, shader.at(px, py), cov, mode)),
+        const CHUNK: usize = 64;
+        const SHORT: usize = 16;
+        // arm64: a linear row that crosses a stop is faster in the plain per-pixel loop.
+        const PLAIN_ACROSS_STOPS: bool = cfg!(target_arch = "aarch64");
+        const SMALL: usize = 24;
+        /// `v.round() as u32` for 0 <= v < 2^24, in a form both SSE2 and NEON vectorise.
+        fn near_int(v: f32) -> u32 { let t = v as i32; (t + (v - t as f32 >= 0.5) as i32) as u32 }
+        /// One colour over a run, with the alpha and source channels worked out once.
+        fn apply_run(run: &mut [u32], col: Color, cov: f32, mode: Blend) {
+            let a = col.alpha_f() * cov;
+            if a <= 0.0 { return; }
+            let (r, g, b) = (col.r() as f32, col.g() as f32, col.b() as f32);
+            if mode == Blend::Over {
+                if a == 1.0 { run.fill(col.0 & 0x00ff_ffff); return; }
+                for p in run.iter_mut() {
+                    let v = *p;
+                    let d = ((v >> 16) & 255) as f32;
+                    let nr = near_int(d + (r - d) * a);
+                    let d = ((v >> 8) & 255) as f32;
+                    let ng = near_int(d + (g - d) * a);
+                    let d = (v & 255) as f32;
+                    let nb = near_int(d + (b - d) * a);
+                    *p = (nr << 16) | (ng << 8) | nb;
+                }
+            } else {
+                for p in run.iter_mut() {
+                    let v = *p;
+                    let ch = |s: f32, at: u32| {
+                        let d = ((v >> at) & 255) as f32;
+                        let x = match mode { Blend::Add => d + s * a, _ => d + (255.0 - d) * s / 255.0 * a };
+                        near_int(x).min(255) << at
+                    };
+                    *p = ch(r, 16) | ch(g, 8) | ch(b, 0);
+                }
             }
+        }
+        if let Shader::Solid(col) = *shader {
+            self.round_rows(clips, sh, None, |run, _x, _py, cov| {
+                if let [dst] = run { compose(dst, col, cov, mode); } else { apply_run(run, col, cov, mode); }
+            });
+            return;
+        }
+        struct Short<'a> { shader: &'a Shader, mode: Blend }
+        impl Short<'_> {
+            #[inline(never)]
+            fn run(&self, run: &mut [u32], x: usize, py: f32, cov: f32) {
+                let run = run.iter_mut().enumerate().map(|(i, dst)| (dst, (x + i) as f32 + 0.5));
+                match (self.shader, self.mode) {
+                    (Shader::Linear { stops, ox, oy, dx, dy }, Blend::Over) => { let k = (py - oy) * dy; run.for_each(|(dst, px)| blend(dst, stops.at((px - ox) * dx + k), cov)) }
+                    (_, Blend::Over) => run.for_each(|(dst, px)| blend(dst, self.shader.at(px, py), cov)),
+                    _ => run.for_each(|(dst, px)| compose(dst, self.shader.at(px, py), cov, self.mode)),
+                }
+            }
+        }
+        let short_ctx = Short { shader, mode };
+        let narrow = sh.hx * 2.0 <= SHORT as f32 || (sh.hx * 2.0 <= SMALL as f32 && sh.hy * 2.0 <= SMALL as f32);
+        if !sh.ellipse && narrow {
+            self.round_rows(clips, sh, None, |run, x, py, cov| short_ctx.run(run, x, py, cov));
+            return;
+        }
+        // Unpacked stops and scratch buffers, built only when the first long run needs them.
+        struct Prep {
+            end: [f32; 7],
+            from: [f32; 7],
+            span: [f32; 7],
+            ca: [[f32; 4]; 7],
+            cb: [[f32; 4]; 7],
+            pieces: usize,
+            ts: [f32; CHUNK],
+            cols: [[f32; CHUNK]; 4],
+        }
+        impl Prep {
+            fn new(shader: &Shader) -> Prep {
+                let mut p = Prep {
+                    end: [f32::INFINITY; 7], from: [0.0; 7], span: [0.0; 7],
+                    ca: [[0.0; 4]; 7], cb: [[0.0; 4]; 7], pieces: 0,
+                    ts: [0.0; CHUNK], cols: [[0.0; CHUNK]; 4],
+                };
+                if let Shader::Linear { stops, .. } | Shader::Radial { stops, .. } | Shader::Conic { stops, .. } = shader {
+                    let ch = |c: Color| [c.r() as f32, c.g() as f32, c.b() as f32, c.a() as f32];
+                    let n = stops.len();
+                    p.pieces = n + 1;
+                    p.end[0] = stops.get(0).0;
+                    p.ca[0] = ch(stops.first());
+                    p.cb[0] = p.ca[0];
+                    for i in 1..n {
+                        let ((p0, c0), (p1, c1)) = (stops.get(i - 1), stops.get(i));
+                        p.end[i] = p1;
+                        p.from[i] = p0;
+                        let sp = p1 - p0;
+                        if sp > 0.0 {
+                            p.span[i] = sp;
+                            p.ca[i] = ch(c0);
+                            p.cb[i] = ch(c1);
+                        } else {
+                            p.ca[i] = ch(c1);
+                            p.cb[i] = p.ca[i];
+                        }
+                    }
+                    p.ca[n] = ch(stops.last());
+                    p.cb[n] = p.ca[n];
+                }
+                p
+            }
+            fn piece_of(&self, t: f32) -> usize {
+                for i in 0..self.pieces - 1 { if t <= self.end[i] { return i; } }
+                self.pieces - 1
+            }
+        }
+        fn long_run(run: &mut [u32], x: usize, py: f32, cov: f32, shader: &Shader, mode: Blend, prep: &mut Prep) {
+            let (mut qy, mut qyey, mut qy2, mut cdy) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            if let Shader::Radial { fy, iry, ey, .. } = shader {
+                qy = (py - fy) * iry;
+                qyey = qy * ey;
+                qy2 = qy * qy;
+            } else if let Shader::Conic { cy, .. } = shader {
+                cdy = py - cy;
+            }
+            for (k, chunk) in run.chunks_mut(CHUNK).enumerate() {
+                let n = chunk.len();
+                let x0 = x + k * CHUNK;
+                let (mut lo, mut hi, mut nan) = (f32::INFINITY, f32::NEG_INFINITY, false);
+                let mut across = false;
+                match shader {
+                    Shader::Linear { stops, ox, oy, dx, dy } => {
+                        let k = (py - oy) * dy;
+                        let t = |j: usize| ((x0 + j) as f32 + 0.5 - ox) * dx + k;
+                        across = PLAIN_ACROSS_STOPS && mode == Blend::Over && stops.len() > 2 && prep.piece_of(t(0)) != prep.piece_of(t(n - 1));
+                        if !across {
+                            for j in 0..n {
+                                let px = (x0 + j) as f32 + 0.5;
+                                let t = (px - ox) * dx + k;
+                                prep.ts[j] = t;
+                                if t.is_nan() { nan = true; } else { if t < lo { lo = t; } if t > hi { hi = t; } }
+                            }
+                        }
+                    }
+                    Shader::Radial { fx, irx, ex, ey, a, .. } => {
+                        // The focus is the centre: the general formula reduces exactly to sqrt(qx² + qy²)
+                        // while the coordinates are finite; infinities turn 0 * inf into NaN in the general form.
+                        let pxa = x0 as f32 + 0.5;
+                        let pxb = (x0 + n - 1) as f32 + 0.5;
+                        let centered = *ex == 0.0 && *ey == 0.0 && *a == -1.0 && qy.is_finite()
+                            && ((pxa - fx) * irx).is_finite() && ((pxb - fx) * irx).is_finite();
+                        if centered {
+                            for j in 0..n {
+                                let px = (x0 + j) as f32 + 0.5;
+                                let qx = (px - fx) * irx;
+                                let t = (qx * qx + qy2).sqrt();
+                                prep.ts[j] = t;
+                                if t.is_nan() { nan = true; } else { if t < lo { lo = t; } if t > hi { hi = t; } }
+                            }
+                        } else {
+                            for j in 0..n {
+                                let px = (x0 + j) as f32 + 0.5;
+                                let qx = (px - fx) * irx;
+                                let de = qx * ex + qyey;
+                                let t = (de - (de * de - a * (qx * qx + qy2)).max(0.0).sqrt()) / a;
+                                prep.ts[j] = t;
+                                if t.is_nan() { nan = true; } else { if t < lo { lo = t; } if t > hi { hi = t; } }
+                            }
+                        }
+                    }
+                    Shader::Conic { cx, start, .. } => {
+                        for j in 0..n {
+                            let px = (x0 + j) as f32 + 0.5;
+                            let t = ((cdy.atan2(px - cx) - start).rem_euclid(std::f32::consts::TAU)) / std::f32::consts::TAU;
+                            prep.ts[j] = t;
+                            if t.is_nan() { nan = true; } else { if t < lo { lo = t; } if t > hi { hi = t; } }
+                        }
+                    }
+                    Shader::Solid(_) => unreachable!(),
+                }
+                if nan || across {
+                    Short { shader, mode }.run(chunk, x0, py, cov);
+                    continue;
+                }
+                let p0 = prep.piece_of(lo);
+                let p1 = prep.piece_of(hi);
+                if p0 == p1 {
+                    let (f, sp, aa, bb) = (prep.from[p0], prep.span[p0], prep.ca[p0], prep.cb[p0]);
+                    if aa[3] == 0.0 && bb[3] == 0.0 { continue; }
+                    if (0..4).all(|c| aa[c] == bb[c]) {
+                        apply_run(chunk, Color::rgba(aa[0] as u32, aa[1] as u32, aa[2] as u32, aa[3] as u32), cov, mode);
+                        continue;
+                    }
+                    if sp > 0.0 {
+                        for j in 0..n { prep.ts[j] = ((prep.ts[j] - f) / sp).clamp(0.0, 1.0); }
+                    }
+                    for c in 0..4 {
+                        let (a, b) = (aa[c], bb[c]);
+                        if a == b { for j in 0..n { prep.cols[c][j] = a; } }
+                        else { for j in 0..n { let t = prep.ts[j]; prep.cols[c][j] = near_int(a * (1.0 - t) + b * t) as f32; } }
+                    }
+                } else {
+                    for j in 0..n {
+                        let t = prep.ts[j];
+                        let p = prep.piece_of(t);
+                        let (f, sp, aa, bb) = (prep.from[p], prep.span[p], prep.ca[p], prep.cb[p]);
+                        if aa[3] == 0.0 && bb[3] == 0.0 {
+                            for c in 0..4 { prep.cols[c][j] = 0.0; }
+                            continue;
+                        }
+                        let tt = if sp > 0.0 { ((t - f) / sp).clamp(0.0, 1.0) } else { 0.0 };
+                        for c in 0..4 {
+                            let (a, b) = (aa[c], bb[c]);
+                            prep.cols[c][j] = if a == b { a } else { near_int(a * (1.0 - tt) + b * tt) as f32 };
+                        }
+                    }
+                }
+                let [cr, cg, cb, calpha] = &prep.cols;
+                if calpha[..n].iter().all(|&a| a == 0.0) { continue; }
+                if mode == Blend::Over && cov == 1.0 && calpha[..n].iter().all(|&a| a == 255.0) {
+                    for j in 0..n { chunk[j] = ((cr[j] as u32) << 16) | ((cg[j] as u32) << 8) | (cb[j] as u32); }
+                    continue;
+                }
+                match mode {
+                    Blend::Over => {
+                        for j in 0..n {
+                            let a = calpha[j] / 255.0 * cov;
+                            let v = chunk[j];
+                            let d = ((v >> 16) & 255) as f32;
+                            let nr = near_int(d + (cr[j] - d) * a);
+                            let d = ((v >> 8) & 255) as f32;
+                            let ng = near_int(d + (cg[j] - d) * a);
+                            let d = (v & 255) as f32;
+                            let nb = near_int(d + (cb[j] - d) * a);
+                            // A zero alpha leaves the whole word alone; only a positive alpha clears its top byte.
+                            let top = (v & 0xff00_0000) & ((a > 0.0) as u32).wrapping_sub(1);
+                            chunk[j] = top | (nr << 16) | (ng << 8) | nb;
+                        }
+                    }
+                    _ => {
+                        for j in 0..n {
+                            let a = calpha[j] / 255.0 * cov;
+                            let v = chunk[j];
+                            let ch = |s: f32, at: u32| {
+                                let d = ((v >> at) & 255) as f32;
+                                let x = match mode { Blend::Add => d + s * a, _ => d + (255.0 - d) * s / 255.0 * a };
+                                near_int(x).min(255) << at
+                            };
+                            let top = (v & 0xff00_0000) & ((a > 0.0) as u32).wrapping_sub(1);
+                            chunk[j] = top | ch(cr[j], 16) | ch(cg[j], 8) | ch(cb[j], 0);
+                        }
+                    }
+                }
+            }
+        }
+        let mut prep: Option<Prep> = None;
+        self.round_rows(clips, sh, None, |run, x, py, cov| {
+            if let [dst] = run {
+                let px = x as f32 + 0.5;
+                match (shader, mode) {
+                    (Shader::Linear { stops, ox, oy, dx, dy }, Blend::Over) => { let k = (py - oy) * dy; blend(dst, stops.at((px - ox) * dx + k), cov); }
+                    (_, Blend::Over) => blend(dst, shader.at(px, py), cov),
+                    _ => compose(dst, shader.at(px, py), cov, mode),
+                }
+                return;
+            }
+            let short = match shader {
+                Shader::Linear { stops, .. } | Shader::Radial { stops, .. } | Shader::Conic { stops, .. }
+                    if stops.len() > 2 && (stops.first().a() == 0 || stops.last().a() == 0) => CHUNK,
+                _ => SHORT,
+            };
+            if run.len() <= short {
+                short_ctx.run(run, x, py, cov);
+                return;
+            }
+            if let Shader::Linear { stops, ox, oy, dx, dy } = shader {
+                let k = (py - oy) * dy;
+                let t = |i: usize| ((x + i) as f32 + 0.5 - ox) * dx + k;
+                let (t0, t1) = (t(0), t(run.len() - 1));
+                // The position is monotonic along a row. Both ends in the same piece of the gradient, with the
+                // same colour, and no channel near a rounding boundary: every pixel between has that colour.
+                let piece = |t: f32| (0..stops.len()).find(|&i| t <= stops.get(i).0);
+                if piece(t0) == piece(t1) {
+                    let ((c0, s0, ok0), (c1, s1, ok1)) = (Shader::stop_colour(stops, t0), Shader::stop_colour(stops, t1));
+                    if ok0 && ok1 && s0 == s1 && c0 == c1 {
+                        apply_run(run, c0, cov, mode);
+                        return;
+                    }
+                } else if PLAIN_ACROSS_STOPS && mode == Blend::Over && run.len() <= 2 * CHUNK {
+                    short_ctx.run(run, x, py, cov);
+                    return;
+                }
+            }
+            let prep = prep.get_or_insert_with(|| Prep::new(shader));
+            long_run(run, x, py, cov, shader, mode, prep);
         });
     }
 
@@ -730,6 +1033,7 @@ fn clip_coverage(clips: &[Clip], px: f32, py: f32) -> f32 {
 }
 
 /// Source-over blend of `col` at `cov` into one opaque pixel.
+#[inline(always)]
 fn blend(dst: &mut u32, col: Color, cov: f32) {
     let a = col.alpha_f() * cov;
     if a <= 0.0 { return; }
@@ -739,6 +1043,7 @@ fn blend(dst: &mut u32, col: Color, cov: f32) {
 }
 
 /// [`blend`] for [`Blend::Over`]; `Add` and `Screen` only brighten.
+#[inline(always)]
 fn compose(dst: &mut u32, col: Color, cov: f32, mode: Blend) {
     let a = col.alpha_f() * cov;
     let ch = |s: u8, d: u32| -> u32 {
@@ -1071,6 +1376,334 @@ mod tests {
 
     fn clip_of(r: Rect, radius: f32, s: f32) -> Clip {
         Clip { cx: (r.x + r.w * 0.5) * s, cy: (r.y + r.h * 0.5) * s, hx: r.w * 0.5 * s, hy: r.h * 0.5 * s, r: radius * s }
+    }
+
+    /// The per-pixel `shade_round` this file had before the row paths, as the reference.
+    fn old_shade_round(fb: &mut Framebuffer, clips: &[Clip], sh: &Sdf, shader: &Shader, mode: Blend) {
+        fb.round_rows(clips, sh, None, |run, x, py, cov| {
+            let run = run.iter_mut().enumerate().map(|(i, dst)| (dst, (x + i) as f32 + 0.5));
+            match (shader, mode) {
+                (Shader::Linear { stops, ox, oy, dx, dy }, Blend::Over) => { let k = (py - oy) * dy; run.for_each(|(dst, px)| blend(dst, stops.at((px - ox) * dx + k), cov)) }
+                (_, Blend::Over) => run.for_each(|(dst, px)| blend(dst, shader.at(px, py), cov)),
+                _ => run.for_each(|(dst, px)| compose(dst, shader.at(px, py), cov, mode)),
+            }
+        });
+    }
+
+    #[test]
+    fn a_rounding_step_inside_a_one_colour_run_is_not_collapsed() {
+        let stops = Stops::two(Color::rgba(173, 0, 0, 255), Color::rgba(174, 0, 0, 255));
+        let (ox, dx) = (1_178_332.375f32, -4.2431565816514194e-07f32);
+        let shader = Shader::Linear { stops, ox, oy: 0.0, dx, dy: 0.0 };
+        let t0 = 0.4999842345714569f32;
+        let t1 = 0.4999736249446869f32;
+        assert_eq!(stops.at(t0), stops.at(t1), "the run ends share one colour");
+        assert_eq!(Shader::stop_colour(&stops, t0).2, false, "the ends sit within the rounding margin");
+        let sh = Sdf { ellipse: false, cx: 13.5, cy: 0.5, hx: 13.5, hy: 0.5, r: 0.0 };
+        let (mut fast, mut slow) = (Framebuffer::new(27, 1), Framebuffer::new(27, 1));
+        fast.clear(Color(0xff000000));
+        slow.clear(Color(0xff000000));
+        fast.shade_round(&[], &sh, &shader, Blend::Over);
+        old_shade_round(&mut slow, &[], &sh, &shader, Blend::Over);
+        assert_eq!(fast.pixels, slow.pixels);
+        assert_eq!(fast.pixels[2] & 0x00ff_ffff, 0x00ae_0000, "the middle pixel rounds one step higher");
+    }
+
+    #[test]
+    fn radial_focus_just_off_centre_uses_the_general_formula() {
+        let stops = Stops::two(Color(0xff000000), Color(0xffffffff));
+        let sh = Sdf { ellipse: false, cx: 32.0, cy: 32.0, hx: 30.0, hy: 30.0, r: 0.0 };
+        let paint = Paint::Radial { stops, center: Point::new(32.0, 32.0), rx: 30.0, ry: 30.0, focus: Point::new(32.001, 32.0) };
+        let shader = Shader::new(&paint, &sh, 1.0);
+        let (fx, fy, irx, iry) = match &shader {
+            Shader::Radial { fx, fy, irx, iry, .. } => (*fx, *fy, *irx, *iry),
+            _ => unreachable!(),
+        };
+        let shortcut = Shader::Radial { stops, fx, fy, irx, iry, ex: 0.0, ey: 0.0, a: -1.0 };
+        let (mut fast, mut slow, mut wrong) = (Framebuffer::new(64, 64), Framebuffer::new(64, 64), Framebuffer::new(64, 64));
+        for (i, p) in fast.pixels.iter_mut().enumerate() { *p = 0xab00_0000 | (i as u32).wrapping_mul(2_654_435_761) & 0x00ff_ffff; }
+        slow.pixels.copy_from_slice(&fast.pixels);
+        wrong.pixels.copy_from_slice(&fast.pixels);
+        fast.shade_round(&[], &sh, &shader, Blend::Over);
+        old_shade_round(&mut slow, &[], &sh, &shader, Blend::Over);
+        old_shade_round(&mut wrong, &[], &sh, &shortcut, Blend::Over);
+        assert_eq!(fast.pixels, slow.pixels);
+        assert_ne!(slow.pixels, wrong.pixels, "a small offset must not take the centred shortcut");
+    }
+
+    #[test]
+    fn radial_centre_with_infinite_coordinates_matches_old() {
+        let shape = Shape::Round(Rect::new(0.0, 0.0, 1.0, 1.0), 0.0);
+        let paint = Paint::Radial {
+            stops: Stops::two(Color(0xff000000), Color(0xffffffff)),
+            center: Point::new(f32::MAX, 0.0), rx: 1.0, ry: 1.0, focus: Point::new(f32::MAX, 0.0),
+        };
+        let sh = Sdf::new(shape, 1.5);
+        let shader = Shader::new(&paint, &sh, 1.5);
+        let (mut fast, mut slow) = (Framebuffer::new(2, 2), Framebuffer::new(2, 2));
+        fast.clear(Color(0xff000000));
+        slow.clear(Color(0xff000000));
+        fast.shade_round(&[], &sh, &shader, Blend::Over);
+        old_shade_round(&mut slow, &[], &sh, &shader, Blend::Over);
+        assert_eq!(fast.pixels, slow.pixels);
+        assert_eq!(fast.pixels[0], 0);
+    }
+
+    #[test]
+    fn mixed_alpha_chunk_leaves_zero_alpha_pixels_whole() {
+        let stops = Stops::new(&[
+            (0.0, Color(0x00000000)), (0.5, Color(0x00000000)), (0.6, Color(0xffffffff)), (1.0, Color(0xffffffff)),
+        ]);
+        let shape = Shape::Round(Rect::new(0.0, 0.0, 64.0, 1.0), 0.0);
+        let sh = Sdf::new(shape, 1.0);
+        let paint = Paint::Linear { stops, angle: 0.0 };
+        let shader = Shader::new(&paint, &sh, 1.0);
+        let (mut fast, mut slow) = (Framebuffer::new(64, 1), Framebuffer::new(64, 1));
+        fast.pixels.fill(0x80112233);
+        slow.pixels.copy_from_slice(&fast.pixels);
+        fast.shade_round(&[], &sh, &shader, Blend::Over);
+        old_shade_round(&mut slow, &[], &sh, &shader, Blend::Over);
+        assert_eq!(fast.pixels, slow.pixels);
+        assert_eq!(fast.pixels[1], 0x80112233);
+    }
+
+    #[test]
+    fn random_shade_round_matches_the_old_per_pixel_pixels() {
+        fn next(seed: &mut u64) -> u64 {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 7;
+            *seed ^= *seed << 17;
+            *seed
+        }
+        fn below(seed: &mut u64, n: u32) -> u32 { (next(seed) % n as u64) as u32 }
+        fn unit(seed: &mut u64) -> f32 { (next(seed) >> 40) as f32 / 16_777_216.0 }
+        fn signed(seed: &mut u64, r: f32) -> f32 { (unit(seed) * 2.0 - 1.0) * r }
+        fn maybe(seed: &mut u64, v: f32, specials: &[f32]) -> f32 {
+            if below(seed, 16) == 0 { specials[below(seed, specials.len() as u32) as usize] } else { v }
+        }
+        let specials = [0.0f32, -0.0, 1.0, -1.0, 0.5, 1e30, -1e30, f32::MAX, f32::MIN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
+        let widths = [1usize, 2, 3, 4, 7, 8, 12, 15, 16, 17, 20, 23, 24, 25, 31, 32, 48, 63, 64, 65, 96, 128, 200, 255, 300];
+        let modes = [Blend::Over, Blend::Add, Blend::Screen];
+        let scales = [0.5f32, 0.75, 1.0, 1.25, 1.5, 2.0];
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for case in 0..1200 {
+            let w = widths[below(&mut seed, widths.len() as u32) as usize];
+            let h = 1 + below(&mut seed, 4) as usize;
+            let kind = case % 4;
+            let mode = modes[(case / 4) % 3];
+            let scale = scales[below(&mut seed, scales.len() as u32) as usize];
+            let ns = 1 + below(&mut seed, 6) as usize;
+            let equal = below(&mut seed, 6) == 0;
+            let falling = below(&mut seed, 7) == 0;
+            let mut entries = Vec::with_capacity(ns);
+            for i in 0..ns {
+                let p = if equal { 0.5 }
+                    else if falling { (ns - i) as f32 / ns as f32 }
+                    else if below(&mut seed, 5) == 0 { 0.0 }
+                    else if below(&mut seed, 5) == 0 { 1.0 }
+                    else { unit(&mut seed) };
+                let alpha = match below(&mut seed, 5) { 0 => 0u32, 1 => 255u32, _ => below(&mut seed, 256) };
+                entries.push((p, Color((alpha << 24) | (next(&mut seed) as u32 & 0x00ff_ffff))));
+            }
+            let stops = Stops::new(&entries);
+            let shape = Shape::Round(Rect::new(0.0, 0.0, w as f32 / scale, h as f32 / scale), if below(&mut seed, 2) == 0 { 0.0 } else { unit(&mut seed) * (w.min(h) as f32 * 0.5) / scale });
+            let sdf = Sdf::new(shape, scale);
+            let paint = match kind {
+                0 => Paint::Solid(Color(next(&mut seed) as u32)),
+                1 => {
+                    let angle = signed(&mut seed, 4.0);
+                    Paint::Linear { stops, angle: maybe(&mut seed, angle, &specials) }
+                }
+                2 => {
+                    let cx = signed(&mut seed, 64.0);
+                    let cy = signed(&mut seed, 64.0);
+                    let rx = 1.0 + unit(&mut seed) * 100.0;
+                    let ry = 1.0 + unit(&mut seed) * 100.0;
+                    let fx = signed(&mut seed, 64.0);
+                    let fy = signed(&mut seed, 64.0);
+                    Paint::Radial {
+                        stops,
+                        center: Point::new(maybe(&mut seed, cx, &specials), maybe(&mut seed, cy, &specials)),
+                        rx: maybe(&mut seed, rx, &specials),
+                        ry: maybe(&mut seed, ry, &specials),
+                        focus: Point::new(maybe(&mut seed, fx, &specials), maybe(&mut seed, fy, &specials)),
+                    }
+                }
+                _ => {
+                    let cx = signed(&mut seed, 64.0);
+                    let cy = signed(&mut seed, 64.0);
+                    let start = signed(&mut seed, 8.0);
+                    Paint::Conic {
+                        stops,
+                        center: Point::new(maybe(&mut seed, cx, &specials), maybe(&mut seed, cy, &specials)),
+                        start: maybe(&mut seed, start, &specials),
+                    }
+                }
+            };
+            let shader = Shader::new(&paint, &sdf, scale);
+            let nclips = match below(&mut seed, 5) { 0..=2 => 0, 3 => 1, _ => 2 };
+            let mut clips = Vec::with_capacity(nclips);
+            for _ in 0..nclips {
+                let cx = signed(&mut seed, 64.0) + w as f32 * 0.5;
+                let cy = signed(&mut seed, 16.0) + h as f32 * 0.5;
+                let hx = unit(&mut seed) * w as f32 * 0.75;
+                let hy = unit(&mut seed) * h as f32 * 0.75;
+                let r = unit(&mut seed) * 8.0;
+                clips.push(Clip {
+                    cx: maybe(&mut seed, cx, &specials),
+                    cy: maybe(&mut seed, cy, &specials),
+                    hx: maybe(&mut seed, hx, &specials),
+                    hy: maybe(&mut seed, hy, &specials),
+                    r: maybe(&mut seed, r, &specials),
+                });
+            }
+            let (mut fast, mut slow) = (Framebuffer::new(w, h), Framebuffer::new(w, h));
+            for p in fast.pixels.iter_mut() { *p = next(&mut seed) as u32; }
+            slow.pixels.copy_from_slice(&fast.pixels);
+            fast.shade_round(&clips, &sdf, &shader, mode);
+            old_shade_round(&mut slow, &clips, &sdf, &shader, mode);
+            let clip_debug: Vec<_> = clips.iter().map(|c| (c.cx, c.cy, c.hx, c.hy, c.r)).collect();
+            assert_eq!(fast.pixels, slow.pixels, "case {case} w {w} h {h} kind {kind} mode {mode:?} stops {entries:?} paint {paint:?} shape {shape:?} scale {scale} clips {clip_debug:?}");
+        }
+    }
+
+    #[test]
+    fn linear_gradient_runs_match_the_per_pixel_pixels() {
+        let stops = [
+            Stops::two(Color(0xff112233), Color(0xff112233)),
+            Stops::two(Color(0x00102030), Color(0x00000000)),
+            Stops::two(Color(0x80c04020), Color(0x80c04020)),
+            Stops::two(Color(0xff000000), Color(0xffffffff)),
+            Stops::even(&[Color(0xffff0000), Color(0xff00ff00), Color(0xff0000ff)]),
+            Stops::new(&[(0.2, Color(0xff000000)), (0.2, Color(0xffffffff)), (0.8, Color(0x8000ff00))]),
+            Stops::new(&[(0.0, Color(0xff000000)), (0.0001, Color(0xffffffff)), (1.0, Color(0xff000000))]),
+            Stops::new(&[(0.0, Color(0xff000000)), (0.5, Color(0xff010101)), (1.0, Color(0xff000000))]),
+            Stops::new(&[]),
+        ];
+        let (ww, wh) = (140usize, 64usize);
+        let sh = Sdf { ellipse: false, cx: 70.0, cy: 32.0, hx: 64.0, hy: 28.0, r: 8.0 };
+        let clip_cases: [Vec<Clip>; 5] = [
+            vec![],
+            vec![Clip { cx: 70.0, cy: 32.0, hx: 40.0, hy: 18.0, r: 4.0 }],
+            vec![Clip { cx: 40.0, cy: 25.0, hx: 24.0, hy: 20.0, r: 3.0 }, Clip { cx: 100.0, cy: 38.0, hx: 26.0, hy: 12.0, r: 0.0 }],
+            vec![Clip { cx: 70.5, cy: 32.5, hx: 0.5, hy: 0.5, r: 0.0 }],
+            vec![Clip { cx: 70.0, cy: 32.0, hx: 65.0, hy: 29.0, r: 8.0 }],
+        ];
+        let params = [
+            (4.0, 4.0, 1.0 / 120.0, 0.0),
+            (130.0, 4.0, -1.0 / 120.0, 0.0),
+            (4.0, 4.0, 0.0, 1.0 / 60.0),
+            (4.0, 4.0, 1.0 / 240.0, 1.0 / 240.0),
+            (20.0, 20.0, 0.0, -0.01),
+            (0.0, 0.0, 0.0, 0.0),
+            (10.0, 10.0, 0.5, -0.3),
+            (f32::NAN, 0.0, 1.0, 0.0),
+        ];
+        let modes = [Blend::Over, Blend::Add, Blend::Screen];
+        for (si, s) in stops.iter().enumerate() {
+            for (pi, &(ox, oy, dx, dy)) in params.iter().enumerate() {
+                let shader = Shader::Linear { stops: *s, ox, oy, dx, dy };
+                for (ci, clips) in clip_cases.iter().enumerate() {
+                    for (mi, mode) in modes.iter().enumerate() {
+                        let mut fast = Framebuffer::new(ww, wh);
+                        for (i, p) in fast.pixels.iter_mut().enumerate() { *p = (i as u32).wrapping_mul(2_654_435_761) & 0x00ff_ffff; }
+                        let mut slow = Framebuffer::new(ww, wh);
+                        slow.pixels.copy_from_slice(&fast.pixels);
+                        fast.shade_round(clips, &sh, &shader, *mode);
+                        plain(&mut slow, clips, sh.bb(0.0), |dst, px, py, cc| {
+                            let cov = (0.5 - sh.dist(px, py)).clamp(0.0, 1.0) * cc;
+                            if cov > 0.0 { compose(dst, shader.at(px, py), cov, *mode); }
+                        });
+                        assert!(fast.pixels == slow.pixels, "stops {si} params {pi} clips {ci} mode {mi}");
+                    }
+                }
+            }
+        }
+        let r = Rect::new(6.0, 4.0, 128.0, 56.0);
+        let (c, focus) = (r.center(), Point::new(50.0, 25.0));
+        for (si, s) in stops.iter().enumerate() {
+            let paints = [
+                Paint::Radial { stops: *s, center: c, rx: 60.0, ry: 30.0, focus: c },
+                Paint::Radial { stops: *s, center: c, rx: 50.0, ry: 35.0, focus },
+                Paint::Conic { stops: *s, center: c, start: 0.3 },
+                Paint::Conic { stops: *s, center: Point::new(60.0, 35.0), start: -1.2 },
+            ];
+            for (pi, paint) in paints.iter().enumerate() {
+                let shader = Shader::new(paint, &sh, 1.0);
+                for (ci, clips) in clip_cases.iter().enumerate() {
+                    for (mi, mode) in modes.iter().enumerate() {
+                        let mut fast = Framebuffer::new(ww, wh);
+                        for (i, p) in fast.pixels.iter_mut().enumerate() { *p = (i as u32).wrapping_mul(2_654_435_761) & 0x00ff_ffff; }
+                        let mut slow = Framebuffer::new(ww, wh);
+                        slow.pixels.copy_from_slice(&fast.pixels);
+                        fast.shade_round(clips, &sh, &shader, *mode);
+                        plain(&mut slow, clips, sh.bb(0.0), |dst, px, py, cc| {
+                            let cov = (0.5 - sh.dist(px, py)).clamp(0.0, 1.0) * cc;
+                            if cov > 0.0 { compose(dst, shader.at(px, py), cov, *mode); }
+                        });
+                        assert!(fast.pixels == slow.pixels, "radial/conic stops {si} paint {pi} clips {ci} mode {mi}");
+                    }
+                }
+            }
+        }
+        for scale in [1.0f32, 2.0] {
+            for angle in [0.0f32, std::f32::consts::FRAC_PI_2, 0.7, -0.4] {
+                for mode in modes {
+                    for (si, s) in stops.iter().enumerate() {
+                        let shape = Shape::Round(Rect::new(4.0, 3.0, 24.0, 22.0), 5.0);
+                        let paint = Paint::Linear { stops: *s, angle };
+                        let clip = (Rect::new(6.0, 5.0, 20.0, 18.0), 3.0);
+                        let (mut fast, mut slow, mut sc) = (Framebuffer::new(W, W), Framebuffer::new(W, W), Scene::new());
+                        fast.clear(Color(0xff374b5a));
+                        slow.clear(Color(0xff374b5a));
+                        sc.clip_round(clip.0, clip.1);
+                        sc.cmds.push(Cmd::Fill { shape, paint, feather: 0.0, blend: mode });
+                        fast.replay(&sc, scale);
+                        let sh = Sdf::new(shape, scale);
+                        let shader = Shader::new(&paint, &sh, scale);
+                        let clips = [clip_of(clip.0, clip.1, scale)];
+                        plain(&mut slow, &clips, sh.bb(0.0), |dst, px, py, cc| {
+                            let cov = (0.5 - sh.dist(px, py)).clamp(0.0, 1.0) * cc;
+                            if cov > 0.0 { compose(dst, shader.at(px, py), cov, mode); }
+                        });
+                        assert!(fast.pixels == slow.pixels, "replay stops {si} angle {angle} scale {scale} mode {mode:?}");
+                    }
+                }
+            }
+        }
+        // Rows that cross one, two and three stops, with and without clear ends.
+        let row_widths = [24usize, 64, 65, 128, 129, 200];
+        let row_angles = [("across", 0.0f32), ("slanted", 0.4), ("vertical", std::f32::consts::FRAC_PI_2)];
+        let row_colors = [
+            Color::rgba(255, 32, 32, 255), Color::rgba(32, 255, 32, 255), Color::rgba(32, 32, 255, 255),
+            Color::rgba(255, 255, 32, 255), Color::rgba(32, 255, 255, 255),
+        ];
+        for n in [3usize, 4, 5] {
+            for clear in [false, true] {
+                let entries: Vec<(f32, Color)> = (0..n).map(|i| {
+                    let c = row_colors[i];
+                    let c = if clear && (i == 0 || i == n - 1) { Color(c.0 & 0x00ff_ffff) } else { c };
+                    (i as f32 / (n - 1) as f32, c)
+                }).collect();
+                let stops = Stops::new(&entries);
+                for w in row_widths {
+                    let shape = Shape::Round(Rect::new(0.0, 0.0, w as f32, 1.0), 0.0);
+                    let sh = Sdf::new(shape, 1.0);
+                    for (angle_name, angle) in row_angles {
+                        let paint = Paint::Linear { stops, angle };
+                        let shader = Shader::new(&paint, &sh, 1.0);
+                        let (mut fast, mut slow) = (Framebuffer::new(w, 1), Framebuffer::new(w, 1));
+                        for (i, p) in fast.pixels.iter_mut().enumerate() {
+                            *p = 0x8000_0000 | ((i as u32).wrapping_mul(2_654_435_761) & 0x00ff_ffff);
+                        }
+                        slow.pixels.copy_from_slice(&fast.pixels);
+                        fast.shade_round(&[], &sh, &shader, Blend::Over);
+                        old_shade_round(&mut slow, &[], &sh, &shader, Blend::Over);
+                        assert!(fast.pixels == slow.pixels, "crossing stops {n} clear {clear} width {w} angle {angle_name}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
