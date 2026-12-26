@@ -146,6 +146,8 @@ pub struct Limiter {
     avg_pos: usize,
     avg_sum: f64,
     avg_count: usize,
+    // Frames in a row whose smoothed gain was 1 (see `at_unity`).
+    ones: usize,
     release_state: f64,
     n: u64,
     gain: f32,
@@ -207,6 +209,7 @@ impl Limiter {
             avg_pos: 0,
             avg_sum: lookahead as f64,
             avg_count: 0,
+            ones: 0,
             release_state: 1.0,
             n: 0,
             gain: 1.0,
@@ -306,6 +309,7 @@ impl Limiter {
         self.avg_pos = 0;
         self.avg_sum = self.lookahead as f64;
         self.avg_count = 0;
+        self.ones = 0;
         self.release_state = 1.0;
         self.n = 0;
         self.gain = 1.0;
@@ -315,6 +319,12 @@ impl Limiter {
     /// processed (further ones are left untouched); a missing channel counts
     /// as silence. Frames are limited to the shortest processed channel.
     pub fn process(&mut self, channels: &mut [&mut [f32]]) {
+        self.process_with(channels, true);
+    }
+
+    /// `process`, with the bulk path over unity frames when `unity` (the tests
+    /// compare both paths).
+    fn process_with(&mut self, channels: &mut [&mut [f32]], unity: bool) {
         let nc = channels.len().min(self.channels);
         if nc == 0 {
             return;
@@ -345,8 +355,18 @@ impl Limiter {
             let peaks = &mut peaks[..len];
             peaks.fill(0.0);
             self.detector.read(&channels[..nc], start, target, peaks);
-            for (k, &peak) in peaks.iter().enumerate() {
-                self.frame(channels, nc, start + k, peak, target);
+            let mut k = 0;
+            while k < len {
+                if unity && self.at_unity() {
+                    let run = peaks[k..].iter().position(|p| !(*p <= target)).unwrap_or(len - k);
+                    if run > 0 {
+                        self.unity_frames(channels, nc, start + k, run);
+                        k += run;
+                        continue;
+                    }
+                }
+                self.frame(channels, nc, start + k, peaks[k], target);
+                k += 1;
             }
             start += len;
         }
@@ -383,6 +403,7 @@ impl Limiter {
             self.min_len -= 1;
         }
         let m = self.min_val[self.min_head];
+        self.ones = if m == 1.0 { self.ones + 1 } else { 0 };
 
         // 4. Moving average of the minimum, exact running sum with a
         //    periodic full recomputation so rounding cannot accumulate.
@@ -422,5 +443,103 @@ impl Limiter {
             self.audio_pos = 0;
         }
         self.n += 1;
+    }
+
+    /// Whether the frames from here on stay at unity gain while their peaks are
+    /// under the target: the last `lookahead` gains were 1, so the average is all
+    /// ones with an exact sum; the release has finished; and the sliding minimum
+    /// holds only its last entry, at 1. Then `unity_frames` may take them in bulk.
+    fn at_unity(&self) -> bool {
+        self.ones >= self.lookahead && self.release_state == 1.0 && self.avg_sum == self.lookahead as f64
+    }
+
+    /// `run` frames from `at` on, all at unity gain in a unity state (see
+    /// `at_unity`): the same audio and the same state as `frame` on each of them.
+    fn unity_frames(&mut self, channels: &mut [&mut [f32]], nc: usize, at: usize, run: usize) {
+        let mut done = 0;
+        while done < run {
+            let n = (run - done).min(self.delay - self.audio_pos);
+            for (c, ch) in channels[..nc].iter_mut().enumerate() {
+                let line = &mut self.audio[c * self.delay + self.audio_pos..][..n];
+                for (x, d) in ch[at + done..at + done + n].iter_mut().zip(line) {
+                    let v = if x.is_finite() { *x } else { 0.0 };
+                    // `* 1.0` stays: with denormals flushed it is not a copy.
+                    *x = *d * 1.0;
+                    *d = v;
+                }
+            }
+            self.audio_pos += n;
+            if self.audio_pos == self.delay {
+                self.audio_pos = 0;
+            }
+            done += n;
+        }
+        // The minimum's one entry is the last of these frames, at 1; the average stays all ones.
+        self.n += run as u64;
+        self.min_idx[self.min_head] = self.n - 1;
+        self.min_val[self.min_head] = 1.0;
+        self.min_len = 1;
+        self.avg_pos = (self.avg_pos + run) % self.lookahead;
+        self.avg_count = (self.avg_count + run) % self.lookahead;
+        self.ones += run;
+        self.gain = 1.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two channels of `len` frames from frame `start`: quiet noise, loud
+    /// bursts, silence, tiny values and non-finite samples, the level changing
+    /// every 250 frames.
+    fn frames(seed: u64, start: usize, len: usize) -> Vec<Vec<f32>> {
+        (0..2)
+            .map(|c| {
+                (start..start + len)
+                    .map(|i| {
+                        let s = (i as u64 * 2654435761 + seed * 40503 + c as u64 * 977).wrapping_mul(6364136223846793005);
+                        let u = ((s >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0;
+                        let level = [0.0f32, 0.03, 0.3, 1.2, 1.0e-35, 0.8][(i / 250) % 6];
+                        match i % 401 {
+                            7 => f32::NAN,
+                            200 => f32::NEG_INFINITY,
+                            _ => u * level,
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The bulk path over unity frames must match the per-frame path bit for
+    /// bit, with resets, changing ceilings and blocks of every size.
+    #[test]
+    fn unity_frames_match_the_per_frame_path_bit_for_bit() {
+        for (lookahead, hold) in [(1.0f32, 0.0f32), (1.5, 10.0), (5.0, 3.0), (0.1, 0.0)] {
+            let mut fast = Limiter::prepare_with_hold(48_000.0, 2, lookahead, 40.0, hold);
+            let mut plain = fast.clone();
+            let (mut at, lens) = (0usize, [1usize, 63, 64, 1000, 4096, 37, 300]);
+            for round in 0..60 {
+                let len = lens[round % lens.len()];
+                if round % 9 == 4 {
+                    fast.reset();
+                    plain.reset();
+                }
+                let ceiling = [-1.0f32, -12.0, 0.0, -24.0][round % 4];
+                fast.set_ceiling_db(ceiling);
+                plain.set_ceiling_db(ceiling);
+                let mut a = frames(round as u64, at, len);
+                let mut b = a.clone();
+                let mut fa: Vec<&mut [f32]> = a.iter_mut().map(|v| v.as_mut_slice()).collect();
+                let mut pb: Vec<&mut [f32]> = b.iter_mut().map(|v| v.as_mut_slice()).collect();
+                fast.process_with(&mut fa, true);
+                plain.process_with(&mut pb, false);
+                for (x, y) in a.iter().flatten().zip(b.iter().flatten()) {
+                    assert_eq!(x.to_bits(), y.to_bits(), "block {round} at frame {at}");
+                }
+                at += len;
+            }
+        }
     }
 }
