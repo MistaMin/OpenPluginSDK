@@ -150,28 +150,76 @@ impl IirHalfband {
     /// Doubles the rate: two output samples per input sample, for as many
     /// input samples as both slices hold. Non-finite input counts as 0.
     pub fn upsample_2x(&mut self, input: &[f32], output: &mut [f32]) {
-        let coeffs = &self.coeffs[..self.count];
-        for (x, pair) in input.iter().zip(output.chunks_exact_mut(2)) {
-            let x = clean(*x);
-            // Two lanes: the even and the odd all-pass branches, one section
-            // each in pair order.
-            let (y0, y1) = lanes(coeffs, &mut self.up, x, x);
-            pair[0] = crate::finite_f32(y0);
-            pair[1] = crate::finite_f32(y1);
+        if input.len() >= 4 && output.len() >= 8 && self.count > 0 {
+            let n = input.len().min(output.len() / 2);
+            if n >= self.count.div_ceil(2) {
+                self.wave_up(input, output);
+                return;
+            }
         }
+        self.plain_up(input, output);
     }
 
     /// Halves the rate: one output sample per two input samples, for as many
     /// output samples as both slices hold. Non-finite input counts as 0.
     pub fn downsample_2x(&mut self, oversampled: &[f32], output: &mut [f32]) {
+        if oversampled.len() >= 8 && output.len() >= 4 && self.count > 0 {
+            let n = (oversampled.len() / 2).min(output.len());
+            if n >= self.count.div_ceil(2) {
+                self.wave_down(oversampled, output);
+                return;
+            }
+        }
+        self.plain_down(oversampled, output);
+    }
+
+    fn plain_up(&mut self, input: &[f32], output: &mut [f32]) {
         let coeffs = &self.coeffs[..self.count];
+        #[cfg(target_arch = "x86_64")]
+        for (x, pair) in input.iter().zip(output.chunks_exact_mut(2)) {
+            let x = clean(*x);
+            let (y0, y1) = lanes(coeffs, &mut self.up, x, x);
+            pair[0] = crate::finite_f32(y0);
+            pair[1] = crate::finite_f32(y1);
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        for (x, pair) in input.iter().zip(output.chunks_exact_mut(2)) {
+            let x = clean(*x);
+            pair[0] = crate::finite_f32(branch(coeffs, &mut self.up, 0, x));
+            pair[1] = crate::finite_f32(branch(coeffs, &mut self.up, 1, x));
+        }
+    }
+
+    fn plain_down(&mut self, oversampled: &[f32], output: &mut [f32]) {
+        let coeffs = &self.coeffs[..self.count];
+        #[cfg(target_arch = "x86_64")]
         for (pair, y) in oversampled.chunks_exact(2).zip(output) {
-            // Lane 0 is driven by this even input; lane 1 by the last odd
-            // input, one sample late.
             let (even, odd) = lanes(coeffs, &mut self.down, clean(pair[0]), self.late);
             self.late = clean(pair[1]);
             *y = crate::finite_f32(0.5 * (even + odd));
         }
+        #[cfg(not(target_arch = "x86_64"))]
+        for (pair, y) in oversampled.chunks_exact(2).zip(output) {
+            let even = branch(coeffs, &mut self.down, 0, clean(pair[0]));
+            let odd = branch(coeffs, &mut self.down, 1, self.late);
+            self.late = clean(pair[1]);
+            *y = crate::finite_f32(0.5 * (even + odd));
+        }
+    }
+
+    #[inline(never)]
+    fn wave_up(&mut self, input: &[f32], output: &mut [f32]) {
+        let n = input.len().min(output.len() / 2);
+        let mut dir = Up { input: &input[..n], output: &mut output[..2 * n] };
+        wave_dispatch(&self.coeffs[..self.count], &mut self.up, n, &mut dir);
+    }
+
+    #[inline(always)]
+    fn wave_down(&mut self, input: &[f32], output: &mut [f32]) {
+        let n = (input.len() / 2).min(output.len());
+        let mut dir = Down { input: &input[..2 * n], output: &mut output[..n], late: self.late };
+        wave_dispatch(&self.coeffs[..self.count], &mut self.down, n, &mut dir);
+        self.late = dir.late;
     }
 }
 
@@ -186,9 +234,272 @@ fn flush(x: f64) -> f64 {
     if x.abs() < 1e-12 { 0.0 } else { x }
 }
 
-/// The two lanes of the half-band: the even and the odd all-pass branches,
-/// stepped together, one section each in pair order. `x0` is the even
-/// lane's input, `x1` the odd lane's; returns the lanes' outputs.
+/// Two `f64` lanes, each doing the IEEE operation of the scalar code on its own
+/// lane, with no fused multiply-add. NEON on aarch64, SSE2 on x86_64, plain
+/// pairs elsewhere.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+mod v2 {
+    use core::arch::aarch64::*;
+
+    #[derive(Clone, Copy)]
+    pub(super) struct V2(float64x2_t);
+
+    impl V2 {
+        #[inline(always)]
+        pub fn zero() -> Self { Self::splat(0.0) }
+        #[inline(always)]
+        pub fn splat(a: f64) -> Self { unsafe { V2(vdupq_n_f64(a)) } }
+        #[inline(always)]
+        pub fn two(a: f64, b: f64) -> Self { unsafe { V2(vsetq_lane_f64::<1>(b, vdupq_n_f64(a))) } }
+        #[inline(always)]
+        pub fn sub(self, o: Self) -> Self { unsafe { V2(vsubq_f64(self.0, o.0)) } }
+        #[inline(always)]
+        pub fn mul(self, o: Self) -> Self { unsafe { V2(vmulq_f64(self.0, o.0)) } }
+        #[inline(always)]
+        pub fn add(self, o: Self) -> Self { unsafe { V2(vaddq_f64(self.0, o.0)) } }
+        #[inline(always)]
+        pub fn abs(self) -> Self { unsafe { V2(vabsq_f64(self.0)) } }
+        #[inline(always)]
+        pub fn lt(self, o: Self) -> Self { unsafe { V2(vreinterpretq_f64_u64(vcltq_f64(self.0, o.0))) } }
+        #[inline(always)]
+        pub fn select(mask: Self, yes: Self, no: Self) -> Self {
+            unsafe { V2(vbslq_f64(vreinterpretq_u64_f64(mask.0), yes.0, no.0)) }
+        }
+        #[inline(always)]
+        pub fn lanes(self) -> [f64; 2] {
+            unsafe { [vgetq_lane_f64::<0>(self.0), vgetq_lane_f64::<1>(self.0)] }
+        }
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod v2 {
+    use core::arch::x86_64::*;
+
+    #[derive(Clone, Copy)]
+    pub(super) struct V2(__m128d);
+
+    impl V2 {
+        #[inline(always)]
+        pub fn zero() -> Self { Self::splat(0.0) }
+        #[inline(always)]
+        pub fn splat(a: f64) -> Self { unsafe { V2(_mm_set1_pd(a)) } }
+        #[inline(always)]
+        pub fn two(a: f64, b: f64) -> Self { unsafe { V2(_mm_set_pd(b, a)) } }
+        #[inline(always)]
+        pub fn sub(self, o: Self) -> Self { unsafe { V2(_mm_sub_pd(self.0, o.0)) } }
+        #[inline(always)]
+        pub fn mul(self, o: Self) -> Self { unsafe { V2(_mm_mul_pd(self.0, o.0)) } }
+        #[inline(always)]
+        pub fn add(self, o: Self) -> Self { unsafe { V2(_mm_add_pd(self.0, o.0)) } }
+        #[inline(always)]
+        pub fn abs(self) -> Self {
+            unsafe { V2(_mm_and_pd(self.0, _mm_castsi128_pd(_mm_set1_epi64x(0x7fff_ffff_ffff_ffff)))) }
+        }
+        #[inline(always)]
+        pub fn lt(self, o: Self) -> Self { unsafe { V2(_mm_cmplt_pd(self.0, o.0)) } }
+        #[inline(always)]
+        pub fn select(mask: Self, yes: Self, no: Self) -> Self {
+            unsafe { V2(_mm_or_pd(_mm_and_pd(mask.0, yes.0), _mm_andnot_pd(mask.0, no.0))) }
+        }
+        #[inline(always)]
+        pub fn lanes(self) -> [f64; 2] {
+            let mut out = [0.0; 2];
+            unsafe { _mm_storeu_pd(out.as_mut_ptr(), self.0) };
+            out
+        }
+    }
+}
+
+#[cfg(not(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    all(target_arch = "x86_64", target_feature = "sse2")
+)))]
+mod v2 {
+    #[derive(Clone, Copy)]
+    pub(super) struct V2([f64; 2]);
+
+    impl V2 {
+        #[inline(always)]
+        pub fn zero() -> Self { Self([0.0; 2]) }
+        #[inline(always)]
+        pub fn splat(a: f64) -> Self { Self([a, a]) }
+        #[inline(always)]
+        pub fn two(a: f64, b: f64) -> Self { Self([a, b]) }
+        #[inline(always)]
+        pub fn sub(self, o: Self) -> Self { Self([self.0[0] - o.0[0], self.0[1] - o.0[1]]) }
+        #[inline(always)]
+        pub fn mul(self, o: Self) -> Self { Self([self.0[0] * o.0[0], self.0[1] * o.0[1]]) }
+        #[inline(always)]
+        pub fn add(self, o: Self) -> Self { Self([self.0[0] + o.0[0], self.0[1] + o.0[1]]) }
+        #[inline(always)]
+        pub fn abs(self) -> Self { Self([self.0[0].abs(), self.0[1].abs()]) }
+        #[inline(always)]
+        pub fn lt(self, o: Self) -> Self {
+            let m = |c: bool| f64::from_bits(0u64.wrapping_sub(c as u64));
+            Self([m(self.0[0] < o.0[0]), m(self.0[1] < o.0[1])])
+        }
+        #[inline(always)]
+        pub fn select(mask: Self, yes: Self, no: Self) -> Self {
+            Self([
+                f64::from_bits((mask.0[0].to_bits() & yes.0[0].to_bits()) | (!mask.0[0].to_bits() & no.0[0].to_bits())),
+                f64::from_bits((mask.0[1].to_bits() & yes.0[1].to_bits()) | (!mask.0[1].to_bits() & no.0[1].to_bits())),
+            ])
+        }
+        #[inline(always)]
+        pub fn lanes(self) -> [f64; 2] { self.0 }
+    }
+}
+
+use v2::V2;
+
+#[inline(always)]
+fn flush2(v: V2) -> V2 {
+    let small = v.abs().lt(V2::splat(1e-12));
+    V2::select(small, V2::zero(), v)
+}
+
+/// One section pair in two lanes: `y = a * (x - y1) + x1`, flush, then `[x, y]`.
+#[inline(always)]
+fn step_pair(a: V2, x: V2, x1: &mut V2, y1: &mut V2) -> V2 {
+    let y = flush2(a.mul(x.sub(*y1)).add(*x1));
+    *x1 = x;
+    *y1 = y;
+    y
+}
+
+/// One direction's input and output streams for the wavefront kernel.
+trait Dir {
+    fn input(&mut self, t: usize) -> V2;
+    fn output(&mut self, t: usize, y: V2);
+}
+
+struct Up<'a> {
+    input: &'a [f32],
+    output: &'a mut [f32],
+}
+
+impl Dir for Up<'_> {
+    #[inline(always)]
+    fn input(&mut self, t: usize) -> V2 {
+        V2::splat(clean(self.input[t]))
+    }
+    #[inline(always)]
+    fn output(&mut self, t: usize, y: V2) {
+        let [e, o] = y.lanes();
+        self.output[2 * t] = crate::finite_f32(e);
+        self.output[2 * t + 1] = crate::finite_f32(o);
+    }
+}
+
+struct Down<'a> {
+    input: &'a [f32],
+    output: &'a mut [f32],
+    late: f64,
+}
+
+impl Dir for Down<'_> {
+    #[inline(always)]
+    fn input(&mut self, t: usize) -> V2 {
+        let even = clean(self.input[2 * t]);
+        let odd = self.late;
+        self.late = clean(self.input[2 * t + 1]);
+        V2::two(even, odd)
+    }
+    #[inline(always)]
+    fn output(&mut self, t: usize, y: V2) {
+        let [e, o] = y.lanes();
+        self.output[t] = crate::finite_f32(0.5 * (e + o));
+    }
+}
+
+/// Wavefront across the section pairs: pair `j` at step `s` takes what pair
+/// `j - 1` put out at step `s - 1`. Steps with all pairs busy are the steady
+/// loop; the prologue and epilogue steps have only the pairs in flight.
+#[inline(always)]
+fn wave<const P: usize, D: Dir>(coeffs: &[f64], state: &mut [[f64; 2]; MAX_COEFFS], n: usize, dir: &mut D) {
+    let count = coeffs.len();
+    let mut a = [V2::zero(); P];
+    let mut x1 = [V2::zero(); P];
+    let mut y1 = [V2::zero(); P];
+    let mut pipe = [V2::zero(); P];
+    for j in 0..P {
+        let e = 2 * j;
+        let odd = e + 1 < count;
+        a[j] = V2::two(coeffs[e], if odd { coeffs[e + 1] } else { 0.0 });
+        x1[j] = V2::two(state[e][0], if odd { state[e + 1][0] } else { 0.0 });
+        y1[j] = V2::two(state[e][1], if odd { state[e + 1][1] } else { 0.0 });
+    }
+    let odd_mask = if count % 2 == 1 { V2::two(0.0, f64::from_bits(u64::MAX)) } else { V2::zero() };
+    for s in 0..P - 1 {
+        let inp = dir.input(s);
+        for j in (0..=s).rev() {
+            let x = if j == 0 { inp } else { pipe[j - 1] };
+            pipe[j] = step_pair(a[j], x, &mut x1[j], &mut y1[j]);
+        }
+    }
+    if P == 1 {
+        for s in 0..n {
+            let inp = dir.input(s);
+            let y = step_pair(a[0], inp, &mut x1[0], &mut y1[0]);
+            let y_out = V2::select(odd_mask, inp, y);
+            dir.output(s, y_out);
+        }
+    } else {
+        for s in P - 1..n {
+            let inp = dir.input(s);
+            let x_last = pipe[P - 2];
+            let y_last = step_pair(a[P - 1], x_last, &mut x1[P - 1], &mut y1[P - 1]);
+            let y_out = V2::select(odd_mask, x_last, y_last);
+            pipe[P - 1] = y_out;
+            for j in (1..P - 1).rev() {
+                let x = pipe[j - 1];
+                pipe[j] = step_pair(a[j], x, &mut x1[j], &mut y1[j]);
+            }
+            pipe[0] = step_pair(a[0], inp, &mut x1[0], &mut y1[0]);
+            dir.output(s - (P - 1), y_out);
+        }
+        for s in n..n + P - 1 {
+            let lo = s - (n - 1);
+            let x_last = pipe[P - 2];
+            let y_last = step_pair(a[P - 1], x_last, &mut x1[P - 1], &mut y1[P - 1]);
+            let y_out = V2::select(odd_mask, x_last, y_last);
+            pipe[P - 1] = y_out;
+            for j in (lo..P - 1).rev() {
+                let x = pipe[j - 1];
+                pipe[j] = step_pair(a[j], x, &mut x1[j], &mut y1[j]);
+            }
+            dir.output(s - (P - 1), y_out);
+        }
+    }
+    for j in 0..P {
+        let [xe, xo] = x1[j].lanes();
+        let [ye, yo] = y1[j].lanes();
+        let e = 2 * j;
+        state[e][0] = xe;
+        state[e][1] = ye;
+        if e + 1 < count {
+            state[e + 1][0] = xo;
+            state[e + 1][1] = yo;
+        }
+    }
+}
+
+fn wave_dispatch<D: Dir>(coeffs: &[f64], state: &mut [[f64; 2]; MAX_COEFFS], n: usize, dir: &mut D) {
+    match coeffs.len().div_ceil(2) {
+        1 => wave::<1, D>(coeffs, state, n, dir),
+        2 => wave::<2, D>(coeffs, state, n, dir),
+        3 => wave::<3, D>(coeffs, state, n, dir),
+        4 => wave::<4, D>(coeffs, state, n, dir),
+        5 => wave::<5, D>(coeffs, state, n, dir),
+        6 => wave::<6, D>(coeffs, state, n, dir),
+        7 => wave::<7, D>(coeffs, state, n, dir),
+        8 => wave::<8, D>(coeffs, state, n, dir),
+        _ => {}
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 #[inline]
 fn lanes(coeffs: &[f64], state: &mut [[f64; 2]; MAX_COEFFS], mut x0: f64, mut x1: f64) -> (f64, f64) {
     let mut i = 0;
@@ -202,14 +513,25 @@ fn lanes(coeffs: &[f64], state: &mut [[f64; 2]; MAX_COEFFS], mut x0: f64, mut x1
     (x0, x1)
 }
 
-/// One all-pass section: `y = a * (x - y1) + x1`, then `[x, y]` is the
-/// section's state and `y` the new running input.
+#[cfg(target_arch = "x86_64")]
 #[inline]
 fn step(a: f64, x: f64, s: &mut [f64; 2]) -> f64 {
     let y = flush(a * (x - s[1]) + s[0]);
     s[0] = x;
     s[1] = y;
     y
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+#[inline]
+fn branch(coeffs: &[f64], state: &mut [[f64; 2]; MAX_COEFFS], first: usize, mut x: f64) -> f64 {
+    for (a, [x1, y1]) in coeffs.iter().zip(state).skip(first).step_by(2) {
+        let y = flush(a * (x - *y1) + *x1);
+        *x1 = x;
+        *y1 = y;
+        x = y;
+    }
+    x
 }
 
 #[cfg(test)]
@@ -351,30 +673,52 @@ mod tests {
     }
 
     #[test]
-    fn the_two_lanes_match_the_two_plain_branches_bit_for_bit() {
-        let input: Vec<f32> = (0..777)
-            .map(|n| (((n * n * 37 + n) % 970) as f32 * 0.5).sin() + 0.1)
-            .collect();
-        // The upsampler: two output samples per input sample.
-        let mut os = standard();
-        let mut output = vec![0.0f32; 2 * input.len()];
-        os.upsample_2x(&input, &mut output);
-        let mut reference = standard();
-        let mut reference_output = vec![0.0f32; 2 * input.len()];
-        ref_upsample(&mut reference, &input, &mut reference_output);
-        assert!(same(&output, &reference_output));
-        // The downsample has the odd lane one sample late.
-        let mut os = standard();
-        let mut high = vec![0.0f32; 2 * input.len()];
-        os.upsample_2x(&input, &mut high);
-        let mut output = vec![0.0f32; input.len()];
-        os.downsample_2x(&high, &mut output);
-        let mut reference = standard();
-        let mut reference_high = vec![0.0f32; 2 * input.len()];
-        ref_upsample(&mut reference, &input, &mut reference_high);
-        let mut reference_output = vec![0.0f32; input.len()];
-        ref_downsample(&mut reference, &reference_high, &mut reference_output);
-        assert!(same(&output, &reference_output));
+    fn the_lanes_match_the_plain_form_for_every_count_and_block_size() {
+        let mut seed = 0x1234_5678u64;
+        for count in 1..=MAX_COEFFS {
+            let mut coeffs = [0.0; MAX_COEFFS];
+            for (i, c) in coeffs[..count].iter_mut().enumerate() {
+                *c = 0.04 + 0.90 * (i as f64 + 1.0) / (count as f64 + 1.0);
+            }
+            let make = || IirHalfband { coeffs, count, up: [[0.0; 2]; MAX_COEFFS], down: [[0.0; 2]; MAX_COEFFS], late: 0.0 };
+            let (mut os, mut plain) = (make(), make());
+            for round in 0..24 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let len = match round % 8 {
+                    0 => 0,
+                    1 => 1,
+                    2 => 2,
+                    3 => 3,
+                    4 => 4,
+                    5 => 7,
+                    6 => 16,
+                    _ => (seed % 48) as usize,
+                };
+                let input: Vec<f32> = (0..len)
+                    .map(|n| (((seed.wrapping_add(n as u64 * 37)) >> 40) as f32 / (1u32 << 24) as f32 - 0.5) * 0.4)
+                    .collect();
+                let mut a = vec![7.0f32; 2 * len + 1];
+                let mut b = a.clone();
+                os.upsample_2x(&input, &mut a);
+                ref_upsample(&mut plain, &input, &mut b);
+                assert!(same(&a, &b), "up count {count} round {round}");
+                let high: Vec<f32> = (0..2 * len + 1)
+                    .map(|n| (((seed.wrapping_add(n as u64 * 53)) >> 40) as f32 / (1u32 << 24) as f32 - 0.5) * 0.4)
+                    .collect();
+                let mut c = vec![7.0f32; len + 1];
+                let mut d = c.clone();
+                os.downsample_2x(&high, &mut c);
+                ref_downsample(&mut plain, &high, &mut d);
+                assert!(same(&c, &d), "down count {count} round {round}");
+                assert_eq!(os.late.to_bits(), plain.late.to_bits());
+                for i in 0..MAX_COEFFS {
+                    assert_eq!(os.up[i].map(f64::to_bits), plain.up[i].map(f64::to_bits), "up state count {count} round {round} section {i}");
+                    assert_eq!(os.down[i].map(f64::to_bits), plain.down[i].map(f64::to_bits), "down state count {count} round {round} section {i}");
+                }
+            }
+        }
     }
 
     #[test]
