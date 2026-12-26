@@ -344,6 +344,8 @@ impl SceneCanvas {
         let last = std::mem::take(&mut self.list.scene.cmds);
         self.list.clear();
         let repaint = Repaint { rects: partial, scale };
+        // A paint that panics leaves its list half built: the next frame must then be a full one.
+        self.layered = false;
         paint(&mut self.list, &repaint);
         match repaint.rects {
             None => {
@@ -422,11 +424,13 @@ impl SceneCanvas {
         let mut reaches = Vec::with_capacity(cmds.len());
         let mut changed = Vec::new();
         let mut after_state = false;
+        // Comparing an image must stay far cheaper than painting the rectangles.
+        let limit = 8 * rects.iter().map(|r| (r.2 - r.0) * (r.3 - r.1)).sum::<usize>();
         for i in 0..last.len().max(cmds.len()) {
             let (old, new) = (last.get(i), cmds.get(i));
             let old_reach = self.reach.get(i).copied().flatten();
             if let (Some(a), Some(b)) = (old, new) {
-                if !after_state && same(a, b) {
+                if !after_state && same(a, b, limit) {
                     reaches.push(old_reach);
                     continue;
                 }
@@ -578,13 +582,14 @@ fn reach_of(cmd: &Cmd, s: f32) -> Option<[f32; 4]> {
         Cmd::FillPoly { pts, .. } => hull(pts, 2.0),
         Cmd::StrokePoly { pts, width, .. } => hull(pts, hw(*width) + 2.0),
         Cmd::StrokeArc { center, radius, width, .. } => {
-            let r = radius * s + hw(*width) + 2.0;
+            let r = radius.abs() * s + hw(*width) + 2.0;
             Some([center.x * s - r, center.y * s - r, center.x * s + r, center.y * s + r])
         }
         Cmd::Text { at, text, size, center, .. } => {
-            // A glyph stays within about its size of the baseline, and an advance is at most two sizes.
+            // A glyph stays within about its size of the baseline. An ASCII advance is at most two sizes.
+            // shortcut: non-ASCII text repaints its whole row, measure the advances when such text is drawn often.
             let px = size.abs() * s + 1.0;
-            let width = text.chars().count() as f32 * 2.0 * px;
+            let width = if text.is_ascii() { text.len() as f32 * 2.0 * px } else { 1.0e6 };
             let (x0, x1) = if *center { (at.x * s - width * 0.5, at.x * s + width * 0.5) } else { (at.x * s, at.x * s + width) };
             Some([x0 - 3.0 * px, at.y * s - 3.0 * px, x1 + 3.0 * px, at.y * s + 3.0 * px])
         }
@@ -598,11 +603,17 @@ fn reach_of(cmd: &Cmd, s: f32) -> Option<[f32; 4]> {
 }
 
 /// Whether two commands paint the same. An image is the same when its pixels are: a paint that builds its picture
-/// again each time has a new id every frame, and the same picture painted the same way is no change.
-fn same(a: &Cmd, b: &Cmd) -> bool {
+/// again each time has a new id every frame, and the same picture painted the same way is no change. Pixels are
+/// compared up to `limit`: a larger picture counts as changed, which costs a repaint of the damage, never a wrong pixel.
+fn same(a: &Cmd, b: &Cmd, limit: usize) -> bool {
     match (a, b) {
         (Cmd::Image { img: x, dest: dx, opacity: ox }, Cmd::Image { img: y, dest: dy, opacity: oy }) => {
-            dx == dy && ox == oy && (x.id == y.id || (x.w == y.w && x.h == y.h && x.px[..] == y.px[..]))
+            dx == dy
+                && ox == oy
+                && (x.id == y.id
+                    || (x.w == y.w
+                        && x.h == y.h
+                        && (std::sync::Arc::ptr_eq(&x.px, &y.px) || (x.px.len() <= limit && x.px[..] == y.px[..]))))
         }
         _ => a == b,
     }
@@ -1123,6 +1134,91 @@ mod tests {
         assert!(balanced(&[clip.clone(), Cmd::PopClip]));
         assert!(!balanced(&[Cmd::PopClip]));
         assert!(!balanced(&[clip.clone(), Cmd::PopClip, Cmd::PopClip]));
+    }
+
+    /// The narrow VU meter's scale arc has a negative radius. Its box must hold the arc that the rasteriser paints.
+    #[test]
+    fn a_narrow_vu_meter_repaints_like_a_full_frame() {
+        let meter = |level: f32| {
+            move |dl: &mut DrawList| crate::controls::draw_vu_meter(dl, 20.0, 20.0, 40.0, 100.0, level, crate::MeterStyle::AnalogVu)
+        };
+        let damage = [DamageRect::new(0.0, 0.0, 200.0, 200.0)];
+        let mut part = SceneCanvas::new(400.0, 200.0);
+        for (i, level) in [-20.0f32, -14.0, -8.0, -2.0, 4.0].into_iter().enumerate() {
+            let got = part.frame_damaged(2.0, 1, |_| {}, meter(level), (i > 0).then_some(&damage[..])).pixels.to_vec();
+            let want = SceneCanvas::new(400.0, 200.0).frame(2.0, meter(level)).pixels.to_vec();
+            assert!(got == want, "level {level}: {} pixels differ", got.iter().zip(&want).filter(|(g, w)| g != w).count());
+        }
+    }
+
+    /// Characters wider than two sizes each: their glyphs run past the box that an ASCII row would get.
+    #[test]
+    fn a_row_of_wide_characters_repaints_like_a_full_frame() {
+        let face = goodlookindri_shell::text::register(goodlookindri_shell::text::bundled::INTER_REGULAR).unwrap();
+        assert!(goodlookindri_shell::text::width_in(face, "\u{1F850}", 14.0) > 2.0 * 14.0, "the test needs a wide character");
+        let row = "\u{1F850}".repeat(16);
+        let scene = |color: u32| {
+            let mut s = Scene::new();
+            s.font(face);
+            s.text(Point::new(4.0, 50.0), row.as_str(), GlColor(color), 14.0, false);
+            s
+        };
+        let damage = [DamageRect::new(0.0, 30.0, 640.0, 30.0)];
+        let mut part = SceneCanvas::new(640.0, 60.0);
+        for (i, color) in [0xffff_ffffu32, 0xffff_4020, 0xff20_ff40, 0xff20_40ff].into_iter().enumerate() {
+            let got = part.frame_damaged(1.0, 1, |_| {}, |dl| dl.append(scene(color)), (i > 0).then_some(&damage[..])).pixels.to_vec();
+            let want = SceneCanvas::new(640.0, 60.0).frame(1.0, |dl| dl.append(scene(color))).pixels.to_vec();
+            assert!(got == want, "colour {color:#x}: {} pixels differ", got.iter().zip(&want).filter(|(g, w)| g != w).count());
+        }
+    }
+
+    /// A paint that panics leaves its list half built. The frame after it must not trust that list.
+    #[test]
+    fn a_frame_after_a_caught_panic_is_a_full_frame() {
+        let square = |color: u32| {
+            let mut s = Scene::new();
+            s.fill_rect(Rect::new(40.0, 20.0, 40.0, 40.0), GlColor(color), GlColor(color), true);
+            s
+        };
+        let damage = [DamageRect::new(0.0, 0.0, 100.0, 100.0)];
+        let mut part = SceneCanvas::new(200.0, 100.0);
+        part.frame_damaged(1.0, 1, |_| {}, |dl| dl.append(square(0xffff_0000)), None);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            part.frame_damaged(1.0, 1, |_| {}, |dl| {
+                dl.append(square(0xff00_ff00));
+                panic!("the paint fails after its first part");
+            }, Some(&damage[..]));
+        }));
+        assert!(caught.is_err());
+        let got = part.frame_damaged(1.0, 1, |_| {}, |dl| dl.append(square(0xff00_ff00)), Some(&damage[..])).pixels.to_vec();
+        let want = SceneCanvas::new(200.0, 100.0).frame(1.0, |dl| dl.append(square(0xff00_ff00))).pixels.to_vec();
+        assert!(got == want, "{} pixels differ", got.iter().zip(&want).filter(|(g, w)| g != w).count());
+    }
+
+    /// A picture built again each frame: the same pixels, or one pixel changed, in a small picture and a large one.
+    /// The damage is a small box inside the picture, so the large one is over the comparison's limit.
+    #[test]
+    fn a_rebuilt_picture_repaints_like_a_full_frame() {
+        let picture = |side: u32, px: &std::sync::Arc<[u32]>| {
+            let image = goodlookindri::scene::Image::new(side, side, px.clone());
+            let mut s = Scene::new();
+            s.cmds.push(Cmd::Image { img: std::sync::Arc::new(image), dest: Rect::new(100.0, 100.0, side as f32, side as f32), opacity: 1.0 });
+            s
+        };
+        let damage = [DamageRect::new(100.0, 100.0, 20.0, 20.0)];
+        for side in [16u32, 300] {
+            let base: std::sync::Arc<[u32]> = (0..side * side).map(|i| 0xff00_0000 | (i.wrapping_mul(2_654_435_761) >> 8)).collect();
+            let mut edited = base.to_vec();
+            edited[10 * side as usize + 10] = 0xffff_0000;
+            let edited: std::sync::Arc<[u32]> = edited.into();
+            let mut part = SceneCanvas::new(400.0, 400.0);
+            part.frame_damaged(1.0, 1, |_| {}, |dl| dl.append(picture(side, &base)), None);
+            for (i, px) in [&base, &base, &edited, &edited, &base].into_iter().enumerate() {
+                let got = part.frame_damaged(1.0, 1, |_| {}, |dl| dl.append(picture(side, px)), Some(&damage[..])).pixels.to_vec();
+                let want = SceneCanvas::new(400.0, 400.0).frame(1.0, |dl| dl.append(picture(side, px))).pixels.to_vec();
+                assert!(got == want, "side {side}, frame {i}: {} pixels differ", got.iter().zip(&want).filter(|(g, w)| g != w).count());
+            }
+        }
     }
 
     #[test]
