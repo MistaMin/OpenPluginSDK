@@ -72,7 +72,7 @@ Every format bridge accepts a finite sample rate from **1 000 Hz to 768 000 Hz**
 
 - **CLAP.** `clap_plugin::activate` returns false outside the range, or when the plugin's own `Plugin::accepts_sample_rate` refuses the rate.
 - **LV2.** `instantiate` returns null outside the range. The exception is `0.0`, which an LV2 host passes when it does not know the rate yet; the instance then prepares at 48 kHz. An accepted rate is prepared as given.
-- **VST3, AU and AAX.** The native adapters call `op_shell_create`, which returns null for an out-of-range rate or a rate the plugin refuses.
+- **VST3, AU and AAX.** The native adapters call `op_shell_create` (VST3: `op_shell_create_unprepared`), which returns null for an out-of-range rate or a rate the plugin refuses.
 - **Rust hosts.** `HostSession::prepare` returns false outside the range. `HostSession::new` cannot fail, so it uses 48 kHz for an invalid rate.
 - **Plugins.** `Plugin::accepts_sample_rate` defaults to the range and a plugin may narrow it. A plugin cannot widen it: the format bridge checks the range first.
 

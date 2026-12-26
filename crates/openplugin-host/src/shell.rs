@@ -16,7 +16,7 @@ use openplugin_core::{
 use crate::{HostSession, Plugin};
 
 /// Version of the whole `op_shell_*` ABI. Additions raise it; see docs/SHELL.md.
-pub const ABI: u32 = 12;
+pub const ABI: u32 = 13;
 pub use crate::block::{
     OpEvent, OpMidiEvent, OpProcess, OpTransport, EVENT_MIDI, EVENT_NOTE_OFF, EVENT_NOTE_ON,
     EVENT_NOTE_EXPRESSION, EVENT_NOTE_OFF_ID, EVENT_NOTE_ON_ID, NOTE_ANY,
@@ -1188,6 +1188,34 @@ pub unsafe fn latency_now(ptr: *const ShellInstance) -> u32 {
 }
 
 pub fn create<P: Plugin + Default>(rate: f64, max_block: u32, channels: u32) -> *mut ShellInstance {
+    make::<P>(rate, max_block, channels, HostSession::new)
+}
+
+/// [`create`] without the plugin's `prepare`: [`prepare`] does it once the shell has selected the
+/// layout, loaded the state and stored the values the engine starts with. Until then no block runs
+/// ([`process_events`] returns 0). ABI 13.
+pub fn create_unprepared<P: Plugin + Default>(rate: f64, max_block: u32, channels: u32) -> *mut ShellInstance {
+    make::<P>(rate, max_block, channels, HostSession::new_unprepared)
+}
+
+/// Prepares an engine made by [`create_unprepared`], once: the plugin hears of an offline render
+/// ([`set_offline`]) and gets the stored values first. 1 when the engine is prepared (one that
+/// already was stays as it is); 0 for a null instance, a plugin that panics, or a state call that
+/// did not end within [`crate::STATE_WAIT`]. Main thread. Allocates. ABI 13.
+///
+/// # Safety
+/// `ptr` is null or a live [`ShellInstance`].
+pub unsafe fn prepare(ptr: *mut ShellInstance) -> u32 {
+    if ptr.is_null() {
+        return 0;
+    }
+    let prepared = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe { (*ptr).ffi.prepare_held() }));
+    u32::from(matches!(prepared, Ok(true)))
+}
+
+type Make = fn(Box<dyn Plugin>, f64, usize, usize) -> Result<HostSession, crate::UnsupportedRate>;
+
+fn make<P: Plugin + Default>(rate: f64, max_block: u32, channels: u32, session: Make) -> *mut ShellInstance {
     let created = std::panic::catch_unwind(AssertUnwindSafe(|| {
         if !sample_rate_supported(rate) {
             return None;
@@ -1199,7 +1227,7 @@ pub fn create<P: Plugin + Default>(rate: f64, max_block: u32, channels: u32) -> 
         if !plugin.accepts_sample_rate(rate as f32) {
             return None;
         }
-        let ffi = HostSession::new(plugin, rate, max_block as usize, channels as usize).ok()?;
+        let ffi = session(plugin, rate, max_block as usize, channels as usize).ok()?;
         Some(Box::into_raw(Box::new(ShellInstance { ffi })))
     }));
     match created {

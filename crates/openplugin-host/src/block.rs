@@ -454,7 +454,7 @@ impl HostSession {
             return true;
         };
         let audio = unsafe { &mut *self.audio.get() };
-        if frames > audio.max_block || audio.channels == 0 {
+        if frames > audio.max_block || audio.channels == 0 || !audio.prepared {
             return false;
         }
         if !args.transport.is_null() {
@@ -530,7 +530,8 @@ impl HostSession {
         self.midi_dropped.swap(0, Ordering::Relaxed)
     }
 
-    /// Select `supported_layouts()[index]` and re-prepare for it: the main
+    /// Select `supported_layouts()[index]` and re-prepare for it (a session that is not
+    /// prepared yet only keeps it for its `prepare`): the main
     /// bus width and the sidechain width follow the layout. Allocates; call
     /// while no block runs (a running block makes it wait, at most
     /// [`crate::STATE_WAIT`]). False for an index past the list, a refused
@@ -545,12 +546,18 @@ impl HostSession {
             }
             let main = layout.main_channels().clamp(1, MAX_AUDIO_CHANNELS);
             let side = layout.sidechain_channels().min(MAX_AUDIO_CHANNELS);
-            audio.inner.prepare_layout(audio.rate, audio.max_block, layout);
+            audio.layout = Some(layout);
+            if audio.prepared {
+                audio.inner.prepare_layout(audio.rate, audio.max_block, layout);
+            }
             audio.buffers = (0..main).map(|_| vec![0.0; audio.max_block]).collect();
             audio.sidechain = (0..side).map(|_| vec![0.0; audio.max_block]).collect();
             audio.channels = main;
             audio.side_channels = side;
             audio.layout_index = index;
+            if !audio.prepared {
+                return true;
+            }
             audio.cursor.invalidate();
             audio.cursor.pull(&self.plane, audio.inner.as_mut());
             self.latency

@@ -106,7 +106,10 @@ pub trait Plugin: Send + 'static {
     /// `static` every time, and must not allocate.
     fn info(&self) -> &'static PluginInfo;
 
-    /// Configures audio stream parameters before processing begins.
+    /// Configures audio stream parameters before processing begins. CLAP and VST3 load the session's
+    /// state and values first. LV2, Audio Unit and AAX set the values after it (the last two then
+    /// call [`Self::reset`]), so settle in `reset`, too, what follows a parameter. When this returns,
+    /// [`Self::latency`] must be the one of the values the plugin holds.
     fn prepare(&mut self, sample_rate: f32, max_block: usize, channels: usize);
 
     /// Informs the plugin if the host is rendering offline (e.g. bounce/export) rather than realtime playback.
@@ -456,8 +459,8 @@ pub trait Plugin: Send + 'static {
     /// a worker, saved and loaded without calling the plugin and without skipping a block. Called
     /// on the message thread for every plugin object a format entry builds for the instance (the
     /// VST3 and Audio Unit shells build one at each activation), before its first block: after
-    /// `prepare` in the VST3, Audio Unit and AAX shells (they build and prepare an engine first), before
-    /// it in CLAP and LV2. Every call hands a clone of the same handle, already holding the data. Keep the [`crate::session_data::OnLoad`]
+    /// `prepare` in the Audio Unit and AAX shells (they build and prepare an engine first), before
+    /// it in CLAP, LV2 and VST3. Every call hands a clone of the same handle, already holding the data. Keep the [`crate::session_data::OnLoad`]
     /// of a listener registered here in the object, so the listener goes with it. This first
     /// version saves the data for parameters-only plugins only. The default drops it.
     fn set_session_data(&mut self, _data: SessionData) {}

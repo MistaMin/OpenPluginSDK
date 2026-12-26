@@ -167,6 +167,7 @@ if(NOT OP_EDITOR)
 
   op_vst3_module(OpenPluginVST3Changes "Changes Stub" "${OP_NATIVE_DIR}/vst3/changes_stub.cpp")
   op_vst3_proof(VST3ChangesProof changes.cpp
+    "${OP_SDK_SOURCE}/common/memorystream.cpp"
     "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"
     "${OP_SDK_SOURCE}/vst/hosting/pluginterfacesupport.cpp"
     "${OP_SDK_SOURCE}/vst/hosting/parameterchanges.cpp")
