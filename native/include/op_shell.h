@@ -55,9 +55,11 @@ uint32_t op_shell_process(void* instance, const float* in_left, const float* in_
 // Whole plugin state: the parameter values plus the plugin's own chunk, as one
 // opaque blob. Main thread only. Both calls allocate. Safe to call while the
 // audio thread is inside op_shell_process: a block that starts during a call
-// is skipped (the input is copied to the output, op_shell_process still
-// returns 1), and a call waits at most 2 seconds for a block already running
-// (then fails and changes nothing). Never call them from the audio thread.
+// waits for it, microseconds in real time and the call's length offline
+// (op_shell_set_offline). After that it is skipped (the input is copied to the
+// output, op_shell_process still returns 1). docs/SHELL.md, Threading, has the
+// limits. A call waits at most 2 seconds for a block already running (then
+// fails and changes nothing). Never call them from the audio thread.
 enum {
     OP_STATE_FAILED = 0,
     OP_STATE_OK = 1,
@@ -187,7 +189,7 @@ typedef struct OpProcess {
 // is skipped. Events are applied sample-accurately: the block is cut at each
 // distinct offset. Inputs may alias outputs. One input channel feeds a wider
 // engine bus on every channel. A block that starts during a state call is
-// passed through dry and returns 1.
+// treated as in op_shell_process; the events of a skipped block are kept.
 uint32_t op_shell_process_events(void* instance, const OpProcess* args);
 
 // MIDI the plugin produced in the last block, after op_shell_process_events,

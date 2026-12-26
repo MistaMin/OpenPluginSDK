@@ -36,7 +36,8 @@
 //!   takes the gate only if it is free; one that cannot enter is remembered
 //!   and runs at the start of the next block that can.
 //! - A state call (message thread) serialises with other state calls on a
-//!   mutex and takes the plugin in a gap between blocks, or announces itself
+//!   mutex and takes the plugin in a gap between blocks (in real time early
+//!   in one, so that it is over before the next block), or announces itself
 //!   after [`openplugin_core::gate::GAP_WAIT`] and waits for the block in
 //!   flight. The wait is bounded by [`STATE_WAIT`]; on timeout the call fails
 //!   and changes nothing.
@@ -857,7 +858,8 @@ impl HostSession {
     /// `None` when a block did not finish within [`STATE_WAIT`] or the
     /// plugin's `save_state` panicked. Message thread; allocates; blocks at
     /// most [`STATE_WAIT`]. Safe beside the audio thread: for a plugin
-    /// with a chunk, blocks that start meanwhile are skipped (dry).
+    /// with a chunk, a block that starts meanwhile waits for the save, and in
+    /// real time is skipped (dry) if that takes longer than the gate's spin.
     pub fn save_bytes(&self) -> Option<Vec<u8>> {
         if self.state_in_params {
             // The whole state is the plane, which the audio thread only reads, and the session

@@ -189,6 +189,12 @@ int main(int argc, char** argv) {
             CHECK(stubCount() == 3);
             c = callAt(2);
             CHECK(c.name == "Bass" && c.rgba == 0xFF000080u && c.flags == OP_TRACK_HAS_COLOUR && c.mainThread);
+            // The same track again (REAPER at the start of a render) is not delivered twice.
+            Info same;
+            same.name(u"Bass").color(0x80FF0000u);
+            CHECK(a.tell(same) == kResultOk);
+            CHECK(a.tell(recoloured) == kResultOk);
+            CHECK(stubCount() == 3);
             // 3. A NULL list is refused and delivers nothing.
             FUnknownPtr<ChannelContext::IInfoListener> listener(a.controller);
             CHECK(listener && listener->setChannelContextInfos(nullptr) == kInvalidArgument);
@@ -199,7 +205,7 @@ int main(int argc, char** argv) {
             CHECK(stubCount() == 4);
             c = callAt(3);
             CHECK(c.name == "Bass" && c.rgba == 0xFF000080u);
-            std::printf("VST3 track: later calls merge, a NULL list is refused, a new engine is told again\n");
+            std::printf("VST3 track: later calls merge, an unchanged one is not delivered, a NULL list is refused, a new engine is told again\n");
         }
         // 5. What a host says before it connects the two halves is delivered when it does.
         {
