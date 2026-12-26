@@ -229,9 +229,579 @@ pub(crate) fn interpolator(factor: usize) -> [[f32; TAPS]; MAX_FACTOR] {
     out
 }
 
+/// Chunk size for block processing (sanitised input window length).
+pub(crate) const BLOCK_CHUNK: usize = 64;
+
+/// Transposed taps: `out[k][p]` multiplies `x[n - k]` for output phase `p`.
+pub(crate) fn interpolator_t(factor: usize) -> [[f32; MAX_FACTOR]; TAPS] {
+    let taps = interpolator(factor);
+    let mut out = [[0.0f32; MAX_FACTOR]; TAPS];
+    for (p, phase) in taps.iter().enumerate() {
+        for (k, &w) in phase.iter().enumerate() {
+            out[k][p] = w;
+        }
+    }
+    out
+}
+
+/// Push `x` into a chronological double ring of length `2 * TAPS`.
+/// Returns `start` so `&history[start..start + TAPS]` is `[x[n-15], ..., x[n]]`.
+#[inline]
+pub(crate) fn push_hist(history: &mut [f32; 2 * TAPS], pos: &mut usize, x: f32) -> usize {
+    let p = *pos;
+    history[p] = x;
+    history[p + TAPS] = x;
+    *pos = if p + 1 == TAPS { 0 } else { p + 1 };
+    p + 1
+}
+
+/// Copy the `TAPS - 1` newest samples into `buf[..TAPS - 1]` in chronological order.
+#[inline]
+pub(crate) fn load_hist(history: &[f32; 2 * TAPS], pos: usize, buf: &mut [f32; TAPS - 1 + BLOCK_CHUNK]) {
+    buf[..TAPS - 1].copy_from_slice(&history[pos + 1..pos + TAPS]);
+}
+
+/// Write `TAPS - 1` newest chronological samples back into the double ring.
+#[inline]
+pub(crate) fn store_hist(history: &mut [f32; 2 * TAPS], pos: &mut usize, tail: &[f32]) {
+    history[0] = 0.0;
+    history[TAPS] = 0.0;
+    history[1..TAPS].copy_from_slice(tail);
+    history[TAPS + 1..2 * TAPS].copy_from_slice(tail);
+    *pos = 0;
+}
+
+/// Magnitude of all `factor` interpolated phases for one sample, in phase order.
+/// `recent` holds `[x[n - 15], ..., x[n]]` in chronological order.
+#[inline]
+pub(crate) fn rectified_one(taps_t: &[[f32; MAX_FACTOR]; TAPS], recent: &[f32], factor: usize) -> [f32; MAX_FACTOR] {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::*;
+        debug_assert!(recent.len() >= TAPS);
+        let mut out = [0.0f32; MAX_FACTOR];
+        unsafe {
+            let fmax = vdupq_n_f32(f32::MAX);
+            if factor == 8 {
+                let mut s0 = vdupq_n_f32(0.0);
+                let mut s1 = vdupq_n_f32(0.0);
+                for k in 0..TAPS {
+                    let h = vdupq_n_f32(*recent.get_unchecked(TAPS - 1 - k));
+                    let tp = taps_t.get_unchecked(k).as_ptr();
+                    // Separate mul and add: never emit FMA so results are bit-identical.
+                    s0 = vaddq_f32(s0, vmulq_f32(h, vld1q_f32(tp)));
+                    s1 = vaddq_f32(s1, vmulq_f32(h, vld1q_f32(tp.add(4))));
+                }
+                vst1q_f32(out.as_mut_ptr(), vminnmq_f32(vabsq_f32(s0), fmax));
+                vst1q_f32(out.as_mut_ptr().add(4), vminnmq_f32(vabsq_f32(s1), fmax));
+                return out;
+            }
+            if factor == 4 {
+                let mut s0 = vdupq_n_f32(0.0);
+                for k in 0..TAPS {
+                    let h = vdupq_n_f32(*recent.get_unchecked(TAPS - 1 - k));
+                    s0 = vaddq_f32(s0, vmulq_f32(h, vld1q_f32(taps_t.get_unchecked(k).as_ptr())));
+                }
+                vst1q_f32(out.as_mut_ptr(), vminnmq_f32(vabsq_f32(s0), fmax));
+                return out;
+            }
+            if factor == 2 {
+                let mut s0 = vdup_n_f32(0.0);
+                let fmax2 = vdup_n_f32(f32::MAX);
+                for k in 0..TAPS {
+                    let h = vdup_n_f32(*recent.get_unchecked(TAPS - 1 - k));
+                    s0 = vadd_f32(s0, vmul_f32(h, vld1_f32(taps_t.get_unchecked(k).as_ptr())));
+                }
+                vst1_f32(out.as_mut_ptr(), vminnm_f32(vabs_f32(s0), fmax2));
+                return out;
+            }
+        }
+        rectified_one_scalar(taps_t, recent, factor)
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    {
+        use core::arch::x86_64::*;
+        debug_assert!(recent.len() >= TAPS);
+        let mut out = [0.0f32; MAX_FACTOR];
+        unsafe {
+            let sign = _mm_set1_ps(-0.0);
+            let fmax = _mm_set1_ps(f32::MAX);
+            if factor == 8 {
+                let mut s0 = _mm_setzero_ps();
+                let mut s1 = _mm_setzero_ps();
+                for k in 0..TAPS {
+                    let h = _mm_set1_ps(*recent.get_unchecked(TAPS - 1 - k));
+                    let tp = taps_t.get_unchecked(k).as_ptr();
+                    s0 = _mm_add_ps(s0, _mm_mul_ps(h, _mm_loadu_ps(tp)));
+                    s1 = _mm_add_ps(s1, _mm_mul_ps(h, _mm_loadu_ps(tp.add(4))));
+                }
+                _mm_storeu_ps(out.as_mut_ptr(), _mm_min_ps(_mm_andnot_ps(sign, s0), fmax));
+                _mm_storeu_ps(out.as_mut_ptr().add(4), _mm_min_ps(_mm_andnot_ps(sign, s1), fmax));
+                return out;
+            }
+            if factor == 4 {
+                let mut s0 = _mm_setzero_ps();
+                for k in 0..TAPS {
+                    let h = _mm_set1_ps(*recent.get_unchecked(TAPS - 1 - k));
+                    s0 = _mm_add_ps(s0, _mm_mul_ps(h, _mm_loadu_ps(taps_t.get_unchecked(k).as_ptr())));
+                }
+                _mm_storeu_ps(out.as_mut_ptr(), _mm_min_ps(_mm_andnot_ps(sign, s0), fmax));
+                return out;
+            }
+        }
+        rectified_one_scalar(taps_t, recent, factor)
+    }
+    #[cfg(not(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "x86_64", target_feature = "sse2")
+    )))]
+    {
+        rectified_one_scalar(taps_t, recent, factor)
+    }
+}
+
+#[inline]
+fn rectified_one_scalar(taps_t: &[[f32; MAX_FACTOR]; TAPS], recent: &[f32], factor: usize) -> [f32; MAX_FACTOR] {
+    let mut out = [0.0f32; MAX_FACTOR];
+    for k in 0..TAPS {
+        let h = recent[TAPS - 1 - k];
+        for p in 0..factor {
+            out[p] += taps_t[k][p] * h;
+        }
+    }
+    for v in &mut out[..factor] {
+        *v = v.abs().min(f32::MAX);
+    }
+    out
+}
+
+/// Exact sequential `f64` sum of 4 `f32` lanes in order `0, 1, 2, 3`.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline(always)]
+unsafe fn sum4_f64(mut acc: f64, v: core::arch::aarch64::float32x4_t) -> f64 {
+    use core::arch::aarch64::*;
+    unsafe {
+        let lo = vcvt_f64_f32(vget_low_f32(v));
+        let hi = vcvt_f64_f32(vget_high_f32(v));
+        acc += vgetq_lane_f64::<0>(lo);
+        acc += vgetq_lane_f64::<1>(lo);
+        acc += vgetq_lane_f64::<0>(hi);
+        acc += vgetq_lane_f64::<1>(hi);
+        acc
+    }
+}
+
+/// Rectified outputs and per-sample maxima for 8 consecutive samples at `factor == 8`.
+/// `hist` must hold at least `TAPS - 1 + 8` chronological samples `[x[i-15], ..., x[i+7]]`.
+#[inline]
+pub(crate) fn rectified_8_f8(taps_t: &[[f32; MAX_FACTOR]; TAPS], hist: &[f32], out: &mut [[f32; 8]; 8], maxes: &mut [f32; 8]) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    unsafe {
+        use core::arch::aarch64::*;
+        debug_assert!(hist.len() >= TAPS - 1 + 8);
+        let hp = hist.as_ptr();
+        let z = vdupq_n_f32(0.0);
+        let (mut a0, mut a1, mut a2, mut a3, mut a4, mut a5, mut a6, mut a7) = (z, z, z, z, z, z, z, z);
+        let (mut b0, mut b1, mut b2, mut b3, mut b4, mut b5, mut b6, mut b7) = (z, z, z, z, z, z, z, z);
+        for k in 0..TAPS {
+            let tp = taps_t.get_unchecked(k).as_ptr();
+            let t0 = vld1q_f32(tp);
+            let t1 = vld1q_f32(tp.add(4));
+            let base = hp.add(TAPS - 1 - k);
+            let h0 = vld1q_f32(base);
+            let h1 = vld1q_f32(base.add(4));
+            a0 = vaddq_f32(a0, vmulq_laneq_f32::<0>(t0, h0));
+            a1 = vaddq_f32(a1, vmulq_laneq_f32::<1>(t0, h0));
+            a2 = vaddq_f32(a2, vmulq_laneq_f32::<2>(t0, h0));
+            a3 = vaddq_f32(a3, vmulq_laneq_f32::<3>(t0, h0));
+            a4 = vaddq_f32(a4, vmulq_laneq_f32::<0>(t0, h1));
+            a5 = vaddq_f32(a5, vmulq_laneq_f32::<1>(t0, h1));
+            a6 = vaddq_f32(a6, vmulq_laneq_f32::<2>(t0, h1));
+            a7 = vaddq_f32(a7, vmulq_laneq_f32::<3>(t0, h1));
+            b0 = vaddq_f32(b0, vmulq_laneq_f32::<0>(t1, h0));
+            b1 = vaddq_f32(b1, vmulq_laneq_f32::<1>(t1, h0));
+            b2 = vaddq_f32(b2, vmulq_laneq_f32::<2>(t1, h0));
+            b3 = vaddq_f32(b3, vmulq_laneq_f32::<3>(t1, h0));
+            b4 = vaddq_f32(b4, vmulq_laneq_f32::<0>(t1, h1));
+            b5 = vaddq_f32(b5, vmulq_laneq_f32::<1>(t1, h1));
+            b6 = vaddq_f32(b6, vmulq_laneq_f32::<2>(t1, h1));
+            b7 = vaddq_f32(b7, vmulq_laneq_f32::<3>(t1, h1));
+        }
+        let fmax = vdupq_n_f32(f32::MAX);
+        let p = out.as_mut_ptr() as *mut f32;
+        macro_rules! store {
+            ($j:expr, $a:expr, $b:expr) => {
+                let ra = vminnmq_f32(vabsq_f32($a), fmax);
+                let rb = vminnmq_f32(vabsq_f32($b), fmax);
+                vst1q_f32(p.add($j * 8), ra);
+                vst1q_f32(p.add($j * 8 + 4), rb);
+                *maxes.get_unchecked_mut($j) = vmaxvq_f32(vmaxq_f32(ra, rb));
+            };
+        }
+        store!(0, a0, b0);
+        store!(1, a1, b1);
+        store!(2, a2, b2);
+        store!(3, a3, b3);
+        store!(4, a4, b4);
+        store!(5, a5, b5);
+        store!(6, a6, b6);
+        store!(7, a7, b7);
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    unsafe {
+        use core::arch::x86_64::*;
+        debug_assert!(hist.len() >= TAPS - 1 + 8);
+        let sign = _mm_set1_ps(-0.0);
+        let fmax = _mm_set1_ps(f32::MAX);
+        for g in 0..2 {
+            let off = g * 4;
+            let (mut a0, mut a1, mut a2, mut a3) = (_mm_setzero_ps(), _mm_setzero_ps(), _mm_setzero_ps(), _mm_setzero_ps());
+            let (mut b0, mut b1, mut b2, mut b3) = (_mm_setzero_ps(), _mm_setzero_ps(), _mm_setzero_ps(), _mm_setzero_ps());
+            for k in 0..TAPS {
+                let tp = taps_t.get_unchecked(k).as_ptr();
+                let t0 = _mm_loadu_ps(tp);
+                let t1 = _mm_loadu_ps(tp.add(4));
+                let base = hist.as_ptr().add(TAPS - 1 - k + off);
+                let h0 = _mm_set1_ps(*base);
+                let h1 = _mm_set1_ps(*base.add(1));
+                let h2 = _mm_set1_ps(*base.add(2));
+                let h3 = _mm_set1_ps(*base.add(3));
+                a0 = _mm_add_ps(a0, _mm_mul_ps(t0, h0));
+                a1 = _mm_add_ps(a1, _mm_mul_ps(t0, h1));
+                a2 = _mm_add_ps(a2, _mm_mul_ps(t0, h2));
+                a3 = _mm_add_ps(a3, _mm_mul_ps(t0, h3));
+                b0 = _mm_add_ps(b0, _mm_mul_ps(t1, h0));
+                b1 = _mm_add_ps(b1, _mm_mul_ps(t1, h1));
+                b2 = _mm_add_ps(b2, _mm_mul_ps(t1, h2));
+                b3 = _mm_add_ps(b3, _mm_mul_ps(t1, h3));
+            }
+            let p = out.as_mut_ptr() as *mut f32;
+            macro_rules! store {
+                ($j:expr, $a:expr, $b:expr) => {
+                    let ra = _mm_min_ps(_mm_andnot_ps(sign, $a), fmax);
+                    let rb = _mm_min_ps(_mm_andnot_ps(sign, $b), fmax);
+                    _mm_storeu_ps(p.add((off + $j) * 8), ra);
+                    _mm_storeu_ps(p.add((off + $j) * 8 + 4), rb);
+                    let m4 = _mm_max_ps(ra, rb);
+                    let m2 = _mm_max_ps(m4, _mm_movehl_ps(m4, m4));
+                    let m1 = _mm_max_ss(m2, _mm_shuffle_ps(m2, m2, 1));
+                    *maxes.get_unchecked_mut(off + $j) = _mm_cvtss_f32(m1);
+                };
+            }
+            store!(0, a0, b0);
+            store!(1, a1, b1);
+            store!(2, a2, b2);
+            store!(3, a3, b3);
+        }
+    }
+    #[cfg(not(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "x86_64", target_feature = "sse2")
+    )))]
+    for j in 0..8 {
+        let v = rectified_one_scalar(taps_t, &hist[j..j + TAPS], 8);
+        let mut mv = 0.0f32;
+        for &x in &v {
+            if x > mv { mv = x; }
+        }
+        out[j] = v;
+        maxes[j] = mv;
+    }
+}
+
+/// Sum of the 8 rectified phase magnitudes for 8 consecutive samples at `factor == 8`.
+#[inline]
+pub(crate) fn rectified_sum_8_f8(taps_t: &[[f32; MAX_FACTOR]; TAPS], hist: &[f32]) -> [f64; 8] {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    unsafe {
+        use core::arch::aarch64::*;
+        debug_assert!(hist.len() >= TAPS - 1 + 8);
+        let hp = hist.as_ptr();
+        let z = vdupq_n_f32(0.0);
+        let (mut a0, mut a1, mut a2, mut a3, mut a4, mut a5, mut a6, mut a7) = (z, z, z, z, z, z, z, z);
+        let (mut b0, mut b1, mut b2, mut b3, mut b4, mut b5, mut b6, mut b7) = (z, z, z, z, z, z, z, z);
+        for k in 0..TAPS {
+            let tp = taps_t.get_unchecked(k).as_ptr();
+            let t0 = vld1q_f32(tp);
+            let t1 = vld1q_f32(tp.add(4));
+            let base = hp.add(TAPS - 1 - k);
+            let h0 = vld1q_f32(base);
+            let h1 = vld1q_f32(base.add(4));
+            a0 = vaddq_f32(a0, vmulq_laneq_f32::<0>(t0, h0));
+            a1 = vaddq_f32(a1, vmulq_laneq_f32::<1>(t0, h0));
+            a2 = vaddq_f32(a2, vmulq_laneq_f32::<2>(t0, h0));
+            a3 = vaddq_f32(a3, vmulq_laneq_f32::<3>(t0, h0));
+            a4 = vaddq_f32(a4, vmulq_laneq_f32::<0>(t0, h1));
+            a5 = vaddq_f32(a5, vmulq_laneq_f32::<1>(t0, h1));
+            a6 = vaddq_f32(a6, vmulq_laneq_f32::<2>(t0, h1));
+            a7 = vaddq_f32(a7, vmulq_laneq_f32::<3>(t0, h1));
+            b0 = vaddq_f32(b0, vmulq_laneq_f32::<0>(t1, h0));
+            b1 = vaddq_f32(b1, vmulq_laneq_f32::<1>(t1, h0));
+            b2 = vaddq_f32(b2, vmulq_laneq_f32::<2>(t1, h0));
+            b3 = vaddq_f32(b3, vmulq_laneq_f32::<3>(t1, h0));
+            b4 = vaddq_f32(b4, vmulq_laneq_f32::<0>(t1, h1));
+            b5 = vaddq_f32(b5, vmulq_laneq_f32::<1>(t1, h1));
+            b6 = vaddq_f32(b6, vmulq_laneq_f32::<2>(t1, h1));
+            b7 = vaddq_f32(b7, vmulq_laneq_f32::<3>(t1, h1));
+        }
+        let fmax = vdupq_n_f32(f32::MAX);
+        [
+            sum4_f64(sum4_f64(0.0, vminnmq_f32(vabsq_f32(a0), fmax)), vminnmq_f32(vabsq_f32(b0), fmax)),
+            sum4_f64(sum4_f64(0.0, vminnmq_f32(vabsq_f32(a1), fmax)), vminnmq_f32(vabsq_f32(b1), fmax)),
+            sum4_f64(sum4_f64(0.0, vminnmq_f32(vabsq_f32(a2), fmax)), vminnmq_f32(vabsq_f32(b2), fmax)),
+            sum4_f64(sum4_f64(0.0, vminnmq_f32(vabsq_f32(a3), fmax)), vminnmq_f32(vabsq_f32(b3), fmax)),
+            sum4_f64(sum4_f64(0.0, vminnmq_f32(vabsq_f32(a4), fmax)), vminnmq_f32(vabsq_f32(b4), fmax)),
+            sum4_f64(sum4_f64(0.0, vminnmq_f32(vabsq_f32(a5), fmax)), vminnmq_f32(vabsq_f32(b5), fmax)),
+            sum4_f64(sum4_f64(0.0, vminnmq_f32(vabsq_f32(a6), fmax)), vminnmq_f32(vabsq_f32(b6), fmax)),
+            sum4_f64(sum4_f64(0.0, vminnmq_f32(vabsq_f32(a7), fmax)), vminnmq_f32(vabsq_f32(b7), fmax)),
+        ]
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    {
+        let mut batch = [[0.0f32; 8]; 8];
+        let mut maxes = [0.0f32; 8];
+        rectified_8_f8(taps_t, hist, &mut batch, &mut maxes);
+        let mut out = [0.0f64; 8];
+        for (o, v) in out.iter_mut().zip(&batch) {
+            let mut s = 0.0f64;
+            for &x in v {
+                s += f64::from(x);
+            }
+            *o = s;
+        }
+        out
+    }
+}
+
+/// Rectified outputs for 8 consecutive samples at `factor == 4`.
+#[inline]
+pub(crate) fn rectified_8_f4(taps_t: &[[f32; MAX_FACTOR]; TAPS], hist: &[f32], out: &mut [[f32; 4]; 8], maxes: &mut [f32; 8]) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    unsafe {
+        use core::arch::aarch64::*;
+        debug_assert!(hist.len() >= TAPS - 1 + 8);
+        let hp = hist.as_ptr();
+        let z = vdupq_n_f32(0.0);
+        let (mut a0, mut a1, mut a2, mut a3, mut a4, mut a5, mut a6, mut a7) = (z, z, z, z, z, z, z, z);
+        for k in 0..TAPS {
+            let t0 = vld1q_f32(taps_t.get_unchecked(k).as_ptr());
+            let base = hp.add(TAPS - 1 - k);
+            let h0 = vld1q_f32(base);
+            let h1 = vld1q_f32(base.add(4));
+            a0 = vaddq_f32(a0, vmulq_laneq_f32::<0>(t0, h0));
+            a1 = vaddq_f32(a1, vmulq_laneq_f32::<1>(t0, h0));
+            a2 = vaddq_f32(a2, vmulq_laneq_f32::<2>(t0, h0));
+            a3 = vaddq_f32(a3, vmulq_laneq_f32::<3>(t0, h0));
+            a4 = vaddq_f32(a4, vmulq_laneq_f32::<0>(t0, h1));
+            a5 = vaddq_f32(a5, vmulq_laneq_f32::<1>(t0, h1));
+            a6 = vaddq_f32(a6, vmulq_laneq_f32::<2>(t0, h1));
+            a7 = vaddq_f32(a7, vmulq_laneq_f32::<3>(t0, h1));
+        }
+        let fmax = vdupq_n_f32(f32::MAX);
+        let p = out.as_mut_ptr() as *mut f32;
+        macro_rules! store {
+            ($j:expr, $a:expr) => {
+                let r = vminnmq_f32(vabsq_f32($a), fmax);
+                vst1q_f32(p.add($j * 4), r);
+                *maxes.get_unchecked_mut($j) = vmaxvq_f32(r);
+            };
+        }
+        store!(0, a0);
+        store!(1, a1);
+        store!(2, a2);
+        store!(3, a3);
+        store!(4, a4);
+        store!(5, a5);
+        store!(6, a6);
+        store!(7, a7);
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    unsafe {
+        use core::arch::x86_64::*;
+        debug_assert!(hist.len() >= TAPS - 1 + 8);
+        let z = _mm_setzero_ps();
+        let (mut a0, mut a1, mut a2, mut a3, mut a4, mut a5, mut a6, mut a7) = (z, z, z, z, z, z, z, z);
+        for k in 0..TAPS {
+            let t0 = _mm_loadu_ps(taps_t.get_unchecked(k).as_ptr());
+            let base = hist.as_ptr().add(TAPS - 1 - k);
+            a0 = _mm_add_ps(a0, _mm_mul_ps(t0, _mm_set1_ps(*base)));
+            a1 = _mm_add_ps(a1, _mm_mul_ps(t0, _mm_set1_ps(*base.add(1))));
+            a2 = _mm_add_ps(a2, _mm_mul_ps(t0, _mm_set1_ps(*base.add(2))));
+            a3 = _mm_add_ps(a3, _mm_mul_ps(t0, _mm_set1_ps(*base.add(3))));
+            a4 = _mm_add_ps(a4, _mm_mul_ps(t0, _mm_set1_ps(*base.add(4))));
+            a5 = _mm_add_ps(a5, _mm_mul_ps(t0, _mm_set1_ps(*base.add(5))));
+            a6 = _mm_add_ps(a6, _mm_mul_ps(t0, _mm_set1_ps(*base.add(6))));
+            a7 = _mm_add_ps(a7, _mm_mul_ps(t0, _mm_set1_ps(*base.add(7))));
+        }
+        let sign = _mm_set1_ps(-0.0);
+        let fmax = _mm_set1_ps(f32::MAX);
+        let p = out.as_mut_ptr() as *mut f32;
+        macro_rules! store {
+            ($j:expr, $a:expr) => {
+                let r = _mm_min_ps(_mm_andnot_ps(sign, $a), fmax);
+                _mm_storeu_ps(p.add($j * 4), r);
+                let m2 = _mm_max_ps(r, _mm_movehl_ps(r, r));
+                let m1 = _mm_max_ss(m2, _mm_shuffle_ps(m2, m2, 1));
+                *maxes.get_unchecked_mut($j) = _mm_cvtss_f32(m1);
+            };
+        }
+        store!(0, a0);
+        store!(1, a1);
+        store!(2, a2);
+        store!(3, a3);
+        store!(4, a4);
+        store!(5, a5);
+        store!(6, a6);
+        store!(7, a7);
+    }
+    #[cfg(not(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "x86_64", target_feature = "sse2")
+    )))]
+    for j in 0..8 {
+        let v = rectified_one_scalar(taps_t, &hist[j..j + TAPS], 4);
+        let mut mv = 0.0f32;
+        for &x in &v[..4] {
+            if x > mv { mv = x; }
+        }
+        out[j].copy_from_slice(&v[..4]);
+        maxes[j] = mv;
+    }
+}
+
+/// Sum of the 4 rectified phase magnitudes for 8 consecutive samples at `factor == 4`.
+#[inline]
+pub(crate) fn rectified_sum_8_f4(taps_t: &[[f32; MAX_FACTOR]; TAPS], hist: &[f32]) -> [f64; 8] {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    unsafe {
+        use core::arch::aarch64::*;
+        debug_assert!(hist.len() >= TAPS - 1 + 8);
+        let hp = hist.as_ptr();
+        let z = vdupq_n_f32(0.0);
+        let (mut a0, mut a1, mut a2, mut a3, mut a4, mut a5, mut a6, mut a7) = (z, z, z, z, z, z, z, z);
+        for k in 0..TAPS {
+            let t0 = vld1q_f32(taps_t.get_unchecked(k).as_ptr());
+            let base = hp.add(TAPS - 1 - k);
+            let h0 = vld1q_f32(base);
+            let h1 = vld1q_f32(base.add(4));
+            a0 = vaddq_f32(a0, vmulq_laneq_f32::<0>(t0, h0));
+            a1 = vaddq_f32(a1, vmulq_laneq_f32::<1>(t0, h0));
+            a2 = vaddq_f32(a2, vmulq_laneq_f32::<2>(t0, h0));
+            a3 = vaddq_f32(a3, vmulq_laneq_f32::<3>(t0, h0));
+            a4 = vaddq_f32(a4, vmulq_laneq_f32::<0>(t0, h1));
+            a5 = vaddq_f32(a5, vmulq_laneq_f32::<1>(t0, h1));
+            a6 = vaddq_f32(a6, vmulq_laneq_f32::<2>(t0, h1));
+            a7 = vaddq_f32(a7, vmulq_laneq_f32::<3>(t0, h1));
+        }
+        let fmax = vdupq_n_f32(f32::MAX);
+        [
+            sum4_f64(0.0, vminnmq_f32(vabsq_f32(a0), fmax)),
+            sum4_f64(0.0, vminnmq_f32(vabsq_f32(a1), fmax)),
+            sum4_f64(0.0, vminnmq_f32(vabsq_f32(a2), fmax)),
+            sum4_f64(0.0, vminnmq_f32(vabsq_f32(a3), fmax)),
+            sum4_f64(0.0, vminnmq_f32(vabsq_f32(a4), fmax)),
+            sum4_f64(0.0, vminnmq_f32(vabsq_f32(a5), fmax)),
+            sum4_f64(0.0, vminnmq_f32(vabsq_f32(a6), fmax)),
+            sum4_f64(0.0, vminnmq_f32(vabsq_f32(a7), fmax)),
+        ]
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    {
+        let mut batch = [[0.0f32; 4]; 8];
+        let mut maxes = [0.0f32; 8];
+        rectified_8_f4(taps_t, hist, &mut batch, &mut maxes);
+        let mut out = [0.0f64; 8];
+        for (o, v) in out.iter_mut().zip(&batch) {
+            let mut s = 0.0f64;
+            for &x in v {
+                s += f64::from(x);
+            }
+            *o = s;
+        }
+        out
+    }
+}
+
+/// Rectified outputs for 8 consecutive samples at `factor == 2` (2 samples per NEON lane).
+#[inline]
+pub(crate) fn rectified_8_f2(taps_t: &[[f32; MAX_FACTOR]; TAPS], hist: &[f32], out: &mut [[f32; 2]; 8], maxes: &mut [f32; 8]) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    unsafe {
+        use core::arch::aarch64::*;
+        debug_assert!(hist.len() >= TAPS - 1 + 8);
+        let hp = hist.as_ptr();
+        let z = vdupq_n_f32(0.0);
+        let (mut p0, mut p1, mut p2, mut p3) = (z, z, z, z);
+        for k in 0..TAPS {
+            let t2 = vld1_f32(taps_t.get_unchecked(k).as_ptr());
+            let t = vcombine_f32(t2, t2);
+            let base = hp.add(TAPS - 1 - k);
+            let h0 = vld1q_f32(base);
+            let h1 = vld1q_f32(base.add(4));
+            p0 = vaddq_f32(p0, vmulq_f32(t, vzip1q_f32(h0, h0)));
+            p1 = vaddq_f32(p1, vmulq_f32(t, vzip2q_f32(h0, h0)));
+            p2 = vaddq_f32(p2, vmulq_f32(t, vzip1q_f32(h1, h1)));
+            p3 = vaddq_f32(p3, vmulq_f32(t, vzip2q_f32(h1, h1)));
+        }
+        let fmax = vdupq_n_f32(f32::MAX);
+        let ptr = out.as_mut_ptr() as *mut f32;
+        macro_rules! store2 {
+            ($j:expr, $v:expr) => {
+                let r = vminnmq_f32(vabsq_f32($v), fmax);
+                vst1q_f32(ptr.add($j * 2), r);
+                *maxes.get_unchecked_mut($j) = vgetq_lane_f32::<0>(r).max(vgetq_lane_f32::<1>(r));
+                *maxes.get_unchecked_mut($j + 1) = vgetq_lane_f32::<2>(r).max(vgetq_lane_f32::<3>(r));
+            };
+        }
+        store2!(0, p0);
+        store2!(2, p1);
+        store2!(4, p2);
+        store2!(6, p3);
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    for j in 0..8 {
+        let v = rectified_one_scalar(taps_t, &hist[j..j + TAPS], 2);
+        out[j] = [v[0], v[1]];
+        maxes[j] = v[0].max(v[1]);
+    }
+}
+
+/// Decay both stages by `release` for `steps` detector steps in exact order.
+#[inline]
+fn decay_steps<const STEPS: usize>(stage: &mut [f64; 2], release: f64) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    unsafe {
+        use core::arch::aarch64::*;
+        let mut y = vld1q_f64(stage.as_ptr());
+        let r = vdupq_n_f64(release);
+        for _ in 0..STEPS {
+            y = vmulq_f64(y, r);
+        }
+        vst1q_f64(stage.as_mut_ptr(), y);
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    unsafe {
+        use core::arch::x86_64::*;
+        let mut y = _mm_loadu_pd(stage.as_ptr());
+        let r = _mm_set1_pd(release);
+        for _ in 0..STEPS {
+            y = _mm_mul_pd(y, r);
+        }
+        _mm_storeu_pd(stage.as_mut_ptr(), y);
+    }
+    #[cfg(not(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "x86_64", target_feature = "sse2")
+    )))]
+    for _ in 0..STEPS {
+        stage[0] *= release;
+        stage[1] *= release;
+    }
+}
+
 /// Magnitude of one interpolated phase of `history` (newest sample first).
-/// Samples near `f32::MAX` overflow the sum; it stops there, because an
-/// infinite value would never leave the meter's state.
+/// Used by unit tests as the scalar bit-exact reference.
+#[cfg(test)]
 #[inline]
 pub(crate) fn rectified(phase: &[f32; TAPS], history: &[f32; TAPS]) -> f64 {
     let v: f32 = phase.iter().zip(history).map(|(a, b)| a * b).sum();
@@ -277,15 +847,20 @@ fn settled(tau: f64, lambda: f64) -> f64 {
 pub struct Ppm {
     kind: PpmType,
     factor: usize,
-    taps: [[f32; TAPS]; MAX_FACTOR],
-    /// `history[0]` is the newest input sample.
-    history: [f32; TAPS],
+    taps_t: [[f32; MAX_FACTOR]; TAPS],
+    /// Chronological double ring of length `2 * TAPS`; `history[pos + 1..pos + TAPS]` are the 15 newest samples.
+    history: [f32; 2 * TAPS],
+    pos: usize,
     /// Per detector step: charge coefficient of each stage.
     attack: [f64; 2],
     /// Stage weight times the calibration that makes a steady sine read its peak.
     gain: [f64; 2],
     /// Per detector step: discharge factor.
     release: f64,
+    /// Conservative lower bound on `release^factor` (guards the decay-only fast path).
+    release_lo: f64,
+    /// Conservative floor above which `factor` decay steps cannot reach `STAGE_FLOOR`.
+    floor_hi: f64,
     stage: [f64; 2],
     level: f32,
 }
@@ -301,14 +876,20 @@ impl Ppm {
         let lambda = f64::from(db) / f64::from(seconds) * std::f64::consts::LN_10 / 20.0;
         let stages = kind.stages();
         let steady: f64 = stages.iter().map(|&(weight, tau)| weight * settled(tau, lambda)).sum();
+        let release = (-lambda / detector_rate).exp();
+        let release_lo = release.powi(factor as i32) * (1.0 - 1.0e-12);
+        let floor_hi = STAGE_FLOOR / release_lo * 1.0001;
         Self {
             kind,
             factor,
-            taps: if factor > 1 { interpolator(factor) } else { [[0.0; TAPS]; MAX_FACTOR] },
-            history: [0.0; TAPS],
+            taps_t: if factor > 1 { interpolator_t(factor) } else { [[0.0; MAX_FACTOR]; TAPS] },
+            history: [0.0; 2 * TAPS],
+            pos: 0,
             attack: stages.map(|(_, tau)| 1.0 - (-1.0 / (tau * detector_rate)).exp()),
             gain: stages.map(|(weight, _)| weight / steady),
-            release: (-lambda / detector_rate).exp(),
+            release,
+            release_lo,
+            floor_hi,
             stage: [0.0; 2],
             level: 0.0,
         }
@@ -326,7 +907,8 @@ impl Ppm {
 
     /// Returns the meter to rest.
     pub fn reset(&mut self) {
-        self.history = [0.0; TAPS];
+        self.history = [0.0; 2 * TAPS];
+        self.pos = 0;
         self.stage = [0.0; 2];
         self.level = 0.0;
     }
@@ -336,13 +918,28 @@ impl Ppm {
     pub fn next(&mut self, x: f32) -> f32 {
         let x = if x.is_finite() { x } else { 0.0 };
         let mut stage = self.stage;
-        if self.factor == 1 {
-            self.charge(&mut stage, f64::from(x.abs()));
-        } else {
-            self.history.copy_within(0..TAPS - 1, 1);
-            self.history[0] = x;
-            for phase in &self.taps[..self.factor] {
-                self.charge(&mut stage, rectified(phase, &self.history));
+        match self.factor {
+            1 => self.charge(&mut stage, f64::from(x.abs())),
+            8 => {
+                let start = push_hist(&mut self.history, &mut self.pos, x);
+                let v = rectified_one(&self.taps_t, &self.history[start..start + TAPS], 8);
+                let mut mv = 0.0f32;
+                for &vp in &v {
+                    if vp > mv { mv = vp; }
+                }
+                self.charge_phases_n::<8>(&mut stage, &v, mv);
+            }
+            4 => {
+                let start = push_hist(&mut self.history, &mut self.pos, x);
+                let v = rectified_one(&self.taps_t, &self.history[start..start + TAPS], 4);
+                let mv = v[0].max(v[1]).max(v[2].max(v[3]));
+                self.charge_phases_n::<4>(&mut stage, &v[..4], mv);
+            }
+            _ => {
+                let start = push_hist(&mut self.history, &mut self.pos, x);
+                let v = rectified_one(&self.taps_t, &self.history[start..start + TAPS], 2);
+                let mv = v[0].max(v[1]);
+                self.charge_phases_n::<2>(&mut stage, &v[..2], mv);
             }
         }
         self.stage = stage;
@@ -366,12 +963,181 @@ impl Ppm {
         }
     }
 
+    /// Run `charge` for `N` phase values in `v` (with `max_v = max(v)`).
+    /// When every phase is guaranteed below both decaying stages and neither
+    /// can hit `STAGE_FLOOR`, apply the exact sequential decay multiplies.
+    #[inline]
+    fn charge_phases_n<const N: usize>(&self, stage: &mut [f64; 2], v: &[f32], max_v: f32) {
+        let mv = f64::from(max_v);
+        if mv == 0.0 && stage[0] == 0.0 && stage[1] == 0.0 {
+            return;
+        }
+        if stage[0] >= self.floor_hi && stage[1] >= self.floor_hi {
+            if mv <= stage[0] * self.release_lo && mv <= stage[1] * self.release_lo {
+                decay_steps::<N>(stage, self.release);
+                return;
+            }
+            // Stages cannot drop below STAGE_FLOOR in N steps: skip floor checks.
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            unsafe {
+                use core::arch::aarch64::*;
+                let mut y = vld1q_f64(stage.as_ptr());
+                let atk = vld1q_f64(self.attack.as_ptr());
+                let rel = vdupq_n_f64(self.release);
+                for &vp in &v[..N] {
+                    let vf = vdupq_n_f64(f64::from(vp));
+                    let mask = vcgtq_f64(vf, y);
+                    let y_atk = vaddq_f64(y, vmulq_f64(vsubq_f64(vf, y), atk));
+                    let y_rel = vmulq_f64(y, rel);
+                    y = vbslq_f64(mask, y_atk, y_rel);
+                }
+                vst1q_f64(stage.as_mut_ptr(), y);
+                return;
+            }
+            #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+            {
+                let r = self.release;
+                let (a0, a1) = (self.attack[0], self.attack[1]);
+                let (mut y0, mut y1) = (stage[0], stage[1]);
+                for &vp in &v[..N] {
+                    let vf = f64::from(vp);
+                    if vf > y0 { y0 += (vf - y0) * a0; } else { y0 *= r; }
+                    if vf > y1 { y1 += (vf - y1) * a1; } else { y1 *= r; }
+                }
+                *stage = [y0, y1];
+                return;
+            }
+        }
+        for &vp in &v[..N] {
+            self.charge(stage, f64::from(vp));
+        }
+    }
+
+    #[inline(never)]
+    fn process_short(&mut self, block: &[f32]) -> f32 {
+        let mut stage = self.stage;
+        let factor = self.factor;
+        match factor {
+            8 => {
+                for &raw in block {
+                    let x = if raw.is_finite() { raw } else { 0.0 };
+                    let start = push_hist(&mut self.history, &mut self.pos, x);
+                    let v = rectified_one(&self.taps_t, &self.history[start..start + TAPS], 8);
+                    let mut mv = 0.0f32;
+                    for &vp in &v {
+                        if vp > mv { mv = vp; }
+                    }
+                    self.charge_phases_n::<8>(&mut stage, &v, mv);
+                }
+            }
+            4 => {
+                for &raw in block {
+                    let x = if raw.is_finite() { raw } else { 0.0 };
+                    let start = push_hist(&mut self.history, &mut self.pos, x);
+                    let v = rectified_one(&self.taps_t, &self.history[start..start + TAPS], 4);
+                    let mv = v[0].max(v[1]).max(v[2].max(v[3]));
+                    self.charge_phases_n::<4>(&mut stage, &v[..4], mv);
+                }
+            }
+            _ => {
+                for &raw in block {
+                    let x = if raw.is_finite() { raw } else { 0.0 };
+                    let start = push_hist(&mut self.history, &mut self.pos, x);
+                    let v = rectified_one(&self.taps_t, &self.history[start..start + TAPS], 2);
+                    let mv = v[0].max(v[1]);
+                    self.charge_phases_n::<2>(&mut stage, &v[..2], mv);
+                }
+            }
+        }
+        self.stage = stage;
+        self.level = crate::finite_f32(self.gain[0] * stage[0] + self.gain[1] * stage[1]);
+        self.level
+    }
+
+    /// Outlined so `factor == 1` and short blocks avoid allocating the chunk stack buffers.
+    #[inline(never)]
+    fn process_block(&mut self, block: &[f32]) -> f32 {
+        let factor = self.factor;
+        let mut hist = [0.0f32; TAPS - 1 + BLOCK_CHUNK];
+        load_hist(&self.history, self.pos, &mut hist);
+        let mut stage = self.stage;
+        for chunk in block.chunks(BLOCK_CHUNK) {
+            let len = chunk.len();
+            for (dst, &src) in hist[TAPS - 1..TAPS - 1 + len].iter_mut().zip(chunk) {
+                *dst = if src.is_finite() { src } else { 0.0 };
+            }
+            let mut i = 0usize;
+            if factor == 8 {
+                let mut batch = [[0.0f32; 8]; 8];
+                let mut maxes = [0.0f32; 8];
+                while i + 8 <= len {
+                    rectified_8_f8(&self.taps_t, &hist[i..i + TAPS - 1 + 8], &mut batch, &mut maxes);
+                    for j in 0..8 {
+                        self.charge_phases_n::<8>(&mut stage, &batch[j], maxes[j]);
+                    }
+                    i += 8;
+                }
+            } else if factor == 4 {
+                let mut batch = [[0.0f32; 4]; 8];
+                let mut maxes = [0.0f32; 8];
+                while i + 8 <= len {
+                    rectified_8_f4(&self.taps_t, &hist[i..i + TAPS - 1 + 8], &mut batch, &mut maxes);
+                    for j in 0..8 {
+                        self.charge_phases_n::<4>(&mut stage, &batch[j], maxes[j]);
+                    }
+                    i += 8;
+                }
+            } else {
+                let mut batch = [[0.0f32; 2]; 8];
+                let mut maxes = [0.0f32; 8];
+                while i + 8 <= len {
+                    rectified_8_f2(&self.taps_t, &hist[i..i + TAPS - 1 + 8], &mut batch, &mut maxes);
+                    for j in 0..8 {
+                        self.charge_phases_n::<2>(&mut stage, &batch[j], maxes[j]);
+                    }
+                    i += 8;
+                }
+            }
+            while i < len {
+                let v = rectified_one(&self.taps_t, &hist[i..i + TAPS], factor);
+                let mut mv = 0.0f32;
+                for &vp in &v[..factor] {
+                    if vp > mv { mv = vp; }
+                }
+                match factor {
+                    8 => self.charge_phases_n::<8>(&mut stage, &v, mv),
+                    4 => self.charge_phases_n::<4>(&mut stage, &v[..4], mv),
+                    _ => self.charge_phases_n::<2>(&mut stage, &v[..2], mv),
+                }
+                i += 1;
+            }
+            hist.copy_within(len..len + TAPS - 1, 0);
+        }
+        store_hist(&mut self.history, &mut self.pos, &hist[..TAPS - 1]);
+        self.stage = stage;
+        self.level = crate::finite_f32(self.gain[0] * stage[0] + self.gain[1] * stage[1]);
+        self.level
+    }
+
     /// A block; returns the reading at its end.
     pub fn process(&mut self, block: &[f32]) -> f32 {
-        for &x in block {
-            self.next(x);
+        if block.is_empty() {
+            return self.level;
         }
-        self.level
+        if self.factor == 1 {
+            let mut stage = self.stage;
+            for &x in block {
+                let x = if x.is_finite() { x } else { 0.0 };
+                self.charge(&mut stage, f64::from(x.abs()));
+            }
+            self.stage = stage;
+            self.level = crate::finite_f32(self.gain[0] * stage[0] + self.gain[1] * stage[1]);
+            return self.level;
+        }
+        if block.len() < 8 {
+            return self.process_short(block);
+        }
+        self.process_block(block)
     }
 
     /// Linear reading now.
@@ -804,6 +1570,99 @@ mod tests {
                 assert!(n < 48_000 * 40, "{kind:?} never reaches zero");
             }
             assert!(p.stage.iter().all(|&y| y == 0.0));
+        }
+    }
+    fn ref_ppm_run(rate: f32, kind: PpmType, blocks: &[&[f32]], reset_after: Option<usize>) -> Vec<u32> {
+        let eff = crate::rate::effective_rate(rate);
+        let factor = rectifier_factor(eff);
+        let detector_rate = f64::from(eff) * factor as f64;
+        let (db, seconds) = kind.return_time();
+        let lambda = f64::from(db) / f64::from(seconds) * std::f64::consts::LN_10 / 20.0;
+        let stages = kind.stages();
+        let steady: f64 = stages.iter().map(|&(w, tau)| w * settled(tau, lambda)).sum();
+        let taps = if factor > 1 { interpolator(factor) } else { [[0.0; TAPS]; MAX_FACTOR] };
+        let attack = stages.map(|(_, tau)| 1.0 - (-1.0 / (tau * detector_rate)).exp());
+        let gain = stages.map(|(w, _)| w / steady);
+        let release = (-lambda / detector_rate).exp();
+        let mut history = [0.0f32; TAPS];
+        let mut stage = [0.0f64; 2];
+        let mut level = 0.0f32;
+        let mut out = Vec::new();
+        for (bi, block) in blocks.iter().enumerate() {
+            if reset_after == Some(bi) {
+                history = [0.0; TAPS];
+                stage = [0.0; 2];
+                level = 0.0;
+            }
+            for &raw in *block {
+                let x = if raw.is_finite() { raw } else { 0.0 };
+                let step = |stage: &mut [f64; 2], v: f64| {
+                    for (y, a) in stage.iter_mut().zip(attack) {
+                        if v > *y {
+                            *y += (v - *y) * a;
+                        } else {
+                            *y *= release;
+                            if *y < STAGE_FLOOR {
+                                *y = 0.0;
+                            }
+                        }
+                    }
+                };
+                if factor == 1 {
+                    step(&mut stage, f64::from(x.abs()));
+                } else {
+                    history.copy_within(0..TAPS - 1, 1);
+                    history[0] = x;
+                    for phase in &taps[..factor] {
+                        step(&mut stage, rectified(phase, &history));
+                    }
+                }
+                level = crate::finite_f32(gain[0] * stage[0] + gain[1] * stage[1]);
+            }
+            out.push(level.to_bits());
+        }
+        out
+    }
+
+    #[test]
+    fn fast_path_matches_scalar_reference_bit_for_bit() {
+        let mut seed = 0x1234_5678u32;
+        let mut next_f32 = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+        };
+        let mut sig = Vec::new();
+        sig.extend((0..128).map(|_| 0.0f32));
+        sig.extend((0..64).map(|_| 0.5f32));
+        sig.extend((0..200).map(|_| 0.0f32));
+        sig.extend([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0, 0.0]);
+        sig.extend((0..32).map(|n| if n % 3 == 0 { f32::MIN } else { f32::MAX }));
+        sig.extend((0..600).map(|_| next_f32()));
+        sig.extend((0..300).map(|_| 1.0e-12f32));
+        sig.extend((0..100).map(|_| 0.0f32));
+        let sizes = [0usize, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 37, 64, 65, 129, 256];
+        let mut blocks = Vec::new();
+        let mut at = 0usize;
+        for &sz in &sizes {
+            if at + sz <= sig.len() {
+                blocks.push(&sig[at..at + sz]);
+                at += sz;
+            }
+        }
+        blocks.push(&sig[at..]);
+        for rate in [48_000.0f32, 96_000.0, 192_000.0, 384_000.0] {
+            for kind in [PpmType::Ebu, PpmType::Din] {
+                let mut ppm = Ppm::new(rate, kind);
+                let mut got = Vec::new();
+                for (bi, b) in blocks.iter().enumerate() {
+                    if bi == 10 {
+                        ppm.reset();
+                    }
+                    got.push(ppm.process(b).to_bits());
+                }
+                let want = ref_ppm_run(rate, kind, &blocks, Some(10));
+                assert_eq!(got, want, "{rate} Hz {kind:?}");
+            }
         }
     }
 }

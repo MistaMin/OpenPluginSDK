@@ -9,7 +9,10 @@
 //! from the input/output ratio.
 #![allow(deprecated)] // this module defines the deprecated items
 
-use crate::ppm::{interpolator, rectified, rectifier_factor, MAX_FACTOR, TAPS};
+use crate::ppm::{
+    interpolator_t, load_hist, push_hist, rectified_8_f2, rectified_one, rectified_sum_8_f4,
+    rectified_sum_8_f8, rectifier_factor, store_hist, BLOCK_CHUNK, MAX_FACTOR, TAPS,
+};
 
 /// A one-pole VU approximation with a 300 ms time constant (see the module
 /// documentation for why it is deprecated). Plain state, no allocation.
@@ -134,9 +137,10 @@ pub struct VuIec {
     y: f64,
     /// Oversampling factor of the rectifier.
     factor: usize,
-    taps: [[f32; TAPS]; MAX_FACTOR],
-    /// `history[0]` is the newest input sample.
-    history: [f32; TAPS],
+    taps_t: [[f32; MAX_FACTOR]; TAPS],
+    /// Chronological double ring of length `2 * TAPS`; `history[pos + 1..pos + TAPS]` are the 15 newest samples.
+    history: [f32; 2 * TAPS],
+    pos: usize,
 }
 
 /// Time (in units of 1 / wn) at which a second-order step response with
@@ -180,8 +184,9 @@ impl VuIec {
             z: [0.0; 2],
             y: 0.0,
             factor,
-            taps: interpolator(factor),
-            history: [0.0; TAPS],
+            taps_t: if factor > 1 { interpolator_t(factor) } else { [[0.0; MAX_FACTOR]; TAPS] },
+            history: [0.0; 2 * TAPS],
+            pos: 0,
         }
     }
 
@@ -189,7 +194,18 @@ impl VuIec {
     pub fn reset(&mut self) {
         self.z = [0.0; 2];
         self.y = 0.0;
-        self.history = [0.0; TAPS];
+        self.history = [0.0; 2 * TAPS];
+        self.pos = 0;
+    }
+
+    #[inline]
+    fn step_needle(&mut self, mean: f64) -> f64 {
+        let rect = mean * (std::f64::consts::PI / (2.0 * std::f64::consts::SQRT_2));
+        let y = self.b[0] * rect + self.z[0];
+        self.z[0] = self.b[1] * rect - self.a[0] * y + self.z[1];
+        self.z[1] = self.b[2] * rect - self.a[1] * y;
+        self.y = y;
+        y
     }
 
     /// One sample; returns the needle position (linear, RMS-calibrated).
@@ -199,26 +215,140 @@ impl VuIec {
         let mean = if self.factor == 1 {
             f64::from(x.abs())
         } else {
-            self.history.copy_within(0..TAPS - 1, 1);
-            self.history[0] = x;
-            let phases = &self.taps[..self.factor];
-            phases.iter().map(|phase| rectified(phase, &self.history)).sum::<f64>() / self.factor as f64
+            let start = push_hist(&mut self.history, &mut self.pos, x);
+            let v = rectified_one(&self.taps_t, &self.history[start..start + TAPS], self.factor);
+            let mut sum = 0.0f64;
+            for &vp in &v[..self.factor] {
+                sum += f64::from(vp);
+            }
+            sum / self.factor as f64
         };
-        let rect = mean * (std::f64::consts::PI / (2.0 * std::f64::consts::SQRT_2));
-        let y = self.b[0] * rect + self.z[0];
-        self.z[0] = self.b[1] * rect - self.a[0] * y + self.z[1];
-        self.z[1] = self.b[2] * rect - self.a[1] * y;
-        self.y = y;
-        crate::finite_f32(y)
+        crate::finite_f32(self.step_needle(mean))
+    }
+
+    #[inline(never)]
+    fn process_short(&mut self, block: &[f32]) -> f32 {
+        let factor = self.factor;
+        let divisor = factor as f64;
+        match factor {
+            8 => {
+                for &raw in block {
+                    let x = if raw.is_finite() { raw } else { 0.0 };
+                    let start = push_hist(&mut self.history, &mut self.pos, x);
+                    let v = rectified_one(&self.taps_t, &self.history[start..start + TAPS], 8);
+                    let mut sum = 0.0f64;
+                    for &vp in &v {
+                        sum += f64::from(vp);
+                    }
+                    self.step_needle(sum / divisor);
+                }
+            }
+            4 => {
+                for &raw in block {
+                    let x = if raw.is_finite() { raw } else { 0.0 };
+                    let start = push_hist(&mut self.history, &mut self.pos, x);
+                    let v = rectified_one(&self.taps_t, &self.history[start..start + TAPS], 4);
+                    let mut sum = 0.0f64;
+                    for &vp in &v[..4] {
+                        sum += f64::from(vp);
+                    }
+                    self.step_needle(sum / divisor);
+                }
+            }
+            _ => {
+                for &raw in block {
+                    let x = if raw.is_finite() { raw } else { 0.0 };
+                    let start = push_hist(&mut self.history, &mut self.pos, x);
+                    let v = rectified_one(&self.taps_t, &self.history[start..start + TAPS], 2);
+                    let sum = f64::from(v[0]) + f64::from(v[1]);
+                    self.step_needle(sum / divisor);
+                }
+            }
+        }
+        self.y as f32
+    }
+
+    /// Outlined so `factor == 1` and short blocks avoid allocating the chunk stack buffer.
+    #[inline(never)]
+    fn process_block(&mut self, block: &[f32]) -> f32 {
+        let factor = self.factor;
+        let divisor = factor as f64;
+        let mut hist = [0.0f32; TAPS - 1 + BLOCK_CHUNK];
+        load_hist(&self.history, self.pos, &mut hist);
+        for chunk in block.chunks(BLOCK_CHUNK) {
+            let len = chunk.len();
+            for (dst, &src) in hist[TAPS - 1..TAPS - 1 + len].iter_mut().zip(chunk) {
+                *dst = if src.is_finite() { src } else { 0.0 };
+            }
+            let mut i = 0usize;
+            if factor == 8 {
+                while i + 8 <= len {
+                    let sums = rectified_sum_8_f8(&self.taps_t, &hist[i..i + TAPS - 1 + 8]);
+                    for s in sums {
+                        self.step_needle(s / divisor);
+                    }
+                    i += 8;
+                }
+            } else if factor == 4 {
+                while i + 8 <= len {
+                    let sums = rectified_sum_8_f4(&self.taps_t, &hist[i..i + TAPS - 1 + 8]);
+                    for s in sums {
+                        self.step_needle(s / divisor);
+                    }
+                    i += 8;
+                }
+            } else {
+                let mut batch = [[0.0f32; 2]; 8];
+                let mut maxes = [0.0f32; 8];
+                while i + 8 <= len {
+                    rectified_8_f2(&self.taps_t, &hist[i..i + TAPS - 1 + 8], &mut batch, &mut maxes);
+                    for v in &batch {
+                        self.step_needle((f64::from(v[0]) + f64::from(v[1])) / divisor);
+                    }
+                    i += 8;
+                }
+            }
+            while i < len {
+                let v = rectified_one(&self.taps_t, &hist[i..i + TAPS], factor);
+                let mut sum = 0.0f64;
+                for &vp in &v[..factor] {
+                    sum += f64::from(vp);
+                }
+                self.step_needle(sum / divisor);
+                i += 1;
+            }
+            hist.copy_within(len..len + TAPS - 1, 0);
+        }
+        store_hist(&mut self.history, &mut self.pos, &hist[..TAPS - 1]);
+        self.y as f32
     }
 
     /// Feeds a block and returns the needle position after its last sample
     /// (linear, RMS-calibrated). Non-finite samples count as 0. Realtime-safe.
     pub fn process(&mut self, block: &[f32]) -> f32 {
-        for &x in block {
-            self.next(x);
+        if block.is_empty() {
+            return self.y as f32;
         }
-        self.y as f32
+        if self.factor == 1 {
+            let [b0, b1, b2] = self.b;
+            let [a0, a1] = self.a;
+            let [mut z0, mut z1] = self.z;
+            let mut y = self.y;
+            for &x in block {
+                let mean = if x.is_finite() { f64::from(x.abs()) } else { 0.0 };
+                let rect = mean * (std::f64::consts::PI / (2.0 * std::f64::consts::SQRT_2));
+                y = b0 * rect + z0;
+                z0 = b1 * rect - a0 * y + z1;
+                z1 = b2 * rect - a1 * y;
+            }
+            self.z = [z0, z1];
+            self.y = y;
+            return y as f32;
+        }
+        if block.len() < 8 {
+            return self.process_short(block);
+        }
+        self.process_block(block)
     }
 
     /// Needle position in dB re full scale, floor -100.
@@ -762,5 +892,62 @@ mod vu_iec_tests {
         vu.set_sample_rate(rate);
         vu.process_samples(&vec![1.0; (rate * 0.3) as usize]);
         assert!(vu.level_db() < -0.2, "one-pole is at 63 % at 300 ms, not 99 %");
+    }
+    #[test]
+    fn fast_path_matches_scalar_reference_bit_for_bit() {
+        use crate::ppm::{interpolator, rectified};
+        let mut seed = 0x9e37_79b9u32;
+        let mut next_f32 = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+        };
+        let mut sig = Vec::new();
+        sig.extend((0..64).map(|_| 0.0f32));
+        sig.extend([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0, 0.0]);
+        sig.extend((0..32).map(|n| if n % 3 == 0 { -f32::MAX } else { f32::MAX }));
+        sig.extend((0..600).map(|_| next_f32()));
+        sig.extend((0..100).map(|_| 0.0f32));
+        let sizes = [0usize, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 37, 64, 65, 129, 256];
+        let mut blocks = Vec::new();
+        let mut at = 0usize;
+        for &sz in &sizes {
+            if at + sz <= sig.len() {
+                blocks.push(&sig[at..at + sz]);
+                at += sz;
+            }
+        }
+        blocks.push(&sig[at..]);
+        for rate in [48_000.0f32, 96_000.0, 192_000.0, 384_000.0] {
+            let mut vu = VuIec::new(rate);
+            let taps = interpolator(vu.factor);
+            let mut history = [0.0f32; TAPS];
+            let (mut z, mut y) = ([0.0f64; 2], 0.0f64);
+            for (bi, b) in blocks.iter().enumerate() {
+                if bi == 10 {
+                    vu.reset();
+                    history = [0.0; TAPS];
+                    z = [0.0; 2];
+                    y = 0.0;
+                }
+                let got = vu.process(b);
+                for &raw in *b {
+                    let x = if raw.is_finite() { raw } else { 0.0 };
+                    let mean = if vu.factor == 1 {
+                        f64::from(x.abs())
+                    } else {
+                        history.copy_within(0..TAPS - 1, 1);
+                        history[0] = x;
+                        taps[..vu.factor].iter().map(|phase| rectified(phase, &history)).sum::<f64>()
+                            / vu.factor as f64
+                    };
+                    let rect = mean * (std::f64::consts::PI / (2.0 * std::f64::consts::SQRT_2));
+                    y = vu.b[0] * rect + z[0];
+                    z[0] = vu.b[1] * rect - vu.a[0] * y + z[1];
+                    z[1] = vu.b[2] * rect - vu.a[1] * y;
+                }
+                assert_eq!(got.to_bits(), (y as f32).to_bits(), "{rate} Hz block {bi} len {}", b.len());
+                assert_eq!(vu.y.to_bits(), y.to_bits(), "{rate} Hz y block {bi}");
+            }
+        }
     }
 }
