@@ -929,10 +929,10 @@ fn score_chunk(c: &mut Channel, kernels: &Kernels, sizes: Sizes, sub: usize, edg
                 }
                 s.medians[j] = median(select);
             }
-            score_range(&c.level, sizes, order..order + mid_match, s);
+            score_range::<true>(&c.level, sizes, order..order + mid_match, s);
         }
         _ => {
-            score_range(&c.level, sizes, order + mid_match..block - order, s);
+            score_range::<true>(&c.level, sizes, order + mid_match..block - order, s);
             if edge_thr > 0.0 {
                 score_edges(&c.level, sizes, edge_thr, s);
             }
@@ -959,15 +959,26 @@ fn sigma_at(level: &[f32], sizes: Sizes, n: usize, s: &Scratch) -> f32 {
     (MAD_TO_SIGMA * before.max(side_after)).max(SIGMA_MIN)
 }
 
-fn score_range(level: &[f32], sizes: Sizes, span: std::ops::Range<usize>, s: &mut Scratch) {
+#[inline]
+fn sigma_run_end(order: usize, segment: usize, n: usize) -> usize {
+    (order + ((n - order) / segment + 1) * segment).min((n / segment + 1) * segment)
+}
+
+fn score_range<const CACHE: bool>(level: &[f32], sizes: Sizes, span: std::ops::Range<usize>, s: &mut Scratch) {
     let Sizes { block, order, .. } = sizes;
     let reach = order / 2;
     let norm = s.taps_norm;
     let bracket_max = sizes.at(24.0);
     let mut best_a = 0usize;
     let mut best_fwd_z = 0.0_f32;
+    // The noise level is one number per pair of segments.
+    let segment = sizes.segment;
+    let (mut sigma, mut until) = (0.0f32, 0usize);
     for n in span {
-        let sigma = sigma_at(level, sizes, n, s);
+        if !CACHE || n >= until {
+            sigma = sigma_at(level, sizes, n, s);
+            until = sigma_run_end(order, segment, n);
+        }
         let fwd_z = s.forward[n].abs() / sigma;
         let bwd_z = s.backward[n].abs() / sigma;
         let both = fwd_z.min(bwd_z);
@@ -1481,6 +1492,65 @@ mod tests {
         }
         let middle = values.len() / 2;
         *values.select_nth_unstable_by(middle, f32::total_cmp).1
+    }
+
+    fn next_u64(state: &mut u64) -> u64 {
+        *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *state
+    }
+
+    #[test]
+    fn sigma_once_per_run_matches_per_sample() {
+        let rates = [8_000.0f32, 44_100.0, 48_000.0, 96_000.0, 120_000.0, 192_000.0, 384_000.0, 705_600.0];
+        for (case, &rate) in rates.iter().enumerate() {
+            let mut cached = Declick::new(DeclickConfig::new(rate, 1));
+            let mut plain = Declick::new(DeclickConfig::new(rate, 1));
+            let sizes = cached.sizes;
+            let Sizes { block, order, .. } = sizes;
+            let mid_match = (block - 2 * order) / 2;
+            let spans = [order..order + mid_match, order + mid_match..block - order];
+            let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ case as u64;
+            for round in 0..3 {
+                let mut level = vec![0.0f32; cached.channels[0].level.len()];
+                for (i, v) in level.iter_mut().enumerate() {
+                    let u = (next_u64(&mut state) >> 40) as f32 / (1u64 << 24) as f32;
+                    *v = if i % 5 == round % 5 { 0.5 * u } else { 0.02 * u };
+                }
+                let mut medians = vec![0.0f32; cached.scratch.medians.len()];
+                for (i, v) in medians.iter_mut().enumerate() {
+                    let u = (next_u64(&mut state) >> 40) as f32 / (1u64 << 24) as f32;
+                    *v = if i % 3 == round % 3 { 0.2 * u } else { 0.001 * u };
+                }
+                let mut forward = vec![0.0f32; block];
+                let mut backward = vec![0.0f32; block];
+                let mut matched = vec![0.0f32; block];
+                for i in 0..block {
+                    let u = (next_u64(&mut state) >> 40) as f32 / (1u64 << 24) as f32;
+                    forward[i] = if i % 7 == 0 { -u } else { u };
+                    backward[i] = if i % 11 == 0 { -u } else { u * 0.7 };
+                    matched[i] = if i % 13 == 0 { u * 0.3 } else { -u * 0.2 };
+                }
+                let taps_norm = 0.75 + 0.1 * round as f32;
+                for d in [&mut cached, &mut plain] {
+                    d.channels[0].level.copy_from_slice(&level);
+                    d.scratch.medians.copy_from_slice(&medians);
+                    d.scratch.forward.copy_from_slice(&forward);
+                    d.scratch.backward.copy_from_slice(&backward);
+                    d.scratch.matched.copy_from_slice(&matched);
+                    d.scratch.taps_norm = taps_norm;
+                }
+                for span in &spans {
+                    for d in [&mut cached, &mut plain] {
+                        d.scratch.score.fill(0.0);
+                    }
+                    score_range::<true>(&cached.channels[0].level, sizes, span.clone(), &mut cached.scratch);
+                    score_range::<false>(&plain.channels[0].level, sizes, span.clone(), &mut plain.scratch);
+                    for (n, (a, b)) in cached.scratch.score.iter().zip(&plain.scratch.score).enumerate() {
+                        assert_eq!(a.to_bits(), b.to_bits(), "rate {rate} round {round} sample {n}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
