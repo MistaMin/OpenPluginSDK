@@ -484,7 +484,10 @@ impl Ppm {
 
     /// A block; returns the reading at its end.
     pub fn process(&mut self, block: &[f32]) -> f32 {
-        self.feed(block);
+        // An empty block leaves the reading as it is: another denormal mode would round it anew.
+        if !block.is_empty() {
+            self.feed(block);
+        }
         self.level
     }
 
