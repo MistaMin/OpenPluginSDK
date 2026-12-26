@@ -153,8 +153,11 @@ impl IirHalfband {
         let coeffs = &self.coeffs[..self.count];
         for (x, pair) in input.iter().zip(output.chunks_exact_mut(2)) {
             let x = clean(*x);
-            pair[0] = crate::finite_f32(branch(coeffs, &mut self.up, 0, x));
-            pair[1] = crate::finite_f32(branch(coeffs, &mut self.up, 1, x));
+            // Two lanes: the even and the odd all-pass branches, one section
+            // each in pair order.
+            let (y0, y1) = lanes(coeffs, &mut self.up, x, x);
+            pair[0] = crate::finite_f32(y0);
+            pair[1] = crate::finite_f32(y1);
         }
     }
 
@@ -163,8 +166,9 @@ impl IirHalfband {
     pub fn downsample_2x(&mut self, oversampled: &[f32], output: &mut [f32]) {
         let coeffs = &self.coeffs[..self.count];
         for (pair, y) in oversampled.chunks_exact(2).zip(output) {
-            let even = branch(coeffs, &mut self.down, 0, clean(pair[0]));
-            let odd = branch(coeffs, &mut self.down, 1, self.late);
+            // Lane 0 is driven by this even input; lane 1 by the last odd
+            // input, one sample late.
+            let (even, odd) = lanes(coeffs, &mut self.down, clean(pair[0]), self.late);
             self.late = clean(pair[1]);
             *y = crate::finite_f32(0.5 * (even + odd));
         }
@@ -182,17 +186,30 @@ fn flush(x: f64) -> f64 {
     if x.abs() < 1e-12 { 0.0 } else { x }
 }
 
-/// Every second all-pass from `first` on, in series: `[last input, last output]`
-/// per section.
+/// The two lanes of the half-band: the even and the odd all-pass branches,
+/// stepped together, one section each in pair order. `x0` is the even
+/// lane's input, `x1` the odd lane's; returns the lanes' outputs.
 #[inline]
-fn branch(coeffs: &[f64], state: &mut [[f64; 2]; MAX_COEFFS], first: usize, mut x: f64) -> f64 {
-    for (a, [x1, y1]) in coeffs.iter().zip(state).skip(first).step_by(2) {
-        let y = flush(a * (x - *y1) + *x1);
-        *x1 = x;
-        *y1 = y;
-        x = y;
+fn lanes(coeffs: &[f64], state: &mut [[f64; 2]; MAX_COEFFS], mut x0: f64, mut x1: f64) -> (f64, f64) {
+    let mut i = 0;
+    while i < coeffs.len() {
+        x0 = step(coeffs[i], x0, &mut state[i]);
+        if i + 1 < coeffs.len() {
+            x1 = step(coeffs[i + 1], x1, &mut state[i + 1]);
+        }
+        i += 2;
     }
-    x
+    (x0, x1)
+}
+
+/// One all-pass section: `y = a * (x - y1) + x1`, then `[x, y]` is the
+/// section's state and `y` the new running input.
+#[inline]
+fn step(a: f64, x: f64, s: &mut [f64; 2]) -> f64 {
+    let y = flush(a * (x - s[1]) + s[0]);
+    s[0] = x;
+    s[1] = y;
+    y
 }
 
 #[cfg(test)]
@@ -297,6 +314,67 @@ mod tests {
         os.downsample_2x(&high, &mut output);
         assert!(os.up.iter().chain(&os.down).flatten().all(|s| *s == 0.0));
         assert_eq!(output[1_999], 0.0);
+    }
+
+    /// The pre-lane version of `upsample_2x`, for the bit-for-bit comparison.
+    fn ref_branch(coeffs: &[f64], state: &mut [[f64; 2]; MAX_COEFFS], first: usize, mut x: f64) -> f64 {
+        for (a, [x1, y1]) in coeffs.iter().zip(state).skip(first).step_by(2) {
+            let y = flush(a * (x - *y1) + *x1);
+            *x1 = x;
+            *y1 = y;
+            x = y;
+        }
+        x
+    }
+
+    fn ref_upsample(os: &mut IirHalfband, input: &[f32], output: &mut [f32]) {
+        let coeffs = &os.coeffs[..os.count];
+        for (x, pair) in input.iter().zip(output.chunks_exact_mut(2)) {
+            let x = clean(*x);
+            pair[0] = crate::finite_f32(ref_branch(coeffs, &mut os.up, 0, x));
+            pair[1] = crate::finite_f32(ref_branch(coeffs, &mut os.up, 1, x));
+        }
+    }
+
+    fn ref_downsample(os: &mut IirHalfband, oversampled: &[f32], output: &mut [f32]) {
+        let coeffs = &os.coeffs[..os.count];
+        for (pair, y) in oversampled.chunks_exact(2).zip(output) {
+            let even = ref_branch(coeffs, &mut os.down, 0, clean(pair[0]));
+            let odd = ref_branch(coeffs, &mut os.down, 1, os.late);
+            os.late = clean(pair[1]);
+            *y = crate::finite_f32(0.5 * (even + odd));
+        }
+    }
+
+    fn same(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+    }
+
+    #[test]
+    fn the_two_lanes_match_the_two_plain_branches_bit_for_bit() {
+        let input: Vec<f32> = (0..777)
+            .map(|n| (((n * n * 37 + n) % 970) as f32 * 0.5).sin() + 0.1)
+            .collect();
+        // The upsampler: two output samples per input sample.
+        let mut os = standard();
+        let mut output = vec![0.0f32; 2 * input.len()];
+        os.upsample_2x(&input, &mut output);
+        let mut reference = standard();
+        let mut reference_output = vec![0.0f32; 2 * input.len()];
+        ref_upsample(&mut reference, &input, &mut reference_output);
+        assert!(same(&output, &reference_output));
+        // The downsample has the odd lane one sample late.
+        let mut os = standard();
+        let mut high = vec![0.0f32; 2 * input.len()];
+        os.upsample_2x(&input, &mut high);
+        let mut output = vec![0.0f32; input.len()];
+        os.downsample_2x(&high, &mut output);
+        let mut reference = standard();
+        let mut reference_high = vec![0.0f32; 2 * input.len()];
+        ref_upsample(&mut reference, &input, &mut reference_high);
+        let mut reference_output = vec![0.0f32; input.len()];
+        ref_downsample(&mut reference, &reference_high, &mut reference_output);
+        assert!(same(&output, &reference_output));
     }
 
     #[test]
