@@ -382,8 +382,8 @@ impl Framebuffer {
                     let sh = Sdf::new(*shape, s);
                     let moved = Sdf::new(shape.translated(*offset), s);
                     let k = std::f32::consts::FRAC_1_SQRT_2 / (sigma * s).max(0.3);
-                    let (x0, _, x1, _) = self.area(&clips, sh.bb(0.0));
-                    if sh.ellipse || x1 - x0 < ROW_MIN {
+                    let (x0, y0, x1, y1) = self.area(&clips, sh.bb(0.0));
+                    if sh.ellipse || x1 - x0 < 22 || y1 - y0 < 5 { // flat or narrow: the set-up of two distance rows costs more than it saves
                         self.shade(&clips, sh.bb(0.0), |dst, px, py, cc| {
                             let mask = (0.5 - sh.dist(px, py)).clamp(0.0, 1.0) * cc;
                             if mask > 0.0 { darken(dst, *color, mask * 0.5 * erfc(-moved.dist(px, py) * k)); }
@@ -418,7 +418,7 @@ impl Framebuffer {
     fn fill_rows(&mut self, clips: &[Clip], sh: &Sdf, f: f32, shader: &Shader, mode: Blend) {
         let (x0, y0, x1, y1) = self.area(clips, sh.bb(0.0));
         let lim = if f > 1.0 { 0.0 } else { 0.5 };
-        let short = x1 - x0 < ROW_MIN || y1 - y0 < ROW_MIN; // the span search costs more than it skips on pictures this small
+        let short = f.is_nan() || x1 - x0 < ROW_MIN || y1 - y0 < ROW_MIN; // the span search costs more than it skips on pictures this small
         for y in y0..y1 {
             let py = y as f32 + 0.5;
             let (l, h) = if short { (x0, x1) } else { fill_span(sh, py, lim, x0, x1) };
@@ -469,7 +469,7 @@ impl Framebuffer {
         let no_clip = clips_cover(clips, x0, y0, x1, y1);
         let z = cut_z(color.alpha_f());
         let inset = (z / k).max(moved.corner()) + 0.5;
-        let still = even_columns(moved.cx, moved.hx, inset, x0, x1);
+        let still = even_columns(moved.cx, moved.hx, inset, x0, x1).filter(|_| moved.cy.abs() <= EXACT && moved.hy <= EXACT * 0.5);
         let (cs, cm) = (sh.cols(x0, x1), moved.cols(x0, x1));
         let (mut mask, mut arg) = (vec![0.0f32; x1 - x0], vec![0.0f32; x1 - x0]);
         for y in y0..y1 {
@@ -875,9 +875,10 @@ fn compose(dst: &mut u32, col: Color, cov: f32, mode: Blend) {
 /// so their coverage is zero (`smooth(-d/f)` is zero for `d >= 0`, and `clamp(0.5 - d)` for `d >= 0.5`).
 /// Ellipse: `dist < lim` iff `|p'| < 1 + lim / min(a, b)`, so the span is that chord of the row, plus one pixel.
 /// Rounded rectangle, only with `lim = 0`: the interior is full width on the straight band (`qy <= 0`) and, past it, the
-/// chord of the corner arc; a row with `qy >= r` is outside. Non-finite geometry gives the whole row.
+/// chord of the corner arc; a row with `qy >= r` is outside. The whole row for geometry past `EXACT`,
+/// and for curves so large that the rounding of `dist` shows in the coverage (from about 30000 pixels).
 fn fill_span(sh: &Sdf, py: f32, lim: f32, x0: usize, x1: usize) -> (usize, usize) {
-    if !(sh.cx.is_finite() && sh.cy.is_finite() && sh.hx.is_finite() && sh.hy.is_finite() && sh.r.is_finite()) { return (x0, x1); }
+    if !(sh.r.is_finite() && [sh.cx, sh.cy, sh.hx, sh.hy].iter().all(|v| v.abs() <= EXACT)) || sh.hx.min(sh.hy) > 8192.0 { return (x0, x1); }
     let half = if sh.ellipse {
         let (a, b) = (sh.hx.max(1e-3), sh.hy.max(1e-3));
         let rr = 1.0 + lim / a.min(b);
@@ -1427,6 +1428,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A NaN feather takes the plain pass: the rounded span is exact only at feather 0 (the review's input: 41 pixels differ without it).
+    #[test]
+    fn nan_feather_on_a_rounded_fill_equals_the_plain_pixels() {
+        let (bg, paint) = (0xff808080, Paint::Solid(Color(0xffffffff)));
+        let shape = Shape::Round(Rect::new(8.3, 8.3, 40.0, 24.0), 0.0);
+        let fast = painted(Cmd::Fill { shape, paint, feather: f32::NAN, blend: Blend::Over }, None, 1.0, bg);
+        let sh = Sdf::new(shape, 1.0);
+        let shader = Shader::new(&paint, &sh, 1.0);
+        let mut want = Framebuffer::new(FRAME, FRAME);
+        want.clear(Color(bg));
+        plain(&mut want, &[], sh.bb(0.0), |dst, px, py, cc| {
+            let cov = (0.5 - sh.dist(px, py)).clamp(0.0, 1.0) * cc;
+            if cov > 0.0 { compose(dst, shader.at(px, py), cov, Blend::Over); }
+        });
+        let differ = fast.pixels.iter().zip(&want.pixels).filter(|(a, b)| a != b).count();
+        assert_eq!(differ, 0, "{differ} pixels differ from the plain pass");
+    }
+
+    /// Half axes over 30000 px: the span search rounds differently from the plain pass (the review's input: 12 pixels differ by a level).
+    #[test]
+    fn huge_ellipse_equals_the_plain_pixels() {
+        let (bg, paint) = (0xff000000, Paint::Solid(Color(0xffffffff)));
+        let shape = Shape::Ellipse(Rect::new(-44285.336, 2.9957142, 88859.195, 89671.625));
+        let mut sc = Scene::new();
+        sc.cmds.push(Cmd::Fill { shape, paint, feather: 0.0, blend: Blend::Over });
+        let mut fast = Framebuffer::new(400, 24);
+        fast.clear(Color(bg));
+        fast.replay(&sc, 1.0);
+        let sh = Sdf::new(shape, 1.0);
+        let shader = Shader::new(&paint, &sh, 1.0);
+        let mut want = Framebuffer::new(400, 24);
+        want.clear(Color(bg));
+        plain(&mut want, &[], sh.bb(0.0), |dst, px, py, cc| {
+            let cov = (0.5 - sh.dist(px, py)).clamp(0.0, 1.0) * cc;
+            if cov > 0.0 { compose(dst, shader.at(px, py), cov, Blend::Over); }
+        });
+        let differ = fast.pixels.iter().zip(&want.pixels).filter(|(a, b)| a != b).count();
+        assert_eq!(differ, 0, "{differ} pixels differ from the plain pass");
     }
 
     #[test]
