@@ -66,13 +66,13 @@ mod lanes {
     impl F4 {
         #[inline(always)]
         pub fn load(a: &[f32]) -> Self {
-            debug_assert!(a.len() >= 4);
+            assert!(a.len() >= 4);
             // SAFETY: callers pass at least four floats; unaligned loads are allowed.
             F4(unsafe { vld1q_f32(a.as_ptr()) })
         }
         #[inline(always)]
         pub fn store(self, a: &mut [f32]) {
-            debug_assert!(a.len() >= 4);
+            assert!(a.len() >= 4);
             // SAFETY: callers pass at least four floats.
             unsafe { vst1q_f32(a.as_mut_ptr(), self.0) }
         }
@@ -150,13 +150,13 @@ mod lanes {
     impl I4 {
         #[inline(always)]
         pub fn load(a: &[u32]) -> Self {
-            debug_assert!(a.len() >= 4);
+            assert!(a.len() >= 4);
             // SAFETY: callers pass at least four indices.
             I4(unsafe { vld1q_s32(a.as_ptr().cast::<i32>()) })
         }
         #[inline(always)]
         pub fn store(self, a: &mut [u32]) {
-            debug_assert!(a.len() >= 4);
+            assert!(a.len() >= 4);
             // SAFETY: callers pass at least four indices.
             unsafe { vst1q_s32(a.as_mut_ptr().cast::<i32>(), self.0) }
         }
@@ -168,13 +168,13 @@ mod lanes {
     impl D2 {
         #[inline(always)]
         pub fn load(a: &[f64]) -> Self {
-            debug_assert!(a.len() >= 2);
+            assert!(a.len() >= 2);
             // SAFETY: callers pass at least two doubles.
             D2(unsafe { vld1q_f64(a.as_ptr()) })
         }
         #[inline(always)]
         pub fn store(self, a: &mut [f64]) {
-            debug_assert!(a.len() >= 2);
+            assert!(a.len() >= 2);
             // SAFETY: callers pass at least two doubles.
             unsafe { vst1q_f64(a.as_mut_ptr(), self.0) }
         }
@@ -204,13 +204,13 @@ mod lanes {
         }
         #[inline(always)]
         pub fn from_f32(a: &[f32]) -> Self {
-            debug_assert!(a.len() >= 2);
+            assert!(a.len() >= 2);
             // SAFETY: callers pass at least two floats.
             D2(unsafe { vcvt_f64_f32(vld1_f32(a.as_ptr())) })
         }
         #[inline(always)]
         pub fn to_f32_store(self, a: &mut [f32]) {
-            debug_assert!(a.len() >= 2);
+            assert!(a.len() >= 2);
             // SAFETY: callers pass at least two floats.
             unsafe { vst1_f32(a.as_mut_ptr(), vcvt_f32_f64(self.0)) }
         }
@@ -227,13 +227,13 @@ mod lanes {
     impl F4 {
         #[inline(always)]
         pub fn load(a: &[f32]) -> Self {
-            debug_assert!(a.len() >= 4);
+            assert!(a.len() >= 4);
             // SAFETY: callers pass at least four floats; unaligned loads are allowed.
             F4(unsafe { _mm_loadu_ps(a.as_ptr()) })
         }
         #[inline(always)]
         pub fn store(self, a: &mut [f32]) {
-            debug_assert!(a.len() >= 4);
+            assert!(a.len() >= 4);
             // SAFETY: callers pass at least four floats.
             unsafe { _mm_storeu_ps(a.as_mut_ptr(), self.0) }
         }
@@ -314,13 +314,13 @@ mod lanes {
     impl I4 {
         #[inline(always)]
         pub fn load(a: &[u32]) -> Self {
-            debug_assert!(a.len() >= 4);
+            assert!(a.len() >= 4);
             // SAFETY: callers pass at least four indices.
             I4(unsafe { _mm_loadu_si128(a.as_ptr().cast::<__m128i>()) })
         }
         #[inline(always)]
         pub fn store(self, a: &mut [u32]) {
-            debug_assert!(a.len() >= 4);
+            assert!(a.len() >= 4);
             // SAFETY: callers pass at least four indices.
             unsafe { _mm_storeu_si128(a.as_mut_ptr().cast::<__m128i>(), self.0) }
         }
@@ -332,13 +332,13 @@ mod lanes {
     impl D2 {
         #[inline(always)]
         pub fn load(a: &[f64]) -> Self {
-            debug_assert!(a.len() >= 2);
+            assert!(a.len() >= 2);
             // SAFETY: callers pass at least two doubles.
             D2(unsafe { _mm_loadu_pd(a.as_ptr()) })
         }
         #[inline(always)]
         pub fn store(self, a: &mut [f64]) {
-            debug_assert!(a.len() >= 2);
+            assert!(a.len() >= 2);
             // SAFETY: callers pass at least two doubles.
             unsafe { _mm_storeu_pd(a.as_mut_ptr(), self.0) }
         }
@@ -370,7 +370,7 @@ mod lanes {
         }
         #[inline(always)]
         pub fn from_f32(a: &[f32]) -> Self {
-            debug_assert!(a.len() >= 2);
+            assert!(a.len() >= 2);
             // SAFETY: callers pass at least two floats.
             unsafe {
                 let v = _mm_castsi128_ps(_mm_loadl_epi64(a.as_ptr().cast::<__m128i>()));
@@ -379,7 +379,7 @@ mod lanes {
         }
         #[inline(always)]
         pub fn to_f32_store(self, a: &mut [f32]) {
-            debug_assert!(a.len() >= 2);
+            assert!(a.len() >= 2);
             // SAFETY: callers pass at least two floats.
             unsafe {
                 let v = _mm_cvtpd_ps(self.0);
@@ -396,9 +396,11 @@ mod lanes {
 
     impl F4 {
         pub fn load(a: &[f32]) -> Self {
+            assert!(a.len() >= 4);
             F4([a[0], a[1], a[2], a[3]])
         }
         pub fn store(self, a: &mut [f32]) {
+            assert!(a.len() >= 4);
             a[..4].copy_from_slice(&self.0);
         }
         pub fn new(x: [f32; 4]) -> Self {
@@ -446,9 +448,11 @@ mod lanes {
 
     impl I4 {
         pub fn load(a: &[u32]) -> Self {
+            assert!(a.len() >= 4);
             I4([a[0] as i32, a[1] as i32, a[2] as i32, a[3] as i32])
         }
         pub fn store(self, a: &mut [u32]) {
+            assert!(a.len() >= 4);
             for i in 0..4 {
                 a[i] = self.0[i] as u32;
             }
@@ -460,9 +464,11 @@ mod lanes {
 
     impl D2 {
         pub fn load(a: &[f64]) -> Self {
+            assert!(a.len() >= 2);
             D2([a[0], a[1]])
         }
         pub fn store(self, a: &mut [f64]) {
+            assert!(a.len() >= 2);
             a[0] = self.0[0];
             a[1] = self.0[1];
         }
@@ -483,9 +489,11 @@ mod lanes {
             D2([f(self.0[0]), f(self.0[1])])
         }
         pub fn from_f32(a: &[f32]) -> Self {
+            assert!(a.len() >= 2);
             D2([f64::from(a[0]), f64::from(a[1])])
         }
         pub fn to_f32_store(self, a: &mut [f32]) {
+            assert!(a.len() >= 2);
             a[0] = self.0[0] as f32;
             a[1] = self.0[1] as f32;
         }
@@ -600,48 +608,54 @@ fn mag_high(k: f64, w: f64) -> f64 {
 
 /// Jot's per-line absorption for a line of `delay` samples: gain `10^(-3 delay/(fs RT))`
 /// at each of the three reference frequencies, realised as `g * low shelf * high shelf`.
-fn design_absorption(fs: f64, delay: f64, rt: [f64; 3], refs: [f64; 3]) -> Absorb {
+/// The returned design takes the delay: what all lines share is computed once.
+fn design_absorption(fs: f64, rt: [f64; 3], refs: [f64; 3]) -> impl Fn(f64) -> Absorb {
     let fh = refs[2].min(0.45 * fs);
     let fm = refs[1].min(fh / 1.2);
     let fl = refs[0].min(fm / 1.2).max(1.0);
-    // Natural log of the target gain at each reference.
-    let t: Vec3 = [
-        -3.0 * delay / (fs * rt[0]) * std::f64::consts::LN_10,
-        -3.0 * delay / (fs * rt[1]) * std::f64::consts::LN_10,
-        -3.0 * delay / (fs * rt[2]) * std::f64::consts::LN_10,
-    ];
     let kl_pole = (PI * (4.0 * fl).min(0.45 * fs) / fs).tan();
     let kh_pole = (PI * (fh / 4.0) / fs).tan();
-    let w = |f: f64, kk: f64| (PI * f / fs).tan() / kk;
+    let w = move |f: f64, kk: f64| (PI * f / fs).tan() / kk;
     let (wl_l, wl_m, wl_h) = (w(fl, kl_pole), w(fm, kl_pole), w(fh, kl_pole));
     let (wh_l, wh_m, wh_h) = (w(fl, kh_pole), w(fm, kh_pole), w(fh, kh_pole));
-
-    let mut kl = (t[0] - t[1]).exp();
-    let mut kh = (t[2] - t[1]).exp();
-    let mut ln_g = t[1];
-    for _ in 0..24 {
-        ln_g = t[1] - mag_low(kl, wl_m).ln() - mag_high(kh, wh_m).ln();
-        let want_l = (t[0] - ln_g - mag_high(kh, wh_l).ln()).exp();
-        let k2 = want_l * want_l * (wl_l * wl_l + 1.0) - wl_l * wl_l;
-        kl = k2.max(4.0e-4).sqrt();
-        let want_h = (t[2] - ln_g - mag_low(kl, wl_h).ln()).exp();
-        let k2 = (want_h * want_h * (wh_h * wh_h + 1.0) - 1.0) / (wh_h * wh_h);
-        kh = k2.max(4.0e-4).sqrt();
-    }
-    let mut g = ln_g.exp();
-
-    // Passivity: the cascade must stay below unity everywhere.
-    let mut worst = (g * kl).max(g * kh);
-    for i in 0..96 {
+    let grid: [(f64, f64); 96] = std::array::from_fn(|i| {
         let f = 5.0 * ((0.4999 * fs / 5.0).ln() * i as f64 / 95.0).exp();
-        let m = g * mag_low(kl, w(f, kl_pole)) * mag_high(kh, w(f, kh_pole));
-        worst = worst.max(m);
+        (w(f, kl_pole), w(f, kh_pole))
+    });
+
+    move |delay| {
+        // Natural log of the target gain at each reference.
+        let t: Vec3 = [
+            -3.0 * delay / (fs * rt[0]) * std::f64::consts::LN_10,
+            -3.0 * delay / (fs * rt[1]) * std::f64::consts::LN_10,
+            -3.0 * delay / (fs * rt[2]) * std::f64::consts::LN_10,
+        ];
+        let mut kl = (t[0] - t[1]).exp();
+        let mut kh = (t[2] - t[1]).exp();
+        let mut ln_g = t[1];
+        for _ in 0..24 {
+            ln_g = t[1] - mag_low(kl, wl_m).ln() - mag_high(kh, wh_m).ln();
+            let want_l = (t[0] - ln_g - mag_high(kh, wh_l).ln()).exp();
+            let k2 = want_l * want_l * (wl_l * wl_l + 1.0) - wl_l * wl_l;
+            kl = k2.max(4.0e-4).sqrt();
+            let want_h = (t[2] - ln_g - mag_low(kl, wl_h).ln()).exp();
+            let k2 = (want_h * want_h * (wh_h * wh_h + 1.0) - 1.0) / (wh_h * wh_h);
+            kh = k2.max(4.0e-4).sqrt();
+        }
+        let mut g = ln_g.exp();
+
+        // Passivity: the cascade must stay below unity everywhere.
+        let mut worst = (g * kl).max(g * kh);
+        for &(wl, wh) in &grid {
+            let m = g * mag_low(kl, wl) * mag_high(kh, wh);
+            worst = worst.max(m);
+        }
+        const CAP: f64 = 0.999_99;
+        if worst > CAP {
+            g *= CAP / worst;
+        }
+        Absorb { g, lo: Shelf::low(kl, kl_pole), hi: Shelf::high(kh, kh_pole) }
     }
-    const CAP: f64 = 0.999_99;
-    if worst > CAP {
-        g *= CAP / worst;
-    }
-    Absorb { g, lo: Shelf::low(kl, kl_pole), hi: Shelf::high(kh, kh_pole) }
 }
 
 type Vec3 = [f64; 3];
@@ -728,7 +742,7 @@ impl FdnReverb {
             d_cur: [0.0; 16],
             interp: [0.0; 16],
             absorb: AbsorbLines::NEUTRAL,
-            eta_d: [f32::NAN; 16],
+            eta_d: [0.0; 16],
             eta_i: [0; 16],
             eta: [0.0; 16],
             lfo_phase: [0.0; 16],
@@ -786,7 +800,7 @@ impl FdnReverb {
         self.d_cur = [0.0; 16];
         self.interp = [0.0; 16];
         self.absorb = AbsorbLines::NEUTRAL;
-        self.eta_d = [f32::NAN; 16];
+        self.eta_d = [0.0; 16];
         self.eta_i = [0; 16];
         self.eta = [0.0; 16];
         self.lfo_phase = [0.0; 16];
@@ -862,9 +876,10 @@ impl FdnReverb {
         let rt = self.effective_rt();
         let refs = [f64::from(self.refs[0]), f64::from(self.refs[1]), f64::from(self.refs[2])];
         let fs = f64::from(self.sample_rate);
+        let line = design_absorption(fs, rt, refs);
         for i in 0..self.n {
             // Keep the filter states across redesigns; only the coefficients move.
-            let new = design_absorption(fs, self.delays[i] as f64, rt, refs);
+            let new = line(self.delays[i] as f64);
             self.absorb.g[i] = new.g;
             self.absorb.lo_b0[i] = new.lo.b0;
             self.absorb.lo_b1[i] = new.lo.b1;
@@ -899,8 +914,10 @@ impl FdnReverb {
                 *slot = x.clamp(FDN_RT60_RANGE.0, FDN_RT60_RANGE.1);
             }
         }
-        self.rt60 = v;
-        self.design();
+        if v != self.rt60 {
+            self.rt60 = v;
+            self.design();
+        }
     }
 
     /// The decay time settings (low, mid, high), seconds.
@@ -911,15 +928,14 @@ impl FdnReverb {
     /// The frequencies at which the three decay times hold (Hz, increasing;
     /// they are kept at least 1.2x apart and below 0.45 of the sample rate).
     pub fn set_reference_hz(&mut self, low: f32, mid: f32, high: f32) {
-        let old = self.refs;
         let mut v = self.refs;
         for (slot, x) in v.iter_mut().zip([low, mid, high]) {
             if x.is_finite() && x > 1.0 {
                 *slot = x;
             }
         }
-        self.refs = v;
-        if v != old {
+        if v != self.refs {
+            self.refs = v;
             self.design();
         }
     }
@@ -927,8 +943,9 @@ impl FdnReverb {
     /// Delay length scale, `0.2..=4.0`. The lines glide to their new lengths
     /// (at most 2 % pitch bend), so turning it does not click.
     pub fn set_size(&mut self, size: f32) {
-        if size.is_finite() {
-            self.size = size.clamp(FDN_SIZE_RANGE.0, FDN_SIZE_RANGE.1);
+        let clamped = size.clamp(FDN_SIZE_RANGE.0, FDN_SIZE_RANGE.1);
+        if size.is_finite() && clamped != self.size {
+            self.size = clamped;
             self.layout_delays();
             self.update_mod();
             self.design();
@@ -1223,7 +1240,7 @@ mod tests {
         let fs = 48_000.0;
         let d = 1999.0;
         let rt = [3.0, 2.0, 0.8];
-        let a = design_absorption(fs, d, rt, [125.0, 1000.0, 8000.0]);
+        let a = design_absorption(fs, rt, [125.0, 1000.0, 8000.0])(d);
         // Evaluate the digital response of the realised filters.
         let resp = |f: f64| {
             let wv = 2.0 * PI * f / fs;
@@ -1484,6 +1501,54 @@ mod tests {
                     a.set_reference_hz(125.0, 1000.0, 8000.0);
                     b.set_reference_hz(200.0, 1000.0, 8000.0);
                     b.set_reference_hz(125.0, 1000.0, 8000.0);
+                }
+                let (l, r) = (next(), next());
+                let (ga, gb) = (a.process_frame(l, r), b.process_frame(l, r));
+                assert_eq!(ga.0.to_bits(), gb.0.to_bits(), "{lines} frame {i} L");
+                assert_eq!(ga.1.to_bits(), gb.1.to_bits(), "{lines} frame {i} R");
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_size_and_rt60_match_a_single_set() {
+        for lines in [8usize, 16] {
+            let mut a = FdnReverb::new(48_000.0, lines);
+            let mut b = a.clone();
+            for r in [&mut a, &mut b] {
+                r.set_matrix(FdnMatrix::Householder);
+                r.set_size(1.3);
+                r.set_rt60(2.0, 1.5, 0.8);
+                r.set_modulation(0.3, 1.0);
+                r.set_predelay_ms(5.0);
+                r.early_mut().set_level(0.4);
+            }
+            // Second calls with the same values and with NaN must change nothing.
+            a.set_size(1.3);
+            a.set_size(f32::NAN);
+            a.set_rt60(2.0, 1.5, 0.8);
+            a.set_rt60(f32::NAN, f32::NAN, f32::NAN);
+            a.set_rt60(f32::NAN, 1.5, 0.8);
+            let mut seed = 17u32;
+            let mut next = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+            };
+            for i in 0..2_000 {
+                if i == 500 {
+                    for r in [&mut a, &mut b] {
+                        r.reset();
+                    }
+                }
+                if i == 1_000 {
+                    for r in [&mut a, &mut b] {
+                        r.set_size(2.0);
+                        r.set_rt60(1.2, 0.9, 0.4);
+                    }
+                    a.set_size(2.0);
+                    a.set_size(f32::NAN);
+                    a.set_rt60(1.2, 0.9, 0.4);
+                    a.set_rt60(f32::NAN, f32::NAN, f32::NAN);
                 }
                 let (l, r) = (next(), next());
                 let (ga, gb) = (a.process_frame(l, r), b.process_frame(l, r));

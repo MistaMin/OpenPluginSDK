@@ -65,7 +65,7 @@ impl Ring {
             buf: vec![0.0; size],
             mask: size - 1,
             w: 0,
-            eta_d: u32::MAX,
+            eta_d: 0,
             eta_i: 0,
             eta: 0.0,
         }
