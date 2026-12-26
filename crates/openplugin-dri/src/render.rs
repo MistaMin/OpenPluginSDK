@@ -1219,6 +1219,19 @@ mod tests {
                 assert!(got == want, "side {side}, frame {i}: {} pixels differ", got.iter().zip(&want).filter(|(g, w)| g != w).count());
             }
         }
+        // The same 32 pixels as an 8x4 picture, then as a 4x8 one, in the same place and size on screen.
+        let px: std::sync::Arc<[u32]> = (0..32u32).map(|i| 0xff00_0000 | (i.wrapping_mul(2_654_435_761) >> 8)).collect();
+        let shape = |w: u32, h: u32| {
+            let image = goodlookindri::scene::Image::new(w, h, px.clone());
+            let mut s = Scene::new();
+            s.cmds.push(Cmd::Image { img: std::sync::Arc::new(image), dest: Rect::new(100.0, 100.0, 8.0, 8.0), opacity: 1.0 });
+            s
+        };
+        let mut part = SceneCanvas::new(400.0, 400.0);
+        part.frame_damaged(1.0, 1, |_| {}, |dl| dl.append(shape(8, 4)), None);
+        let got = part.frame_damaged(1.0, 1, |_| {}, |dl| dl.append(shape(4, 8)), Some(&damage[..])).pixels.to_vec();
+        let want = SceneCanvas::new(400.0, 400.0).frame(1.0, |dl| dl.append(shape(4, 8))).pixels.to_vec();
+        assert!(got == want, "a picture rebuilt as 4x8 repaints like a full frame: {} pixels differ", got.iter().zip(&want).filter(|(g, w)| g != w).count());
     }
 
     #[test]

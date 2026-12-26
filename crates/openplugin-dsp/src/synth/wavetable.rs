@@ -244,7 +244,7 @@ impl WavetableSet {
     #[inline]
     pub fn read(&self, level: usize, phase: f64) -> f32 {
         let data = &self.levels[level.min(self.levels.len() - 1)];
-        // rem_euclid is a libm call: a phase already in 0..1 needs no wrap.
+        // A phase already in 0..1 needs no wrap.
         let phase = if (0.0..1.0).contains(&phase) { phase } else { phase.rem_euclid(1.0) };
         let pos = phase * self.size as f64;
         let i = (pos as usize).min(self.size - 1);
@@ -411,7 +411,7 @@ mod tests {
         let mut phase = 0.0f64;
         for round in 0..24 {
             let set = &sets[round % sets.len()];
-            let ds = steps[round % steps.len()];
+            let ds = steps[round / 4 % steps.len()];
             if round == 12 {
                 osc = WavetableOsc::new(); // a reset
                 phase = 0.0;

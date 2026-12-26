@@ -2558,7 +2558,7 @@ mod tests {
             vec![Clip { cx: 40.0, cy: 36.0, hx: 22.0, hy: 24.0, r: 9.0 }],
             vec![Clip { cx: 44.0, cy: 40.0, hx: 26.0, hy: 40.0, r: 0.0 }, Clip { cx: 38.0, cy: 34.0, hx: 30.0, hy: 16.0, r: 7.0 }],
             vec![Clip { cx: 40.0, cy: 36.0, hx: inf, hy: 20.0, r: 6.0 }],
-            vec![Clip { cx: 40.0, cy: 36.0, hx: 24.0, hy: inf, r: 5.0 }, Clip { cx: 36.0, cy: 40.0, hx: 20.0, hy: 30.0, r: 4.0 }],
+            vec![Clip { cx: 40.0, cy: inf, hx: 24.0, hy: inf, r: 5.0 }, Clip { cx: 36.0, cy: 40.0, hx: 20.0, hy: 30.0, r: 4.0 }],
         ];
         let fills = [
             Fill::Solid(Color(0xff204060)),
