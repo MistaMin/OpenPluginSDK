@@ -455,10 +455,16 @@ impl Dynamics {
     }
 
     #[inline(always)]
-    fn gain<const GAIN: bool>(&mut self, detector: f32, is_comp: bool) -> f32 {
+    fn gain<const GAIN: bool>(
+        &mut self,
+        detector: f32,
+        is_comp: bool,
+        curve: CurveParams,
+        makeup_db: f32,
+    ) -> f32 {
         let g = if GAIN {
             let level = self.follower.detect(detector);
-            let g = self.computer.gain_db_with(level, self.curve);
+            let g = self.computer.gain_db_with(level, curve);
             // Feed "more attenuation" (compressor) or "more open" (gate) upward.
             let s = self.gain_smoother.step(if is_comp { -g } else { g });
             if is_comp {
@@ -468,21 +474,21 @@ impl Dynamics {
             }
         } else {
             let level = self.follower.process(detector);
-            self.computer.gain_db_with(level, self.curve)
+            self.computer.gain_db_with(level, curve)
         };
         let g = if g.is_finite() { g.min(0.0) } else { 0.0 };
         self.gain_db = g;
-        self.amp_for(g)
+        self.amp_for(g, makeup_db)
     }
 
     #[inline(always)]
-    fn amp_for(&mut self, g: f32) -> f32 {
+    fn amp_for(&mut self, g: f32, makeup_db: f32) -> f32 {
         // db_to_amp(+-0.0 + makeup_db) equals db_to_amp(makeup_db) bit for bit.
         let g_bits = g.to_bits();
         if g_bits == 0 || g_bits == 0x8000_0000 {
             return self.makeup_amp;
         }
-        let db = g + self.params.makeup_db;
+        let db = g + makeup_db;
         let key = db.to_bits();
         if key != self.gain_amp_key {
             self.gain_amp_key = key;
@@ -498,9 +504,11 @@ impl Dynamics {
     #[inline]
     pub fn next_gain(&mut self, detector: f32) -> f32 {
         let is_comp = self.params.mode == DynamicsMode::Compressor;
+        let curve = self.curve;
+        let makeup_db = self.params.makeup_db;
         match self.params.smoothing {
-            Smoothing::Level => self.gain::<false>(detector, is_comp),
-            Smoothing::Gain => self.gain::<true>(detector, is_comp),
+            Smoothing::Level => self.gain::<false>(detector, is_comp, curve, makeup_db),
+            Smoothing::Gain => self.gain::<true>(detector, is_comp, curve, makeup_db),
         }
     }
 
@@ -584,6 +592,8 @@ impl Dynamics {
         is_comp: bool,
     ) {
         let n_ch = channels.len();
+        let curve = self.curve;
+        let makeup_db = self.params.makeup_db;
         for i in 0..frames {
             let mut max = 0.0f32;
             let mut sum = 0.0f32;
@@ -593,12 +603,15 @@ impl Dynamics {
                     None => channels[c][i],
                 };
                 let f = filter(c, raw);
-                let a = if f.is_finite() { f.abs() } else { 0.0 };
-                max = max.max(a);
+                let bits = f.to_bits() & 0x7fff_ffff;
+                let a = if bits < 0x7f80_0000 { f32::from_bits(bits) } else { 0.0 };
+                if a > max {
+                    max = a;
+                }
                 sum += a;
             }
             let detector = if AVG { sum / n_ch as f32 } else { max };
-            let gain = self.gain::<GAIN>(detector, is_comp);
+            let gain = self.gain::<GAIN>(detector, is_comp, curve, makeup_db);
             for ch in channels.iter_mut() {
                 ch[i] *= gain;
             }
