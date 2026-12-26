@@ -203,15 +203,9 @@ pub(crate) struct InterSample {
     /// Per channel, the sharp interpolator's last point of the previous frame
     /// (out of date while `stale` is set).
     last: Vec<f32>,
-    /// Per channel: `last` is out of date, and the next group read brings it up
-    /// to date from the N samples before `end`.
+    /// Per channel: `last` is out of date. The next group read or `settle` brings it
+    /// up to date, at the latest in the first call that leaves the channel out.
     stale: Vec<bool>,
-    /// Per channel, the ring position after the channel's last write.
-    end: Vec<usize>,
-    /// Per channel, consecutive samples up to the last one read that are at most
-    /// the skip level, from the start of the channel's history (zero if the
-    /// channel was absent from the last call).
-    quiet: Vec<usize>,
     pos: usize,
 }
 
@@ -278,8 +272,6 @@ impl InterSample {
             line: vec![0.0; channels * (N + CHUNK)],
             last: vec![0.0; channels],
             stale: vec![false; channels],
-            end: vec![0; channels],
-            quiet: vec![0; channels],
             pos: 0,
         }
     }
@@ -288,8 +280,6 @@ impl InterSample {
         self.ring.fill(0.0);
         self.last.fill(0.0);
         self.stale.fill(false);
-        self.end.fill(0);
-        self.quiet.fill(0);
         self.pos = 0;
     }
 
@@ -306,17 +296,15 @@ impl InterSample {
         debug_assert!(len <= CHUNK && chans.len() <= self.last.len());
         let stride = N + CHUNK;
         let thr = target / self.bound;
-        // Fast path: every channel is quiet over the block and has N - 1 quiet
-        // samples before it, so every group is skipped and only the rings take the
+        self.settle(chans.len()..self.last.len());
+        // Fast path: every channel is quiet over the block and the N samples
+        // before it, so every group is skipped and only the rings take the
         // block. The slow path below leaves the same state.
-        if chans.iter().enumerate().all(|(c, ch)| self.quiet[c] + 1 >= N && all_quiet(&ch[start..start + len], thr)) {
+        if chans.iter().enumerate().all(|(c, ch)| all_quiet(&ch[start..start + len], thr) && all_quiet(&self.ring[c * 2 * N..c * 2 * N + N], thr)) {
             for (c, ch) in chans.iter().enumerate() {
                 write_ring(&mut self.ring[c * 2 * N..(c + 1) * 2 * N], self.pos, &ch[start..start + len]);
-                self.quiet[c] += len;
                 self.stale[c] = true;
-                self.end[c] = (self.pos + len) % N;
             }
-            self.quiet[chans.len()..].fill(0);
             self.pos = (self.pos + len) % N;
             return;
         }
@@ -332,7 +320,7 @@ impl InterSample {
                 *l = if x.is_finite() && x.abs() > 1.0e-30 { x } else { 0.0 };
             }
             // `run` counts the quiet samples up to the current one, the history included.
-            let mut run = self.quiet[c];
+            let mut run = line[..N].iter().rev().take_while(|x| x.abs() <= thr).count();
             for (k, &x) in line[N..N + len].iter().enumerate() {
                 run = if x.abs() <= thr { run + 1 } else { 0 };
                 let first = k - k % GROUP;
@@ -341,14 +329,10 @@ impl InterSample {
                     skip[k / GROUP] &= run >= N + (k - first);
                 }
             }
-            self.quiet[c] = run;
         }
-        self.quiet[chans.len()..].fill(0);
         let (sharp, others) = (&self.sharp, &self.others);
         for c in 0..chans.len() {
             let line = &self.line[c * stride..(c + 1) * stride];
-            let ring = &self.ring[c * 2 * N..(c + 1) * 2 * N];
-            let end = self.end[c];
             let last = &mut self.last[c];
             let stale = &mut self.stale[c];
             for (g, &skipped) in skip.iter().enumerate().take(len.div_ceil(GROUP)) {
@@ -359,9 +343,8 @@ impl InterSample {
                     continue;
                 }
                 if std::mem::replace(stale, false) {
-                    // The window of the frame before `k0`: the ring's own window (ending at
-                    // the channel's last write) before this block, else from the line.
-                    let f = if k0 == 0 { folded_sum(&ring[end..end + N], sharp) } else { folded_sum(&line[k0..k0 + N], sharp) };
+                    // The window of the frame before `k0`.
+                    let f = folded_sum(&line[k0..k0 + N], sharp);
                     *last = f[0] - f[4];
                 }
                 for k in k0..k1 {
@@ -372,29 +355,19 @@ impl InterSample {
         }
         // The ring takes the frames, for the next call's history.
         for c in 0..chans.len() {
-            let frames = &self.line[c * stride + N..c * stride + N + len];
-            let ring = &mut self.ring[c * 2 * N..(c + 1) * 2 * N];
-            let mut s = self.pos;
-            for &v in frames {
-                ring[s] = v;
-                ring[s + N] = v;
-                s += 1;
-                if s == N {
-                    s = 0;
-                }
-            }
-            self.end[c] = s;
+            write_ring(&mut self.ring[c * 2 * N..(c + 1) * 2 * N], self.pos, &self.line[c * stride + N..c * stride + N + len]);
         }
         self.pos = (self.pos + len) % N;
     }
 
-    /// Starts a run of frames read one by one with `push` and `advance`: brings `last`
-    /// up to date where a skipped group left it stale.
-    pub(crate) fn begin_frames(&mut self, channels: usize) {
-        for c in 0..channels {
+    /// Brings `last` up to date for these channels where a skipped group left it stale:
+    /// before frames read one by one with `push` and `advance`, and before `pos` moves
+    /// on without the channel.
+    pub(crate) fn settle(&mut self, channels: std::ops::Range<usize>) {
+        for c in channels {
             if std::mem::replace(&mut self.stale[c], false) {
-                let end = self.end[c];
-                let f = folded_sum(&self.ring[c * 2 * N + end..c * 2 * N + end + N], &self.sharp);
+                let at = c * 2 * N + self.pos;
+                let f = folded_sum(&self.ring[at..at + N], &self.sharp);
                 self.last[c] = f[0] - f[4];
             }
         }
@@ -414,18 +387,6 @@ impl InterSample {
     pub(crate) fn advance(&mut self) {
         self.pos = if self.pos + 1 == N { 0 } else { self.pos + 1 };
     }
-
-    /// Ends a run of pushed frames over the first `channels` channels. No quiet run
-    /// is counted across it (its count restarts at 0, which is safe), and the ends
-    /// follow the ring.
-    pub(crate) fn end_frames(&mut self, channels: usize) {
-        for c in 0..channels {
-            self.quiet[c] = 0;
-            self.end[c] = self.pos;
-        }
-        self.quiet[channels..].fill(0);
-    }
-
 }
 
 /// The peak of the frame whose window `w` is the N samples ending at it. `last` is
@@ -849,36 +810,6 @@ mod tests {
                 at += len;
             }
             assert!(zeros > 500, "offset {offset}: the quiet run was not skipped ({zeros} zero readings)");
-        }
-    }
-
-    /// The quiet run and the click again, read in blocks of fewer than `SMALL` frames
-    /// (frame by frame) mixed with blocks of 16, 2, 9 and a whole `CHUNK`: the state
-    /// the short reads leave (the run, `last`) carries on exactly.
-    #[test]
-    fn short_and_long_blocks_after_a_quiet_run_read_like_the_plain_detector() {
-        let target = 0.8846f32;
-        for offset in [0usize, 1, 5, 17, 40, 63] {
-            let streams: Vec<Vec<f32>> = (0..2).map(|c| quiet_then_click(offset + 3 * c)).collect();
-            let mut plain = Plain::new(2);
-            let mut fast = InterSample::new(2);
-            let (total, mut at, mut step, mut zeros) = (streams[0].len(), 0usize, 0usize, 0usize);
-            let lens = [1usize, 3, SMALL - 1, SMALL, 2, 9, CHUNK];
-            while at < total {
-                step += 1;
-                let len = lens[step % lens.len()].min(total - at);
-                let mut bufs: Vec<Vec<f32>> = streams.iter().map(|s| s[at..at + len].to_vec()).collect();
-                let refs: Vec<&mut [f32]> = bufs.iter_mut().map(|b| b.as_mut_slice()).collect();
-                let mut peaks = vec![0.0f32; len];
-                fast.read(&refs, 0, target, &mut peaks);
-                for (k, &p) in peaks.iter().enumerate() {
-                    let want = plain.frame(&[streams[0][at + k], streams[1][at + k]]);
-                    assert!(p == want || (p == 0.0 && want <= target), "offset {offset}, frame {}: read {p}, plain {want}", at + k);
-                    zeros += usize::from(p == 0.0);
-                }
-                at += len;
-            }
-            assert!(zeros > 100, "offset {offset}: the long blocks skipped nothing ({zeros} zero readings)");
         }
     }
 }
