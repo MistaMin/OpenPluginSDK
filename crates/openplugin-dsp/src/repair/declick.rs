@@ -351,6 +351,8 @@ pub struct Declick {
     monitor: f32,
     monitor_step: f32,
     scratch: Scratch,
+    #[cfg(test)]
+    skip_silent: bool,
 }
 
 impl Declick {
@@ -429,6 +431,8 @@ impl Declick {
             monitor: 0.0,
             monitor_step: 1.0 / (GLIDE_S * 48_000.0 * ratio),
             scratch,
+            #[cfg(test)]
+            skip_silent: true,
         }
     }
 
@@ -569,6 +573,15 @@ impl Declick {
         let round = stage / per_round;
         let k = stage % per_round;
         let prep_stages = (FIT_CHUNKS + SCORE_CHUNKS) * count;
+        #[cfg(test)]
+        let skip = self.skip_silent;
+        #[cfg(not(test))]
+        let skip = true;
+        // Nothing can be flagged in a silent block: end it as `decide` does when it finds nothing.
+        if stage == 0 && skip && self.channels.iter().all(|c| c.fixed.iter().all(|v| *v == 0.0)) {
+            self.done = self.stages.saturating_sub(1);
+            return;
+        }
         if k == prep_stages {
             let (any, stop) = self.decide();
             self.early_stop = stop;
@@ -850,9 +863,14 @@ fn fit_chunk(x: &[f32], ar: &mut [f64], chunk: usize, round: usize, sizes: Sizes
     let lags = ar.len();
     let lo = chunk * lags / FIT_CHUNKS;
     let hi = (chunk + 1) * lags / FIT_CHUNKS;
-    for (i, r) in s.autocorr[lo..hi].iter_mut().enumerate() {
-        let lag = lo + i;
-        *r = dot(&s.windowed[..n - lag], &s.windowed[lag..]);
+    let mut lag = lo;
+    while lag + 4 <= hi {
+        let r = dot4(&s.windowed, lag);
+        s.autocorr[lag..lag + 4].copy_from_slice(&r);
+        lag += 4;
+    }
+    for lag in lag..hi {
+        s.autocorr[lag] = dot(&s.windowed[..n - lag], &s.windowed[lag..]);
     }
     if chunk + 1 < FIT_CHUNKS {
         return;
@@ -871,6 +889,37 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
         }
     }
     lanes.iter().sum::<f64>() + tail
+}
+
+/// [`dot`] of `x` with itself at `lag..lag + 4`: the same four sums per lag.
+fn dot4(x: &[f64], lag: usize) -> [f64; 4] {
+    let n = x.len();
+    let mut lanes = [[0.0f64; 4]; 4];
+    let common = (n - lag - 3) / 4 * 4;
+    let far = &x[lag..];
+    let mut i = 0;
+    while i < common {
+        let a: &[f64; 4] = x[i..i + 4].try_into().unwrap();
+        let b: &[f64; 7] = far[i..i + 7].try_into().unwrap();
+        for (l, lanes) in lanes.iter_mut().enumerate() {
+            for k in 0..4 {
+                lanes[k] += a[k] * b[l + k];
+            }
+        }
+        i += 4;
+    }
+    std::array::from_fn(|l| {
+        let (a, b) = (&x[common..n - lag - l], &x[lag + l + common..]);
+        let (a4, b4) = (a.chunks_exact(4), b.chunks_exact(4));
+        let tail: f64 = a4.remainder().iter().zip(b4.remainder()).map(|(x, y)| x * y).sum();
+        let mut lanes = lanes[l];
+        for (x, y) in a4.zip(b4) {
+            for k in 0..4 {
+                lanes[k] += x[k] * y[k];
+            }
+        }
+        lanes.iter().sum::<f64>() + tail
+    })
 }
 
 /// Sub-stage `0..10` of scoring channel `c` into `s.score` and updating segment stats.
@@ -1550,6 +1599,136 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn four_lags_at_once_keep_each_lags_sum_order() {
+        let mut state = 0x0123_4567_89ab_cdef_u64;
+        for &rate in &[8_000.0f32, 44_100.0, 48_000.0, 96_000.0, 120_000.0, 192_000.0, 705_600.0] {
+            let sizes = Sizes::new(rate);
+            let n = sizes.block;
+            let x: Vec<f64> = (0..n)
+                .map(|_| (next_u64(&mut state) >> 11) as f64 / (1u64 << 53) as f64 - 0.5)
+                .collect();
+            let lags = sizes.order + 1;
+            let mut lag = 0;
+            while lag + 4 <= lags {
+                let r = dot4(&x, lag);
+                for l in 0..4 {
+                    let want = dot(&x[..n - lag - l], &x[lag + l..]);
+                    assert_eq!(r[l].to_bits(), want.to_bits(), "rate {rate} lag {} l {l}", lag + l);
+                }
+                lag += 4;
+            }
+        }
+        for n in 8..40usize {
+            let x: Vec<f64> = (0..n).map(|i| ((i * 7) % 13) as f64 * 0.125 - 0.5).collect();
+            for lag in 0..=3.min(n - 4) {
+                let r = dot4(&x, lag);
+                for l in 0..4 {
+                    let want = dot(&x[..n - lag - l], &x[lag + l..]);
+                    assert_eq!(r[l].to_bits(), want.to_bits(), "n {n} lag {lag} l {l}");
+                }
+            }
+        }
+    }
+
+    fn noisy_block(frames: usize, channels: usize, seed: u64, click: bool) -> Vec<Vec<f32>> {
+        let mut state = seed;
+        (0..channels)
+            .map(|ch| {
+                (0..frames)
+                    .map(|i| {
+                        let noise = (next_u64(&mut state) >> 40) as f32 / (1u64 << 24) as f32 - 0.5;
+                        let mut v = 0.15 * (i as f32 * 0.07 + ch as f32).sin() + 0.01 * noise;
+                        if click && i == frames / 3 && ch == 0 {
+                            v += 0.8;
+                        }
+                        v
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn compare_skip_with_plain(
+        config: DeclickConfig,
+        initial: DeclickParams,
+        blocks: &[Vec<Vec<f32>>],
+        resets: &[usize],
+        changes: &[(usize, DeclickParams)],
+    ) {
+        let mut fast = Declick::new(config);
+        let mut plain = Declick::new(config);
+        plain.skip_silent = false;
+        fast.set_params(initial);
+        plain.set_params(initial);
+        for (bi, block) in blocks.iter().enumerate() {
+            if resets.contains(&bi) {
+                fast.reset();
+                plain.reset();
+            }
+            if let Some((_, p)) = changes.iter().find(|(at, _)| *at == bi) {
+                fast.set_params(*p);
+                plain.set_params(*p);
+            }
+            let frames = block[0].len();
+            let mut a = block.clone();
+            let mut b = block.clone();
+            let mut ia: Vec<&mut [f32]> = a.iter_mut().map(|c| &mut c[..]).collect();
+            let mut ib: Vec<&mut [f32]> = b.iter_mut().map(|c| &mut c[..]).collect();
+            fast.process(&mut ia, frames);
+            plain.process(&mut ib, frames);
+            for (ci, (ca, cb)) in a.iter().zip(&b).enumerate() {
+                for (k, (x, y)) in ca.iter().zip(cb).enumerate() {
+                    assert_eq!(x.to_bits(), y.to_bits(), "block {bi} channel {ci} sample {k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn silent_block_skip_matches_plain() {
+        let clicks = DeclickParams { sensitivity: 0.5, mode: DeclickMode::Clicks, monitor_removed: false };
+        let crackle = DeclickParams { sensitivity: 0.9, mode: DeclickMode::Crackle, monitor_removed: true };
+        for &(rate, channels) in &[(48_000.0f32, 2usize), (96_000.0, 1), (8_000.0, 3), (120_000.0, 2)] {
+            let n = 768;
+            let silence = vec![vec![0.0f32; n]; channels];
+            let hostile: Vec<Vec<f32>> = (0..channels)
+                .map(|c| {
+                    (0..n)
+                        .map(|i| match (i + c) % 5 {
+                            0 => f32::NAN,
+                            1 => f32::INFINITY,
+                            2 => -0.0,
+                            3 => 1e-40,
+                            _ => f32::NEG_INFINITY,
+                        })
+                        .collect()
+                })
+                .collect();
+            let music = noisy_block(n, channels, 1, true);
+            let mut one_side = vec![vec![0.0f32; n]; channels];
+            one_side[channels - 1] = noisy_block(n, 1, 2, true).remove(0);
+            let blocks = vec![
+                silence.clone(),
+                music.clone(),
+                silence.clone(),
+                hostile,
+                music.clone(),
+                silence.clone(),
+                one_side,
+                silence.clone(),
+                music,
+            ];
+            compare_skip_with_plain(
+                DeclickConfig::new(rate, channels),
+                clicks,
+                &blocks,
+                &[2, 5],
+                &[(3, crackle), (6, clicks)],
+            );
         }
     }
 
