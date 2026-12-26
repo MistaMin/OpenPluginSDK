@@ -1209,7 +1209,7 @@ impl Framebuffer {
                 hi = hi.max((l.ceil() + 1.0).clamp(x0f, x1f) as usize);
             }
             let mut c = 0;
-            // `short`: pixels before it sit in a stretch too short for `clear_run`, scanned once. `skip`: pixels before it a run painted.
+            // `short`: pixels before it sit in a stretch too short for a run, scanned once. `skip`: pixels before it a run painted.
             let (mut short, mut skip) = (lo, lo);
             for xx in lo..hi {
                 if RUNS && xx < skip { continue; }
@@ -1217,19 +1217,12 @@ impl Framebuffer {
                 while c < cross.len() && cross[c] <= px { c += 1; }
                 let inside = (cross.len() - c) % 2 == 1;
                 if RUNS && inside && xx >= short && near[xx - x0] == f32::MAX {
-                    // Inside, untouched by any edge and whole under the clip: one row run, as `paint_fill_ellipse` does it.
-                    // Such pixels have `near` at f32::MAX already, so there is nothing to reset.
-                    let (mut end, mut ce) = (xx, c);
-                    while end < hi {
-                        let pe = end as f32 + 0.5;
-                        while ce < cross.len() && cross[ce] <= pe { ce += 1; }
-                        if (cross.len() - ce) % 2 == 0 || near[end - x0] != f32::MAX || clip_factor(clips, no_clip, pe, py) != 1.0 { break; }
-                        end += 1;
-                    }
-                    let (l, h) = clear_run(xx, end, end, |cx| clip_factor(clips, no_clip, cx, py));
-                    if l < h {
-                        self.fill_row(yy, l, h, py, fill);
-                        skip = h;
+                    // Inside, untouched by any edge and whole under the clip: one row run. It holds no crossing, for one of
+                    // the two pixels beside a crossing lies within 0.5 of it and is measured. `near` stays f32::MAX there.
+                    let end = (xx..hi).find(|&e| near[e - x0] != f32::MAX || clip_factor(clips, no_clip, e as f32 + 0.5, py) != 1.0).unwrap_or(hi);
+                    if end >= xx + 8 {
+                        self.fill_row(yy, xx, end, py, fill);
+                        skip = end;
                         continue;
                     }
                     short = end;
@@ -2453,7 +2446,7 @@ mod tests {
 
     #[test]
     fn fill_polys_keep_the_per_pixel_pixels() {
-        let polys: [Vec<Point>; 9] = [
+        let polys: [Vec<Point>; 11] = [
             vec![Point::new(20.0, 20.0), Point::new(120.5, 20.0), Point::new(120.5, 90.25), Point::new(20.0, 90.25)],
             (0..60).map(|i| Point::new(8.0 + i as f32 * 2.5, 70.0 + 90.0 * (i as f32 * 2.3).sin())).collect(),
             (0..40).map(|i| Point::new(8.0 + i as f32 * 4.0, 60.0 + 30.0 * (i as f32 * 0.7).sin())).collect(),
@@ -2463,6 +2456,9 @@ mod tests {
             vec![Point::new(10.0, 60.0), Point::new(170.0, 60.0), Point::new(90.0, 61.0)],
             vec![Point::new(20.0, 20.0), Point::new(f32::NAN, 60.0), Point::new(90.0, 75.5)],
             vec![Point::new(5e6, 0.0), Point::new(0.0, 5e6), Point::new(-5e6, 0.0)],
+            // Past the limit `seg_dist` rounds by more than AA_GUARD; the last one tells which end a crossing is computed from.
+            vec![Point::new(-3.49e6, -1.223e6), Point::new(185.2, 122.8), Point::new(-7.31e5, 3.594e6)],
+            vec![Point::new(171.8, 21.8), Point::new(54.3, 39.7), Point::new(143.9, 14.1)],
         ];
         let (top, bottom) = (Color(0xff204060), Color(0xffc08040));
         for pts in &polys {
