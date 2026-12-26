@@ -225,13 +225,13 @@ fn parity(x: usize) -> f32 {
 pub struct FdnReverb {
     sample_rate: f32,
     n: usize,
-    lines: Vec<Ring>,
-    delays: Vec<usize>,
-    d_cur: Vec<f32>,
-    interp: Vec<f32>,
-    absorb: Vec<Absorb>,
-    lfo_phase: Vec<f32>,
-    lfo_inc: Vec<f32>,
+    lines: [Ring; 16],
+    delays: [usize; 16],
+    d_cur: [f32; 16],
+    interp: [f32; 16],
+    absorb: [Absorb; 16],
+    lfo_phase: [f32; 16],
+    lfo_inc: [f32; 16],
     in_l: [f32; 16],
     in_r: [f32; 16],
     out_l: [f32; 16],
@@ -263,13 +263,13 @@ impl FdnReverb {
         let mut s = Self {
             sample_rate: 48_000.0,
             n,
-            lines: Vec::new(),
-            delays: Vec::new(),
-            d_cur: Vec::new(),
-            interp: Vec::new(),
-            absorb: Vec::new(),
-            lfo_phase: Vec::new(),
-            lfo_inc: Vec::new(),
+            lines: std::array::from_fn(|_| Ring::new(0)),
+            delays: [0; 16],
+            d_cur: [0.0; 16],
+            interp: [0.0; 16],
+            absorb: [Absorb::NEUTRAL; 16],
+            lfo_phase: [0.0; 16],
+            lfo_inc: [0.0; 16],
             in_l: [0.0; 16],
             in_r: [0.0; 16],
             out_l: [0.0; 16],
@@ -314,13 +314,15 @@ impl FdnReverb {
         let max_len = (f64::from(FDN_SIZE_RANGE.1) * BASE_MAX_MS * f64::from(fs) / 1000.0 * 1.1) as usize
             + 96
             + (MOD_MAX_MS * 0.001 * fs) as usize * 2;
-        self.lines = (0..n).map(|_| Ring::new(max_len)).collect();
-        self.delays = vec![0; n];
-        self.d_cur = vec![0.0; n];
-        self.interp = vec![0.0; n];
-        self.absorb = vec![Absorb::NEUTRAL; n];
-        self.lfo_phase = vec![0.0; n];
-        self.lfo_inc = vec![0.0; n];
+        for i in 0..n {
+            self.lines[i] = Ring::new(max_len);
+        }
+        self.delays = [0; 16];
+        self.d_cur = [0.0; 16];
+        self.interp = [0.0; 16];
+        self.absorb = [Absorb::NEUTRAL; 16];
+        self.lfo_phase = [0.0; 16];
+        self.lfo_inc = [0.0; 16];
         let mut early = EarlyReflections::new(fs);
         early.set_level(self.early.level());
         early.set_pattern(crate::early::EarlyPattern::SmallRoom);
@@ -415,7 +417,7 @@ impl FdnReverb {
 
     /// Current delay line lengths in samples (distinct primes, so mutually prime).
     pub fn delay_lengths(&self) -> &[usize] {
-        &self.delays
+        &self.delays[..self.n]
     }
 
     /// Reverberation time, in seconds for -60 dB, at the three reference
@@ -516,7 +518,7 @@ impl FdnReverb {
     /// [`Self::is_frozen`] the tail is infinite; report `Tail::Infinite`.
     pub fn tail_samples(&self) -> usize {
         let rt = self.rt60.iter().fold(0.0f32, |a, b| a.max(*b));
-        let longest = self.delays.last().copied().unwrap_or(0);
+        let longest = self.delays[self.n - 1];
         let early = self.early.longest_tap_samples();
         (rt * self.sample_rate).ceil() as usize + self.pre.target_samples() + longest.max(early)
     }
@@ -550,38 +552,50 @@ impl FdnReverb {
         let (el, er) = self.early.process_frame(pl, pr);
 
         let mut y = [0.0f32; 16];
+        let y = &mut y[..n];
+        let d_cur = &mut self.d_cur[..n];
+        let delays = &self.delays[..n];
+        let lines = &mut self.lines[..n];
+        let interp = &mut self.interp[..n];
+        let absorb = &mut self.absorb[..n];
+        let lfo_phase = &mut self.lfo_phase[..n];
+        let lfo_inc = &self.lfo_inc[..n];
+        let out_l = &self.out_l[..n];
+        let out_r = &self.out_r[..n];
+        let mod_samples = self.mod_samples;
         let mut wl = 0.0;
         let mut wr = 0.0;
         for i in 0..n {
-            let c = self.d_cur[i];
-            let t = self.delays[i] as f32;
-            self.d_cur[i] = c + (t - c).clamp(-SLEW, SLEW);
-            let shift = if self.mod_samples > 0.0 {
-                let ph = self.lfo_phase[i];
-                let mut next = ph + self.lfo_inc[i];
+            let c = d_cur[i];
+            let t = delays[i] as f32;
+            let c = c + (t - c).clamp(-SLEW, SLEW);
+            d_cur[i] = c;
+            let shift = if mod_samples > 0.0 {
+                let ph = lfo_phase[i];
+                let mut next = ph + lfo_inc[i];
                 if next > std::f32::consts::TAU {
                     next -= std::f32::consts::TAU;
                 }
-                self.lfo_phase[i] = next;
-                ph.sin() * self.mod_samples
+                lfo_phase[i] = next;
+                ph.sin() * mod_samples
             } else {
                 0.0
             };
-            let raw = self.lines[i].at_allpass(self.d_cur[i] + shift, &mut self.interp[i]);
-            let v = self.absorb[i].tick(raw);
+            let raw = lines[i].at_allpass(c + shift, &mut interp[i]);
+            let v = absorb[i].tick(raw);
             y[i] = v;
-            wl += v * self.out_l[i];
-            wr += v * self.out_r[i];
+            wl += v * out_l[i];
+            wr += v * out_r[i];
         }
 
         match self.matrix {
             FdnMatrix::Householder => {
                 let mut s = 0.0;
-                for v in &y[..n] {
+                for v in y.iter() {
                     s += *v;
                 }
                 s *= 2.0 / n as f32;
-                for v in &mut y[..n] {
+                for v in y.iter_mut() {
                     *v -= s;
                 }
             }
@@ -600,14 +614,16 @@ impl FdnReverb {
                     h *= 2;
                 }
                 let norm = 1.0 / (n as f32).sqrt();
-                for v in &mut y[..n] {
+                for v in y.iter_mut() {
                     *v *= norm;
                 }
             }
         }
 
+        let in_l = &self.in_l[..n];
+        let in_r = &self.in_r[..n];
         for i in 0..n {
-            let inj = self.in_l[i] * pl + self.in_r[i] * pr;
+            let inj = in_l[i] * pl + in_r[i] * pr;
             self.lines[i].push(flush(y[i] + inj));
         }
 
@@ -697,7 +713,7 @@ mod tests {
     fn the_modulation_of_the_lines_starts_spread_over_a_whole_turn() {
         for lines in [8usize, 16] {
             let r = FdnReverb::new(48_000.0, lines);
-            let sum: f32 = r.lfo_phase.iter().map(|p| p.sin()).sum();
+            let sum: f32 = r.lfo_phase[..lines].iter().map(|p| p.sin()).sum();
             assert!(sum.abs() < 1e-6 * lines as f32, "{lines} lines: the sines add up to {sum}");
         }
     }

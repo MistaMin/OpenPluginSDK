@@ -255,6 +255,9 @@ impl EarlyReflections {
     pub fn process_frame(&mut self, l: f32, r: f32) -> (f32, f32) {
         let m = 0.5 * (clean(l) + clean(r));
         self.ring.push(flush(m));
+        if self.level == 0.0 {
+            return (0.0, 0.0);
+        }
         let mut ol = 0.0;
         let mut or = 0.0;
         for s in &self.slots[..self.count] {
@@ -304,6 +307,62 @@ mod tests {
         assert_eq!(e.longest_tap_samples(), 96);
         let (a, b) = e.process_frame(f32::NAN, f32::INFINITY);
         assert!(a == 0.0 && b == 0.0);
+    }
+
+    #[test]
+    fn zero_level_matches_the_tap_loop() {
+        fn plain(e: &mut EarlyReflections, l: f32, r: f32) -> (f32, f32) {
+            let m = 0.5 * (clean(l) + clean(r));
+            e.ring.push(flush(m));
+            let mut ol = 0.0;
+            let mut or = 0.0;
+            for s in &e.slots[..e.count] {
+                let v = e.ring.at(s.delay + 1);
+                ol += v * s.gl;
+                or += v * s.gr;
+            }
+            (ol, or)
+        }
+        let mut seed = 7u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+        };
+        for pattern in [
+            EarlyPattern::SmallRoom,
+            EarlyPattern::LargeRoom,
+            EarlyPattern::Hall,
+            EarlyPattern::Dense,
+            EarlyPattern::Slap,
+        ] {
+            let mut a = EarlyReflections::new(48_000.0);
+            let mut b = EarlyReflections::new(48_000.0);
+            for e in [&mut a, &mut b] {
+                e.set_pattern(pattern);
+                e.set_size(1.3);
+            }
+            for &level in &[0.0f32, 0.4, 0.0, -0.0, 1.0, 0.0] {
+                for e in [&mut a, &mut b] {
+                    e.set_level(level);
+                }
+                if level == 1.0 {
+                    for e in [&mut a, &mut b] {
+                        e.reset();
+                    }
+                }
+                for i in 0..300 {
+                    let (l, r) = match i {
+                        7 => (f32::NAN, f32::INFINITY),
+                        11 => (0.0, -0.0),
+                        _ => (next(), next()),
+                    };
+                    let got = a.process_frame(l, r);
+                    let want = plain(&mut b, l, r);
+                    assert_eq!(got.0.to_bits(), want.0.to_bits(), "{pattern:?} {level} frame {i}");
+                    assert_eq!(got.1.to_bits(), want.1.to_bits(), "{pattern:?} {level} frame {i}");
+                }
+            }
+        }
     }
 
     #[test]
