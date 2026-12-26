@@ -545,15 +545,19 @@ impl KnobModel {
         }
         (0.5 * (up - down), wide.max(0.5 * (up + down)))
     }
-    /// Stable-within-process identity of the model for cache keys.
-    pub(crate) fn fingerprint(&self) -> u64 {
-        hash_debug(self)
+    /// Exact identity of the model for cache keys: two models give the same words only when equal.
+    pub(crate) fn fingerprint(&self) -> Bits {
+        let mut v = Vec::with_capacity(320);
+        put_model(&mut v, self);
+        v
     }
 }
 
 impl Rig {
-    pub(crate) fn fingerprint(&self) -> u64 {
-        hash_debug(self)
+    pub(crate) fn fingerprint(&self) -> Bits {
+        let mut v = Vec::with_capacity(13);
+        put_rig(&mut v, self);
+        v
     }
     /// Identity of everything but the panel colour (what the environment maps depend on).
     pub(crate) fn env_fingerprint(&self) -> u64 {
@@ -561,9 +565,136 @@ impl Rig {
     }
 }
 
+/// Cache identity: the bits of every field. Vectors carry their length, options and enums a tag,
+/// so the words of two values are the same only when the values are.
+pub(crate) type Bits = Vec<u32>;
+
+fn put_f(v: &mut Bits, xs: &[f32]) {
+    v.extend(xs.iter().map(|x| x.to_bits()));
+}
+
+fn put_material(v: &mut Bits, m: &Material) {
+    put_f(v, &m.base);
+    put_f(v, &[m.metallic, m.roughness, m.f0, m.anisotropy, m.clear_coat, m.grain, m.accent, m.accent_shade, m.rings, m.wood, m.sheen, m.translucency]);
+}
+
+fn put_segments(v: &mut Bits, s: &[Segment]) {
+    v.push(s.len() as u32);
+    for g in s {
+        put_f(v, &[g.r0, g.r1, g.h0, g.h1]);
+        v.push(g.shape as u32);
+        put_material(v, &g.material);
+    }
+}
+
+fn put_pointer(v: &mut Bits, p: &Pointer) {
+    v.push(p.kind as u32);
+    put_f(v, &[p.r0, p.r1, p.width, p.depth]);
+    put_material(v, &p.material);
+}
+
+fn put_angular(v: &mut Bits, a: &[Angular]) {
+    v.push(a.len() as u32);
+    for g in a {
+        match g.kind {
+            AngularKind::Knurl => v.push(0),
+            AngularKind::Flutes => v.push(1),
+            AngularKind::Scallops => v.push(2),
+            AngularKind::Teeth { duty } => {
+                v.push(3);
+                put_f(v, &[duty]);
+            }
+            AngularKind::Bar { tip_width, tail_width, tail } => {
+                v.push(4);
+                put_f(v, &[tip_width, tail_width, tail]);
+            }
+        }
+        v.push(g.count);
+        put_f(v, &[g.depth, g.r_in, g.r_out]);
+    }
+}
+
+fn put_plan(v: &mut Bits, p: &Plan) {
+    match *p {
+        Plan::Round => v.push(0),
+        Plan::Polygon { sides, rounding } => {
+            v.push(1);
+            v.push(sides);
+            put_f(v, &[rounding]);
+        }
+        Plan::Bar { tip, tail, tip_width, tail_width, rounding } => {
+            v.push(2);
+            put_f(v, &[tip, tail, tip_width, tail_width, rounding]);
+        }
+    }
+}
+
+fn put_model(v: &mut Bits, m: &KnobModel) {
+    put_segments(v, &m.profile);
+    put_segments(v, &m.under);
+    put_angular(v, &m.angular);
+    v.push(m.pointer.is_some() as u32);
+    if let Some(p) = &m.pointer {
+        put_pointer(v, p);
+    }
+    put_f(v, &[m.height, m.edge]);
+    put_plan(v, &m.plan);
+    v.push(m.parts.len() as u32);
+    for p in &m.parts {
+        put_segments(v, &p.profile);
+        put_plan(v, &p.plan);
+        put_angular(v, &p.angular);
+    }
+    v.push(m.marks.len() as u32);
+    for p in &m.marks {
+        put_pointer(v, p);
+    }
+    v.push(m.insert.is_some() as u32);
+    if let Some(i) = &m.insert {
+        put_f(v, &[i.r, i.depth]);
+        put_material(v, &i.material);
+    }
+    v.push(m.screw.is_some() as u32);
+    if let Some(s) = &m.screw {
+        put_f(v, &[s.angle, s.height, s.radius]);
+    }
+}
+
+fn put_rig(v: &mut Bits, r: &Rig) {
+    put_f(v, &[r.key_azimuth, r.key_elevation, r.key_intensity, r.key_size, r.shadow_softness, r.ambient, r.environment]);
+    v.push(r.floor.0);
+    put_f(v, &[r.tilt, r.shadow, r.occlusion, r.rim]);
+}
+
 fn hash_debug<T: std::fmt::Debug>(v: &T) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     format!("{v:?}").hash(&mut h);
     h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::knob3d::{preset, style_model, PRESETS, STYLE_CODES};
+
+    /// Two built-in models share a cache key exactly when they are equal, and a one-ulp change
+    /// of one field is another key.
+    #[test]
+    fn cache_keys_tell_models_and_rigs_apart_exactly() {
+        let models: Vec<KnobModel> = PRESETS.iter().filter_map(|c| preset(c)).chain(STYLE_CODES.iter().filter_map(|c| style_model(c))).collect();
+        assert!(models.len() > 15);
+        let keys: Vec<Bits> = models.iter().map(KnobModel::fingerprint).collect();
+        for i in 0..models.len() {
+            for j in 0..models.len() {
+                assert_eq!(keys[i] == keys[j], models[i] == models[j], "models {i} and {j}");
+            }
+        }
+        let mut m = models[0].clone();
+        m.height = f32::from_bits(m.height.to_bits() + 1);
+        assert_ne!(m.fingerprint(), models[0].fingerprint());
+        let rig = Rig::studio();
+        let lit = Rig { rim: f32::from_bits(rig.rim.to_bits() + 1), ..rig };
+        assert_ne!(lit.fingerprint(), rig.fingerprint());
+    }
 }
