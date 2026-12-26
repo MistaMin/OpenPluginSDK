@@ -78,6 +78,40 @@ impl Default for GainComputer {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CurveParams {
+    mode: DynamicsMode,
+    threshold_db: f32,
+    knee_w: f32,
+    slope: f32,
+    exp_ratio: f32,
+    range: f32,
+    hysteresis: f32,
+}
+
+impl CurveParams {
+    fn from_fields(
+        mode: DynamicsMode,
+        threshold_db: f32,
+        knee_db: f32,
+        ratio: f32,
+        range_db: f32,
+        hysteresis_db: f32,
+    ) -> Self {
+        let knee_w = knee_db.max(0.0);
+        let r = if ratio.is_nan() { 1.0 } else { ratio.max(1.0) };
+        Self {
+            mode,
+            threshold_db,
+            knee_w,
+            slope: 1.0 / r - 1.0, // -1 for r = infinity
+            exp_ratio: if mode == DynamicsMode::Gate || !r.is_finite() { 1.0e6 } else { r },
+            range: range_db.max(0.0),
+            hysteresis: hysteresis_db.max(0.0),
+        }
+    }
+}
+
 impl GainComputer {
     /// A gain computer with the given mode, threshold (dB), ratio and knee width
     /// (dB); range 120 dB and no hysteresis. Does not allocate.
@@ -97,34 +131,42 @@ impl GainComputer {
 
     #[inline(always)]
     fn curve(&self, level_db: f32, threshold_db: f32) -> f32 {
+        let c = CurveParams::from_fields(
+            self.mode,
+            self.threshold_db,
+            self.knee_db,
+            self.ratio,
+            self.range_db,
+            self.hysteresis_db,
+        );
+        Self::curve_with(level_db, threshold_db, c)
+    }
+
+    #[inline(always)]
+    fn curve_with(level_db: f32, threshold_db: f32, c: CurveParams) -> f32 {
         let x = if level_db.is_nan() { FLOOR_DB } else { level_db.clamp(FLOOR_DB, 400.0) };
-        let w = self.knee_db.max(0.0);
-        let r = if self.ratio.is_nan() { 1.0 } else { self.ratio.max(1.0) };
         let d = x - threshold_db;
-        let g = match self.mode {
+        let g = match c.mode {
             DynamicsMode::Compressor => {
-                if 2.0 * d < -w {
+                if 2.0 * d < -c.knee_w {
                     0.0
-                } else if w > 0.0 && 2.0 * d.abs() <= w {
-                    let slope = 1.0 / r - 1.0; // -1 for r = infinity
-                    slope * (d + w / 2.0) * (d + w / 2.0) / (2.0 * w)
+                } else if c.knee_w > 0.0 && 2.0 * d.abs() <= c.knee_w {
+                    c.slope * (d + c.knee_w / 2.0) * (d + c.knee_w / 2.0) / (2.0 * c.knee_w)
                 } else {
-                    let slope = 1.0 / r - 1.0;
-                    slope * d
+                    c.slope * d
                 }
             }
             DynamicsMode::Expander | DynamicsMode::Gate => {
-                let r = if self.mode == DynamicsMode::Gate || !r.is_finite() { 1.0e6 } else { r };
-                if 2.0 * d > w {
+                if 2.0 * d > c.knee_w {
                     0.0
-                } else if w > 0.0 && 2.0 * d.abs() <= w {
-                    (1.0 - r) * (d - w / 2.0) * (d - w / 2.0) / (2.0 * w)
+                } else if c.knee_w > 0.0 && 2.0 * d.abs() <= c.knee_w {
+                    (1.0 - c.exp_ratio) * (d - c.knee_w / 2.0) * (d - c.knee_w / 2.0) / (2.0 * c.knee_w)
                 } else {
-                    (r - 1.0) * d
+                    (c.exp_ratio - 1.0) * d
                 }
             }
         };
-        g.clamp(-self.range_db.max(0.0), 0.0)
+        g.clamp(-c.range, 0.0)
     }
 
     /// Stateless curve: gain change in dB for `level_db`, using the closed
@@ -138,26 +180,38 @@ impl GainComputer {
         level_db + self.static_gain_db(level_db)
     }
 
+    #[inline(always)]
+    fn gain_db_with(&mut self, level_db: f32, c: CurveParams) -> f32 {
+        match c.mode {
+            DynamicsMode::Compressor => Self::curve_with(level_db, c.threshold_db, c),
+            _ => {
+                let x = if level_db.is_nan() { FLOOR_DB } else { level_db };
+                if x >= c.threshold_db {
+                    self.open = true;
+                } else if x < c.threshold_db - c.hysteresis {
+                    self.open = false;
+                }
+                let t = if self.open { c.threshold_db - c.hysteresis } else { c.threshold_db };
+                Self::curve_with(level_db, t, c)
+            }
+        }
+    }
+
     /// Gain change in dB (zero or negative), with hysteresis for the expander
     /// and gate. A closed gate opens when the level reaches the threshold; an
     /// open one closes below `threshold - hysteresis`, and while open its
     /// curve uses that lower threshold.
     #[inline(always)]
     pub fn gain_db(&mut self, level_db: f32) -> f32 {
-        match self.mode {
-            DynamicsMode::Compressor => self.curve(level_db, self.threshold_db),
-            _ => {
-                let hyst = self.hysteresis_db.max(0.0);
-                let x = if level_db.is_nan() { FLOOR_DB } else { level_db };
-                if x >= self.threshold_db {
-                    self.open = true;
-                } else if x < self.threshold_db - hyst {
-                    self.open = false;
-                }
-                let t = if self.open { self.threshold_db - hyst } else { self.threshold_db };
-                self.curve(level_db, t)
-            }
-        }
+        let c = CurveParams::from_fields(
+            self.mode,
+            self.threshold_db,
+            self.knee_db,
+            self.ratio,
+            self.range_db,
+            self.hysteresis_db,
+        );
+        self.gain_db_with(level_db, c)
     }
 }
 
@@ -291,6 +345,7 @@ pub struct Dynamics {
     gain_smoother: Ballistics,
     computer: GainComputer,
     gain_db: f32,
+    curve: CurveParams,
     makeup_amp: f32,
     gain_amp_key: u32,
     gain_amp: f32,
@@ -301,17 +356,26 @@ impl Dynamics {
     /// (clamped to the SDK's range). Does not allocate.
     pub fn new(sample_rate: f32) -> Self {
         let fs = effective_rate(sample_rate);
+        let params = DynamicsParams::default();
         let mut d = Self {
-            params: DynamicsParams::default(),
+            params,
             follower: EnvelopeFollower::new(fs),
             gain_smoother: Ballistics::new(fs),
             computer: GainComputer::default(),
             gain_db: 0.0,
+            curve: CurveParams::from_fields(
+                params.mode,
+                params.threshold_db,
+                params.knee_db,
+                params.ratio,
+                params.range_db,
+                params.hysteresis_db,
+            ),
             makeup_amp: 1.0,
             gain_amp_key: 0,
             gain_amp: 1.0,
         };
-        d.set_params(DynamicsParams::default());
+        d.set_params(params);
         d
     }
 
@@ -332,6 +396,14 @@ impl Dynamics {
         let old = self.params;
         self.params = p;
         self.makeup_amp = db_to_amp(p.makeup_db);
+        self.curve = CurveParams::from_fields(
+            p.mode,
+            p.threshold_db,
+            p.knee_db,
+            p.ratio,
+            p.range_db,
+            p.hysteresis_db,
+        );
         self.computer.mode = p.mode;
         self.computer.threshold_db = p.threshold_db;
         self.computer.ratio = p.ratio;
@@ -386,7 +458,7 @@ impl Dynamics {
     fn gain<const GAIN: bool>(&mut self, detector: f32, is_comp: bool) -> f32 {
         let g = if GAIN {
             let level = self.follower.detect(detector);
-            let g = self.computer.gain_db(level);
+            let g = self.computer.gain_db_with(level, self.curve);
             // Feed "more attenuation" (compressor) or "more open" (gate) upward.
             let s = self.gain_smoother.step(if is_comp { -g } else { g });
             if is_comp {
@@ -396,7 +468,7 @@ impl Dynamics {
             }
         } else {
             let level = self.follower.process(detector);
-            self.computer.gain_db(level)
+            self.computer.gain_db_with(level, self.curve)
         };
         let g = if g.is_finite() { g.min(0.0) } else { 0.0 };
         self.gain_db = g;
