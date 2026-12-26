@@ -91,6 +91,16 @@ const MAX_HOLD_MS: f32 = 50.0;
 const MARGIN_DB_FRAMES: f32 = 4.5;
 const MAX_MARGIN_DB: f32 = 1.0;
 
+/// `i mod cap` for `i < 2 * cap`, without a division (the ring indices of `process`).
+#[inline]
+fn wrap(i: usize, cap: usize) -> usize {
+    if i >= cap {
+        i - cap
+    } else {
+        i
+    }
+}
+
 /// Lookahead brickwall limiter. See the module docs.
 /// `prepare` and `prepare_with_hold` allocate; `process` and the setters do not.
 ///
@@ -136,6 +146,8 @@ pub struct Limiter {
     avg_pos: usize,
     avg_sum: f64,
     avg_count: usize,
+    // Frames in a row whose smoothed gain was 1 (see `at_unity`).
+    ones: usize,
     release_state: f64,
     n: u64,
     gain: f32,
@@ -197,6 +209,7 @@ impl Limiter {
             avg_pos: 0,
             avg_sum: lookahead as f64,
             avg_count: 0,
+            ones: 0,
             release_state: 1.0,
             n: 0,
             gain: 1.0,
@@ -296,6 +309,7 @@ impl Limiter {
         self.avg_pos = 0;
         self.avg_sum = self.lookahead as f64;
         self.avg_count = 0;
+        self.ones = 0;
         self.release_state = 1.0;
         self.n = 0;
         self.gain = 1.0;
@@ -310,9 +324,45 @@ impl Limiter {
             return;
         }
         let frames = channels[..nc].iter().map(|c| c.len()).min().unwrap_or(0);
-        let cap = self.min_val.len();
+        if frames < intersample::SMALL {
+            self.process_frames(channels, nc, frames);
+            return;
+        }
+        let mut peaks = [0.0f32; intersample::CHUNK];
+        let mut gains = [0.0f32; intersample::CHUNK];
+        let mut start = 0;
+        while start < frames {
+            let len = (frames - start).min(intersample::CHUNK).min(self.delay);
+            let (peaks, gains) = (&mut peaks[..len], &mut gains[..len]);
+            // 1. The peak of each frame: the detector's true peak, or the sample peak.
+            let target = if self.true_peak {
+                let target = self.ceiling * self.margin;
+                peaks.fill(0.0);
+                self.detector.read(&channels[..nc], start, target, peaks);
+                target
+            } else {
+                self.sample_peaks(&channels[..nc], start, peaks);
+                self.ceiling
+            };
+            // No frame of the block is over the target. (Peaks are never NaN, so the largest one decides it.)
+            let below = peaks.iter().fold(0.0f32, |m, &p| m.max(p)) <= target;
+            // 2. to 5. The gain of each frame.
+            self.block_gains(peaks, target, below, gains);
+            // 6. The audio: delayed by `delay` frames and multiplied by the gains.
+            self.block_audio(&mut channels[..nc], start, gains);
+            start += len;
+        }
+    }
+
+    /// `process` for a call of fewer than `intersample::SMALL` frames: the baseline's
+    /// per-frame loop, step for step (the detector is read frame by frame, the gain
+    /// steps are `gain_of`, and the audio is delayed as before).
+    fn process_frames(&mut self, channels: &mut [&mut [f32]], nc: usize, frames: usize) {
+        if self.true_peak {
+            self.detector.settle(0..self.channels);
+        }
         for i in 0..frames {
-            // 1-2. Measure and derive the required gain.
+            // 1-2. Measure the frame.
             let mut peak = 0.0f32;
             let target = if self.true_peak {
                 for (c, ch) in channels[..nc].iter().enumerate() {
@@ -321,8 +371,7 @@ impl Limiter {
                 self.detector.advance();
                 self.ceiling * self.margin
             } else {
-                // The sample the true-peak detector would be reporting on:
-                // `intersample::DELAY` frames back, read from the delay line.
+                // The sample the true-peak detector would be reporting on: `DELAY` frames back.
                 let mut at = self.audio_pos + self.lookahead;
                 if at >= self.delay {
                     at -= self.delay;
@@ -332,56 +381,8 @@ impl Limiter {
                 }
                 self.ceiling
             };
-            // A reading that overflowed to infinity gives gain 0.
-            let u = if peak <= target {
-                1.0
-            } else if peak.is_finite() {
-                target / peak
-            } else {
-                0.0
-            };
-
-            // 3. Sliding minimum over `window` frames.
-            while self.min_len > 0 {
-                let back = (self.min_head + self.min_len - 1) % cap;
-                if self.min_val[back] >= u {
-                    self.min_len -= 1;
-                } else {
-                    break;
-                }
-            }
-            let tail = (self.min_head + self.min_len) % cap;
-            self.min_idx[tail] = self.n;
-            self.min_val[tail] = u;
-            self.min_len += 1;
-            while self.min_len > 0 && self.min_idx[self.min_head] + self.window as u64 <= self.n {
-                self.min_head = (self.min_head + 1) % cap;
-                self.min_len -= 1;
-            }
-            let m = self.min_val[self.min_head];
-
-            // 4. Moving average of the minimum, exact running sum with a
-            //    periodic full recomputation so rounding cannot accumulate.
-            let old = self.avg_ring[self.avg_pos];
-            self.avg_ring[self.avg_pos] = m;
-            self.avg_pos = (self.avg_pos + 1) % self.lookahead;
-            self.avg_sum += m as f64 - old as f64;
-            self.avg_count += 1;
-            if self.avg_count >= self.lookahead {
-                self.avg_count = 0;
-                self.avg_sum = self.avg_ring.iter().map(|&v| v as f64).sum();
-            }
-            let smooth = (self.avg_sum / self.lookahead as f64).min(1.0);
-
-            // 5. Release: recover toward unity, never above the smoothed gain.
-            let recovered = self.release_state + (1.0 - self.release_state) * (1.0 - self.release_coef);
-            self.release_state = recovered.min(smooth);
-            if self.release_state > 1.0 - 1.0e-12 {
-                self.release_state = 1.0;
-            }
-            let g = self.release_state as f32;
-            self.gain = g;
-
+            // 3. to 5. The gain of the frame.
+            let g = self.gain_of(peak, target);
             // 6. Delay the audio and apply the gain.
             for (c, ch) in channels[..nc].iter_mut().enumerate() {
                 let x = if ch[i].is_finite() { ch[i] } else { 0.0 };
@@ -394,7 +395,243 @@ impl Limiter {
             if self.audio_pos == self.delay {
                 self.audio_pos = 0;
             }
-            self.n += 1;
         }
+    }
+
+    /// The sample peaks of the frames `start..start + peaks.len()` (at most
+    /// `CHUNK`). Frame `i` reads the sample that comes out `lookahead` frames
+    /// after it, which is the input of frame `i - DELAY` (a non-finite one as
+    /// 0). The first `DELAY` frames of a block find those in the delay line, the
+    /// others in the block's own inputs, which are not overwritten yet.
+    fn sample_peaks(&self, channels: &[&mut [f32]], start: usize, peaks: &mut [f32]) {
+        let len = peaks.len();
+        let head = len.min(intersample::DELAY);
+        let delay = self.delay;
+        let mut at = self.audio_pos + self.lookahead;
+        if at >= delay {
+            at -= delay;
+        }
+        peaks.fill(0.0);
+        for (c, ch) in channels.iter().enumerate() {
+            let line = &self.audio[c * delay..(c + 1) * delay];
+            let s1 = head.min(delay - at);
+            fold_abs(&mut peaks[..s1], &line[at..at + s1]);
+            fold_abs(&mut peaks[s1..head], &line[..head - s1]);
+            if len > intersample::DELAY {
+                fold_abs_finite(&mut peaks[intersample::DELAY..], &ch[start..start + len - intersample::DELAY]);
+            }
+        }
+    }
+
+    /// The gains of a block's frames (steps 2 to 5 of the module docs). A run of
+    /// frames at unity gain in a unity state (see `at_unity`) is taken in bulk.
+    /// `below`: no peak of the block is over `target`, so the whole block is one run.
+    fn block_gains(&mut self, peaks: &[f32], target: f32, below: bool, gains: &mut [f32]) {
+        let len = peaks.len();
+        let mut k = 0;
+        while k < len {
+            if self.at_unity() {
+                let run = if below { len - k } else { peaks[k..].iter().position(|&p| over(p, target)).unwrap_or(len - k) };
+                if run > 0 {
+                    gains[k..k + run].fill(1.0);
+                    self.unity_run(run);
+                    k += run;
+                    continue;
+                }
+            }
+            gains[k] = self.gain_of(peaks[k], target);
+            k += 1;
+        }
+    }
+
+    /// The gain of one frame from its peak (steps 2 to 5 of the module docs).
+    /// The frame's index is `self.n`, which advances.
+    #[inline(always)]
+    fn gain_of(&mut self, peak: f32, target: f32) -> f32 {
+        // 2. The gain the frame requires. A reading that overflowed to infinity gives gain 0.
+        let u = if peak <= target {
+            1.0
+        } else if peak.is_finite() {
+            target / peak
+        } else {
+            0.0
+        };
+
+        // 3. Sliding minimum over `window` frames.
+        let cap = self.min_val.len();
+        while self.min_len > 0 {
+            let back = wrap(self.min_head + self.min_len - 1, cap);
+            if self.min_val[back] >= u {
+                self.min_len -= 1;
+            } else {
+                break;
+            }
+        }
+        let tail = wrap(self.min_head + self.min_len, cap);
+        self.min_idx[tail] = self.n;
+        self.min_val[tail] = u;
+        self.min_len += 1;
+        while self.min_len > 0 && self.min_idx[self.min_head] + self.window as u64 <= self.n {
+            self.min_head = wrap(self.min_head + 1, cap);
+            self.min_len -= 1;
+        }
+        let m = self.min_val[self.min_head];
+        self.ones = if m == 1.0 { self.ones + 1 } else { 0 };
+
+        // 4. Moving average of the minimum, exact running sum with a
+        //    periodic full recomputation so rounding cannot accumulate.
+        let old = self.avg_ring[self.avg_pos];
+        self.avg_ring[self.avg_pos] = m;
+        self.avg_pos += 1;
+        if self.avg_pos == self.lookahead {
+            self.avg_pos = 0;
+        }
+        self.avg_sum += m as f64 - old as f64;
+        self.avg_count += 1;
+        if self.avg_count >= self.lookahead {
+            self.avg_count = 0;
+            self.avg_sum = self.avg_ring.iter().map(|&v| v as f64).sum();
+        }
+        let smooth = (self.avg_sum / self.lookahead as f64).min(1.0);
+
+        // 5. Release: recover toward unity, never above the smoothed gain.
+        let recovered = self.release_state + (1.0 - self.release_state) * (1.0 - self.release_coef);
+        self.release_state = recovered.min(smooth);
+        if self.release_state > 1.0 - 1.0e-12 {
+            self.release_state = 1.0;
+        }
+        let g = self.release_state as f32;
+        self.gain = g;
+        self.n += 1;
+        g
+    }
+
+    /// Whether the frames from here on stay at unity gain while their peaks are
+    /// under the target: the last `lookahead` gains were 1, so the average is all
+    /// ones with an exact sum; the release has finished; and the sliding minimum
+    /// holds only its last entry, at 1. Then `unity_run` may take them in bulk.
+    fn at_unity(&self) -> bool {
+        self.ones >= self.lookahead && self.release_state == 1.0 && self.avg_sum == self.lookahead as f64
+    }
+
+    /// The state after `run` frames at unity gain from a unity state (see
+    /// `at_unity`): what `gain_of` leaves behind after each of them.
+    fn unity_run(&mut self, run: usize) {
+        self.n += run as u64;
+        // The minimum's one entry is the last of these frames, at 1; the average stays all ones.
+        self.min_idx[self.min_head] = self.n - 1;
+        self.min_val[self.min_head] = 1.0;
+        self.min_len = 1;
+        self.avg_pos = (self.avg_pos + run) % self.lookahead;
+        self.avg_count = (self.avg_count + run) % self.lookahead;
+        self.ones += run;
+        self.gain = 1.0;
+    }
+
+    /// The audio of the block's frames (as many as `gains`, at most `delay`): each output
+    /// is the frame `delay` before it, times its gain, and the input (a non-finite one
+    /// as 0) takes its place in the delay line.
+    fn block_audio(&mut self, channels: &mut [&mut [f32]], start: usize, gains: &[f32]) {
+        let (len, delay, pos) = (gains.len(), self.delay, self.audio_pos);
+        // The frames from `turn` on sit at the start of the line.
+        let turn = len.min(delay - pos);
+        for (c, ch) in channels.iter_mut().enumerate() {
+            let frames = &mut ch[start..start + len];
+            let line = &mut self.audio[c * delay..(c + 1) * delay];
+            swap_frames(&mut frames[..turn], &mut line[pos..], &gains[..turn]);
+            swap_frames(&mut frames[turn..], line, &gains[turn..]);
+        }
+        self.audio_pos = (pos + len) % delay;
+    }
+}
+
+/// Puts each frame into the delay line and gives out the one that was there, times its gain.
+fn swap_frames(frames: &mut [f32], line: &mut [f32], gains: &[f32]) {
+    for ((x, d), &g) in frames.iter_mut().zip(line).zip(gains) {
+        let out = *d * g;
+        *d = if x.is_finite() { *x } else { 0.0 };
+        *x = out;
+    }
+}
+
+/// Whether a peak is not at most `target` (a NaN counts as not at most).
+fn over(p: f32, target: f32) -> bool {
+    (p > target) | p.is_nan()
+}
+
+/// `peaks[k]` becomes the larger of itself and `|src[k]|`.
+fn fold_abs(peaks: &mut [f32], src: &[f32]) {
+    for (p, &x) in peaks.iter_mut().zip(src) {
+        *p = (*p).max(x.abs());
+    }
+}
+
+/// As `fold_abs`, for raw input: a non-finite sample counts as 0.
+fn fold_abs_finite(peaks: &mut [f32], src: &[f32]) {
+    for (p, &x) in peaks.iter_mut().zip(src) {
+        *p = (*p).max(if x.is_finite() { x.abs() } else { 0.0 });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `process` in blocks gives the bits of `process_frames`, which is the plain loop with
+    /// the detector read frame by frame. Between the blocks the ceiling, hold and release go
+    /// up and down, the mode changes, channels come and go, and the limiter is reset.
+    #[test]
+    fn blocks_match_the_frame_by_frame_loop_bit_for_bit() {
+        let mut seed = 88172645463325252u64;
+        let mut pick = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as usize % n
+        };
+        let mut at_unity = 0;
+        for run in 0..120 {
+            let mut fast = Limiter::prepare_with_hold(48_000.0, 2, [0.1, 0.5, 1.5, 5.0][pick(4)], 1.0, 5.0);
+            fast.set_true_peak(run % 2 == 0);
+            let mut plain = fast.clone();
+            for block in 0..40 {
+                let (what, value) = (pick(12), pick(4));
+                for l in [&mut fast, &mut plain] {
+                    match what {
+                        0..=3 => l.set_ceiling_db([0.0, -12.0, -24.0, -40.0][value]),
+                        4 => l.set_hold_ms([0.0, 1.0, 5.0, 2.0][value]),
+                        5 => l.set_release_ms([1.0, 1.0, 5.0, 100.0][value]),
+                        6 if value == 0 => l.reset(),
+                        7 if value == 0 => l.set_true_peak(block % 2 == 0),
+                        _ => {}
+                    }
+                }
+                let len = [pick(16), 16 + pick(80), 64, 200][pick(4)];
+                let nc = [1, 2, 2, 2][pick(4)];
+                let level = [0.0, 0.001, 0.2, 1.5][pick(4)];
+                let mut a: Vec<Vec<f32>> = (0..nc)
+                    .map(|_| {
+                        (0..len)
+                            .map(|_| match pick(300) {
+                                0 => f32::NAN,
+                                1 => -0.0,
+                                2 => 1.0e-35,
+                                _ => level * (pick(2001) as f32 / 1000.0 - 1.0),
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let mut b = a.clone();
+                fast.process(&mut a.iter_mut().map(|v| v.as_mut_slice()).collect::<Vec<_>>());
+                plain.process_frames(&mut b.iter_mut().map(|v| v.as_mut_slice()).collect::<Vec<_>>(), nc, len);
+                for (x, y) in a.iter().flatten().zip(b.iter().flatten()) {
+                    assert_eq!(x.to_bits(), y.to_bits(), "run {run}, block {block} of {len} frames");
+                }
+                let state = |l: &Limiter| (l.n, l.avg_pos, l.avg_count, l.avg_sum.to_bits(), l.release_state.to_bits());
+                assert_eq!(state(&fast), state(&plain), "run {run}, block {block} of {len} frames");
+                at_unity += usize::from(fast.at_unity());
+            }
+        }
+        assert!(at_unity > 200, "the unity runs were hardly used: {at_unity} blocks");
     }
 }
