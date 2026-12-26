@@ -101,6 +101,35 @@ impl Sdf {
         if self.ellipse { sd_ellipse(px, py, self.cx, self.cy, self.hx, self.hy) } else { sd_round(px, py, self.cx, self.cy, self.hx, self.hy, self.r) }
     }
     fn bb(&self, pad: f32) -> [f32; 4] { [self.cx - self.hx - pad, self.cy - self.hy - pad, self.cx + self.hx + pad, self.cy + self.hy + pad] }
+    /// The corner radius as `sd_round` clamps it.
+    fn corner(&self) -> f32 { self.r.min(self.hx).min(self.hy).max(0.0) }
+    /// Per column `x0..x1` for [`Sdf::dists`] of a rounded rectangle: the side offset, and the distance where a side is nearest.
+    fn cols(&self, x0: usize, x1: usize) -> Vec<(f32, f32)> {
+        let rc = self.corner();
+        (x0..x1).map(|x| {
+            let px = x as f32 + 0.5;
+            let a = (px - self.cx).abs() - (self.hx - rc);
+            (a, ((a.max(0.0) * a.max(0.0)).sqrt() + a.min(0.0)) - rc)
+        }).collect()
+    }
+    /// [`Sdf::dist`] of the pixels `lo..lo + out.len()` in row `py`, with `cols` their [`Sdf::cols`]. Where a rounded rectangle's
+    /// nearest edge is a side, its distance depends on the column alone; where it is the top or bottom edge, on the row alone.
+    /// Each is computed once with the operations of `sd_round` and `sd_ellipse`, so the values are equal bit for bit.
+    fn dists(&self, cols: &[(f32, f32)], lo: usize, py: f32, out: &mut [f32]) {
+        if ![self.cx, self.cy, self.hx, self.hy, self.r].iter().all(|v| v.is_finite()) {
+            for (i, o) in out.iter_mut().enumerate() { *o = self.dist((lo + i) as f32 + 0.5, py); }
+        } else {
+            // `b` is the row's offset past the straight edges; a column is on a side where `a >= b`, see `cols`.
+            let b = (py - self.cy).abs() - (self.hy - self.corner());
+            let ob = b.max(0.0);
+            let row = ((ob * ob).sqrt() + b.min(0.0)) - self.corner();
+            for (o, c) in out.iter_mut().zip(cols) { *o = if c.0 >= b { c.1 } else { row }; }
+            // Past the top or bottom edge, a column with a positive side offset lies on the corner arc: measure it.
+            if b > 0.0 {
+                for (i, (o, c)) in out.iter_mut().zip(cols).enumerate() { if c.0 > 0.0 { *o = self.dist((lo + i) as f32 + 0.5, py); } }
+            }
+        }
+    }
 }
 
 /// A [`Paint`] resolved to device pixels.
@@ -358,26 +387,32 @@ impl Framebuffer {
                         self.shade_round(&clips, &sh, &shader, mode);
                         continue;
                     }
-                    self.shade(&clips, sh.bb(0.0), |dst, px, py, cc| {
-                        let d = sh.dist(px, py);
-                        let cov = if f > 1.0 { smooth(-d / f) } else { (0.5 - d).clamp(0.0, 1.0) } * cc;
-                        if cov > 0.0 { compose(dst, shader.at(px, py), cov, mode); }
-                    });
+                    self.fill_rows(&clips, &sh, f, &shader, mode);
                 }
                 Cmd::Shadow { shape, sigma, color } => {
                     let sh = Sdf::new(*shape, s);
                     let sg = (sigma * s).max(0.3);
                     let k = std::f32::consts::FRAC_1_SQRT_2 / sg;
-                    self.shade(&clips, sh.bb(sg * 3.5), |dst, px, py, cc| darken(dst, *color, 0.5 * erfc(sh.dist(px, py) * k) * cc));
+                    let (x0, _, x1, _) = self.area(&clips, sh.bb(sg * 3.5));
+                    if sh.ellipse || x1 - x0 < ROW_MIN {
+                        self.shade(&clips, sh.bb(sg * 3.5), |dst, px, py, cc| darken(dst, *color, 0.5 * erfc(sh.dist(px, py) * k) * cc));
+                    } else {
+                        self.shadow_rows(&clips, &sh, sg * 3.5, k, *color);
+                    }
                 }
                 Cmd::InnerShadow { shape, offset, sigma, color } => {
                     let sh = Sdf::new(*shape, s);
                     let moved = Sdf::new(shape.translated(*offset), s);
                     let k = std::f32::consts::FRAC_1_SQRT_2 / (sigma * s).max(0.3);
-                    self.shade(&clips, sh.bb(0.0), |dst, px, py, cc| {
-                        let mask = (0.5 - sh.dist(px, py)).clamp(0.0, 1.0) * cc;
-                        if mask > 0.0 { darken(dst, *color, mask * 0.5 * erfc(-moved.dist(px, py) * k)); }
-                    });
+                    let (x0, y0, x1, y1) = self.area(&clips, sh.bb(0.0));
+                    if sh.ellipse || x1 - x0 < 22 || y1 - y0 < 5 { // flat or narrow: the set-up of two distance rows costs more than it saves
+                        self.shade(&clips, sh.bb(0.0), |dst, px, py, cc| {
+                            let mask = (0.5 - sh.dist(px, py)).clamp(0.0, 1.0) * cc;
+                            if mask > 0.0 { darken(dst, *color, mask * 0.5 * erfc(-moved.dist(px, py) * k)); }
+                        });
+                    } else {
+                        self.inner_rows(&clips, &sh, &moved, k, *color);
+                    }
                 }
                 Cmd::Image { img, dest, opacity } => self.image(&clips, img, *dest, *opacity, s),
                 _ => {}
@@ -395,6 +430,86 @@ impl Framebuffer {
                 let px = x as f32 + 0.5;
                 let cc = clip_coverage(clips, px, py);
                 if cc > 0.0 { f(&mut self.pixels[y * self.width + x], px, py, cc); }
+            }
+        }
+    }
+
+    /// A feathered fill (or an ellipse's anti-aliased edge), a row at a time, over the [`fill_span`] of each row. The arithmetic
+    /// per pixel is the plain pass's; the pixels the span leaves out have coverage zero and would not be composed.
+    #[inline(never)] // inlined into replay, this cost the knob pages about 1% more instructions
+    fn fill_rows(&mut self, clips: &[Clip], sh: &Sdf, f: f32, shader: &Shader, mode: Blend) {
+        let (x0, y0, x1, y1) = self.area(clips, sh.bb(0.0));
+        let lim = if f > 1.0 { 0.0 } else { 0.5 };
+        let short = f.is_nan() || x1 - x0 < ROW_MIN || y1 - y0 < ROW_MIN; // the span search costs more than it skips on pictures this small
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let (l, h) = if short { (x0, x1) } else { fill_span(sh, py, lim, x0, x1) };
+            for x in l..h {
+                let px = x as f32 + 0.5;
+                let cc = clip_coverage(clips, px, py);
+                if cc <= 0.0 { continue; }
+                let d = sh.dist(px, py);
+                let cov = if f > 1.0 { smooth(-d / f) } else { (0.5 - d).clamp(0.0, 1.0) } * cc;
+                if cov > 0.0 { compose(&mut self.pixels[y * self.width + x], shader.at(px, py), cov, mode); }
+            }
+        }
+    }
+
+    /// A drop shadow of a rounded rectangle, a row at a time; ellipses take the plain pass. Exact, for two reasons: a run of pixels at one distance shares one `erfc` value
+    /// (the argument's bits decide it), and a pixel at `z` or farther moves each channel by under half a level (see [`cut_z`]).
+    #[inline(never)]
+    fn shadow_rows(&mut self, clips: &[Clip], sh: &Sdf, pad: f32, k: f32, color: Color) {
+        let (x0, y0, x1, y1) = self.area(clips, sh.bb(pad));
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let cols = sh.cols(x0, x1);
+        let z = cut_z(color.alpha_f());
+        let mut cov = vec![0.0f32; x1 - x0];
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            sh.dists(&cols, x0, py, &mut cov);
+            for c in cov.iter_mut() { *c *= k; }
+            erfc_row(&mut cov, z);
+            for c in cov.iter_mut() { *c = 0.5 * *c; }
+            if !no_clip {
+                for (i, c) in cov.iter_mut().enumerate() {
+                    let cc = clip_coverage(clips, (x0 + i) as f32 + 0.5, py);
+                    *c = if cc > 0.0 { *c * cc } else { 0.0 };
+                }
+            }
+            darken_run(&mut self.pixels[y * self.width + x0..y * self.width + x1], color, &cov);
+        }
+    }
+
+    /// An inner shadow of a rounded rectangle, a row at a time, from the distance rows of the shape and of the moved shape.
+    /// Pixels in the still box are left alone: a pixel `inset` or more inside the moved shape has `moved.dist <= -inset` (with
+    /// `inset >= corner radius`, every side term of `sd_round` is at most `-inset`), so its `0.5 * erfc(-moved.dist * k)` is at
+    /// most `0.5 * erfc(z)` and it moves by under half a level (see [`cut_z`]). Every other pixel gets the plain pass's
+    /// `mask * 0.5 * erfc(-moved.dist * k)`, through [`erfc_row`] and [`darken_run`].
+    #[inline(never)]
+    fn inner_rows(&mut self, clips: &[Clip], sh: &Sdf, moved: &Sdf, k: f32, color: Color) {
+        let (x0, y0, x1, y1) = self.area(clips, sh.bb(0.0));
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let z = cut_z(color.alpha_f());
+        let inset = (z / k).max(moved.corner()) + 0.5;
+        let still = even_columns(moved.cx, moved.hx, inset, x0, x1).filter(|_| moved.cy.abs() <= EXACT && moved.hy <= EXACT * 0.5);
+        let (cs, cm) = (sh.cols(x0, x1), moved.cols(x0, x1));
+        let (mut mask, mut arg) = (vec![0.0f32; x1 - x0], vec![0.0f32; x1 - x0]);
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let (gl, gh) = match still { Some((l, h)) if (py - moved.cy).abs() <= moved.hy - inset => (l, h), _ => (x1, x1) };
+            for (lo, hi) in [(x0, gl), (gh, x1)] {
+                if lo >= hi { continue; }
+                let (a, b) = (lo - x0, hi - x0);
+                sh.dists(&cs[a..b], lo, py, &mut mask[a..b]);
+                moved.dists(&cm[a..b], lo, py, &mut arg[a..b]);
+                for i in a..b {
+                    let cc = if no_clip { 1.0 } else { clip_coverage(clips, (x0 + i) as f32 + 0.5, py) };
+                    mask[i] = (0.5 - mask[i]).clamp(0.0, 1.0) * cc;
+                    arg[i] = -arg[i] * k;
+                }
+                erfc_row(&mut arg[a..b], z);
+                for i in a..b { arg[i] = if mask[i] > 0.0 { mask[i] * 0.5 * arg[i] } else { 0.0 }; }
+                darken_run(&mut self.pixels[y * self.width + lo..y * self.width + hi], color, &arg[a..b]);
             }
         }
     }
@@ -1061,14 +1176,76 @@ fn compose(dst: &mut u32, col: Color, cov: f32, mode: Blend) {
     }
 }
 
-/// Multiplies the pixel toward `col` by `cov` times its alpha: black darkens evenly and keeps
-/// the hue underneath; a tinted shadow filters like coloured glass.
-fn darken(dst: &mut u32, col: Color, cov: f32) {
-    let a = col.alpha_f() * cov;
-    if a <= 0.0 { return; }
-    let ch = |s: u8, d: u32| (d as f32 * (1.0 - a * (1.0 - s as f32 / 255.0))).round() as u32;
-    let (dr, dg, db) = ((*dst >> 16) & 255, (*dst >> 8) & 255, *dst & 255);
-    *dst = (ch(col.r(), dr) << 16) | (ch(col.g(), dg) << 8) | ch(col.b(), db);
+/// The columns `x0..x1` of row `py` that can hold a point with `sh.dist < lim`. Pixels outside are at `lim` or farther,
+/// so their coverage is zero (`smooth(-d/f)` is zero for `d >= 0`, and `clamp(0.5 - d)` for `d >= 0.5`).
+/// Ellipse: `dist < lim` iff `|p'| < 1 + lim / min(a, b)`, so the span is that chord of the row, plus one pixel.
+/// Rounded rectangle, only with `lim = 0`: the interior is full width on the straight band (`qy <= 0`) and, past it, the
+/// chord of the corner arc; a row with `qy >= r` is outside. The whole row for geometry past `EXACT`,
+/// and for curves so large that the rounding of `dist` shows in the coverage (from about 30000 pixels).
+fn fill_span(sh: &Sdf, py: f32, lim: f32, x0: usize, x1: usize) -> (usize, usize) {
+    if !(sh.r.is_finite() && [sh.cx, sh.cy, sh.hx, sh.hy].iter().all(|v| v.abs() <= EXACT)) || sh.hx.min(sh.hy) > 8192.0 { return (x0, x1); }
+    let half = if sh.ellipse {
+        let (a, b) = (sh.hx.max(1e-3), sh.hy.max(1e-3));
+        let rr = 1.0 + lim / a.min(b);
+        let dy = (py - sh.cy) / b;
+        let t = rr * rr - dy * dy;
+        if !(t > 0.0) { return (x1, x1); }
+        a * t.sqrt() + 1.0
+    } else {
+        let r = sh.corner();
+        let qy = (py - sh.cy).abs() - (sh.hy - r);
+        if !(qy < r) { return (x1, x1); }
+        if qy <= 0.0 { sh.hx + 1.0 } else { sh.hx - r + (r * r - qy * qy).sqrt() + 1.0 }
+    };
+    match int_x_range(sh.cx as f64 - half as f64, sh.cx as f64 + half as f64, x0, x1) {
+        Some((l, h)) => (l, h + 1),
+        None => (x1, x1),
+    }
+}
+
+/// [`darken_run`] of one pixel.
+fn darken(dst: &mut u32, col: Color, cov: f32) { darken_run(std::slice::from_mut(dst), col, &[cov]); }
+
+/// The smallest `z` on a 0.05 grid with `0.5 * erfc(z) * alpha * 255 <= 0.49`. A pixel whose shadow argument is `z` or more has
+/// `cov <= 0.5 * erfc(z)` (`erfc` falls with its argument, and `cc <= 1`), so `a = alpha * cov` moves a channel `v` by
+/// `v * a * (1 - s/255) <= 255 * a <= 0.49`; the rounding error is about 1e-5, so `round` returns `v` as it was.
+fn cut_z(alpha: f32) -> f32 {
+    let mut z = 0.0f32;
+    while z < 20.0 && 0.5 * erfc(z) * alpha * 255.0 > 0.49 { z += 0.05; }
+    z
+}
+
+/// A shadow whose area is narrower than this, or a fill whose area is narrower or shorter, takes the plain pass: there the row
+/// code's set-up costs more than it saves (measured on one-pixel-wide pictures).
+const ROW_MIN: usize = 16;
+
+/// `erfc` of each shadow argument in `arg`, in place, with one `erfc` for a run of equal arguments. An argument of `z` or more
+/// becomes 0: that pixel moves each channel by under half a level (see [`cut_z`]).
+fn erfc_row(arg: &mut [f32], z: f32) {
+    let mut last: Option<(f32, f32)> = None;
+    for a in arg.iter_mut() {
+        let x = *a;
+        *a = if x >= z { 0.0 } else {
+            match last {
+                Some((lx, le)) if lx.to_bits() == x.to_bits() => le,
+                _ => { let e = erfc(x); last = Some((x, e)); e }
+            }
+        };
+    }
+}
+
+/// Multiplies each pixel of `run` toward `col` by its coverage in `cov` times the alpha of `col`: black darkens evenly and
+/// keeps the hue underneath; a tinted shadow filters like coloured glass. A coverage of 0 changes nothing, since every
+/// channel is multiplied by 1 and rounds back to itself, so no branch is needed.
+fn darken_run(run: &mut [u32], col: Color, cov: &[f32]) {
+    let alpha = col.alpha_f();
+    let keep = [col.r(), col.g(), col.b()].map(|s| 1.0 - s as f32 / 255.0);
+    for (p, c) in run.iter_mut().zip(cov) {
+        let a = alpha * c;
+        let v = *p;
+        let ch = |at: u32, k: f32| ((((v >> at) & 255) as f32) * (1.0 - a * k)).round() as u32;
+        *p = (ch(16, keep[0]) << 16) | (ch(8, keep[1]) << 8) | ch(0, keep[2]);
+    }
 }
 
 /// Premultiplied `0xAARRGGBB` as `[a, r, g, b]` in 0..255.
@@ -1704,6 +1881,226 @@ mod tests {
                 }
             }
         }
+    }
+
+    const FRAME: usize = 128;
+
+    /// The darkening before the row passes, one pixel at a time: the reference of the shadow tests.
+    fn old_darken(dst: &mut u32, col: Color, cov: f32) {
+        let a = col.alpha_f() * cov;
+        if a <= 0.0 { return; }
+        let ch = |s: u8, d: u32| (d as f32 * (1.0 - a * (1.0 - s as f32 / 255.0))).round() as u32;
+        let (dr, dg, db) = ((*dst >> 16) & 255, (*dst >> 8) & 255, *dst & 255);
+        *dst = (ch(col.r(), dr) << 16) | (ch(col.g(), dg) << 8) | ch(col.b(), db);
+    }
+
+    /// Rounded and elliptic shapes: thin, square-cornered, wider than the frame, and a radius over half the height.
+    fn shapes() -> Vec<Shape> {
+        vec![
+            Shape::Round(Rect::new(20.0, 18.0, 60.0, 40.0), 8.0),
+            Shape::Round(Rect::new(20.0, 18.0, 60.0, 40.0), 30.0),
+            Shape::Round(Rect::new(5.0, 40.0, 90.0, 6.0), 3.0),
+            Shape::Round(Rect::new(40.0, 10.0, 6.0, 50.0), 0.0),
+            Shape::Round(Rect::new(-9.0, -7.0, 100.0, 90.0), 12.5),
+            Shape::Ellipse(Rect::new(14.0, 20.0, 40.0, 24.0)),
+            Shape::Ellipse(Rect::new(-10.0, 30.0, 120.0, 20.0)),
+        ]
+    }
+
+    /// One command drawn over `bg` at scale `s`, inside a clip when one is given.
+    fn painted(cmd: Cmd, clip: Option<(Rect, f32)>, s: f32, bg: u32) -> Framebuffer {
+        let mut sc = Scene::new();
+        if let Some((r, rad)) = clip { sc.clip_round(r, rad); }
+        sc.cmds.push(cmd);
+        if clip.is_some() { sc.pop_clip(); }
+        let mut fb = Framebuffer::new(FRAME, FRAME);
+        fb.clear(Color(bg));
+        fb.replay(&sc, s);
+        fb
+    }
+
+    #[test]
+    fn distance_rows_equal_the_per_pixel_distance() {
+        for shape in shapes().into_iter().filter(|s| matches!(s, Shape::Round(..))) {
+            for s in [1.0f32, 2.0] {
+                let sh = Sdf::new(shape, s);
+                for (lo, hi) in [(0usize, 64usize), (7, 8), (30, 50)] {
+                    let cols = sh.cols(lo, hi);
+                    let mut out = vec![0.0f32; hi - lo];
+                    for y in 0..128 {
+                        let py = y as f32 + 0.5;
+                        sh.dists(&cols, lo, py, &mut out);
+                        for (i, d) in out.iter().enumerate() {
+                            let want = sh.dist((lo + i) as f32 + 0.5, py);
+                            assert_eq!(d.to_bits(), want.to_bits(), "{shape:?} scale {s} pixel {},{y}", lo + i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn darken_run_is_the_plain_darkening() {
+        for col in [Color(0x80000000), Color(0xffff8000), Color(0x00000000), Color(0xff102030)] {
+            for c in [0.0f32, 1e-4, 0.002, 0.3, 0.5, 1.0, f32::NAN] {
+                for p in [0u32, 0x00ffffff, 0x00123456, 0x00fe01a0] {
+                    let (mut want, mut got) = (p, [p]);
+                    old_darken(&mut want, col, c);
+                    darken_run(&mut got, col, &[c]);
+                    assert_eq!(want, got[0], "{col:?} coverage {c} pixel {p:06x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn drop_shadows_equal_the_plain_pixels() {
+        let bg = 0xff7f9fbf;
+        let round_clip = Some((Rect::new(12.0, 10.0, 70.0, 45.0), 9.0));
+        for shape in shapes() {
+            for (sigma, s) in [(0.4f32, 1.0f32), (3.0, 1.0), (9.0, 2.0), (1.0, 1.5)] {
+                for (clip, color) in [None, round_clip].into_iter().flat_map(|c| [Color(0xa0102030), Color(0x05000000), Color(0xff000000)].map(|col| (c, col))) {
+                    let sg = (sigma * s).max(0.3);
+                    let k = std::f32::consts::FRAC_1_SQRT_2 / sg;
+                    let sh = Sdf::new(shape, s);
+                    let fast = painted(Cmd::Shadow { shape, sigma, color }, clip, s, bg);
+                    let mut want = Framebuffer::new(FRAME, FRAME);
+                    want.clear(Color(bg));
+                    let clips: Vec<Clip> = clip.iter().map(|(r, rad)| clip_of(*r, *rad, s)).collect();
+                    plain(&mut want, &clips, sh.bb(sg * 3.5), |dst, px, py, cc| old_darken(dst, color, 0.5 * erfc(sh.dist(px, py) * k) * cc));
+                    assert!(fast.pixels == want.pixels, "{shape:?} sigma {sigma} scale {s} clip {clip:?} color {color:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inner_shadows_equal_the_plain_pixels() {
+        let bg = 0xff7f9fbf;
+        let big = [Shape::Round(Rect::new(8.0, 6.0, 140.0, 120.0), 30.0), Shape::Ellipse(Rect::new(10.0, 10.0, 120.0, 100.0))];
+        let round_clip = Some((Rect::new(12.0, 10.0, 70.0, 45.0), 9.0));
+        for shape in shapes().into_iter().chain(big) {
+            for offset in [Point::new(0.0, 0.0), Point::new(2.0, 4.0), Point::new(-3.0, 9.0)] {
+                for (sigma, s) in [(0.4f32, 1.0f32), (3.0, 1.0), (9.0, 2.0)] {
+                    for (clip, color) in [None, round_clip].into_iter().flat_map(|c| [Color(0xa0102030), Color(0x05000000), Color(0xff000000)].map(|col| (c, col))) {
+                        let fast = painted(Cmd::InnerShadow { shape, offset, sigma, color }, clip, s, bg);
+                        let k = std::f32::consts::FRAC_1_SQRT_2 / (sigma * s).max(0.3);
+                        let (sh, moved) = (Sdf::new(shape, s), Sdf::new(shape.translated(offset), s));
+                        let mut want = Framebuffer::new(FRAME, FRAME);
+                        want.clear(Color(bg));
+                        let clips: Vec<Clip> = clip.iter().map(|(r, rad)| clip_of(*r, *rad, s)).collect();
+                        plain(&mut want, &clips, sh.bb(0.0), |dst, px, py, cc| {
+                            let mask = (0.5 - sh.dist(px, py)).clamp(0.0, 1.0) * cc;
+                            if mask > 0.0 { old_darken(dst, color, mask * 0.5 * erfc(-moved.dist(px, py) * k)); }
+                        });
+                        assert!(fast.pixels == want.pixels, "{shape:?} {offset:?} sigma {sigma} scale {s} clip {clip:?} color {color:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every byte, every channel strength, and every coverage at or past the cut: none of them changes.
+    #[test]
+    fn the_cut_leaves_every_byte_as_it_was() {
+        for alpha in [1u32, 5, 16, 64, 128, 200, 255] {
+            let z = cut_z(alpha as f32 / 255.0);
+            for x in [z, z + 0.7, z + 3.0] {
+                for s in 0..=255u32 {
+                    let col = Color((alpha << 24) | (s << 16) | ((255 - s) << 8) | s);
+                    for v in 0..=255u32 {
+                        let p = (v << 16) | (v << 8) | v;
+                        let mut q = p;
+                        darken(&mut q, col, 0.5 * erfc(x));
+                        assert_eq!(q, p, "alpha {alpha} at {x}, colour {col:?}, byte {v}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// `erfc_row` against the plain `erfc`: runs of equal arguments, values around the cut, and non-finite ones.
+    #[test]
+    fn erfc_row_is_the_plain_erfc() {
+        let z = cut_z(0.5);
+        let mut xs = vec![0.0f32, 0.3, -0.3, 1.0, 1.0, 1.0, 2.5, 7.0, -9.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, f32::NAN];
+        xs.extend((0..200).map(|i| z + (i as f32 - 100.0) * 1e-4));
+        xs.extend([z, z - 1e-6, z + 1e-6, 2.0 * z]);
+        let mut row = xs.clone();
+        erfc_row(&mut row, z);
+        for (x, got) in xs.iter().zip(&row) {
+            let want = if *x >= z { 0.0 } else { erfc(*x) };
+            assert_eq!(got.to_bits(), want.to_bits(), "argument {x}");
+        }
+    }
+
+    #[test]
+    fn feathered_fills_equal_the_plain_pixels() {
+        let bg = 0xff7f9fbf;
+        let big = [Shape::Round(Rect::new(8.0, 6.0, 140.0, 120.0), 30.0), Shape::Ellipse(Rect::new(10.0, 10.0, 120.0, 100.0))];
+        let round_clip = Some((Rect::new(12.0, 10.0, 70.0, 45.0), 9.0));
+        for shape in shapes().into_iter().chain(big) {
+            for feather in [0.5f32, 3.0, 12.0] {
+                for s in [1.0f32, 2.0] {
+                    for (clip, paint) in [None, round_clip].into_iter().flat_map(|c| [Paint::Solid(Color(0xc0ff8040)), Paint::Solid(Color(0x80102030))].map(|p| (c, p))) {
+                        let fast = painted(Cmd::Fill { shape, paint, feather, blend: Blend::Over }, clip, s, bg);
+                        let f = feather * s;
+                        let sh = Sdf::new(shape, s);
+                        let shader = Shader::new(&paint, &sh, s);
+                        let mut want = Framebuffer::new(FRAME, FRAME);
+                        want.clear(Color(bg));
+                        let clips: Vec<Clip> = clip.iter().map(|(r, rad)| clip_of(*r, *rad, s)).collect();
+                        plain(&mut want, &clips, sh.bb(0.0), |dst, px, py, cc| {
+                            let d = sh.dist(px, py);
+                            let cov = if f > 1.0 { smooth(-d / f) } else { (0.5 - d).clamp(0.0, 1.0) } * cc;
+                            if cov > 0.0 { compose(dst, shader.at(px, py), cov, Blend::Over); }
+                        });
+                        assert!(fast.pixels == want.pixels, "{shape:?} feather {feather} scale {s} clip {clip:?} paint {paint:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A NaN feather takes the plain pass: the rounded span is exact only at feather 0 (the review's input: 41 pixels differ without it).
+    #[test]
+    fn nan_feather_on_a_rounded_fill_equals_the_plain_pixels() {
+        let (bg, paint) = (0xff808080, Paint::Solid(Color(0xffffffff)));
+        let shape = Shape::Round(Rect::new(8.3, 8.3, 40.0, 24.0), 0.0);
+        let fast = painted(Cmd::Fill { shape, paint, feather: f32::NAN, blend: Blend::Over }, None, 1.0, bg);
+        let sh = Sdf::new(shape, 1.0);
+        let shader = Shader::new(&paint, &sh, 1.0);
+        let mut want = Framebuffer::new(FRAME, FRAME);
+        want.clear(Color(bg));
+        plain(&mut want, &[], sh.bb(0.0), |dst, px, py, cc| {
+            let cov = (0.5 - sh.dist(px, py)).clamp(0.0, 1.0) * cc;
+            if cov > 0.0 { compose(dst, shader.at(px, py), cov, Blend::Over); }
+        });
+        let differ = fast.pixels.iter().zip(&want.pixels).filter(|(a, b)| a != b).count();
+        assert_eq!(differ, 0, "{differ} pixels differ from the plain pass");
+    }
+
+    /// Half axes over 30000 px: the span search rounds differently from the plain pass (the review's input: 12 pixels differ by a level).
+    #[test]
+    fn huge_ellipse_equals_the_plain_pixels() {
+        let (bg, paint) = (0xff000000, Paint::Solid(Color(0xffffffff)));
+        let shape = Shape::Ellipse(Rect::new(-44285.336, 2.9957142, 88859.195, 89671.625));
+        let mut sc = Scene::new();
+        sc.cmds.push(Cmd::Fill { shape, paint, feather: 0.0, blend: Blend::Over });
+        let mut fast = Framebuffer::new(400, 24);
+        fast.clear(Color(bg));
+        fast.replay(&sc, 1.0);
+        let sh = Sdf::new(shape, 1.0);
+        let shader = Shader::new(&paint, &sh, 1.0);
+        let mut want = Framebuffer::new(400, 24);
+        want.clear(Color(bg));
+        plain(&mut want, &[], sh.bb(0.0), |dst, px, py, cc| {
+            let cov = (0.5 - sh.dist(px, py)).clamp(0.0, 1.0) * cc;
+            if cov > 0.0 { compose(dst, shader.at(px, py), cov, Blend::Over); }
+        });
+        let differ = fast.pixels.iter().zip(&want.pixels).filter(|(a, b)| a != b).count();
+        assert_eq!(differ, 0, "{differ} pixels differ from the plain pass");
     }
 
     #[test]
