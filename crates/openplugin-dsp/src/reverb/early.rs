@@ -251,7 +251,7 @@ impl EarlyReflections {
     }
 
     /// One stereo frame in, the reflections out (no dry signal).
-    #[inline]
+    #[inline(always)]
     pub fn process_frame(&mut self, l: f32, r: f32) -> (f32, f32) {
         let m = 0.5 * (clean(l) + clean(r));
         self.ring.push(flush(m));
