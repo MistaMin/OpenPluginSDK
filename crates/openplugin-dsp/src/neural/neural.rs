@@ -870,16 +870,6 @@ impl Layer {
         }
     }
 
-    /// Multiply-adds per sample; small models stay on the plain path.
-    fn work(&self) -> usize {
-        match self {
-            Self::Dense(l) => l.inputs * l.outputs,
-            Self::Gru(l) => 3 * l.hidden * (l.inputs + l.hidden),
-            Self::Lstm(l) => 4 * l.hidden * (l.inputs + l.hidden),
-            Self::Conv1d(l) => l.outputs * l.kernel * l.inputs,
-        }
-    }
-
     #[inline(always)]
     fn process_wide(&mut self, x: &[f32], y: &mut [f32], fast: bool) {
         match self {
@@ -992,11 +982,8 @@ impl Model {
             return Err(ModelError::Chain(format!("last layer gives {width} values, need 1")));
         }
         let max = layers.iter().map(|l| l.sizes().1).max().unwrap_or(1).max(input_size);
-        // Below this many multiply-adds per sample, the per-layer wide calls
-        // cost more than the eight-column pass saves.
         let wide = layers.iter().any(Layer::is_wide)
-            && layers.iter().all(|l| !matches!(l, Layer::Conv1d(c) if c.outputs % 4 != 0))
-            && layers.iter().fold(0usize, |t, l| t.saturating_add(l.work())) >= 280;
+            && layers.iter().all(|l| !matches!(l, Layer::Conv1d(c) if c.outputs % 4 != 0));
         Ok(Self {
             layers,
             input_size,
