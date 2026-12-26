@@ -319,62 +319,86 @@ impl Limiter {
     /// processed (further ones are left untouched); a missing channel counts
     /// as silence. Frames are limited to the shortest processed channel.
     pub fn process(&mut self, channels: &mut [&mut [f32]]) {
-        self.process_with(channels, true);
-    }
-
-    /// `process`, with the bulk path over unity frames when `unity` (the tests
-    /// compare both paths).
-    fn process_with(&mut self, channels: &mut [&mut [f32]], unity: bool) {
         let nc = channels.len().min(self.channels);
         if nc == 0 {
             return;
         }
         let frames = channels[..nc].iter().map(|c| c.len()).min().unwrap_or(0);
-        if !self.true_peak {
-            for i in 0..frames {
-                // The sample the true-peak detector would be reporting on:
-                // `intersample::DELAY` frames back, read from the delay line.
-                let mut at = self.audio_pos + self.lookahead;
-                if at >= self.delay {
-                    at -= self.delay;
-                }
-                let mut peak = 0.0f32;
-                for c in 0..nc {
-                    peak = peak.max(self.audio[c * self.delay + at].abs());
-                }
-                self.frame(channels, nc, i, peak, self.ceiling);
-            }
-            return;
-        }
-        // 1. The inter-sample peaks of a block of frames, then the gain of each.
-        let target = self.ceiling * self.margin;
         let mut peaks = [0.0f32; intersample::CHUNK];
+        let mut gains = [0.0f32; intersample::CHUNK];
+        let mut inputs = [0.0f32; intersample::CHUNK];
         let mut start = 0;
         while start < frames {
             let len = (frames - start).min(intersample::CHUNK);
-            let peaks = &mut peaks[..len];
-            peaks.fill(0.0);
-            self.detector.read(&channels[..nc], start, target, peaks);
-            let mut k = 0;
-            while k < len {
-                if unity && self.at_unity() {
-                    let run = peaks[k..].iter().position(|&p| p > target || p.is_nan()).unwrap_or(len - k);
-                    if run > 0 {
-                        self.unity_frames(channels, nc, start + k, run);
-                        k += run;
-                        continue;
-                    }
-                }
-                self.frame(channels, nc, start + k, peaks[k], target);
-                k += 1;
-            }
+            let (peaks, gains, inputs) = (&mut peaks[..len], &mut gains[..len], &mut inputs[..len]);
+            // 1. The peak of each frame: the detector's true peak, or the sample peak.
+            let target = if self.true_peak {
+                let target = self.ceiling * self.margin;
+                peaks.fill(0.0);
+                self.detector.read(&channels[..nc], start, target, peaks);
+                target
+            } else {
+                self.sample_peaks(&channels[..nc], start, peaks);
+                self.ceiling
+            };
+            // 2. to 5. The gain of each frame. `below`: no frame of the block is over the target.
+            let below = !peaks.iter().fold(false, |a, &p| a | over(p, target));
+            self.block_gains(peaks, target, below, gains);
+            // 6. The audio: delayed by `delay` frames and multiplied by the gains.
+            self.block_audio(channels, nc, start, gains, inputs);
             start += len;
         }
     }
 
-    /// Frame `i` of the first `nc` channels: `peak` is its peak (the detector's
-    /// reading, or the sample peak) and `target` the level it is held to.
-    fn frame(&mut self, channels: &mut [&mut [f32]], nc: usize, i: usize, peak: f32, target: f32) {
+    /// The sample peaks of the frames `start..start + peaks.len()` (at most
+    /// `CHUNK`). Frame `i` reads the sample that comes out `lookahead` frames
+    /// after it, which is the input of frame `i - DELAY` (a non-finite one as
+    /// 0). The first `DELAY` frames of a block find those in the delay line, the
+    /// others in the block's own inputs, which are not overwritten yet.
+    fn sample_peaks(&self, channels: &[&mut [f32]], start: usize, peaks: &mut [f32]) {
+        let len = peaks.len();
+        let head = len.min(intersample::DELAY);
+        let delay = self.delay;
+        let mut at = self.audio_pos + self.lookahead;
+        if at >= delay {
+            at -= delay;
+        }
+        peaks.fill(0.0);
+        for (c, ch) in channels.iter().enumerate() {
+            let line = &self.audio[c * delay..(c + 1) * delay];
+            let s1 = head.min(delay - at);
+            fold_abs(&mut peaks[..s1], &line[at..at + s1]);
+            fold_abs(&mut peaks[s1..head], &line[..head - s1]);
+            if len > intersample::DELAY {
+                fold_abs_finite(&mut peaks[intersample::DELAY..], &ch[start..start + len - intersample::DELAY]);
+            }
+        }
+    }
+
+    /// The gains of a block's frames (steps 2 to 5 of the module docs). A run of
+    /// frames at unity gain in a unity state (see `at_unity`) is taken in bulk.
+    /// `below`: no peak of the block is over `target`, so the whole block is one run.
+    fn block_gains(&mut self, peaks: &[f32], target: f32, below: bool, gains: &mut [f32]) {
+        let len = peaks.len();
+        let mut k = 0;
+        while k < len {
+            if self.at_unity() {
+                let run = if below { len - k } else { peaks[k..].iter().position(|&p| over(p, target)).unwrap_or(len - k) };
+                if run > 0 {
+                    gains[k..k + run].fill(1.0);
+                    self.unity_run(run);
+                    k += run;
+                    continue;
+                }
+            }
+            gains[k] = self.gain_of(peaks[k], target);
+            k += 1;
+        }
+    }
+
+    /// The gain of one frame from its peak (steps 2 to 5 of the module docs).
+    /// The frame's index is `self.n`, which advances.
+    fn gain_of(&mut self, peak: f32, target: f32) -> f32 {
         // 2. The gain the frame requires. A reading that overflowed to infinity gives gain 0.
         let u = if peak <= target {
             1.0
@@ -429,53 +453,23 @@ impl Limiter {
         }
         let g = self.release_state as f32;
         self.gain = g;
-
-        // 6. Delay the audio and apply the gain.
-        for (c, ch) in channels[..nc].iter_mut().enumerate() {
-            let x = if ch[i].is_finite() { ch[i] } else { 0.0 };
-            let slot = c * self.delay + self.audio_pos;
-            let delayed = self.audio[slot];
-            self.audio[slot] = x;
-            ch[i] = delayed * g;
-        }
-        self.audio_pos += 1;
-        if self.audio_pos == self.delay {
-            self.audio_pos = 0;
-        }
         self.n += 1;
+        g
     }
 
     /// Whether the frames from here on stay at unity gain while their peaks are
     /// under the target: the last `lookahead` gains were 1, so the average is all
     /// ones with an exact sum; the release has finished; and the sliding minimum
-    /// holds only its last entry, at 1. Then `unity_frames` may take them in bulk.
+    /// holds only its last entry, at 1. Then `unity_run` may take them in bulk.
     fn at_unity(&self) -> bool {
         self.ones >= self.lookahead && self.release_state == 1.0 && self.avg_sum == self.lookahead as f64
     }
 
-    /// `run` frames from `at` on, all at unity gain in a unity state (see
-    /// `at_unity`): the same audio and the same state as `frame` on each of them.
-    fn unity_frames(&mut self, channels: &mut [&mut [f32]], nc: usize, at: usize, run: usize) {
-        let mut done = 0;
-        while done < run {
-            let n = (run - done).min(self.delay - self.audio_pos);
-            for (c, ch) in channels[..nc].iter_mut().enumerate() {
-                let line = &mut self.audio[c * self.delay + self.audio_pos..][..n];
-                for (x, d) in ch[at + done..at + done + n].iter_mut().zip(line) {
-                    let v = if x.is_finite() { *x } else { 0.0 };
-                    // `* 1.0` stays: with denormals flushed it is not a copy.
-                    *x = *d * 1.0;
-                    *d = v;
-                }
-            }
-            self.audio_pos += n;
-            if self.audio_pos == self.delay {
-                self.audio_pos = 0;
-            }
-            done += n;
-        }
-        // The minimum's one entry is the last of these frames, at 1; the average stays all ones.
+    /// The state after `run` frames at unity gain from a unity state (see
+    /// `at_unity`): what `gain_of` leaves behind after each of them.
+    fn unity_run(&mut self, run: usize) {
         self.n += run as u64;
+        // The minimum's one entry is the last of these frames, at 1; the average stays all ones.
         self.min_idx[self.min_head] = self.n - 1;
         self.min_val[self.min_head] = 1.0;
         self.min_len = 1;
@@ -484,6 +478,62 @@ impl Limiter {
         self.ones += run;
         self.gain = 1.0;
     }
+
+    /// The audio of the block's frames (as many as `gains`) of the first `nc`
+    /// channels: each output is the frame `delay` before it, times its gain, and
+    /// the inputs (a non-finite one as 0) take their place in the delay line. The
+    /// same as doing it one frame at a time. `inputs` is scratch of the block's length.
+    fn block_audio(&mut self, channels: &mut [&mut [f32]], nc: usize, start: usize, gains: &[f32], inputs: &mut [f32]) {
+        let len = gains.len();
+        let delay = self.delay;
+        let pos = self.audio_pos;
+        // The first `m` frames take the delay line from `pos` on (wrapping once);
+        // the later ones take the inputs of this block, `delay` frames before them.
+        let m = len.min(delay);
+        let s1 = m.min(delay - pos);
+        // The line keeps the last `m` inputs, at their frames' positions.
+        let base = len - m;
+        let p0 = (pos + base) % delay;
+        let t1 = m.min(delay - p0);
+        for (c, ch) in channels[..nc].iter_mut().enumerate() {
+            let frames = &mut ch[start..start + len];
+            for (d, &x) in inputs.iter_mut().zip(frames.iter()) {
+                *d = if x.is_finite() { x } else { 0.0 };
+            }
+            let line = &mut self.audio[c * delay..(c + 1) * delay];
+            for ((o, &g), &d) in frames[..s1].iter_mut().zip(&gains[..s1]).zip(&line[pos..pos + s1]) {
+                *o = d * g;
+            }
+            for ((o, &g), &d) in frames[s1..m].iter_mut().zip(&gains[s1..m]).zip(&line[..m - s1]) {
+                *o = d * g;
+            }
+            for ((o, &g), &x) in frames[m..].iter_mut().zip(&gains[m..]).zip(&inputs[..len - m]) {
+                *o = x * g;
+            }
+            line[p0..p0 + t1].copy_from_slice(&inputs[base..base + t1]);
+            line[..m - t1].copy_from_slice(&inputs[base + t1..len]);
+        }
+        self.audio_pos = (pos + len) % delay;
+    }
+}
+
+/// Whether a peak is not at most `target` (a NaN counts as not at most).
+fn over(p: f32, target: f32) -> bool {
+    (p > target) | p.is_nan()
+}
+
+/// `peaks[k]` becomes the larger of itself and `|src[k]|`.
+fn fold_abs(peaks: &mut [f32], src: &[f32]) {
+    for (p, &x) in peaks.iter_mut().zip(src) {
+        *p = (*p).max(x.abs());
+    }
+}
+
+/// As `fold_abs`, for raw input: a non-finite sample counts as 0.
+fn fold_abs_finite(peaks: &mut [f32], src: &[f32]) {
+    for (p, &x) in peaks.iter_mut().zip(src) {
+        *p = (*p).max(if x.is_finite() { x.abs() } else { 0.0 });
+    }
 }
 
 #[cfg(test)]
@@ -491,8 +541,8 @@ mod tests {
     use super::*;
 
     /// Two channels of `len` frames from frame `start`: quiet noise, loud
-    /// bursts, silence, tiny values and non-finite samples, the level changing
-    /// every 250 frames.
+    /// bursts, silence (negative zeros too), tiny values and non-finite samples,
+    /// the level changing every 250 frames.
     fn frames(seed: u64, start: usize, len: usize) -> Vec<Vec<f32>> {
         (0..2)
             .map(|c| {
@@ -512,33 +562,93 @@ mod tests {
             .collect()
     }
 
-    /// The bulk path over unity frames must match the per-frame path bit for
-    /// bit, with resets, changing ceilings and blocks of every size.
+    impl Limiter {
+        /// The plain version, one frame at a time: the peak of each frame, its
+        /// gain, then its audio. `process` must match it bit for bit.
+        fn process_reference(&mut self, channels: &mut [&mut [f32]]) {
+            let nc = channels.len().min(self.channels);
+            if nc == 0 {
+                return;
+            }
+            let frames = channels[..nc].iter().map(|c| c.len()).min().unwrap_or(0);
+            let delay = self.delay;
+            let true_target = self.ceiling * self.margin;
+            let mut peaks = [0.0f32; intersample::CHUNK];
+            let mut start = 0;
+            while start < frames {
+                let len = (frames - start).min(intersample::CHUNK);
+                let block = &mut peaks[..len];
+                block.fill(0.0);
+                if self.true_peak {
+                    self.detector.read(&channels[..nc], start, true_target, block);
+                }
+                for (k, &detected) in block.iter().enumerate() {
+                    let i = start + k;
+                    let (peak, target) = if self.true_peak {
+                        (detected, true_target)
+                    } else {
+                        let mut at = self.audio_pos + self.lookahead;
+                        if at >= delay {
+                            at -= delay;
+                        }
+                        let mut peak = 0.0f32;
+                        for c in 0..nc {
+                            peak = peak.max(self.audio[c * delay + at].abs());
+                        }
+                        (peak, self.ceiling)
+                    };
+                    let g = self.gain_of(peak, target);
+                    for (c, ch) in channels[..nc].iter_mut().enumerate() {
+                        let x = if ch[i].is_finite() { ch[i] } else { 0.0 };
+                        let slot = c * delay + self.audio_pos;
+                        let delayed = self.audio[slot];
+                        self.audio[slot] = x;
+                        ch[i] = delayed * g;
+                    }
+                    self.audio_pos += 1;
+                    if self.audio_pos == delay {
+                        self.audio_pos = 0;
+                    }
+                }
+                start += len;
+            }
+        }
+    }
+
+    /// `process` matches `process_reference` bit for bit: both modes, several
+    /// lookaheads and holds, blocks of every size (around the detector's block
+    /// and the delay), resets, changing ceilings and releases.
     #[test]
-    fn unity_frames_match_the_per_frame_path_bit_for_bit() {
-        for (lookahead, hold) in [(1.0f32, 0.0f32), (1.5, 10.0), (5.0, 3.0), (0.1, 0.0)] {
-            let mut fast = Limiter::prepare_with_hold(48_000.0, 2, lookahead, 40.0, hold);
-            let mut plain = fast.clone();
-            let (mut at, lens) = (0usize, [1usize, 63, 64, 1000, 4096, 37, 300]);
-            for round in 0..60 {
-                let len = lens[round % lens.len()];
-                if round % 9 == 4 {
-                    fast.reset();
-                    plain.reset();
+    fn process_matches_the_plain_frames_bit_for_bit() {
+        for true_peak in [false, true] {
+            for (lookahead, hold) in [(1.0f32, 0.0f32), (1.5, 10.0), (5.0, 3.0), (0.1, 0.0), (50.0, 50.0)] {
+                let mut fast = Limiter::prepare_with_hold(48_000.0, 2, lookahead, 40.0, hold);
+                fast.set_true_peak(true_peak);
+                let mut plain = fast.clone();
+                let (mut at, lens) = (0usize, [1usize, 63, 64, 65, 1000, 4096, 37, 300, 7]);
+                for round in 0..60 {
+                    let len = lens[round % lens.len()];
+                    if round % 9 == 4 {
+                        fast.reset();
+                        plain.reset();
+                    }
+                    let ceiling = [-1.0f32, -12.0, 0.0, -24.0][round % 4];
+                    let release = [40.0f32, 5.0, 300.0][round % 3];
+                    for l in [&mut fast, &mut plain] {
+                        l.set_ceiling_db(ceiling);
+                        l.set_release_ms(release);
+                    }
+                    let mut a = frames(round as u64, at, len);
+                    let mut b = a.clone();
+                    let mut fa: Vec<&mut [f32]> = a.iter_mut().map(|v| v.as_mut_slice()).collect();
+                    let mut pb: Vec<&mut [f32]> = b.iter_mut().map(|v| v.as_mut_slice()).collect();
+                    fast.process(&mut fa);
+                    plain.process_reference(&mut pb);
+                    for (x, y) in a.iter().flatten().zip(b.iter().flatten()) {
+                        assert_eq!(x.to_bits(), y.to_bits(), "true peak {true_peak}, lookahead {lookahead}, block {round} at frame {at}");
+                    }
+                    at += len;
                 }
-                let ceiling = [-1.0f32, -12.0, 0.0, -24.0][round % 4];
-                fast.set_ceiling_db(ceiling);
-                plain.set_ceiling_db(ceiling);
-                let mut a = frames(round as u64, at, len);
-                let mut b = a.clone();
-                let mut fa: Vec<&mut [f32]> = a.iter_mut().map(|v| v.as_mut_slice()).collect();
-                let mut pb: Vec<&mut [f32]> = b.iter_mut().map(|v| v.as_mut_slice()).collect();
-                fast.process_with(&mut fa, true);
-                plain.process_with(&mut pb, false);
-                for (x, y) in a.iter().flatten().zip(b.iter().flatten()) {
-                    assert_eq!(x.to_bits(), y.to_bits(), "block {round} at frame {at}");
-                }
-                at += len;
             }
         }
     }

@@ -196,8 +196,14 @@ pub(crate) struct InterSample {
     ring: Vec<f32>,
     /// Per channel: `N` samples of history in ring order, then the frames read.
     line: Vec<f32>,
-    /// Per channel, the sharp interpolator's last point of the previous frame.
+    /// Per channel, the sharp interpolator's last point of the previous frame
+    /// (out of date while `stale` is set).
     last: Vec<f32>,
+    /// Per channel: `last` is out of date, and the next group read brings it up
+    /// to date from the N samples before `end`.
+    stale: Vec<bool>,
+    /// Per channel, the ring position after the channel's last write.
+    end: Vec<usize>,
     /// Per channel, consecutive samples up to the last one read that are at most
     /// the skip level, from the start of the channel's history (zero if the
     /// channel was absent from the last call).
@@ -267,6 +273,8 @@ impl InterSample {
             ring: vec![0.0; channels * 2 * N],
             line: vec![0.0; channels * (N + CHUNK)],
             last: vec![0.0; channels],
+            stale: vec![false; channels],
+            end: vec![0; channels],
             quiet: vec![0; channels],
             pos: 0,
         }
@@ -275,6 +283,8 @@ impl InterSample {
     pub(crate) fn reset(&mut self) {
         self.ring.fill(0.0);
         self.last.fill(0.0);
+        self.stale.fill(false);
+        self.end.fill(0);
         self.quiet.fill(0);
         self.pos = 0;
     }
@@ -292,6 +302,20 @@ impl InterSample {
         debug_assert!(len <= CHUNK && chans.len() <= self.last.len());
         let stride = N + CHUNK;
         let thr = target / self.bound;
+        // Fast path: every channel is quiet over the block and has N - 1 quiet
+        // samples before it, so every group is skipped and only the rings take the
+        // block. The slow path below leaves the same state.
+        if chans.iter().enumerate().all(|(c, ch)| self.quiet[c] + 1 >= N && all_quiet(&ch[start..start + len], thr)) {
+            for (c, ch) in chans.iter().enumerate() {
+                write_ring(&mut self.ring[c * 2 * N..(c + 1) * 2 * N], self.pos, &ch[start..start + len]);
+                self.quiet[c] += len;
+                self.stale[c] = true;
+                self.end[c] = (self.pos + len) % N;
+            }
+            self.quiet[chans.len()..].fill(0);
+            self.pos = (self.pos + len) % N;
+            return;
+        }
         // A group is skipped when every window it reads is quiet on every channel.
         let mut skip = [true; GROUPS];
         for (c, ch) in chans.iter().enumerate() {
@@ -319,17 +343,21 @@ impl InterSample {
         let (sharp, others) = (&self.sharp, &self.others);
         for c in 0..chans.len() {
             let line = &self.line[c * stride..(c + 1) * stride];
+            let ring = &self.ring[c * 2 * N..(c + 1) * 2 * N];
+            let end = self.end[c];
             let last = &mut self.last[c];
-            // Set when a skipped group came before: `last` is then out of date.
-            let mut stale = false;
+            let stale = &mut self.stale[c];
             for (g, &skipped) in skip.iter().enumerate().take(len.div_ceil(GROUP)) {
                 let (k0, k1) = (g * GROUP, ((g + 1) * GROUP).min(len));
                 if skipped {
-                    stale = true;
+                    // `last` is out of date from here on: a later group brings it up to date.
+                    *stale = true;
                     continue;
                 }
-                if std::mem::replace(&mut stale, false) {
-                    let f = folded_sum(&line[k0..k0 + N], sharp);
+                if std::mem::replace(stale, false) {
+                    // The window of the frame before `k0`: the ring's own window (ending at
+                    // the channel's last write) before this block, else from the line.
+                    let f = if k0 == 0 { folded_sum(&ring[end..end + N], sharp) } else { folded_sum(&line[k0..k0 + N], sharp) };
                     *last = f[0] - f[4];
                 }
                 for k in k0..k1 {
@@ -360,11 +388,6 @@ impl InterSample {
                     peaks[k] = peaks[k].max(peak);
                 }
             }
-            if stale {
-                // The last frame's point, for the next call (its window ends the line).
-                let f = folded_sum(&line[len..len + N], sharp);
-                *last = f[0] - f[4];
-            }
         }
         // The ring takes the frames, for the next call's history.
         for c in 0..chans.len() {
@@ -379,8 +402,34 @@ impl InterSample {
                     s = 0;
                 }
             }
+            self.end[c] = s;
         }
         self.pos = (self.pos + len) % N;
+    }
+}
+
+/// Whether no sample of `block` is loud: above `thr` in magnitude and finite
+/// (a non-finite one reads as 0, and so does a tiny one, both at most `thr`).
+fn all_quiet(block: &[f32], thr: f32) -> bool {
+    !block.iter().fold(false, |loud, &x| loud | ((x.abs() > thr) & (x.abs() < f32::INFINITY)))
+}
+
+/// Writes `frames` into a channel's double ring of `2 N` at `pos`, mirrored; the
+/// caller advances `pos`. Non-finite and tiny samples are written as 0, as `read` does.
+fn write_ring(ring: &mut [f32], pos: usize, frames: &[f32]) {
+    let (lo, hi) = ring.split_at_mut(N);
+    let mut s = pos;
+    let mut rest = frames;
+    while !rest.is_empty() {
+        let m = rest.len().min(N - s);
+        let (now, later) = rest.split_at(m);
+        for ((a, b), &x) in lo[s..s + m].iter_mut().zip(hi[s..s + m].iter_mut()).zip(now) {
+            let v = if x.is_finite() && x.abs() > 1.0e-30 { x } else { 0.0 };
+            *a = v;
+            *b = v;
+        }
+        rest = later;
+        s = 0;
     }
 }
 
@@ -701,5 +750,56 @@ mod tests {
             at += len;
         }
         assert!(skipped > 50, "the skip never happened: {skipped}");
+    }
+
+    /// Quiet samples (zeros, negative zeros, a small noise, non-finite values)
+    /// with a click of 1.5 at `700 + shift`, lasting 20 samples.
+    fn quiet_then_click(shift: usize) -> Vec<f32> {
+        (0..1400)
+            .map(|i| {
+                if (700 + shift..720 + shift).contains(&i) {
+                    if i % 2 == 0 {
+                        1.5
+                    } else {
+                        -1.5
+                    }
+                } else {
+                    match i % 311 {
+                        7 => f32::NAN,
+                        9 => f32::NEG_INFINITY,
+                        11 => -0.0,
+                        _ => 0.001 * ((i % 7) as f32 - 3.0),
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// A quiet run takes the fast path (its groups are not read, and the rings
+    /// take the blocks at once). A click after it, at any offset in a block, and
+    /// the quiet run after the click, read exactly like the plain detector.
+    #[test]
+    fn a_quiet_run_then_a_click_reads_like_the_plain_detector() {
+        let target = 0.8846f32;
+        for offset in [0usize, 1, 5, 17, 40, 63] {
+            let streams: Vec<Vec<f32>> = (0..2).map(|c| quiet_then_click(offset + 3 * c)).collect();
+            let mut plain = Plain::new(2);
+            let mut fast = InterSample::new(2);
+            let (total, mut at, mut zeros) = (streams[0].len(), 0usize, 0usize);
+            while at < total {
+                let len = CHUNK.min(total - at);
+                let mut bufs: Vec<Vec<f32>> = streams.iter().map(|s| s[at..at + len].to_vec()).collect();
+                let refs: Vec<&mut [f32]> = bufs.iter_mut().map(|b| b.as_mut_slice()).collect();
+                let mut peaks = vec![0.0f32; len];
+                fast.read(&refs, 0, target, &mut peaks);
+                for (k, &p) in peaks.iter().enumerate() {
+                    let want = plain.frame(&[streams[0][at + k], streams[1][at + k]]);
+                    assert!(p == want || (p == 0.0 && want <= target), "offset {offset}, frame {}: read {p}, plain {want}", at + k);
+                    zeros += usize::from(p == 0.0);
+                }
+                at += len;
+            }
+            assert!(zeros > 500, "offset {offset}: the quiet run was not skipped ({zeros} zero readings)");
+        }
     }
 }
