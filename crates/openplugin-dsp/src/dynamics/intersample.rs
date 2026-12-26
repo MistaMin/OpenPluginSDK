@@ -56,8 +56,19 @@
 //! filter). That leaves 48 x 7 + 12 x 7 = 420 multiply-adds, done in two
 //! passes ([`folded_sum`]).
 //!
-//! Delay: [`DELAY`] = 48 samples (the sharp filter's half length). `new`
-//! allocates; `push` does not.
+//! Delay: [`DELAY`] = 48 samples (the sharp filter's half length).
+//!
+//! # Groups and the skip
+//!
+//! [`InterSample::read`] takes up to [`CHUNK`] frames at a time. Each channel
+//! is copied into a line of its last `N` samples followed by the frames, so
+//! every window is a slice and the frames of a group of [`GROUP`] are read in
+//! turn from it. A group whose windows are all quiet reads as zero: every
+//! sample in them is at most `target / bound` in magnitude (see the proof on
+//! [`InterSample::bound`]), so every reading is at most the target, and the
+//! limiter takes each of those frames at unity gain, as the full reading would
+//! also give. A test beside the code compares both paths bit for bit, and one
+//! sits at the edge of the proof.
 
 use crate::true_peak;
 use crate::true_peak_meter;
@@ -68,6 +79,11 @@ use crate::true_peak_meter;
 pub(crate) const DELAY: usize = 48;
 
 const N: usize = 2 * DELAY;
+/// Frames per call of [`InterSample::read`].
+pub(crate) const CHUNK: usize = 64;
+/// Frames read together: the unit of the skip.
+const GROUP: usize = 4;
+const GROUPS: usize = CHUNK / GROUP;
 /// Points per sample of the sharp interpolator (the sample itself and seven
 /// computed phases).
 const SHARP_OVER: usize = 8;
@@ -159,10 +175,33 @@ pub(crate) struct InterSample {
     /// (even parts). Differences: the meter's 1/4 (odd part), zero, the short
     /// filter's two (odd parts).
     others: Vec<[f32; LANES]>,
+    /// The largest reading per unit of input, the filters' L1 norm times the
+    /// crest cap, with 0.1 % more.
+    ///
+    /// Proof that a window whose samples are all at most `t = target / bound`
+    /// in magnitude reads at most `target`. A reading is a crest, at most
+    /// `CREST_CAP` times the largest sharp point it is read from, or one of the
+    /// meter's or the short filter's points. A point is a sum of taps times
+    /// samples, so with every sample at most `t` it is at most `t` times the sum
+    /// of the absolute taps (its L1 norm, the largest of which `new` takes from
+    /// the same tables). The f32 sums differ from the exact ones by at most about
+    /// 40 roundings, each at most 2^-24 of the sum of the absolute terms, and
+    /// those sum to at most `2 t L1`. So a computed reading is below
+    /// `t L1 CREST_CAP (1 + 1e-5)`, and `t L1 CREST_CAP (1 + 1e-5) / 1.001`
+    /// is below `target`. `read` skips a group only when all its samples meet
+    /// the bound, and `tests::window_at_the_skip_level_reads_at_most_the_target`
+    /// checks it at the edge.
+    bound: f32,
     /// Per channel a double ring of `2 N`, so the last `N` samples are one slice.
     ring: Vec<f32>,
-    /// Per channel, the sharp interpolator's last point of the previous interval.
+    /// Per channel: `N` samples of history in ring order, then the frames read.
+    line: Vec<f32>,
+    /// Per channel, the sharp interpolator's last point of the previous frame.
     last: Vec<f32>,
+    /// Per channel, consecutive samples up to the last one read that are at most
+    /// the skip level, from the start of the channel's history (zero if the
+    /// channel was absent from the last call).
+    quiet: Vec<usize>,
     pos: usize,
 }
 
@@ -207,73 +246,141 @@ impl InterSample {
                 }
             }
         }
-        Self { sharp, others, ring: vec![0.0; channels * 2 * N], last: vec![0.0; channels], pos: 0 }
+        // The largest L1 norm of a point: the sample itself, the sharp phases,
+        // and the meter's and the short filter's phases (the tables are wider
+        // than the taps they use, which only makes the bound larger).
+        let mut l1 = 1.0f64;
+        for s in 1..SHARP_OVER {
+            l1 = l1.max((0..N).map(|j| tap(s, j).abs()).sum::<f64>());
+        }
+        for phase in meter.iter().skip(1) {
+            l1 = l1.max(phase.iter().map(|t| f64::from(*t).abs()).sum::<f64>());
+        }
+        for phase in short.iter() {
+            l1 = l1.max(phase.iter().map(|t| f64::from(*t).abs()).sum::<f64>());
+        }
+        let bound = (l1 * f64::from(CREST_CAP) * 1.001) as f32;
+        Self {
+            sharp,
+            others,
+            bound,
+            ring: vec![0.0; channels * 2 * N],
+            line: vec![0.0; channels * (N + CHUNK)],
+            last: vec![0.0; channels],
+            quiet: vec![0; channels],
+            pos: 0,
+        }
     }
 
     pub(crate) fn reset(&mut self) {
         self.ring.fill(0.0);
         self.last.fill(0.0);
+        self.quiet.fill(0);
         self.pos = 0;
     }
 
-    /// Feed channel `c` its sample of the current frame and return the peak of
-    /// its waveform over the interval `DELAY` samples back (linear; it can be
-    /// infinite or NaN only if the sums overflow, above about 1e36). Call once
-    /// per channel, then [`advance`](Self::advance). `c` must be below the
-    /// channel count given to `new`; a sample that is not finite counts as 0.
-    #[inline]
-    pub(crate) fn push(&mut self, c: usize, x: f32) -> f32 {
-        // Not finite, or too small to matter: keep subnormals out of the sums.
-        let x = if x.is_finite() && x.abs() > 1.0e-30 { x } else { 0.0 };
-        let base = c * 2 * N + self.pos;
-        self.ring[base] = x;
-        self.ring[base + N] = x;
-        let w = &self.ring[base + 1..base + 1 + N];
-
-        // Sharp: the previous interval's last point, sample i, the seven
-        // points between, sample i + 1. Every centre has both neighbours.
-        let f = folded_sum(w, &self.sharp);
-        let seq = [
-            self.last[c],
-            w[DELAY - 1],
-            f[0] + f[4],
-            f[1] + f[5],
-            f[2] + f[6],
-            f[3],
-            f[2] - f[6],
-            f[1] - f[5],
-            f[0] - f[4],
-            w[DELAY],
-        ];
-        self.last[c] = seq[SHARP_OVER];
-        // The largest point, and the crest of the lobe it sits on. (Two
-        // lobes whose tops both fall inside one sample interval would need a
-        // component above the sample rate, so fitting the largest is enough.)
-        let mut top = 0.0f32;
-        let mut at = 1;
-        for (q, v) in seq.iter().enumerate().take(SHARP_OVER + 1).skip(1) {
-            let m = v.abs();
-            at = if m > top { q } else { at };
-            top = top.max(m);
+    /// Reads the peaks of the frames `start..start + peaks.len()` (at most
+    /// [`CHUNK`]) of the channels `chans`: `chans[c]` is channel `c`, and the
+    /// channels past its length keep their state. `peaks[k]` becomes the larger
+    /// of itself and the peak of frame `start + k` over the channels given, or
+    /// keeps its value where the frame is skipped (see the module docs), so the
+    /// caller starts from zeros. Samples that are not finite count as 0. Call
+    /// with consecutive blocks, in order; `chans` must not be longer than the
+    /// channel count given to `new`. Does not allocate.
+    pub(crate) fn read(&mut self, chans: &[&mut [f32]], start: usize, target: f32, peaks: &mut [f32]) {
+        let len = peaks.len();
+        debug_assert!(len <= CHUNK && chans.len() <= self.last.len());
+        let stride = N + CHUNK;
+        let thr = target / self.bound;
+        // A group is skipped when every window it reads is quiet on every channel.
+        let mut skip = [true; GROUPS];
+        for (c, ch) in chans.iter().enumerate() {
+            let line = &mut self.line[c * stride..(c + 1) * stride];
+            let ring = &self.ring[c * 2 * N..(c + 1) * 2 * N];
+            // The history: the window of the frame before `start`, in ring order.
+            line[..N - self.pos].copy_from_slice(&ring[self.pos..N]);
+            line[N - self.pos..N].copy_from_slice(&ring[..self.pos]);
+            for (l, &x) in line[N..N + len].iter_mut().zip(&ch[start..start + len]) {
+                *l = if x.is_finite() && x.abs() > 1.0e-30 { x } else { 0.0 };
+            }
+            // `run` counts the quiet samples up to the current one, the history included.
+            let mut run = self.quiet[c];
+            for (k, &x) in line[N..N + len].iter().enumerate() {
+                run = if x.abs() <= thr { run + 1 } else { 0 };
+                let first = k - k % GROUP;
+                // A group's windows cover `N + glen - 1` samples up to its last frame.
+                if k + 1 == len || k % GROUP + 1 == GROUP {
+                    skip[k / GROUP] &= run >= N + (k - first);
+                }
+            }
+            self.quiet[c] = run;
         }
-        let mut peak = crest(seq[at - 1], seq[at], seq[at + 1]);
-
-        // The meter's three points between the samples and the short filter's
-        // four at the odd eighths, at their own grid points with no fit.
-        let g = folded_sum(&w[DELAY - METER_TAPS / 2..DELAY + METER_TAPS / 2], &self.others);
-        for v in [g[0] + g[4], g[1], g[0] - g[4], g[2] + g[6], g[3] + g[7], g[3] - g[7], g[2] - g[6]] {
-            peak = peak.max(v.abs());
+        self.quiet[chans.len()..].fill(0);
+        let (sharp, others) = (&self.sharp, &self.others);
+        for c in 0..chans.len() {
+            let line = &self.line[c * stride..(c + 1) * stride];
+            let last = &mut self.last[c];
+            // Set when a skipped group came before: `last` is then out of date.
+            let mut stale = false;
+            for (g, &skipped) in skip.iter().enumerate().take(len.div_ceil(GROUP)) {
+                let (k0, k1) = (g * GROUP, ((g + 1) * GROUP).min(len));
+                if skipped {
+                    stale = true;
+                    continue;
+                }
+                if std::mem::replace(&mut stale, false) {
+                    let f = folded_sum(&line[k0..k0 + N], sharp);
+                    *last = f[0] - f[4];
+                }
+                for k in k0..k1 {
+                    // Window of frame k: the N samples ending at it.
+                    let w = &line[k + 1..k + 1 + N];
+                    // Sharp: the previous interval's last point, sample i, the seven
+                    // points between, sample i + 1. Every centre has both neighbours.
+                    let f = folded_sum(w, sharp);
+                    let seq = [*last, w[DELAY - 1], f[0] + f[4], f[1] + f[5], f[2] + f[6], f[3], f[2] - f[6], f[1] - f[5], f[0] - f[4], w[DELAY]];
+                    *last = seq[SHARP_OVER];
+                    // The largest point, and the crest of the lobe it sits on. (Two
+                    // lobes whose tops both fall inside one sample interval would need a
+                    // component above the sample rate, so fitting the largest is enough.)
+                    let mut top = 0.0f32;
+                    let mut at = 1;
+                    for (q, v) in seq.iter().enumerate().take(SHARP_OVER + 1).skip(1) {
+                        let m = v.abs();
+                        at = if m > top { q } else { at };
+                        top = top.max(m);
+                    }
+                    let mut peak = crest(seq[at - 1], seq[at], seq[at + 1]);
+                    // The meter's three points between the samples and the short filter's
+                    // four at the odd eighths, at their own grid points with no fit.
+                    let mid = folded_sum(&w[DELAY - METER_TAPS / 2..DELAY + METER_TAPS / 2], others);
+                    for v in [mid[0] + mid[4], mid[1], mid[0] - mid[4], mid[2] + mid[6], mid[3] + mid[7], mid[3] - mid[7], mid[2] - mid[6]] {
+                        peak = peak.max(v.abs());
+                    }
+                    peaks[k] = peaks[k].max(peak);
+                }
+            }
+            if stale {
+                // The last frame's point, for the next call (its window ends the line).
+                let f = folded_sum(&line[len..len + N], sharp);
+                *last = f[0] - f[4];
+            }
         }
-        peak
-    }
-
-    /// Step to the next frame, after every channel was pushed.
-    #[inline]
-    pub(crate) fn advance(&mut self) {
-        self.pos += 1;
-        if self.pos == N {
-            self.pos = 0;
+        // The ring takes the frames, for the next call's history.
+        for c in 0..chans.len() {
+            let frames = &self.line[c * stride + N..c * stride + N + len];
+            let ring = &mut self.ring[c * 2 * N..(c + 1) * 2 * N];
+            let mut s = self.pos;
+            for &v in frames {
+                ring[s] = v;
+                ring[s + N] = v;
+                s += 1;
+                if s == N {
+                    s = 0;
+                }
+            }
         }
+        self.pos = (self.pos + len) % N;
     }
 }
 
@@ -283,33 +390,73 @@ mod tests {
     use crate::{TruePeak, TruePeakMeter};
     use std::f64::consts::PI;
 
-    /// The sharp kernel evaluated directly at `over` points per sample, in
-    /// f64: the largest |value| in each interval [i, i + 1).
-    fn direct(x: &[f32], over: usize) -> Vec<f64> {
-        let r = DELAY as i64;
-        let mut out = vec![0.0f64; x.len()];
-        for i in r..(x.len() as i64 - r - 1) {
-            for s in 0..over {
-                let t = s as f64 / over as f64;
-                let mut acc = 0.0;
-                for k in -r + 1..=r {
-                    acc += f64::from(x[(i + k) as usize]) * sharp_kernel(t - k as f64);
-                }
-                out[i as usize] = out[i as usize].max(acc.abs());
-            }
-        }
-        out
+    /// The plain version, one frame at a time, as the detector was first
+    /// written: the reference the chunked `read` must match bit for bit.
+    struct Plain {
+        tables: InterSample,
+        ring: Vec<f32>,
+        last: Vec<f32>,
+        pos: usize,
     }
 
+    impl Plain {
+        fn new(channels: usize) -> Self {
+            Self { tables: InterSample::new(channels), ring: vec![0.0; channels * 2 * N], last: vec![0.0; channels], pos: 0 }
+        }
+
+        fn reset(&mut self) {
+            self.ring.fill(0.0);
+            self.last.fill(0.0);
+            self.pos = 0;
+        }
+
+        fn push(&mut self, c: usize, x: f32) -> f32 {
+            let x = if x.is_finite() && x.abs() > 1.0e-30 { x } else { 0.0 };
+            let base = c * 2 * N + self.pos;
+            self.ring[base] = x;
+            self.ring[base + N] = x;
+            let w = &self.ring[base + 1..base + 1 + N];
+            let f = folded_sum(w, &self.tables.sharp);
+            let seq = [self.last[c], w[DELAY - 1], f[0] + f[4], f[1] + f[5], f[2] + f[6], f[3], f[2] - f[6], f[1] - f[5], f[0] - f[4], w[DELAY]];
+            self.last[c] = seq[SHARP_OVER];
+            let mut top = 0.0f32;
+            let mut at = 1;
+            for (q, v) in seq.iter().enumerate().take(SHARP_OVER + 1).skip(1) {
+                let m = v.abs();
+                at = if m > top { q } else { at };
+                top = top.max(m);
+            }
+            let mut peak = crest(seq[at - 1], seq[at], seq[at + 1]);
+            let g = folded_sum(&w[DELAY - METER_TAPS / 2..DELAY + METER_TAPS / 2], &self.tables.others);
+            for v in [g[0] + g[4], g[1], g[0] - g[4], g[2] + g[6], g[3] + g[7], g[3] - g[7], g[2] - g[6]] {
+                peak = peak.max(v.abs());
+            }
+            peak
+        }
+
+        /// One frame, the value of each channel given: the largest peak. Channels
+        /// not given keep their rings, as in `read`.
+        fn frame(&mut self, frame: &[f32]) -> f32 {
+            let mut peak = 0.0f32;
+            for (c, &x) in frame.iter().enumerate() {
+                peak = peak.max(self.push(c, x));
+            }
+            self.pos = (self.pos + 1) % N;
+            peak
+        }
+    }
+
+    /// Readings of one channel, from `read` with no skip (a negative target).
     fn raw_readings(x: &[f32]) -> Vec<f64> {
         let mut det = InterSample::new(1);
-        x.iter()
-            .map(|&v| {
-                let p = det.push(0, v);
-                det.advance();
-                f64::from(p)
-            })
-            .collect()
+        let mut out = Vec::with_capacity(x.len());
+        for block in x.chunks(CHUNK) {
+            let mut buf = block.to_vec();
+            let mut peaks = vec![0.0f32; block.len()];
+            det.read(&[buf.as_mut_slice()], 0, -1.0, &mut peaks);
+            out.extend(peaks.iter().map(|&p| f64::from(p)));
+        }
+        out
     }
 
     /// Reading `i` describes the interval that starts at sample `i`.
@@ -324,6 +471,31 @@ mod tests {
             .map(|_| {
                 s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                 ((s >> 33) as f32 / (1u64 << 31) as f32) * 2.0 - 1.0
+            })
+            .collect()
+    }
+
+    /// Like `white`, with its level changed in steps: quiet stretches, loud
+    /// bursts, silence, non-finite samples and tiny values.
+    fn stream(n: usize, seed: u64) -> Vec<f32> {
+        let mut s = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(1);
+        (0..n)
+            .map(|i| {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let u = ((s >> 33) as f32 / (1u64 << 31) as f32) * 2.0 - 1.0;
+                let level = match (i / 300) % 6 {
+                    0 => 0.0,
+                    1 => 0.05,
+                    2 => 0.4,
+                    3 => 1.0,
+                    4 => 1.0e-35,
+                    _ => 0.12,
+                };
+                match i % 997 {
+                    3 => f32::NAN,
+                    500 => f32::INFINITY,
+                    _ => u * level,
+                }
             })
             .collect()
     }
@@ -353,6 +525,21 @@ mod tests {
     #[test]
     fn white_noise_reads_like_the_16x_evaluation() {
         let x = white(6000);
+        let direct = |x: &[f32], over: usize| -> Vec<f64> {
+            let r = DELAY as i64;
+            let mut out = vec![0.0f64; x.len()];
+            for i in r..(x.len() as i64 - r - 1) {
+                for s in 0..over {
+                    let t = s as f64 / over as f64;
+                    let mut acc = 0.0;
+                    for k in -r + 1..=r {
+                        acc += f64::from(x[(i + k) as usize]) * sharp_kernel(t - k as f64);
+                    }
+                    out[i as usize] = out[i as usize].max(acc.abs());
+                }
+            }
+            out
+        };
         let want = direct(&x, 16);
         let got = readings(&x);
         let (mut under, mut over) = (0.0f64, 0.0f64);
@@ -428,25 +615,91 @@ mod tests {
 
     #[test]
     fn an_impulse_is_reported_at_the_delay_and_hostile_input_is_safe() {
-        let mut det = InterSample::new(2);
-        let mut at = 0;
-        for n in 0..200 {
-            let p = det.push(0, if n == 0 { 1.0 } else { 0.0 });
-            let q = det.push(1, 0.0);
-            det.advance();
-            assert_eq!(q, 0.0);
-            if p >= 1.0 && at == 0 {
-                at = n;
-            }
-        }
+        let mut x = vec![0.0f32; 200];
+        x[0] = 1.0;
+        let r = raw_readings(&x);
         // The sample itself is the first point of the interval that starts at it.
+        let at = r.iter().position(|&p| p >= 1.0).unwrap();
         assert_eq!(at, DELAY);
-        for x in [f32::NAN, f32::INFINITY, -f32::INFINITY, 1.0e30, -1.0e30, 1.0e-42] {
-            let p = det.push(0, x);
-            det.advance();
-            assert!(!p.is_nan());
-        }
+        let mut hostile = vec![f32::NAN, f32::INFINITY, -f32::INFINITY, 1.0e30, -1.0e30, 1.0e-42];
+        hostile.extend(std::iter::repeat(0.0).take(60));
+        assert!(raw_readings(&hostile).iter().all(|p| !p.is_nan()));
+        let mut det = InterSample::new(2);
+        let mut out = [0.0f32; 4];
+        let (mut a, mut b) = ([f32::NAN, 1.0, f32::INFINITY, -1.0e30], [0.0f32; 4]);
+        det.read(&[&mut a[..], &mut b[..]], 0, 0.5, &mut out);
+        assert!(out.iter().all(|p| !p.is_nan()));
         det.reset();
-        assert_eq!(det.push(0, 0.0), 0.0);
+        out = [0.0; 4];
+        let (mut z, mut zb) = ([0.0f32; 4], [0.0f32; 4]);
+        det.read(&[&mut z[..], &mut zb[..]], 0, 0.5, &mut out);
+        assert!(out.iter().all(|&p| p == 0.0));
+    }
+
+    /// The skip's edge (the proof on `bound`): samples at exactly the skip
+    /// level, in the patterns that load the filters most, read at most the
+    /// target, and a group that reads above it is never skipped.
+    #[test]
+    fn window_at_the_skip_level_reads_at_most_the_target() {
+        let target = 0.8846f32;
+        let bound = InterSample::new(1).bound;
+        let level = target / bound;
+        let patterns: [Box<dyn Fn(usize) -> f32>; 4] = [
+            // Sign of the sharp kernel at the middle of the interval starting at 200.
+            Box::new(move |n: usize| if sharp_kernel(0.5 - (n as f64 - 200.0)) >= 0.0 { level } else { -level }),
+            // Nyquist: alternating signs.
+            Box::new(move |n: usize| if n % 2 == 0 { level } else { -level }),
+            // A sine at 0.49 fs.
+            Box::new(move |n: usize| level * (2.0 * PI * 0.49 * n as f64 + 0.3).sin() as f32),
+            // Pseudo-random signs.
+            Box::new(move |n: usize| if ((n * 2654435761usize) >> 7) & 1 == 0 { level } else { -level }),
+        ];
+        let mut best = 0.0f64;
+        for (p, pattern) in patterns.iter().enumerate() {
+            let x: Vec<f32> = (0..600).map(|n| pattern(n)).collect();
+            let peak = raw_readings(&x).iter().cloned().fold(0.0f64, f64::max);
+            assert!(peak <= f64::from(target), "pattern {p}: {peak} above the target {target}");
+            best = best.max(peak);
+        }
+        // At least one pattern comes close, so the edge was really tested.
+        assert!(best > 0.5 * f64::from(target), "the patterns stay far from the target: {best}");
+    }
+
+    /// Against the plain version, over streams with quiet stretches, bursts,
+    /// silence and non-finite samples, in blocks of every size, with the
+    /// target and the channel count changing and a reset in the middle: a read
+    /// is the plain reading, or zero where the plain reading is at most the
+    /// target (a skipped group), and the skip really happens.
+    #[test]
+    fn read_matches_the_plain_detector_or_skips_below_the_target() {
+        let total = 9000;
+        let streams: Vec<Vec<f32>> = (0..2).map(|c| stream(total, 11 + c as u64)).collect();
+        let targets = [0.8846f32, 0.05, 0.3, 0.9, 0.0123];
+        let mut plain = Plain::new(2);
+        let mut fast = InterSample::new(2);
+        let (mut at, mut step, mut skipped) = (0usize, 0usize, 0usize);
+        let lens = [1usize, 7, 37, CHUNK, 13, 2];
+        while at < total {
+            step += 1;
+            let len = lens[step % lens.len()].min(total - at);
+            let nc = if step % 5 == 3 { 1 } else { 2 };
+            let target = targets[step % targets.len()];
+            if step % 23 == 0 {
+                plain.reset();
+                fast.reset();
+            }
+            let mut bufs: Vec<Vec<f32>> = streams.iter().take(nc).map(|s| s[at..at + len].to_vec()).collect();
+            let refs: Vec<&mut [f32]> = bufs.iter_mut().map(|b| b.as_mut_slice()).collect();
+            let mut peaks = vec![0.0f32; len];
+            fast.read(&refs, 0, target, &mut peaks);
+            for (k, &p) in peaks.iter().enumerate() {
+                let frame: Vec<f32> = (0..nc).map(|c| streams[c][at + k]).collect();
+                let want = plain.frame(&frame);
+                assert!(p == want || (p == 0.0 && want <= target), "frame {}: read {p}, plain {want}, target {target}", at + k);
+                skipped += usize::from(p == 0.0 && want > 0.0);
+            }
+            at += len;
+        }
+        assert!(skipped > 50, "the skip never happened: {skipped}");
     }
 }

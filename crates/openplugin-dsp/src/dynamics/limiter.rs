@@ -320,94 +320,107 @@ impl Limiter {
             return;
         }
         let frames = channels[..nc].iter().map(|c| c.len()).min().unwrap_or(0);
-        let cap = self.min_val.len();
-        for i in 0..frames {
-            // 1-2. Measure and derive the required gain.
-            let mut peak = 0.0f32;
-            let target = if self.true_peak {
-                for (c, ch) in channels[..nc].iter().enumerate() {
-                    peak = peak.max(self.detector.push(c, ch[i]));
-                }
-                self.detector.advance();
-                self.ceiling * self.margin
-            } else {
+        if !self.true_peak {
+            for i in 0..frames {
                 // The sample the true-peak detector would be reporting on:
                 // `intersample::DELAY` frames back, read from the delay line.
                 let mut at = self.audio_pos + self.lookahead;
                 if at >= self.delay {
                     at -= self.delay;
                 }
+                let mut peak = 0.0f32;
                 for c in 0..nc {
                     peak = peak.max(self.audio[c * self.delay + at].abs());
                 }
-                self.ceiling
-            };
-            // A reading that overflowed to infinity gives gain 0.
-            let u = if peak <= target {
-                1.0
-            } else if peak.is_finite() {
-                target / peak
-            } else {
-                0.0
-            };
-
-            // 3. Sliding minimum over `window` frames.
-            while self.min_len > 0 {
-                let back = wrap(self.min_head + self.min_len - 1, cap);
-                if self.min_val[back] >= u {
-                    self.min_len -= 1;
-                } else {
-                    break;
-                }
+                self.frame(channels, nc, i, peak, self.ceiling);
             }
-            let tail = wrap(self.min_head + self.min_len, cap);
-            self.min_idx[tail] = self.n;
-            self.min_val[tail] = u;
-            self.min_len += 1;
-            while self.min_len > 0 && self.min_idx[self.min_head] + self.window as u64 <= self.n {
-                self.min_head = wrap(self.min_head + 1, cap);
-                self.min_len -= 1;
-            }
-            let m = self.min_val[self.min_head];
-
-            // 4. Moving average of the minimum, exact running sum with a
-            //    periodic full recomputation so rounding cannot accumulate.
-            let old = self.avg_ring[self.avg_pos];
-            self.avg_ring[self.avg_pos] = m;
-            self.avg_pos += 1;
-            if self.avg_pos == self.lookahead {
-                self.avg_pos = 0;
-            }
-            self.avg_sum += m as f64 - old as f64;
-            self.avg_count += 1;
-            if self.avg_count >= self.lookahead {
-                self.avg_count = 0;
-                self.avg_sum = self.avg_ring.iter().map(|&v| v as f64).sum();
-            }
-            let smooth = (self.avg_sum / self.lookahead as f64).min(1.0);
-
-            // 5. Release: recover toward unity, never above the smoothed gain.
-            let recovered = self.release_state + (1.0 - self.release_state) * (1.0 - self.release_coef);
-            self.release_state = recovered.min(smooth);
-            if self.release_state > 1.0 - 1.0e-12 {
-                self.release_state = 1.0;
-            }
-            let g = self.release_state as f32;
-            self.gain = g;
-
-            // 6. Delay the audio and apply the gain.
-            for (c, ch) in channels[..nc].iter_mut().enumerate() {
-                let x = if ch[i].is_finite() { ch[i] } else { 0.0 };
-                let slot = c * self.delay + self.audio_pos;
-                let delayed = self.audio[slot];
-                self.audio[slot] = x;
-                ch[i] = delayed * g;
-            }
-            self.audio_pos += 1;
-            if self.audio_pos == self.delay {
-                self.audio_pos = 0;
-            }
-            self.n += 1;
+            return;
         }
+        // 1. The inter-sample peaks of a block of frames, then the gain of each.
+        let target = self.ceiling * self.margin;
+        let mut peaks = [0.0f32; intersample::CHUNK];
+        let mut start = 0;
+        while start < frames {
+            let len = (frames - start).min(intersample::CHUNK);
+            let peaks = &mut peaks[..len];
+            peaks.fill(0.0);
+            self.detector.read(&channels[..nc], start, target, peaks);
+            for (k, &peak) in peaks.iter().enumerate() {
+                self.frame(channels, nc, start + k, peak, target);
+            }
+            start += len;
+        }
+    }
+
+    /// Frame `i` of the first `nc` channels: `peak` is its peak (the detector's
+    /// reading, or the sample peak) and `target` the level it is held to.
+    fn frame(&mut self, channels: &mut [&mut [f32]], nc: usize, i: usize, peak: f32, target: f32) {
+        // 2. The gain the frame requires. A reading that overflowed to infinity gives gain 0.
+        let u = if peak <= target {
+            1.0
+        } else if peak.is_finite() {
+            target / peak
+        } else {
+            0.0
+        };
+
+        // 3. Sliding minimum over `window` frames.
+        let cap = self.min_val.len();
+        while self.min_len > 0 {
+            let back = wrap(self.min_head + self.min_len - 1, cap);
+            if self.min_val[back] >= u {
+                self.min_len -= 1;
+            } else {
+                break;
+            }
+        }
+        let tail = wrap(self.min_head + self.min_len, cap);
+        self.min_idx[tail] = self.n;
+        self.min_val[tail] = u;
+        self.min_len += 1;
+        while self.min_len > 0 && self.min_idx[self.min_head] + self.window as u64 <= self.n {
+            self.min_head = wrap(self.min_head + 1, cap);
+            self.min_len -= 1;
+        }
+        let m = self.min_val[self.min_head];
+
+        // 4. Moving average of the minimum, exact running sum with a
+        //    periodic full recomputation so rounding cannot accumulate.
+        let old = self.avg_ring[self.avg_pos];
+        self.avg_ring[self.avg_pos] = m;
+        self.avg_pos += 1;
+        if self.avg_pos == self.lookahead {
+            self.avg_pos = 0;
+        }
+        self.avg_sum += m as f64 - old as f64;
+        self.avg_count += 1;
+        if self.avg_count >= self.lookahead {
+            self.avg_count = 0;
+            self.avg_sum = self.avg_ring.iter().map(|&v| v as f64).sum();
+        }
+        let smooth = (self.avg_sum / self.lookahead as f64).min(1.0);
+
+        // 5. Release: recover toward unity, never above the smoothed gain.
+        let recovered = self.release_state + (1.0 - self.release_state) * (1.0 - self.release_coef);
+        self.release_state = recovered.min(smooth);
+        if self.release_state > 1.0 - 1.0e-12 {
+            self.release_state = 1.0;
+        }
+        let g = self.release_state as f32;
+        self.gain = g;
+
+        // 6. Delay the audio and apply the gain.
+        for (c, ch) in channels[..nc].iter_mut().enumerate() {
+            let x = if ch[i].is_finite() { ch[i] } else { 0.0 };
+            let slot = c * self.delay + self.audio_pos;
+            let delayed = self.audio[slot];
+            self.audio[slot] = x;
+            ch[i] = delayed * g;
+        }
+        self.audio_pos += 1;
+        if self.audio_pos == self.delay {
+            self.audio_pos = 0;
+        }
+        self.n += 1;
     }
 }
