@@ -240,28 +240,40 @@ impl LinearPhaseOversampler {
             for (slot, &x) in line[pos..pos + n].iter_mut().zip(&source[start..start + n]) {
                 *slot = f64::from(x);
             }
-            let window = &line[pos - HIST..];
-            for phase in 0..factor {
-                let raised = &mut self.raised[(c * factor + phase) * CHUNK..][..CHUNK];
-                if vector {
+            if vector {
+                let window = &line[pos - HIST..];
+                for phase in 0..factor {
+                    let raised = &mut self.raised[(c * factor + phase) * CHUNK..][..CHUNK];
                     for (j0, out) in (0..n).step_by(GROUP).zip(raised.chunks_mut(GROUP)) {
                         sum_group(use_avx, &self.phases[phase], &self.up_offsets, HIST, &window[j0..], out);
-                    }
-                } else {
-                    for (j, slot) in raised[..n].iter_mut().enumerate() {
-                        *slot = sum_at(&self.phases[phase], &self.up_offsets, window, j);
                     }
                 }
             }
         }
-        for j in 0..n {
-            for phase in 0..factor {
-                for (c, slot) in self.frame_f32.iter_mut().enumerate() {
-                    *slot = self.raised[(c * factor + phase) * CHUNK + j] as f32;
+        // Two loops: a branch per frame added about 1.5% instructions to long blocks (bench.sh --quick).
+        if vector {
+            for j in 0..n {
+                for phase in 0..factor {
+                    for (c, slot) in self.frame_f32.iter_mut().enumerate() {
+                        *slot = self.raised[(c * factor + phase) * CHUNK + j] as f32;
+                    }
+                    processor(&mut self.frame_f32);
+                    for (c, &sample) in self.frame_f32.iter().enumerate() {
+                        self.done[(c * factor + phase) * LEN + pos + j] = f64::from(sample);
+                    }
                 }
-                processor(&mut self.frame_f32);
-                for (c, &sample) in self.frame_f32.iter().enumerate() {
-                    self.done[(c * factor + phase) * LEN + pos + j] = f64::from(sample);
+            }
+        } else {
+            for j in 0..n {
+                for phase in 0..factor {
+                    for (c, slot) in self.frame_f32.iter_mut().enumerate() {
+                        let window = &self.inputs[c * LEN + pos - HIST..(c + 1) * LEN];
+                        *slot = sum_up(&self.phases[phase], window, j) as f32;
+                    }
+                    processor(&mut self.frame_f32);
+                    for (c, &sample) in self.frame_f32.iter().enumerate() {
+                        self.done[(c * factor + phase) * LEN + pos + j] = f64::from(sample);
+                    }
                 }
             }
         }
@@ -279,7 +291,7 @@ impl LinearPhaseOversampler {
                 }
             } else {
                 for (j, slot) in out.iter_mut().enumerate() {
-                    *slot = sum_at(&self.taps, &self.down_offsets, window, j) as f32;
+                    *slot = sum_down(&self.taps, &self.down_offsets, self.down_reach, window, j) as f32;
                 }
             }
         }
@@ -287,11 +299,64 @@ impl LinearPhaseOversampler {
     }
 }
 
-/// `sum taps[k] * window[offsets[k] + j]`, each product added in tap order from 0.0.
+/// `sum taps[k] * window[offsets[k] + j]`, each product added in tap order from 0.0. The scalar form of
+/// `sum_group`: its fallback uses it on targets without the lanes, and the tests use it.
+#[cfg(any(
+    test,
+    not(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "x86_64", target_feature = "sse2")
+    ))
+))]
 fn sum_at(taps: &[f64], offsets: &[usize], window: &[f64], j: usize) -> f64 {
     let mut sum = 0.0;
     for (&tap, &offset) in taps.iter().zip(offsets) {
         sum += tap * window[offset + j];
+    }
+    sum
+}
+
+/// `sum_at(taps, up_offsets, window, j)` for a short chunk: the window is read backwards as one slice,
+/// four taps at a time. Every product is still added in tap order.
+fn sum_up(taps: &[f64], window: &[f64], j: usize) -> f64 {
+    let Some(past) = window.get(j..=j + HIST) else {
+        return 0.0;
+    };
+    let mut sum = 0.0;
+    for (t, x) in taps.chunks_exact(4).zip(past.rchunks_exact(4)) {
+        // Tap `4q + i` meets `x[3 - i]`: `x` runs oldest to newest.
+        sum += t[0] * x[3];
+        sum += t[1] * x[2];
+        sum += t[2] * x[1];
+        sum += t[3] * x[0];
+    }
+    for (k, &tap) in taps.iter().enumerate().skip(taps.len() / 4 * 4) {
+        sum += tap * past[HIST - k];
+    }
+    sum
+}
+
+/// `sum_at(taps, offsets, window, j)` for a short chunk, with the window length checked once for the
+/// furthest tap instead of once per tap. `reach` must be the largest of `offsets`.
+fn sum_down(taps: &[f64], offsets: &[usize], reach: usize, window: &[f64], j: usize) -> f64 {
+    let Some(past) = window.get(j..=j + reach) else {
+        return 0.0;
+    };
+    debug_assert!(offsets.iter().all(|&offset| offset <= reach));
+    let mut sum = 0.0;
+    let (mut quads, mut offset_quads) = (taps.chunks_exact(4), offsets.chunks_exact(4));
+    for (t, o) in (&mut quads).zip(&mut offset_quads) {
+        // SAFETY: every offset is at most `reach`, and `past` holds `reach + 1` samples.
+        unsafe {
+            sum += t[0] * *past.get_unchecked(o[0]);
+            sum += t[1] * *past.get_unchecked(o[1]);
+            sum += t[2] * *past.get_unchecked(o[2]);
+            sum += t[3] * *past.get_unchecked(o[3]);
+        }
+    }
+    for (&tap, &offset) in quads.remainder().iter().zip(offset_quads.remainder()) {
+        // SAFETY: as above.
+        sum += tap * unsafe { *past.get_unchecked(offset) };
     }
     sum
 }
@@ -624,6 +689,55 @@ mod tests {
                 let blocks: Vec<usize> = (0..300).step_by(block).map(|at| block.min(300 - at)).collect();
                 let got = run(factor, &input, &blocks);
                 assert!(got.iter().zip(&whole).all(|(a, b)| a.to_bits() == b.to_bits()), "factor {factor}, block {block}");
+            }
+        }
+    }
+
+    #[test]
+    fn short_calls_on_many_channels_match_the_direct_form() {
+        // One to three frames per call, mixed with longer blocks and a reset. Three and eight
+        // channels: the other tests use one or two.
+        let blocks = [1, 2, 3, 1, 3, 2, 17, 1, 64, 2, 3, 100, 1, 1, 3, 2, 2];
+        let total: usize = blocks.iter().sum();
+        let reset_at: usize = blocks[..8].iter().sum();
+        for factor in [2, 4, 8] {
+            for channels in [3, 8] {
+                let inputs: Vec<Vec<f32>> = (0..channels)
+                    .map(|c| (0..total).map(|i| (i as f32 * (0.0731 + 0.0113 * c as f32)).sin() * 0.9).collect())
+                    .collect();
+                let mut oversampler = LinearPhaseOversampler::prepare(factor, channels, 128).unwrap();
+                let mut got: Vec<Vec<f32>> = vec![Vec::new(); channels];
+                let mut start = 0;
+                for &count in &blocks {
+                    if start == reset_at {
+                        oversampler.reset();
+                    }
+                    let input: Vec<&[f32]> = inputs.iter().map(|x| &x[start..start + count]).collect();
+                    let mut outputs = vec![vec![0.0f32; count]; channels];
+                    let mut output: Vec<&mut [f32]> = outputs.iter_mut().map(|x| x.as_mut_slice()).collect();
+                    oversampler
+                        .process(&input, &mut output, |frame| {
+                            for sample in frame.iter_mut() {
+                                *sample = (*sample * 3.0).tanh();
+                            }
+                        })
+                        .unwrap();
+                    for (channel, out) in got.iter_mut().zip(&outputs) {
+                        channel.extend_from_slice(out);
+                    }
+                    start += count;
+                }
+                for (c, input) in inputs.iter().enumerate() {
+                    let want: Vec<f32> = reference(factor, &input[..reset_at], 3.0)
+                        .into_iter()
+                        .chain(reference(factor, &input[reset_at..total], 3.0))
+                        .collect();
+                    assert_eq!(got[c].len(), want.len());
+                    assert!(
+                        got[c].iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()),
+                        "factor {factor}, {channels} channels, channel {c}"
+                    );
+                }
             }
         }
     }
