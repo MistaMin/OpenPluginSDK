@@ -95,6 +95,7 @@ impl GainComputer {
         self.open
     }
 
+    #[inline(always)]
     fn curve(&self, level_db: f32, threshold_db: f32) -> f32 {
         let x = if level_db.is_nan() { FLOOR_DB } else { level_db.clamp(FLOOR_DB, 400.0) };
         let w = self.knee_db.max(0.0);
@@ -102,12 +103,13 @@ impl GainComputer {
         let d = x - threshold_db;
         let g = match self.mode {
             DynamicsMode::Compressor => {
-                let slope = 1.0 / r - 1.0; // -1 for r = infinity
                 if 2.0 * d < -w {
                     0.0
                 } else if w > 0.0 && 2.0 * d.abs() <= w {
+                    let slope = 1.0 / r - 1.0; // -1 for r = infinity
                     slope * (d + w / 2.0) * (d + w / 2.0) / (2.0 * w)
                 } else {
+                    let slope = 1.0 / r - 1.0;
                     slope * d
                 }
             }
@@ -140,6 +142,7 @@ impl GainComputer {
     /// and gate. A closed gate opens when the level reaches the threshold; an
     /// open one closes below `threshold - hysteresis`, and while open its
     /// curve uses that lower threshold.
+    #[inline(always)]
     pub fn gain_db(&mut self, level_db: f32) -> f32 {
         match self.mode {
             DynamicsMode::Compressor => self.curve(level_db, self.threshold_db),
@@ -288,6 +291,9 @@ pub struct Dynamics {
     gain_smoother: Ballistics,
     computer: GainComputer,
     gain_db: f32,
+    makeup_amp: f32,
+    gain_amp_key: u32,
+    gain_amp: f32,
 }
 
 impl Dynamics {
@@ -301,6 +307,9 @@ impl Dynamics {
             gain_smoother: Ballistics::new(fs),
             computer: GainComputer::default(),
             gain_db: 0.0,
+            makeup_amp: 1.0,
+            gain_amp_key: 0,
+            gain_amp: 1.0,
         };
         d.set_params(DynamicsParams::default());
         d
@@ -322,6 +331,7 @@ impl Dynamics {
     pub fn set_params(&mut self, p: DynamicsParams) {
         let old = self.params;
         self.params = p;
+        self.makeup_amp = db_to_amp(p.makeup_db);
         self.computer.mode = p.mode;
         self.computer.threshold_db = p.threshold_db;
         self.computer.ratio = p.ratio;
@@ -372,6 +382,43 @@ impl Dynamics {
         &self.computer
     }
 
+    #[inline(always)]
+    fn gain<const GAIN: bool>(&mut self, detector: f32, is_comp: bool) -> f32 {
+        let g = if GAIN {
+            let level = self.follower.detect(detector);
+            let g = self.computer.gain_db(level);
+            // Feed "more attenuation" (compressor) or "more open" (gate) upward.
+            let s = self.gain_smoother.step(if is_comp { -g } else { g });
+            if is_comp {
+                -s
+            } else {
+                s
+            }
+        } else {
+            let level = self.follower.process(detector);
+            self.computer.gain_db(level)
+        };
+        let g = if g.is_finite() { g.min(0.0) } else { 0.0 };
+        self.gain_db = g;
+        self.amp_for(g)
+    }
+
+    #[inline(always)]
+    fn amp_for(&mut self, g: f32) -> f32 {
+        // db_to_amp(+-0.0 + makeup_db) equals db_to_amp(makeup_db) bit for bit.
+        let g_bits = g.to_bits();
+        if g_bits == 0 || g_bits == 0x8000_0000 {
+            return self.makeup_amp;
+        }
+        let db = g + self.params.makeup_db;
+        let key = db.to_bits();
+        if key != self.gain_amp_key {
+            self.gain_amp_key = key;
+            self.gain_amp = db_to_amp(db);
+        }
+        self.gain_amp
+    }
+
     /// Advance one frame given the linked detector sample (a rectified,
     /// already-filtered amplitude, the result of [`Link`] over the channels);
     /// returns the linear gain with make-up included. This is the core of the
@@ -379,26 +426,10 @@ impl Dynamics {
     #[inline]
     pub fn next_gain(&mut self, detector: f32) -> f32 {
         let is_comp = self.params.mode == DynamicsMode::Compressor;
-        let g = match self.params.smoothing {
-            Smoothing::Level => {
-                let level = self.follower.process(detector);
-                self.computer.gain_db(level)
-            }
-            Smoothing::Gain => {
-                let level = self.follower.detect(detector);
-                let g = self.computer.gain_db(level);
-                // Feed "more attenuation" (compressor) or "more open" (gate) upward.
-                let s = self.gain_smoother.step(if is_comp { -g } else { g });
-                if is_comp {
-                    -s
-                } else {
-                    s
-                }
-            }
-        };
-        let g = if g.is_finite() { g.min(0.0) } else { 0.0 };
-        self.gain_db = g;
-        db_to_amp(g + self.params.makeup_db)
+        match self.params.smoothing {
+            Smoothing::Level => self.gain::<false>(detector, is_comp),
+            Smoothing::Gain => self.gain::<true>(detector, is_comp),
+        }
     }
 
     /// Process channels in place; the detector listens to the channels
@@ -455,6 +486,32 @@ impl Dynamics {
             }
             frames = frames.min(k.iter().map(|c| c.len()).min().unwrap_or(0));
         }
+        let is_comp = self.params.mode == DynamicsMode::Compressor;
+        match (self.params.smoothing, self.params.link) {
+            (Smoothing::Level, Link::Max) => {
+                self.process_frames::<F, false, false>(channels, key, &mut filter, frames, is_comp)
+            }
+            (Smoothing::Level, Link::Average) => {
+                self.process_frames::<F, false, true>(channels, key, &mut filter, frames, is_comp)
+            }
+            (Smoothing::Gain, Link::Max) => {
+                self.process_frames::<F, true, false>(channels, key, &mut filter, frames, is_comp)
+            }
+            (Smoothing::Gain, Link::Average) => {
+                self.process_frames::<F, true, true>(channels, key, &mut filter, frames, is_comp)
+            }
+        }
+    }
+
+    fn process_frames<F: FnMut(usize, f32) -> f32, const GAIN: bool, const AVG: bool>(
+        &mut self,
+        channels: &mut [&mut [f32]],
+        key: Option<&[&[f32]]>,
+        filter: &mut F,
+        frames: usize,
+        is_comp: bool,
+    ) {
+        let n_ch = channels.len();
         for i in 0..frames {
             let mut max = 0.0f32;
             let mut sum = 0.0f32;
@@ -468,13 +525,279 @@ impl Dynamics {
                 max = max.max(a);
                 sum += a;
             }
-            let detector = match self.params.link {
+            let detector = if AVG { sum / n_ch as f32 } else { max };
+            let gain = self.gain::<GAIN>(detector, is_comp);
+            for ch in channels.iter_mut() {
+                ch[i] *= gain;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn follower_process_plain(f: &mut EnvelopeFollower, sample: f32) -> f32 {
+        f.forget_caches();
+        f.process(sample)
+    }
+
+    fn follower_detect_plain(f: &mut EnvelopeFollower, sample: f32) -> f32 {
+        f.forget_caches();
+        f.detect(sample)
+    }
+
+    fn next_gain_plain(d: &mut Dynamics, detector: f32) -> f32 {
+        let is_comp = d.params.mode == DynamicsMode::Compressor;
+        let g = match d.params.smoothing {
+            Smoothing::Level => {
+                let level = follower_process_plain(&mut d.follower, detector);
+                d.computer.gain_db(level)
+            }
+            Smoothing::Gain => {
+                let level = follower_detect_plain(&mut d.follower, detector);
+                let g = d.computer.gain_db(level);
+                let s = d.gain_smoother.step(if is_comp { -g } else { g });
+                if is_comp { -s } else { s }
+            }
+        };
+        let g = if g.is_finite() { g.min(0.0) } else { 0.0 };
+        d.gain_db = g;
+        db_to_amp(g + d.params.makeup_db)
+    }
+
+    fn process_plain(d: &mut Dynamics, channels: &mut [&mut [f32]], key: Option<&[&[f32]]>) {
+        let n_ch = channels.len();
+        if n_ch == 0 {
+            return;
+        }
+        let mut frames = channels.iter().map(|c| c.len()).min().unwrap_or(0);
+        if let Some(k) = key {
+            if k.is_empty() {
+                return;
+            }
+            frames = frames.min(k.iter().map(|c| c.len()).min().unwrap_or(0));
+        }
+        for i in 0..frames {
+            let mut max = 0.0f32;
+            let mut sum = 0.0f32;
+            for c in 0..n_ch {
+                let raw = match key {
+                    Some(k) => k[c.min(k.len() - 1)][i],
+                    None => channels[c][i],
+                };
+                let a = if raw.is_finite() { raw.abs() } else { 0.0 };
+                max = max.max(a);
+                sum += a;
+            }
+            let detector = match d.params.link {
                 Link::Max => max,
                 Link::Average => sum / n_ch as f32,
             };
-            let gain = self.next_gain(detector);
+            let gain = next_gain_plain(d, detector);
             for ch in channels.iter_mut() {
                 ch[i] *= gain;
+            }
+        }
+    }
+
+    fn signal(n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|i| match i % 16 {
+                0 => 0.0,
+                1 => -0.0,
+                2 => 0.5,
+                3 => 0.5,
+                4 => 1.0e-3,
+                5 => 1.0e-3,
+                6 => -0.75,
+                7 => f32::NAN,
+                8 => f32::INFINITY,
+                9 => -f32::INFINITY,
+                10 => 0.1,
+                11 => 0.1,
+                12 => 0.1,
+                _ => ((i * 37) % 101) as f32 / 100.0 * if i % 2 == 0 { 1.0 } else { -1.0 },
+            })
+            .collect()
+    }
+
+    fn assert_bits(a: &[f32], b: &[f32], what: &str) {
+        assert_eq!(a.len(), b.len(), "{what}");
+        for (i, (x, y)) in a.iter().zip(b).enumerate() {
+            assert_eq!(x.to_bits(), y.to_bits(), "{what} at {i}: {x} vs {y}");
+        }
+    }
+
+    #[test]
+    fn cached_gain_and_makeup_match_plain_bits() {
+        let x = signal(257);
+        for mode in [DynamicsMode::Compressor, DynamicsMode::Expander, DynamicsMode::Gate] {
+            for detection in [Detection::Peak, Detection::Rms] {
+                for domain in [Domain::Log, Domain::Linear] {
+                    for topology in [Topology::Branching, Topology::Decoupled] {
+                        for smoothing in [Smoothing::Level, Smoothing::Gain] {
+                            for link in [Link::Max, Link::Average] {
+                                let p = DynamicsParams {
+                                    mode,
+                                    threshold_db: -24.0,
+                                    ratio: 4.0,
+                                    knee_db: 6.0,
+                                    range_db: 40.0,
+                                    hysteresis_db: 4.0,
+                                    hold_ms: 3.0,
+                                    makeup_db: 2.5,
+                                    detection,
+                                    domain,
+                                    topology,
+                                    smoothing,
+                                    link,
+                                    ..DynamicsParams::default()
+                                };
+                                let mut cached = Dynamics::new(48_000.0);
+                                let mut plain = Dynamics::new(48_000.0);
+                                cached.set_params(p);
+                                plain.set_params(p);
+                                let what = format!("{mode:?} {detection:?} {domain:?} {topology:?} {smoothing:?} {link:?}");
+                                for round in 0..3 {
+                                    let mut cl = x.clone();
+                                    let mut cr = x.iter().rev().copied().collect::<Vec<_>>();
+                                    let mut pl = cl.clone();
+                                    let mut pr = cr.clone();
+                                    cached.process(&mut [&mut cl, &mut cr]);
+                                    plain.process(&mut [&mut pl, &mut pr]);
+                                    assert_bits(&cl, &pl, &format!("{what} L round {round}"));
+                                    assert_bits(&cr, &pr, &format!("{what} R round {round}"));
+                                    assert_eq!(cached.gain_db().to_bits(), plain.gain_db().to_bits(), "{what}");
+                                    assert_eq!(cached.computer().is_open(), plain.computer().is_open(), "{what}");
+                                    match round {
+                                        0 => {
+                                            let q = DynamicsParams {
+                                                makeup_db: 0.0,
+                                                threshold_db: -6.0,
+                                                ratio: 12.0,
+                                                knee_db: 0.0,
+                                                ..p
+                                            };
+                                            cached.set_params(q);
+                                            plain.set_params(q);
+                                        }
+                                        1 => {
+                                            cached.set_sample_rate(96_000.0);
+                                            plain.set_sample_rate(96_000.0);
+                                            cached.reset();
+                                            plain.reset();
+                                        }
+                                        _ => {
+                                            let q = DynamicsParams { makeup_db: f32::NAN, ..p };
+                                            cached.set_params(q);
+                                            plain.set_params(q);
+                                        }
+                                    }
+                                }
+                                let key = x.clone();
+                                let key_slice: &[f32] = &key;
+                                let mut cl = x.clone();
+                                let mut cr = x.iter().rev().copied().collect::<Vec<_>>();
+                                let mut pl = cl.clone();
+                                let mut pr = cr.clone();
+                                cached.process_sidechain(&mut [&mut cl, &mut cr], &[key_slice]);
+                                process_plain(&mut plain, &mut [&mut pl, &mut pr], Some(&[key_slice]));
+                                assert_bits(&cl, &pl, &format!("{what} sidechain L"));
+                                assert_bits(&cr, &pr, &format!("{what} sidechain R"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cached_gain_matches_plain_after_every_param_change() {
+        let x = signal(128);
+        let base = DynamicsParams::default();
+        let mut cached = Dynamics::new(48_000.0);
+        let mut plain = Dynamics::new(48_000.0);
+        let variants = [
+            DynamicsParams { mode: DynamicsMode::Expander, ..base },
+            DynamicsParams { threshold_db: -6.0, ..base },
+            DynamicsParams { ratio: 8.0, ..base },
+            DynamicsParams { knee_db: 0.0, ..base },
+            DynamicsParams { range_db: 30.0, ..base },
+            DynamicsParams { hysteresis_db: 6.0, ..base },
+            DynamicsParams { attack_ms: 1.0, ..base },
+            DynamicsParams { release_ms: 20.0, ..base },
+            DynamicsParams { hold_ms: 5.0, ..base },
+            DynamicsParams { makeup_db: 4.0, ..base },
+            DynamicsParams { detection: Detection::Rms, ..base },
+            DynamicsParams { rms_ms: 25.0, ..base },
+            DynamicsParams { domain: Domain::Linear, ..base },
+            DynamicsParams { topology: Topology::Decoupled, ..base },
+            DynamicsParams { smoothing: Smoothing::Gain, ..base },
+            DynamicsParams { link: Link::Average, ..base },
+            DynamicsParams { mode: DynamicsMode::Gate, ..base },
+        ];
+        for (n, p) in variants.into_iter().enumerate() {
+            cached.set_params(p);
+            plain.set_params(p);
+            let mut cl = x.clone();
+            let mut pl = x.clone();
+            cached.process(&mut [&mut cl]);
+            plain.process(&mut [&mut pl]);
+            assert_bits(&cl, &pl, &format!("variant {n}"));
+            assert_eq!(cached.gain_db().to_bits(), plain.gain_db().to_bits(), "variant {n}");
+        }
+        cached.reset();
+        plain.reset();
+        let mut cl = x.clone();
+        let mut pl = x.clone();
+        cached.process(&mut [&mut cl]);
+        plain.process(&mut [&mut pl]);
+        assert_bits(&cl, &pl, "after reset");
+    }
+
+    #[test]
+    fn cached_next_gain_matches_plain_bits() {
+        let detectors = [0.0f32, -0.0, 0.5, 0.5, 0.001, 0.001, 0.1, 0.1, 0.1, 0.75, -0.5, 0.25, 0.25, f32::NAN, f32::INFINITY, 1.0e-3];
+        for mode in [DynamicsMode::Compressor, DynamicsMode::Expander, DynamicsMode::Gate] {
+            for smoothing in [Smoothing::Level, Smoothing::Gain] {
+                let p = DynamicsParams {
+                    mode,
+                    threshold_db: -24.0,
+                    ratio: 4.0,
+                    knee_db: 6.0,
+                    range_db: 40.0,
+                    hysteresis_db: 4.0,
+                    hold_ms: 3.0,
+                    makeup_db: 1.5,
+                    smoothing,
+                    ..DynamicsParams::default()
+                };
+                let mut cached = Dynamics::new(48_000.0);
+                let mut plain = Dynamics::new(48_000.0);
+                cached.set_params(p);
+                plain.set_params(p);
+                for &d in detectors.iter().cycle().take(detectors.len() * 4) {
+                    let a = cached.next_gain(d);
+                    let b = next_gain_plain(&mut plain, d);
+                    assert_eq!(a.to_bits(), b.to_bits(), "{mode:?} {smoothing:?} detector {d}");
+                    assert_eq!(cached.gain_db().to_bits(), plain.gain_db().to_bits());
+                }
+                let q = DynamicsParams { makeup_db: -3.25, ..p };
+                cached.set_params(q);
+                plain.set_params(q);
+                for &d in detectors.iter().cycle().take(detectors.len() * 2) {
+                    let a = cached.next_gain(d);
+                    let b = next_gain_plain(&mut plain, d);
+                    assert_eq!(a.to_bits(), b.to_bits(), "{mode:?} {smoothing:?} detector {d}");
+                }
+                cached.reset();
+                plain.reset();
+                let a = cached.next_gain(0.5);
+                let b = next_gain_plain(&mut plain, 0.5);
+                assert_eq!(a.to_bits(), b.to_bits());
             }
         }
     }
