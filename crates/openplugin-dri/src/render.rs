@@ -426,7 +426,7 @@ impl SceneCanvas {
             let (old, new) = (last.get(i), cmds.get(i));
             let old_reach = self.reach.get(i).copied().flatten();
             if let (Some(a), Some(b)) = (old, new) {
-                if !after_state && a == b {
+                if !after_state && same(a, b) {
                     reaches.push(old_reach);
                     continue;
                 }
@@ -447,13 +447,19 @@ impl SceneCanvas {
             mark(&mut dirty, tw, size, b);
         }
         for &(x0, y0, x1, y1) in rects {
+            // One piece per rectangle: the box of its dirty tiles. Each replay has a fixed cost, so many small pieces cost
+            // more than the whole rectangle did; a clean pixel in the box still gets the value it has.
+            let mut piece: Option<PixelRect> = None;
             for ty in y0 / TILE..=(y1 - 1) / TILE {
                 for tx in x0 / TILE..=(x1 - 1) / TILE {
                     if dirty[ty * tw + tx] {
-                        let piece = (x0.max(tx * TILE), y0.max(ty * TILE), x1.min((tx + 1) * TILE), y1.min((ty + 1) * TILE));
-                        replay_piece(&mut self.framebuffer, &self.layer, &mut self.ring, cmds, &reaches, piece, scale);
+                        let t = (x0.max(tx * TILE), y0.max(ty * TILE), x1.min((tx + 1) * TILE), y1.min((ty + 1) * TILE));
+                        piece = Some(piece.map_or(t, |p| (p.0.min(t.0), p.1.min(t.1), p.2.max(t.2), p.3.max(t.3))));
                     }
                 }
+            }
+            if let Some(piece) = piece {
+                replay_piece(&mut self.framebuffer, &self.layer, &mut self.ring, cmds, &reaches, piece, scale);
             }
         }
         // A box inside `rects` is painted now, all of it. Any other stays pending until a frame covers it.
@@ -588,6 +594,17 @@ fn reach_of(cmd: &Cmd, s: f32) -> Option<[f32; 4]> {
         Cmd::Image { dest, .. } => boxed(dest, 2.0),
         Cmd::ClipRound { .. } | Cmd::PopClip | Cmd::Font(_) => None,
         _ => Some([f32::NAN; 4]),
+    }
+}
+
+/// Whether two commands paint the same. An image is the same when its pixels are: a paint that builds its picture
+/// again each time has a new id every frame, and the same picture painted the same way is no change.
+fn same(a: &Cmd, b: &Cmd) -> bool {
+    match (a, b) {
+        (Cmd::Image { img: x, dest: dx, opacity: ox }, Cmd::Image { img: y, dest: dy, opacity: oy }) => {
+            dx == dy && ox == oy && (x.id == y.id || (x.w == y.w && x.h == y.h && x.px[..] == y.px[..]))
+        }
+        _ => a == b,
     }
 }
 
@@ -1048,7 +1065,8 @@ mod tests {
         let text = DamageRect::new(170.0, 100.0, 150.0, 100.0);
         let all = vec![knob, label, bar, text];
         // (knob, label, clip, damage, whether the frame must equal a full one)
-        let steps: [(f32, u32, f32, Option<Vec<DamageRect>>, bool); 8] = [
+        type Step = (f32, u32, f32, Option<Vec<DamageRect>>, bool);
+        let steps: [Step; 8] = [
             (0.2, 0, 120.0, None, true),
             (0.7, 0, 120.0, Some(vec![knob]), true),
             (0.7, 1, 120.0, Some(vec![label]), true),
