@@ -1085,10 +1085,12 @@ impl Framebuffer {
             } else {
                 for xx in il..=ih { self.paint_solid(clips, no_clip, xx, yy, 1.0, color); }
             }
-            for xx in (xl..il).chain(ih + 1..=xh) {
-                let px = xx as f32 + 0.5;
-                let cov = (0.5 - (seg_dist(px, py, a, b) - hw)).clamp(0.0, 1.0);
-                if cov > 0.0 { self.paint_solid(clips, no_clip, xx, yy, cov, color); }
+            for (from, to) in [(xl, il), (ih + 1, xh + 1)] {
+                for xx in from..to {
+                    let px = xx as f32 + 0.5;
+                    let cov = (0.5 - (seg_dist(px, py, a, b) - hw)).clamp(0.0, 1.0);
+                    if cov > 0.0 { self.paint_solid(clips, no_clip, xx, yy, cov, color); }
+                }
             }
         }
     }
@@ -1130,8 +1132,17 @@ impl Framebuffer {
     fn paint_poly(&mut self, clips: &[Clip], pts: &[Point], bb: [f32; 4], fill: &Fill) {
         let (x0, y0, x1, y1) = self.area(clips, bb);
         if x0 >= x1 || y0 >= y1 { return; }
-        if !pts.iter().all(|p| p.x.abs() <= EXACT && p.y.abs() <= EXACT) { return self.draw(clips, bb, |px, py| poly_signed(pts, px, py), fill); }
+        // A box a few pixels wide costs less measured whole; past 65536 the rounding of `seg_dist` can exceed AA_GUARD.
+        let limit = EXACT / 64.0;
+        if (x1 - x0 <= 5 && pts.len() <= 4) || !pts.iter().all(|p| p.x.abs() <= limit && p.y.abs() <= limit) { return self.draw(clips, bb, |px, py| poly_signed(pts, px, py), fill); }
         let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        // Runs take boxes 64 px wide or more, with a solid or vertical fill: a diagonal gradient measured 15% slower as runs.
+        if x1 - x0 >= 64 && !matches!(fill, Fill::Grad { vertical: false, .. }) { self.poly_rows::<true>(clips, pts, [x0, y0, x1, y1], no_clip, fill) } else { self.poly_rows::<false>(clips, pts, [x0, y0, x1, y1], no_clip, fill) }
+    }
+
+    /// The rows of [`Framebuffer::paint_poly`] over the box `[x0, y0, x1, y1]`. `RUNS` false is the pixel loop alone.
+    #[inline(never)]
+    fn poly_rows<const RUNS: bool>(&mut self, clips: &[Clip], pts: &[Point], [x0, y0, x1, y1]: [usize; 4], no_clip: bool, fill: &Fill) {
         let reach = 0.5 + AA_GUARD;
         let n = pts.len();
         let mut near = vec![f32::MAX; x1 - x0];
@@ -1159,10 +1170,31 @@ impl Framebuffer {
                 hi = hi.max((l.ceil() + 1.0).clamp(x0f, x1f) as usize);
             }
             let mut c = 0;
+            // `short`: pixels before it sit in a stretch too short for `clear_run`, scanned once. `skip`: pixels before it a run painted.
+            let (mut short, mut skip) = (lo, lo);
             for xx in lo..hi {
+                if RUNS && xx < skip { continue; }
                 let px = xx as f32 + 0.5;
                 while c < cross.len() && cross[c] <= px { c += 1; }
                 let inside = (cross.len() - c) % 2 == 1;
+                if RUNS && inside && xx >= short && near[xx - x0] == f32::MAX {
+                    // Inside, untouched by any edge and whole under the clip: one row run, as `paint_fill_ellipse` does it.
+                    // Such pixels have `near` at f32::MAX already, so there is nothing to reset.
+                    let (mut end, mut ce) = (xx, c);
+                    while end < hi {
+                        let pe = end as f32 + 0.5;
+                        while ce < cross.len() && cross[ce] <= pe { ce += 1; }
+                        if (cross.len() - ce) % 2 == 0 || near[end - x0] != f32::MAX || clip_factor(clips, no_clip, pe, py) != 1.0 { break; }
+                        end += 1;
+                    }
+                    let (l, h) = clear_run(xx, end, end, |cx| clip_factor(clips, no_clip, cx, py));
+                    if l < h {
+                        self.fill_row(yy, l, h, py, fill);
+                        skip = h;
+                        continue;
+                    }
+                    short = end;
+                }
                 let d = std::mem::replace(&mut near[xx - x0], f32::MAX);
                 let cov = if d < f32::MAX { (0.5 - if inside { -d } else { d }).clamp(0.0, 1.0) } else if inside { 1.0 } else { 0.0 };
                 // `paint_fill` written out: a call here slowed the ellipse path of the knobs (measured).
@@ -2496,6 +2528,89 @@ mod tests {
         sc.fill_rect(Rect::new(40.0, 40.0, 10.0, 10.0), Color(0xffffffff), Color(0xffffffff), true);
         fb.replay(&sc, 1.0);
         assert!(fb.pixels.iter().all(|p| *p == 0));
+    }
+
+    /// Random polygons (convex, self-crossing, a hole by winding, 1 px thin, partly outside), solid and gradient fills, opaque
+    /// and half clear, with no clip, a whole clip, a round clip and an elongated clip (its radius is half its height, so a stadium):
+    /// the same pixels as the plain loop. The seed is fixed, so a failure repeats.
+    #[test]
+    fn random_fill_polys_keep_the_plain_loop_pixels() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = |lo: f32, hi: f32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            lo + (hi - lo) * ((seed >> 40) as f32 / (1u64 << 24) as f32)
+        };
+        // The clips' far edges lie inside the 96 by 80 frame, so a run can cross them.
+        let clip_sets: [Option<(Rect, f32)>; 4] = [
+            None,
+            Some((Rect::new(-10.0, -10.0, 200.0, 200.0), 0.0)),
+            Some((Rect::new(12.0, 10.0, 60.0, 50.0), 6.0)),
+            Some((Rect::new(6.0, 8.0, 84.0, 40.0), 20.0)),
+        ];
+        let colours = [
+            (Color(0xff204060), Color(0xff204060)),
+            (Color(0x80204060), Color(0x80204060)),
+            (Color(0xff204060), Color(0xffc08040)),
+            (Color(0x80204060), Color(0x40c08040)),
+        ];
+        for k in 0..60 {
+            let pts: Vec<Point> = match k % 5 {
+                0 => {
+                    let (cx, cy, r) = (rnd(-10.0, 100.0), rnd(-10.0, 90.0), rnd(5.0, 70.0));
+                    let n = 3 + (rnd(0.0, 6.0) as usize);
+                    (0..n).map(|i| {
+                        let a = i as f32 / n as f32 * std::f32::consts::TAU + rnd(0.0, 0.3);
+                        Point::new(cx + r * a.cos(), cy + r * a.sin())
+                    }).collect()
+                }
+                1 => {
+                    let n = 4 + (rnd(0.0, 6.0) as usize);
+                    (0..n).map(|_| Point::new(rnd(-20.0, 110.0), rnd(-20.0, 95.0))).collect()
+                }
+                2 => {
+                    let (x, y, w, h, m) = (rnd(0.0, 40.0), rnd(0.0, 30.0), rnd(20.0, 60.0), rnd(20.0, 50.0), rnd(3.0, 10.0));
+                    // The outer square, then the inner one backwards: the inner square is a hole.
+                    let (o, i) = ([(x, y), (x + w, y), (x + w, y + h), (x, y + h)], [(x + m, y + m), (x + w - m, y + m), (x + w - m, y + h - m), (x + m, y + h - m)]);
+                    [o[0], o[1], o[2], o[3], o[0], i[0], i[3], i[2], i[1], i[0]].iter().map(|&(px, py)| Point::new(px, py)).collect()
+                }
+                4 => {
+                    // Small boxes, narrower than the run threshold: the pixel loop.
+                    let (cx, cy, r) = (rnd(0.0, 90.0), rnd(0.0, 75.0), rnd(2.0, 10.0));
+                    let n = 3 + (rnd(0.0, 4.0) as usize);
+                    (0..n).map(|i| {
+                        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+                        Point::new(cx + r * a.cos(), cy + r * a.sin())
+                    }).collect()
+                }
+                _ => {
+                    let a = (rnd(-5.0, 100.0), rnd(-5.0, 90.0));
+                    let b = (a.0 + rnd(-80.0, 80.0), a.1 + rnd(-60.0, 60.0));
+                    [a, b, (b.0 + 1.0, b.1), (a.0 + 1.0, a.1)].iter().map(|&(px, py)| Point::new(px, py)).collect()
+                }
+            };
+            for s in [1.0f32, 1.5] {
+                for (ci, clip) in clip_sets.iter().enumerate() {
+                    for (fi, &(top, bottom)) in colours.iter().enumerate() {
+                        let diagonal = (k + fi) % 2 == 1;
+                        let mut sc = Scene::new();
+                        if let Some((r, radius)) = clip { sc.clip_round(*r, *radius); }
+                        sc.cmds.push(Cmd::FillPoly { pts: pts.clone(), top, bottom, diagonal });
+                        let (mut fast, mut slow) = (Framebuffer::new(96, 80), Framebuffer::new(96, 80));
+                        fast.clear(Color(0xff374b5a));
+                        slow.clear(Color(0xff374b5a));
+                        fast.replay(&sc, s);
+                        let scaled: Vec<Point> = pts.iter().map(|p| p.mul(s)).collect();
+                        let bb = bounds(&scaled);
+                        let clips: Vec<Clip> = clip.map(|(r, radius)| clip_of(r, radius, s)).into_iter().collect();
+                        let fill = Fill::grad(top, bottom, !diagonal, bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]);
+                        plain_draw(&mut slow, &clips, bb, |px, py| poly_signed(&scaled, px, py), &fill);
+                        assert!(fast.pixels == slow.pixels, "random poly {k} {pts:?} scale {s} clip {ci} colours {fi} diagonal {diagonal}");
+                    }
+                }
+            }
+        }
     }
 
     /// One changed area replayed alone, for every command: the full frame's pixels inside it, the old ones outside.
