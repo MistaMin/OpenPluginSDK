@@ -91,6 +91,16 @@ const MAX_HOLD_MS: f32 = 50.0;
 const MARGIN_DB_FRAMES: f32 = 4.5;
 const MAX_MARGIN_DB: f32 = 1.0;
 
+/// `i mod cap` for `i < 2 * cap`, without a division (the ring indices of `process`).
+#[inline]
+fn wrap(i: usize, cap: usize) -> usize {
+    if i >= cap {
+        i - cap
+    } else {
+        i
+    }
+}
+
 /// Lookahead brickwall limiter. See the module docs.
 /// `prepare` and `prepare_with_hold` allocate; `process` and the setters do not.
 ///
@@ -343,19 +353,19 @@ impl Limiter {
 
             // 3. Sliding minimum over `window` frames.
             while self.min_len > 0 {
-                let back = (self.min_head + self.min_len - 1) % cap;
+                let back = wrap(self.min_head + self.min_len - 1, cap);
                 if self.min_val[back] >= u {
                     self.min_len -= 1;
                 } else {
                     break;
                 }
             }
-            let tail = (self.min_head + self.min_len) % cap;
+            let tail = wrap(self.min_head + self.min_len, cap);
             self.min_idx[tail] = self.n;
             self.min_val[tail] = u;
             self.min_len += 1;
             while self.min_len > 0 && self.min_idx[self.min_head] + self.window as u64 <= self.n {
-                self.min_head = (self.min_head + 1) % cap;
+                self.min_head = wrap(self.min_head + 1, cap);
                 self.min_len -= 1;
             }
             let m = self.min_val[self.min_head];
@@ -364,7 +374,10 @@ impl Limiter {
             //    periodic full recomputation so rounding cannot accumulate.
             let old = self.avg_ring[self.avg_pos];
             self.avg_ring[self.avg_pos] = m;
-            self.avg_pos = (self.avg_pos + 1) % self.lookahead;
+            self.avg_pos += 1;
+            if self.avg_pos == self.lookahead {
+                self.avg_pos = 0;
+            }
             self.avg_sum += m as f64 - old as f64;
             self.avg_count += 1;
             if self.avg_count >= self.lookahead {
