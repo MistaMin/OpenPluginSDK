@@ -708,6 +708,9 @@ impl Framebuffer {
                 return;
             }
             let short = match shader {
+                Shader::Linear { stops, .. }
+                    if cfg!(target_arch = "aarch64") && mode == Blend::Over && stops.len() > 3
+                        && (stops.first().a() == 0 || stops.last().a() == 0) => 160,
                 Shader::Linear { stops, .. } | Shader::Radial { stops, .. } | Shader::Conic { stops, .. }
                     if stops.len() > 2 && (stops.first().a() == 0 || stops.last().a() == 0) => CHUNK,
                 _ => SHORT,
