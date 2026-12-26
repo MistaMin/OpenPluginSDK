@@ -547,168 +547,115 @@ impl KnobModel {
         }
         (0.5 * (up - down), wide.max(0.5 * (up + down)))
     }
-    /// Cache identity of the model: a 64-bit hash of the bits of every field, the same certainty
-    /// as the Debug-text hash it replaces. Every struct is taken apart in full, so a field added
-    /// later is a compile error here instead of a key that silently ignores it.
+    /// Cache identity of the model: a hash of the bits of every field.
     pub(crate) fn fingerprint(&self) -> u64 {
-        let mut words = Vec::with_capacity(320);
-        put_model(&mut words, self);
-        hash_words(&words)
+        hash_bits(self)
     }
 }
 
 impl Rig {
     pub(crate) fn fingerprint(&self) -> u64 {
-        let mut words = Vec::with_capacity(13);
-        put_rig(&mut words, self);
-        hash_words(&words)
+        hash_bits(self)
     }
     /// Identity of everything but the panel colour (what the environment maps depend on).
     pub(crate) fn env_fingerprint(&self) -> u64 {
-        hash_debug(&Rig { floor: Color(0), ..*self })
+        hash_bits(&Rig { floor: Color(0), ..*self })
     }
 }
 
 /// One hash over all the words: a single write is cheaper than one write per word.
-fn hash_words(words: &[u32]) -> u64 {
+fn hash_bits(v: &impl Bits) -> u64 {
+    let mut words = Vec::with_capacity(320);
+    v.put(&mut words);
     let mut h = std::collections::hash_map::DefaultHasher::new();
     words.hash(&mut h);
     h.finish()
 }
 
-fn put_f(w: &mut Vec<u32>, xs: &[f32]) {
-    w.extend(xs.iter().map(|x| x.to_bits()));
+/// Writes the bits of a value, lengths before lists and tags before options and variants, so the words tell two values
+/// apart exactly. `bits!` takes a struct apart in full: a field added later is a compile error, not a key that ignores it.
+trait Bits {
+    fn put(&self, w: &mut Vec<u32>);
 }
 
-fn put_material(w: &mut Vec<u32>, m: &Material) {
-    let Material { base, metallic, roughness, f0, anisotropy, clear_coat, grain, accent, accent_shade, rings, wood, sheen, translucency } = *m;
-    put_f(w, &base);
-    put_f(w, &[metallic, roughness, f0, anisotropy, clear_coat, grain, accent, accent_shade, rings, wood, sheen, translucency]);
+macro_rules! bits {
+    ($($t:ident { $($f:ident),* })*) => { $(impl Bits for $t {
+        fn put(&self, w: &mut Vec<u32>) {
+            let $t { $($f),* } = self;
+            $($f.put(w);)*
+        }
+    })* };
+    ($($t:ty: $v:ident => $e:expr;)*) => { $(impl Bits for $t {
+        fn put(&self, w: &mut Vec<u32>) {
+            let $v = *self;
+            w.push($e);
+        }
+    })* };
 }
 
-fn shape_tag(s: Shape) -> u32 {
-    match s {
-        Shape::Flat => 0,
-        Shape::Line => 1,
-        Shape::Dome => 2,
-        Shape::Fillet => 3,
+bits! {
+    u32: v => v;
+    f32: v => v.to_bits();
+    Color: v => v.0;
+    Shape: v => v as u32;
+    PointerKind: v => v as u32;
+}
+
+bits! {
+    Material { base, metallic, roughness, f0, anisotropy, clear_coat, grain, accent, accent_shade, rings, wood, sheen, translucency }
+    Segment { r0, r1, h0, h1, shape, material }
+    Angular { kind, count, depth, r_in, r_out }
+    Part { profile, plan, angular }
+    Insert { r, depth, material }
+    SetScrew { angle, height, radius }
+    Pointer { kind, r0, r1, width, depth, material }
+    KnobModel { profile, under, angular, pointer, height, edge, plan, parts, marks, insert, screw }
+    Rig { key_azimuth, key_elevation, key_intensity, key_size, shadow_softness, ambient, environment, floor, tilt, shadow, occlusion, rim }
+}
+
+impl Bits for [f32; 3] {
+    fn put(&self, w: &mut Vec<u32>) {
+        self.iter().for_each(|x| x.put(w));
     }
 }
 
-fn pointer_kind_tag(k: PointerKind) -> u32 {
-    match k {
-        PointerKind::Line => 0,
-        PointerKind::Groove => 1,
-        PointerKind::Dot => 2,
-        PointerKind::Ridge => 3,
+impl<T: Bits> Bits for Vec<T> {
+    fn put(&self, w: &mut Vec<u32>) {
+        w.push(self.len() as u32);
+        self.iter().for_each(|x| x.put(w));
     }
 }
 
-// Every writer below takes its struct apart in full and writes lengths before lists and tags before
-// options and variants, so the stream of writes tells two values apart exactly.
-
-fn put_segments(w: &mut Vec<u32>, s: &[Segment]) {
-    w.push(s.len() as u32);
-    for g in s {
-        let Segment { r0, r1, h0, h1, shape, material } = *g;
-        put_f(w, &[r0, r1, h0, h1]);
-        w.push(shape_tag(shape));
-        put_material(w, &material);
+impl<T: Bits> Bits for Option<T> {
+    fn put(&self, w: &mut Vec<u32>) {
+        w.push(self.is_some() as u32);
+        self.iter().for_each(|x| x.put(w));
     }
 }
 
-fn put_pointer(w: &mut Vec<u32>, p: &Pointer) {
-    let Pointer { kind, r0, r1, width, depth, material } = *p;
-    w.push(pointer_kind_tag(kind));
-    put_f(w, &[r0, r1, width, depth]);
-    put_material(w, &material);
-}
-
-fn put_angular(w: &mut Vec<u32>, a: &[Angular]) {
-    w.push(a.len() as u32);
-    for g in a {
-        let Angular { kind, count, depth, r_in, r_out } = *g;
-        match kind {
+impl Bits for AngularKind {
+    fn put(&self, w: &mut Vec<u32>) {
+        match *self {
             AngularKind::Knurl => w.push(0),
             AngularKind::Flutes => w.push(1),
             AngularKind::Scallops => w.push(2),
-            AngularKind::Teeth { duty } => {
-                w.push(3);
-                put_f(w, &[duty]);
+            AngularKind::Teeth { duty } => w.extend([3, duty.to_bits()]),
+            AngularKind::Bar { tip_width, tail_width, tail } => w.extend([4, tip_width.to_bits(), tail_width.to_bits(), tail.to_bits()]),
+        }
+    }
+}
+
+impl Bits for Plan {
+    fn put(&self, w: &mut Vec<u32>) {
+        match *self {
+            Plan::Round => w.push(0),
+            Plan::Polygon { sides, rounding } => w.extend([1, sides, rounding.to_bits()]),
+            Plan::Bar { tip, tail, tip_width, tail_width, rounding } => {
+                w.push(2);
+                w.extend([tip, tail, tip_width, tail_width, rounding].map(f32::to_bits));
             }
-            AngularKind::Bar { tip_width, tail_width, tail } => {
-                w.push(4);
-                put_f(w, &[tip_width, tail_width, tail]);
-            }
-        }
-        w.push(count);
-        put_f(w, &[depth, r_in, r_out]);
-    }
-}
-
-fn put_plan(w: &mut Vec<u32>, p: &Plan) {
-    match *p {
-        Plan::Round => w.push(0),
-        Plan::Polygon { sides, rounding } => {
-            w.push(1);
-            w.push(sides);
-            put_f(w, &[rounding]);
-        }
-        Plan::Bar { tip, tail, tip_width, tail_width, rounding } => {
-            w.push(2);
-            put_f(w, &[tip, tail, tip_width, tail_width, rounding]);
         }
     }
-}
-
-fn put_model(w: &mut Vec<u32>, m: &KnobModel) {
-    let KnobModel { profile, under, angular, pointer, height, edge, plan, parts, marks, insert, screw } = m;
-    put_segments(w, profile);
-    put_segments(w, under);
-    put_angular(w, angular);
-    w.push(pointer.is_some() as u32);
-    if let Some(p) = pointer {
-        put_pointer(w, p);
-    }
-    put_f(w, &[*height, *edge]);
-    put_plan(w, plan);
-    w.push(parts.len() as u32);
-    for p in parts {
-        let Part { profile, plan, angular } = p;
-        put_segments(w, profile);
-        put_plan(w, plan);
-        put_angular(w, angular);
-    }
-    w.push(marks.len() as u32);
-    for p in marks {
-        put_pointer(w, p);
-    }
-    w.push(insert.is_some() as u32);
-    if let Some(i) = insert {
-        let Insert { r, depth, material } = *i;
-        put_f(w, &[r, depth]);
-        put_material(w, &material);
-    }
-    w.push(screw.is_some() as u32);
-    if let Some(s) = screw {
-        let SetScrew { angle, height, radius } = *s;
-        put_f(w, &[angle, height, radius]);
-    }
-}
-
-fn put_rig(w: &mut Vec<u32>, r: &Rig) {
-    let Rig { key_azimuth, key_elevation, key_intensity, key_size, shadow_softness, ambient, environment, floor, tilt, shadow, occlusion, rim } = *r;
-    put_f(w, &[key_azimuth, key_elevation, key_intensity, key_size, shadow_softness, ambient, environment]);
-    let Color(floor) = floor;
-    w.push(floor);
-    put_f(w, &[tilt, shadow, occlusion, rim]);
-}
-
-fn hash_debug<T: std::fmt::Debug>(v: &T) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    format!("{v:?}").hash(&mut h);
-    h.finish()
 }
 
 #[cfg(test)]

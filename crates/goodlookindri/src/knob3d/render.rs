@@ -60,7 +60,6 @@ impl<S: Surface> Ctx<'_, S> {
         // Field::height is 0 past the bound. A baked cell is at most 1/1.5 px wide (grid k >= 1.5), so the
         // four corners of a cell lie within sqrt(2)/1.5 = 0.95 px of any point in it. A point beyond the bound
         // plus 1 px therefore has all four corners past the bound, and its bilinear height is exactly 0.
-
         let far = f.bound() + 1.0;
         Ctx {
             f,
