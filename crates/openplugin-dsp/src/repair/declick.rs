@@ -561,6 +561,10 @@ impl Declick {
         self.done = 0;
         self.early_stop = false;
         self.stages = self.tuning.rounds * (CHANNEL_STAGES * self.channels.len() + 1);
+        // Nothing can be flagged in a silent block: its stages have nothing to do.
+        if self.channels.iter().all(|c| c.fixed.iter().all(|v| *v == 0.0)) {
+            self.done = self.stages;
+        }
     }
 
     fn stage(&mut self, stage: usize) {
@@ -779,7 +783,8 @@ fn median(values: &mut [f32]) -> f32 {
         return 0.0;
     }
     let middle = values.len() / 2;
-    *values.select_nth_unstable_by(middle, f32::total_cmp).1
+    // Every caller passes magnitudes: for a clear sign bit the bits sort as the numbers do.
+    *values.select_nth_unstable_by_key(middle, |v| v.to_bits()).1
 }
 
 fn median3(a: f32, b: f32, c: f32) -> f32 {
@@ -849,9 +854,14 @@ fn fit_chunk(x: &[f32], ar: &mut [f64], chunk: usize, round: usize, sizes: Sizes
     let lags = ar.len();
     let lo = chunk * lags / FIT_CHUNKS;
     let hi = (chunk + 1) * lags / FIT_CHUNKS;
-    for (i, r) in s.autocorr[lo..hi].iter_mut().enumerate() {
-        let lag = lo + i;
-        *r = dot(&s.windowed[..n - lag], &s.windowed[lag..]);
+    let mut lag = lo;
+    while lag + 4 <= hi {
+        let r = dot4(&s.windowed, lag);
+        s.autocorr[lag..lag + 4].copy_from_slice(&r);
+        lag += 4;
+    }
+    for lag in lag..hi {
+        s.autocorr[lag] = dot(&s.windowed[..n - lag], &s.windowed[lag..]);
     }
     if chunk + 1 < FIT_CHUNKS {
         return;
@@ -870,6 +880,37 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
         }
     }
     lanes.iter().sum::<f64>() + tail
+}
+
+/// [`dot`] of `x` with itself at `lag..lag + 4`: the same four sums per lag.
+fn dot4(x: &[f64], lag: usize) -> [f64; 4] {
+    let n = x.len();
+    let mut lanes = [[0.0f64; 4]; 4];
+    let common = (n - lag - 3) / 4 * 4;
+    let far = &x[lag..];
+    let mut i = 0;
+    while i < common {
+        let a: &[f64; 4] = x[i..i + 4].try_into().unwrap();
+        let b: &[f64; 7] = far[i..i + 7].try_into().unwrap();
+        for (l, lanes) in lanes.iter_mut().enumerate() {
+            for k in 0..4 {
+                lanes[k] += a[k] * b[l + k];
+            }
+        }
+        i += 4;
+    }
+    std::array::from_fn(|l| {
+        let (a, b) = (&x[common..n - lag - l], &x[lag + l + common..]);
+        let (a4, b4) = (a.chunks_exact(4), b.chunks_exact(4));
+        let tail: f64 = a4.remainder().iter().zip(b4.remainder()).map(|(x, y)| x * y).sum();
+        let mut lanes = lanes[l];
+        for (x, y) in a4.zip(b4) {
+            for k in 0..4 {
+                lanes[k] += x[k] * y[k];
+            }
+        }
+        lanes.iter().sum::<f64>() + tail
+    })
 }
 
 /// Sub-stage `0..10` of scoring channel `c` into `s.score` and updating segment stats.
@@ -928,10 +969,10 @@ fn score_chunk(c: &mut Channel, kernels: &Kernels, sizes: Sizes, sub: usize, edg
                 }
                 s.medians[j] = median(select);
             }
-            score_range(&c.level, sizes, order..order + mid_match, s);
+            score_range::<true>(&c.level, sizes, order..order + mid_match, s);
         }
         _ => {
-            score_range(&c.level, sizes, order + mid_match..block - order, s);
+            score_range::<true>(&c.level, sizes, order + mid_match..block - order, s);
             if edge_thr > 0.0 {
                 score_edges(&c.level, sizes, edge_thr, s);
             }
@@ -958,15 +999,26 @@ fn sigma_at(level: &[f32], sizes: Sizes, n: usize, s: &Scratch) -> f32 {
     (MAD_TO_SIGMA * before.max(side_after)).max(SIGMA_MIN)
 }
 
-fn score_range(level: &[f32], sizes: Sizes, span: std::ops::Range<usize>, s: &mut Scratch) {
+#[inline]
+fn sigma_run_end(order: usize, segment: usize, n: usize) -> usize {
+    (order + ((n - order) / segment + 1) * segment).min((n / segment + 1) * segment)
+}
+
+fn score_range<const CACHE: bool>(level: &[f32], sizes: Sizes, span: std::ops::Range<usize>, s: &mut Scratch) {
     let Sizes { block, order, .. } = sizes;
     let reach = order / 2;
     let norm = s.taps_norm;
     let bracket_max = sizes.at(24.0);
     let mut best_a = 0usize;
     let mut best_fwd_z = 0.0_f32;
+    // The noise level is one number per pair of segments.
+    let segment = sizes.segment;
+    let (mut sigma, mut until) = (0.0f32, 0usize);
     for n in span {
-        let sigma = sigma_at(level, sizes, n, s);
+        if !CACHE || n >= until {
+            sigma = sigma_at(level, sizes, n, s);
+            until = sigma_run_end(order, segment, n);
+        }
         let fwd_z = s.forward[n].abs() / sigma;
         let bwd_z = s.backward[n].abs() / sigma;
         let both = fwd_z.min(bwd_z);
@@ -1467,6 +1519,243 @@ fn interpolate_low_chunk(x: &mut [f32], sizes: Sizes, sub: usize, s: &mut Scratc
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn median_total_cmp(values: &mut [f32]) -> f32 {
+        if values.is_empty() {
+            return 0.0;
+        }
+        let middle = values.len() / 2;
+        *values.select_nth_unstable_by(middle, f32::total_cmp).1
+    }
+
+    fn next_u64(state: &mut u64) -> u64 {
+        *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *state
+    }
+
+    #[test]
+    fn sigma_once_per_run_matches_per_sample() {
+        let rates = [8_000.0f32, 44_100.0, 48_000.0, 96_000.0, 120_000.0, 192_000.0, 384_000.0, 705_600.0];
+        for (case, &rate) in rates.iter().enumerate() {
+            let mut cached = Declick::new(DeclickConfig::new(rate, 1));
+            let mut plain = Declick::new(DeclickConfig::new(rate, 1));
+            let sizes = cached.sizes;
+            let Sizes { block, order, .. } = sizes;
+            let mid_match = (block - 2 * order) / 2;
+            let spans = [order..order + mid_match, order + mid_match..block - order];
+            let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ case as u64;
+            for round in 0..3 {
+                let mut level = vec![0.0f32; cached.channels[0].level.len()];
+                for (i, v) in level.iter_mut().enumerate() {
+                    let u = (next_u64(&mut state) >> 40) as f32 / (1u64 << 24) as f32;
+                    *v = if i % 5 == round % 5 { 0.5 * u } else { 0.02 * u };
+                }
+                let mut medians = vec![0.0f32; cached.scratch.medians.len()];
+                for (i, v) in medians.iter_mut().enumerate() {
+                    let u = (next_u64(&mut state) >> 40) as f32 / (1u64 << 24) as f32;
+                    *v = if i % 3 == round % 3 { 0.2 * u } else { 0.001 * u };
+                }
+                let mut forward = vec![0.0f32; block];
+                let mut backward = vec![0.0f32; block];
+                let mut matched = vec![0.0f32; block];
+                for i in 0..block {
+                    let u = (next_u64(&mut state) >> 40) as f32 / (1u64 << 24) as f32;
+                    forward[i] = if i % 7 == 0 { -u } else { u };
+                    backward[i] = if i % 11 == 0 { -u } else { u * 0.7 };
+                    matched[i] = if i % 13 == 0 { u * 0.3 } else { -u * 0.2 };
+                }
+                let taps_norm = 0.75 + 0.1 * round as f32;
+                for d in [&mut cached, &mut plain] {
+                    d.channels[0].level.copy_from_slice(&level);
+                    d.scratch.medians.copy_from_slice(&medians);
+                    d.scratch.forward.copy_from_slice(&forward);
+                    d.scratch.backward.copy_from_slice(&backward);
+                    d.scratch.matched.copy_from_slice(&matched);
+                    d.scratch.taps_norm = taps_norm;
+                }
+                for span in &spans {
+                    for d in [&mut cached, &mut plain] {
+                        d.scratch.score.fill(0.0);
+                    }
+                    score_range::<true>(&cached.channels[0].level, sizes, span.clone(), &mut cached.scratch);
+                    score_range::<false>(&plain.channels[0].level, sizes, span.clone(), &mut plain.scratch);
+                    for (n, (a, b)) in cached.scratch.score.iter().zip(&plain.scratch.score).enumerate() {
+                        assert_eq!(a.to_bits(), b.to_bits(), "rate {rate} round {round} sample {n}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn four_lags_at_once_keep_each_lags_sum_order() {
+        let mut state = 0x0123_4567_89ab_cdef_u64;
+        for &rate in &[8_000.0f32, 44_100.0, 48_000.0, 96_000.0, 120_000.0, 192_000.0, 705_600.0] {
+            let sizes = Sizes::new(rate);
+            let n = sizes.block;
+            let x: Vec<f64> = (0..n)
+                .map(|_| (next_u64(&mut state) >> 11) as f64 / (1u64 << 53) as f64 - 0.5)
+                .collect();
+            let lags = sizes.order + 1;
+            let mut lag = 0;
+            while lag + 4 <= lags {
+                let r = dot4(&x, lag);
+                for l in 0..4 {
+                    let want = dot(&x[..n - lag - l], &x[lag + l..]);
+                    assert_eq!(r[l].to_bits(), want.to_bits(), "rate {rate} lag {} l {l}", lag + l);
+                }
+                lag += 4;
+            }
+        }
+        for n in 8..40usize {
+            let x: Vec<f64> = (0..n).map(|i| ((i * 7) % 13) as f64 * 0.125 - 0.5).collect();
+            for lag in 0..=3.min(n - 4) {
+                let r = dot4(&x, lag);
+                for l in 0..4 {
+                    let want = dot(&x[..n - lag - l], &x[lag + l..]);
+                    assert_eq!(r[l].to_bits(), want.to_bits(), "n {n} lag {lag} l {l}");
+                }
+            }
+        }
+    }
+
+    fn noisy_block(frames: usize, channels: usize, seed: u64, click: bool) -> Vec<Vec<f32>> {
+        let mut state = seed;
+        (0..channels)
+            .map(|ch| {
+                (0..frames)
+                    .map(|i| {
+                        let noise = (next_u64(&mut state) >> 40) as f32 / (1u64 << 24) as f32 - 0.5;
+                        let mut v = 0.15 * (i as f32 * 0.07 + ch as f32).sin() + 0.01 * noise;
+                        if click && i == frames / 3 && ch == 0 {
+                            v += 0.8;
+                        }
+                        v
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn compare_skip_with_plain(
+        config: DeclickConfig,
+        initial: DeclickParams,
+        blocks: &[Vec<Vec<f32>>],
+        resets: &[usize],
+        changes: &[(usize, DeclickParams)],
+    ) {
+        let mut fast = Declick::new(config);
+        let mut plain = Declick::new(config);
+        fast.set_params(initial);
+        plain.set_params(initial);
+        for (bi, block) in blocks.iter().enumerate() {
+            if resets.contains(&bi) {
+                fast.reset();
+                plain.reset();
+            }
+            if let Some((_, p)) = changes.iter().find(|(at, _)| *at == bi) {
+                fast.set_params(*p);
+                plain.set_params(*p);
+            }
+            let frames = block[0].len();
+            let mut a = block.clone();
+            let mut b = block.clone();
+            let mut ia: Vec<&mut [f32]> = a.iter_mut().map(|c| &mut c[..]).collect();
+            let mut ib: Vec<&mut [f32]> = b.iter_mut().map(|c| &mut c[..]).collect();
+            fast.process(&mut ia, frames);
+            plain.process(&mut ib, frames);
+            // Whole steps: the next block is taken in and not begun. Take back the skip.
+            plain.done = 0;
+            for (ci, (ca, cb)) in a.iter().zip(&b).enumerate() {
+                for (k, (x, y)) in ca.iter().zip(cb).enumerate() {
+                    assert_eq!(x.to_bits(), y.to_bits(), "block {bi} channel {ci} sample {k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn silent_block_skip_matches_plain() {
+        let clicks = DeclickParams { sensitivity: 0.5, mode: DeclickMode::Clicks, monitor_removed: false };
+        let crackle = DeclickParams { sensitivity: 0.9, mode: DeclickMode::Crackle, monitor_removed: true };
+        for &(rate, channels) in &[(48_000.0f32, 2usize), (96_000.0, 1), (8_000.0, 3), (120_000.0, 2)] {
+            let n = Sizes::new(rate).hop;
+            let silence = vec![vec![0.0f32; n]; channels];
+            let hostile: Vec<Vec<f32>> = (0..channels)
+                .map(|c| {
+                    (0..n)
+                        .map(|i| match (i + c) % 5 {
+                            0 => f32::NAN,
+                            1 => f32::INFINITY,
+                            2 => -0.0,
+                            3 => 1e-40,
+                            _ => f32::NEG_INFINITY,
+                        })
+                        .collect()
+                })
+                .collect();
+            let music = noisy_block(n, channels, 1, true);
+            // Far below any audible level, and still not silence.
+            let quiet: Vec<Vec<f32>> = music.iter().map(|c| c.iter().map(|v| v * 1.0e-3).collect()).collect();
+            let mut one_side = vec![vec![0.0f32; n]; channels];
+            one_side[channels - 1] = noisy_block(n, 1, 2, true).remove(0);
+            let blocks = vec![
+                silence.clone(),
+                music.clone(),
+                silence.clone(),
+                quiet.clone(),
+                quiet,
+                silence.clone(),
+                hostile,
+                music.clone(),
+                silence.clone(),
+                one_side,
+                silence.clone(),
+                music,
+            ];
+            compare_skip_with_plain(
+                DeclickConfig::new(rate, channels),
+                clicks,
+                &blocks,
+                &[2, 8],
+                &[(6, crackle), (9, clicks)],
+            );
+        }
+    }
+
+    #[test]
+    fn integer_key_median_matches_total_cmp_on_magnitudes() {
+        let mut state = 0x1234_5678_9abc_def0_u64;
+        for len in 0..64 {
+            let mut a: Vec<f32> = (0..len)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    f32::from_bits((state >> 32) as u32).abs()
+                })
+                .collect();
+            let mut b = a.clone();
+            assert_eq!(median(&mut a).to_bits(), median_total_cmp(&mut b).to_bits(), "len {len}");
+        }
+        let mut special = [
+            0.0f32,
+            (-0.0f32).abs(),
+            f32::MIN_POSITIVE,
+            f32::from_bits(1),
+            f32::INFINITY,
+            f32::from_bits(0x7fc0_0001),
+            f32::from_bits(0x7fff_ffff),
+            0.25,
+            0.25,
+            1.5,
+        ];
+        let mut plain = special;
+        assert_eq!(median(&mut special).to_bits(), median_total_cmp(&mut plain).to_bits());
     }
 }
 
