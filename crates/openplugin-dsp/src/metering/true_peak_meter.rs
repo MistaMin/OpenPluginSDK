@@ -78,8 +78,10 @@ pub(crate) fn interpolator_4x() -> [[f32; TAPS_PER_PHASE]; MAX_FACTOR] {
 
 #[derive(Clone, Debug)]
 struct Channel {
-    /// The last `TAPS_PER_PHASE` inputs, oldest first; kept only when the filter runs (2x and 4x).
-    history: [f32; TAPS_PER_PHASE],
+    /// The last `TAPS_PER_PHASE` inputs lie before `end`, oldest first; kept only when the filter runs (2x and 4x).
+    /// Short calls append, so the copy to the front is needed once in `FIR_BLOCK` samples and not in every call.
+    history: [f32; TAPS_PER_PHASE + FIR_BLOCK],
+    end: usize,
     max: f32,
     held: f32,
     hold_left: u32,
@@ -87,7 +89,7 @@ struct Channel {
 
 impl Channel {
     fn new() -> Self {
-        Self { history: [0.0; TAPS_PER_PHASE], max: 0.0, held: 0.0, hold_left: 0 }
+        Self { history: [0.0; TAPS_PER_PHASE + FIR_BLOCK], end: TAPS_PER_PHASE, max: 0.0, held: 0.0, hold_left: 0 }
     }
 }
 
@@ -140,21 +142,24 @@ fn track(ch: &mut Channel, peak: f32, hold: u32, release: f32) {
 /// A call of fewer than `SHORT` samples, one sample at a time with the `P` phases as lanes. Each sum adds its
 /// taps in the order of `fir`, so it equals the block route's sum bit for bit.
 fn short_call<const P: usize>(ch: &mut Channel, lanes: &[[f32; MAX_FACTOR]; TAPS_PER_PHASE], hold: u32, release: f32, samples: &[f32]) {
-    let mut buf = [0.0f32; TAPS_PER_PHASE + SHORT];
-    buf[..TAPS_PER_PHASE].copy_from_slice(&ch.history);
-    for (i, &s) in samples.iter().enumerate() {
-        buf[TAPS_PER_PHASE + i] = if s.is_finite() { s } else { 0.0 };
+    if ch.end + samples.len() > ch.history.len() {
+        ch.history.copy_within(ch.end - TAPS_PER_PHASE..ch.end, 0);
+        ch.end = TAPS_PER_PHASE;
+    }
+    for &s in samples {
+        let x = if s.is_finite() { s } else { 0.0 };
+        ch.history[ch.end] = x;
+        ch.end += 1;
         let mut acc = [0.0f32; P];
         // The newest input comes first: tap 0 multiplies it.
-        for (&h, tap) in buf[i + 1..TAPS_PER_PHASE + i + 1].iter().rev().zip(lanes) {
+        for (&h, tap) in ch.history[ch.end - TAPS_PER_PHASE..ch.end].iter().rev().zip(lanes) {
             for (a, &c) in acc.iter_mut().zip(tap) {
                 *a += h * c;
             }
         }
-        let peak = acc.iter().fold(buf[TAPS_PER_PHASE + i].abs(), |m, a| m.max(a.abs()));
+        let peak = acc.iter().fold(x.abs(), |m, a| m.max(a.abs()));
         track(ch, peak, hold, release);
     }
-    ch.history.copy_from_slice(&buf[samples.len()..][..TAPS_PER_PHASE]);
 }
 
 /// Multichannel true-peak meter with hold. See the module documentation.
@@ -284,7 +289,7 @@ impl TruePeakMeter {
             let n = block.len();
             // The channel's last inputs, then this block; a non-finite input counts as 0.
             let mut buf = [0.0f32; TAPS_PER_PHASE + FIR_BLOCK];
-            buf[..TAPS_PER_PHASE].copy_from_slice(&ch.history);
+            buf[..TAPS_PER_PHASE].copy_from_slice(&ch.history[ch.end - TAPS_PER_PHASE..ch.end]);
             for (d, &s) in buf[TAPS_PER_PHASE..].iter_mut().zip(block) {
                 *d = if s.is_finite() { s } else { 0.0 };
             }
@@ -310,7 +315,8 @@ impl TruePeakMeter {
             for &peak in &peaks[..n] {
                 track(ch, peak, hold, release);
             }
-            ch.history.copy_from_slice(&x[n..]);
+            ch.history[..TAPS_PER_PHASE].copy_from_slice(&x[n..]);
+            ch.end = TAPS_PER_PHASE;
         }
     }
 
@@ -532,9 +538,10 @@ mod tests {
         assert_eq!(ch.max.to_bits(), plain.max.to_bits(), "max");
         assert_eq!(ch.held.to_bits(), plain.held.to_bits(), "held");
         assert_eq!(ch.hold_left, plain.hold_left, "hold");
+        assert!(ch.end >= TAPS_PER_PHASE && ch.end <= ch.history.len(), "end {}", ch.end);
         if m.interp.factor > 1 {
             for (k, v) in plain.recent.iter().enumerate() {
-                assert_eq!(ch.history[TAPS_PER_PHASE - 1 - k].to_bits(), v.to_bits(), "history");
+                assert_eq!(ch.history[ch.end - 1 - k].to_bits(), v.to_bits(), "history");
             }
         }
     }
@@ -640,6 +647,24 @@ mod tests {
                 let len = LENGTHS[lcg(&mut seed) as usize % LENGTHS.len()];
                 let amp = [0.0, 0.02, 0.9][lcg(&mut seed) as usize % 3];
                 feed_all(&mut m, &mut plain, &noise(len, amp, &mut seed));
+            }
+        }
+    }
+
+    /// Short calls that fill the history exactly, wrap it, meet the block route and a reset: the state is the
+    /// plain filter's bit for bit, and `end` never leaves the history.
+    #[test]
+    fn short_calls_fill_wrap_and_reset_the_history() {
+        let mut seed = 23u32;
+        for rate in [44_100.0, 96_000.0] {
+            let mut m = TruePeakMeter::new(rate, 2);
+            let mut plain = [Plain::new(), Plain::new()];
+            for _ in 0..2 {
+                for len in [23, 18, 23, 1, 22, 23, 2, 24, 100, 23] {
+                    feed_all(&mut m, &mut plain, &noise(len, 0.9, &mut seed));
+                }
+                m.reset();
+                plain = [Plain::new(), Plain::new()];
             }
         }
     }
