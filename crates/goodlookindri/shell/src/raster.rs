@@ -183,6 +183,18 @@ fn even_columns(cx: f32, hx: f32, inset: f32, x0: usize, x1: usize) -> Option<(u
     int_x_range(cx as f64 - half as f64, cx as f64 + half as f64, x0, x1).map(|(l, h)| (l, h + 1))
 }
 
+/// The columns in which every clip has one coverage per row: a clip is a filled rounded rectangle.
+fn clip_columns(clips: &[Clip], x0: usize, x1: usize) -> Option<(usize, usize)> {
+    clips.iter().try_fold((x0, x1), |(l, h), c| even_columns(c.cx, c.hx, c.r.min(c.hx).min(c.hy).max(0.0).max(1.0), l, h))
+}
+
+/// `l..h` inside [`clip_columns`], if it is long enough for [`Framebuffer::fill_row`] and no clip touches it; else none, at `end`.
+/// `cov` must be the clip function of the caller's pixel loop: they differ for clips with infinite edges.
+#[inline(always)]
+fn clear_run(l: usize, h: usize, end: usize, cov: impl FnOnce(f32) -> f32) -> (usize, usize) {
+    if h >= l.saturating_add(8) && cov(l as f32 + 0.5) == 1.0 { (l, h) } else { (end, end) }
+}
+
 fn capsule_row_span(ax: f64, ay: f64, bx: f64, by: f64, r: f64, py: f64) -> Option<(f64, f64)> {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for (cx, cy) in [(ax, ay), (bx, by)] {
@@ -384,10 +396,7 @@ impl Framebuffer {
         let (x0, y0, x1, y1) = self.area(clips, sh.bb(hw.unwrap_or(0.0)));
         let no_clip = clips_cover(clips, x0, y0, x1, y1);
         let corner = |r: f32, hx: f32, hy: f32| r.min(hx).min(hy).max(0.0);
-        // A clip is a filled rounded rectangle, so it has such columns too.
-        let clipped = if no_clip { Some((x0, x1)) } else {
-            clips.iter().try_fold((x0, x1), |(l, h), c| even_columns(c.cx, c.hx, corner(c.r, c.hx, c.hy).max(1.0), l, h))
-        };
+        let clipped = if no_clip { Some((x0, x1)) } else { clip_columns(clips, x0, x1) };
         let (r, near) = (corner(sh.r, sh.hx, sh.hy), hw.unwrap_or(0.0) + 1.0);
         let columns = |inset: f32| clipped.and_then(|(l, h)| even_columns(sh.cx, sh.hx, inset, l, h)).unwrap_or((x1, x1));
         let (beside, corners) = (columns(near), columns(r.max(near)));
@@ -487,15 +496,9 @@ impl Framebuffer {
             }
             _ => {
                 let col = fill.at(0.0, py);
-                if col.a() == 255 { row.fill(col.0 & 0x00ff_ffff); } else { blend_run(row, col, 1.0); }
+                if col.a() == 255 { row.fill(col.0 & 0x00ff_ffff); } else { blend_run(row, col); }
             }
         }
-    }
-
-    /// [`Self::fill_row`] for each row of a rectangle that every clip covers.
-    #[inline(never)]
-    fn fill_rows(&mut self, x0: usize, y0: usize, x1: usize, y1: usize, fill: &Fill) {
-        for yi in y0..y1 { self.fill_row(yi, x0, x1, yi as f32 + 0.5, fill); }
     }
 
     #[inline(always)]
@@ -528,46 +531,10 @@ impl Framebuffer {
             self.draw(clips, bb, |px, py| sd_ellipse(px, py, cx, cy, a, b), fill);
             return;
         }
-        // Small ellipses, and those a clip cuts, keep the pixel loop; inside a covering clip the runs need no clip test.
         let (x0, y0, x1, y1) = self.area(clips, bb);
-        if w < 8.0 || h < 8.0 || !clips_cover(clips, x0, y0, x1, y1) { return self.paint_fill_ellipse_pixels(clips, r, (x0, y0, x1, y1), fill); }
-        let (ea, eb) = (a.max(1e-3) as f64, b.max(1e-3) as f64);
-        let m = ea.min(eb);
-        let r_out = 1.0 + (0.5 + AA_GUARD) / m;
-        let r_in = 1.0 - (0.5 + AA_GUARD) / m;
-        let (r_out2, r_in2) = (r_out * r_out, if r_in > 0.0 { r_in * r_in } else { -1.0 });
-        let (cx_f, cy_f) = (cx as f64, cy as f64);
-        for yy in y0..y1 {
-            let py = yy as f32 + 0.5;
-            let ny = (py as f64 - cy_f) / eb;
-            let ny2 = ny * ny;
-            if ny2 >= r_out2 { continue; }
-            let half_out = ea * (r_out2 - ny2).sqrt() + 1e-3;
-            let Some((xl, xh)) = int_x_range(cx_f - half_out, cx_f + half_out, x0, x1) else { continue; };
-            let inner = if r_in > 0.0 && ny2 < r_in2 {
-                let half = ea * (r_in2 - ny2).sqrt() - 1e-3;
-                if half > 0.0 { int_x_range(cx_f - half, cx_f + half, xl, xh + 1) } else { None }
-            } else { None };
-            // The inside of the row is one run; the loop below measures only the edges.
-            let (il, ih) = inner.map_or((usize::MAX, 0), |(l, hi)| (l, hi.min(xh)));
-            let run = il <= ih;
-            if run { self.fill_row(yy, il, ih + 1, py, fill); }
-            for xx in xl..=xh {
-                if run && xx >= il && xx <= ih { continue; }
-                let px = xx as f32 + 0.5;
-                let cov = (0.5 - sd_ellipse(px, py, cx, cy, a, b)).clamp(0.0, 1.0);
-                if cov > 0.0 { self.paint_fill(clips, true, xx, yy, cov, fill); }
-            }
-        }
-    }
-
-    /// [`Self::paint_fill_ellipse`] for a small or clipped ellipse: every pixel measured, as before.
-    fn paint_fill_ellipse_pixels(&mut self, clips: &[Clip], r: Rect, area: (usize, usize, usize, usize), fill: &Fill) {
-        let (x, y, w, h) = (r.x, r.y, r.w, r.h);
-        let (a, b) = (w * 0.5, h * 0.5);
-        let (cx, cy) = (x + a, y + b);
-        let (x0, y0, x1, y1) = area;
+        if x0 == x1 { return; }
         let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let (cl, ch) = if no_clip { (x0, x1) } else { clip_columns(clips, x0, x1).unwrap_or((x1, x1)) };
         let (ea, eb) = (a.max(1e-3) as f64, b.max(1e-3) as f64);
         let m = ea.min(eb);
         let r_out = 1.0 + (0.5 + AA_GUARD) / m;
@@ -586,7 +553,11 @@ impl Framebuffer {
                 if half > 0.0 { int_x_range(cx_f - half, cx_f + half, xl, xh + 1) } else { None }
             } else { None };
             let (il, ih) = inner.unwrap_or((usize::MAX, 0));
-            for xx in xl..=xh {
+            let (l, h) = clear_run(il.max(cl), (ih + 1).min(ch), xh + 1, |px| clip_factor(clips, no_clip, px, py));
+            if l < h { self.fill_row(yy, l, h, py, fill); }
+            let mut xx = xl;
+            while xx <= xh {
+                if xx == l { xx = h; continue; }
                 let px = xx as f32 + 0.5;
                 let cov = if xx >= il && xx <= ih {
                     1.0
@@ -594,6 +565,7 @@ impl Framebuffer {
                     (0.5 - sd_ellipse(px, py, cx, cy, a, b)).clamp(0.0, 1.0)
                 };
                 if cov > 0.0 { self.paint_fill(clips, no_clip, xx, yy, cov, fill); }
+                xx += 1;
             }
         }
     }
@@ -746,21 +718,32 @@ impl Framebuffer {
         let y1 = (((y + h) as i64).max(0) as usize).min(self.height);
         let (cx0, cy0, cx1, cy1) = clip_box(clips, self.width, self.height);
         let (x0, y0, x1, y1) = (x0.max(cx0), y0.max(cy0), x1.min(cx1), y1.min(cy1));
-        // Wide rectangles inside every clip are filled row by row; the rest keep the pixel loop, which is cheaper for them.
-        if x1 >= x0 + 8 && clips_cover(clips, x0, y0, x1, y1) {
-            self.fill_rows(x0, y0, x1, y1, fill);
+        if x1 < x0 + 8 {
+            for yi in y0..y1 { self.rect_pixels(clips, yi, x0, x1, fill); }
             return true;
         }
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let (cl, ch) = if no_clip { (x0, x1) } else { clip_columns(clips, x0, x1).unwrap_or((x1, x1)) };
         for yi in y0..y1 {
             let py = yi as f32 + 0.5;
-            for xi in x0..x1 {
-                let px = xi as f32 + 0.5;
-                let cov = clip_coverage(clips, px, py);
-                if cov <= 0.0 { continue; }
-                blend(&mut self.pixels[yi * self.width + xi], fill.at(px, py), cov);
-            }
+            let (l, h) = clear_run(cl, ch, x1, |px| if no_clip { 1.0 } else { clip_coverage(clips, px, py) });
+            self.rect_pixels(clips, yi, x0, l, fill);
+            if l < h { self.fill_row(yi, l, h, py, fill); }
+            self.rect_pixels(clips, yi, h, x1, fill);
         }
         true
+    }
+
+    /// Pixels `x0..x1` of row `y` of an aligned rectangle, each with its own clip coverage.
+    #[inline(always)]
+    fn rect_pixels(&mut self, clips: &[Clip], y: usize, x0: usize, x1: usize, fill: &Fill) {
+        let py = y as f32 + 0.5;
+        for xi in x0..x1 {
+            let px = xi as f32 + 0.5;
+            let cov = clip_coverage(clips, px, py);
+            if cov <= 0.0 { continue; }
+            blend(&mut self.pixels[y * self.width + xi], fill.at(px, py), cov);
+        }
     }
 
     fn draw<D: Fn(f32, f32) -> f32>(&mut self, clips: &[Clip], bb: [f32; 4], dist: D, fill: &Fill) {
@@ -807,13 +790,16 @@ fn blend(dst: &mut u32, col: Color, cov: f32) {
 }
 
 /// [`blend`] of one colour into a run of pixels: the same formula, with the alpha worked out once for the run.
-fn blend_run(run: &mut [u32], col: Color, cov: f32) {
-    let a = col.alpha_f() * cov;
+fn blend_run(run: &mut [u32], col: Color) {
+    let a = col.alpha_f();
     if a <= 0.0 { return; }
-    let mix = |s: u8, d: u32| (d as f32 + (s as f32 - d as f32) * a).round() as u32;
+    // `round` for 0..=255: add the float below one half, cut off. `round` itself is a library call per channel on x86_64.
+    // SAFETY: `a` is a byte over 255, so in 0..=1, and the value lies between two bytes.
+    let mix = |s: f32, d: u32| { let d = d as i32 as f32; unsafe { (d + (s - d) * a + 0.499_999_97).to_int_unchecked::<i32>() as u32 } };
+    let (r, g, b) = (col.r() as f32, col.g() as f32, col.b() as f32);
     for dst in run {
         let (dr, dg, db) = ((*dst >> 16) & 255, (*dst >> 8) & 255, *dst & 255);
-        *dst = (mix(col.r(), dr) << 16) | (mix(col.g(), dg) << 8) | mix(col.b(), db);
+        *dst = (mix(r, dr) << 16) | (mix(g, dg) << 8) | mix(b, db);
     }
 }
 
@@ -1273,16 +1259,113 @@ mod tests {
         }
     }
 
-    /// A run of one colour equals the same pixels blended one by one, for every alpha and coverage.
+    /// [`blend_run`] equals [`blend`] at full coverage for all 256 alphas and, per channel, every colour byte against every destination byte.
     #[test]
     fn a_run_blend_equals_the_pixel_blend() {
-        let run: Vec<u32> = (0..37u32).map(|i| i.wrapping_mul(0x0107_0f1d) & 0x00ff_ffff).collect();
-        for col in [Color(0x00000000), Color(0x00ffffff), Color(0x01c08040), Color(0x80204060), Color(0xfe102030), Color(0xff204060)] {
-            for cov in [0.0f32, 0.25, 0.5, 0.999, 1.0] {
-                let (mut one, mut each) = (run.clone(), run.clone());
-                blend_run(&mut one, col, cov);
-                for dst in each.iter_mut() { blend(dst, col, cov); }
-                assert!(one == each, "{col:?} at {cov}");
+        for alpha in 0..=255u32 {
+            for s in 0..=255u32 {
+                // Across `s` each channel takes every colour value (s, 255 - s, s ^ 0x5a); across the run every destination value.
+                let col = Color((alpha << 24) | (s << 16) | ((255 - s) << 8) | (s ^ 0x5a));
+                let mut one: Vec<u32> = (0..256u32).map(|d| (d << 16) | ((255 - d) << 8) | (d ^ 0xa5)).collect();
+                let mut each = one.clone();
+                blend_run(&mut one, col);
+                for dst in each.iter_mut() { blend(dst, col, 1.0); }
+                assert!(one == each, "{col:?}");
+            }
+        }
+    }
+
+    /// The baseline's pixel loop for an ellipse (259656d, `paint_fill_ellipse`): every pixel, with its own clip test.
+    fn baseline_ellipse(fb: &mut Framebuffer, clips: &[Clip], r: Rect, fill: &Fill) {
+        let (x, y, w, h) = (r.x, r.y, r.w, r.h);
+        let (a, b) = (w * 0.5, h * 0.5);
+        let (cx, cy) = (x + a, y + b);
+        let (x0, y0, x1, y1) = fb.area(clips, [x, y, x + w, y + h]);
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let (ea, eb) = (a.max(1e-3) as f64, b.max(1e-3) as f64);
+        let m = ea.min(eb);
+        let r_out = 1.0 + (0.5 + AA_GUARD) / m;
+        let r_in = 1.0 - (0.5 + AA_GUARD) / m;
+        let (r_out2, r_in2) = (r_out * r_out, if r_in > 0.0 { r_in * r_in } else { -1.0 });
+        let (cx_f, cy_f) = (cx as f64, cy as f64);
+        for yy in y0..y1 {
+            let py = yy as f32 + 0.5;
+            let ny = (py as f64 - cy_f) / eb;
+            let ny2 = ny * ny;
+            if ny2 >= r_out2 { continue; }
+            let half_out = ea * (r_out2 - ny2).sqrt() + 1e-3;
+            let Some((xl, xh)) = int_x_range(cx_f - half_out, cx_f + half_out, x0, x1) else { continue; };
+            let inner = if r_in > 0.0 && ny2 < r_in2 {
+                let half = ea * (r_in2 - ny2).sqrt() - 1e-3;
+                if half > 0.0 { int_x_range(cx_f - half, cx_f + half, xl, xh + 1) } else { None }
+            } else { None };
+            let (il, ih) = inner.unwrap_or((usize::MAX, 0));
+            for xx in xl..=xh {
+                let px = xx as f32 + 0.5;
+                let cov = if xx >= il && xx <= ih { 1.0 } else { (0.5 - sd_ellipse(px, py, cx, cy, a, b)).clamp(0.0, 1.0) };
+                if cov > 0.0 { fb.paint_fill(clips, no_clip, xx, yy, cov, fill); }
+            }
+        }
+    }
+
+    /// The baseline's pixel loop for an aligned rectangle (259656d, `fill_rect_aligned`): every pixel, with its own clip coverage.
+    fn baseline_rect(fb: &mut Framebuffer, clips: &[Clip], x: f32, y: f32, w: f32, h: f32, fill: &Fill) {
+        let x0 = ((x as i64).max(0) as usize).min(fb.width);
+        let y0 = ((y as i64).max(0) as usize).min(fb.height);
+        let x1 = (((x + w) as i64).max(0) as usize).min(fb.width);
+        let y1 = (((y + h) as i64).max(0) as usize).min(fb.height);
+        let (cx0, cy0, cx1, cy1) = clip_box(clips, fb.width, fb.height);
+        let (x0, y0, x1, y1) = (x0.max(cx0), y0.max(cy0), x1.min(cx1), y1.min(cy1));
+        for yi in y0..y1 {
+            let py = yi as f32 + 0.5;
+            for xi in x0..x1 {
+                let px = xi as f32 + 0.5;
+                let cov = clip_coverage(clips, px, py);
+                if cov <= 0.0 { continue; }
+                blend(&mut fb.pixels[yi * fb.width + xi], fill.at(px, py), cov);
+            }
+        }
+    }
+
+    /// Ellipses cut by a round clip, by two clips and by an infinite edge, and rectangles 1 to 9 px wide: the same pixels as the baseline's loops.
+    #[test]
+    fn cut_shapes_and_narrow_rectangles_equal_the_baseline_loops() {
+        let inf = f32::INFINITY;
+        let clip_sets: Vec<Vec<Clip>> = vec![
+            vec![Clip { cx: 40.0, cy: 36.0, hx: 22.0, hy: 24.0, r: 9.0 }],
+            vec![Clip { cx: 44.0, cy: 40.0, hx: 26.0, hy: 40.0, r: 0.0 }, Clip { cx: 38.0, cy: 34.0, hx: 30.0, hy: 16.0, r: 7.0 }],
+            vec![Clip { cx: 40.0, cy: 36.0, hx: inf, hy: 20.0, r: 6.0 }],
+            vec![Clip { cx: 40.0, cy: 36.0, hx: 24.0, hy: inf, r: 5.0 }, Clip { cx: 36.0, cy: 40.0, hx: 20.0, hy: 30.0, r: 4.0 }],
+        ];
+        let fills = [
+            Fill::Solid(Color(0xff204060)),
+            Fill::Solid(Color(0x80204060)),
+            Fill::grad(Color(0xff304050), Color(0xff102030), true, 4.0, 4.0, 60.0, 60.0),
+            Fill::grad(Color(0x90304050), Color(0x40102030), false, 4.0, 4.0, 60.0, 60.0),
+        ];
+        let ellipses = [(10.0, 8.0, 40.0, 40.0), (4.0, 6.0, 12.0, 9.0), (20.0, 14.0, 24.0, 40.0), (30.0, 20.0, 8.0, 30.0)];
+        let mut rects: Vec<(f32, f32, f32, f32)> = (1..=9).map(|w| (30.0, 6.0, w as f32, 40.0)).collect();
+        rects.extend([(6.0, 4.0, 60.0, 50.0), (-3.0, 10.0, 14.0, 20.0)]);
+        let base = || {
+            let mut fb = Framebuffer::new(80, 80);
+            for (i, p) in fb.pixels.iter_mut().enumerate() { *p = (i as u32).wrapping_mul(2_654_435_761) & 0x00ff_ffff; }
+            fb
+        };
+        for (set, clips) in clip_sets.iter().enumerate() {
+            for (f, fill) in fills.iter().enumerate() {
+                for &r in &ellipses {
+                    let (mut want, mut got) = (base(), base());
+                    let rect = Rect::new(r.0, r.1, r.2, r.3);
+                    baseline_ellipse(&mut want, clips, rect, fill);
+                    got.paint_fill_ellipse(clips, rect, fill);
+                    assert!(want.pixels == got.pixels, "ellipse {r:?} clip set {set} fill {f}");
+                }
+                for &(x, y, w, h) in &rects {
+                    let (mut want, mut got) = (base(), base());
+                    baseline_rect(&mut want, clips, x, y, w, h, fill);
+                    got.fill_rect_aligned(clips, x, y, w, h, fill);
+                    assert!(want.pixels == got.pixels, "rect {x} {y} {w} {h} clip set {set} fill {f}");
+                }
             }
         }
     }
