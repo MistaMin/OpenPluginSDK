@@ -381,6 +381,25 @@ impl EnvelopeFollower {
         self.amp_to_db_cached(x)
     }
 
+    /// Plain reference version of `process` without the last-value cache.
+    #[inline]
+    pub(crate) fn process_plain(&mut self, sample: f32) -> f32 {
+        let x = self.level(sample);
+        match self.domain {
+            Domain::Log => {
+                let db = if x > FLOOR_LIN { 20.0 * x.log10() } else { FLOOR_DB as f64 };
+                self.ballistics.step(db as f32).max(FLOOR_DB)
+            }
+            Domain::Linear => amp_to_db(self.ballistics.step(x as f32)),
+        }
+    }
+
+    /// Plain reference version of `detect` without the last-value cache.
+    #[inline]
+    pub(crate) fn detect_plain(&mut self, sample: f32) -> f32 {
+        amp_to_db(self.level(sample) as f32)
+    }
+
     /// Advance one sample; returns the smoothed level in dB.
     #[inline(always)]
     pub fn process(&mut self, sample: f32) -> f32 {

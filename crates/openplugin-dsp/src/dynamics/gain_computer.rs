@@ -104,8 +104,8 @@ impl CurveParams {
             mode,
             threshold_db,
             knee_w,
-            slope: 1.0 / r - 1.0, // -1 for r = infinity
-            exp_ratio: if mode == DynamicsMode::Gate || !r.is_finite() { 1.0e6 } else { r },
+            slope: if mode == DynamicsMode::Compressor { 1.0 / r - 1.0 } else { 0.0 }, // -1 for r = infinity
+            exp_ratio: if mode == DynamicsMode::Compressor { 1.0 } else if mode == DynamicsMode::Gate || !r.is_finite() { 1.0e6 } else { r },
             range: range_db.max(0.0),
             hysteresis: hysteresis_db.max(0.0),
         }
@@ -129,17 +129,34 @@ impl GainComputer {
         self.open
     }
 
-    #[inline(always)]
     fn curve(&self, level_db: f32, threshold_db: f32) -> f32 {
-        let c = CurveParams::from_fields(
-            self.mode,
-            self.threshold_db,
-            self.knee_db,
-            self.ratio,
-            self.range_db,
-            self.hysteresis_db,
-        );
-        Self::curve_with(level_db, threshold_db, c)
+        let x = if level_db.is_nan() { FLOOR_DB } else { level_db.clamp(FLOOR_DB, 400.0) };
+        let w = self.knee_db.max(0.0);
+        let r = if self.ratio.is_nan() { 1.0 } else { self.ratio.max(1.0) };
+        let d = x - threshold_db;
+        let g = match self.mode {
+            DynamicsMode::Compressor => {
+                let slope = 1.0 / r - 1.0; // -1 for r = infinity
+                if 2.0 * d < -w {
+                    0.0
+                } else if w > 0.0 && 2.0 * d.abs() <= w {
+                    slope * (d + w / 2.0) * (d + w / 2.0) / (2.0 * w)
+                } else {
+                    slope * d
+                }
+            }
+            DynamicsMode::Expander | DynamicsMode::Gate => {
+                let r = if self.mode == DynamicsMode::Gate || !r.is_finite() { 1.0e6 } else { r };
+                if 2.0 * d > w {
+                    0.0
+                } else if w > 0.0 && 2.0 * d.abs() <= w {
+                    (1.0 - r) * (d - w / 2.0) * (d - w / 2.0) / (2.0 * w)
+                } else {
+                    (r - 1.0) * d
+                }
+            }
+        };
+        g.clamp(-self.range_db.max(0.0), 0.0)
     }
 
     #[inline(always)]
@@ -170,12 +187,12 @@ impl GainComputer {
     }
 
     /// Stateless curve: gain change in dB for `level_db`, using the closed
-    /// (no hysteresis) threshold.
+    /// threshold and no hysteresis.
     pub fn static_gain_db(&self, level_db: f32) -> f32 {
         self.curve(level_db, self.threshold_db)
     }
 
-    /// Output level in dB for an input level in dB.
+    /// Output level in dB for an input level, with the static curve applied.
     pub fn static_output_db(&self, level_db: f32) -> f32 {
         level_db + self.static_gain_db(level_db)
     }
@@ -201,17 +218,21 @@ impl GainComputer {
     /// and gate. A closed gate opens when the level reaches the threshold; an
     /// open one closes below `threshold - hysteresis`, and while open its
     /// curve uses that lower threshold.
-    #[inline(always)]
     pub fn gain_db(&mut self, level_db: f32) -> f32 {
-        let c = CurveParams::from_fields(
-            self.mode,
-            self.threshold_db,
-            self.knee_db,
-            self.ratio,
-            self.range_db,
-            self.hysteresis_db,
-        );
-        self.gain_db_with(level_db, c)
+        match self.mode {
+            DynamicsMode::Compressor => self.curve(level_db, self.threshold_db),
+            _ => {
+                let hyst = self.hysteresis_db.max(0.0);
+                let x = if level_db.is_nan() { FLOOR_DB } else { level_db };
+                if x >= self.threshold_db {
+                    self.open = true;
+                } else if x < self.threshold_db - hyst {
+                    self.open = false;
+                }
+                let t = if self.open { self.threshold_db - hyst } else { self.threshold_db };
+                self.curve(level_db, t)
+            }
+        }
     }
 }
 
@@ -346,7 +367,9 @@ pub struct Dynamics {
     computer: GainComputer,
     gain_db: f32,
     curve: CurveParams,
+    curve_valid: bool,
     makeup_amp: f32,
+    makeup_amp_valid: bool,
     gain_amp_key: u32,
     gain_amp: f32,
 }
@@ -371,7 +394,9 @@ impl Dynamics {
                 params.range_db,
                 params.hysteresis_db,
             ),
+            curve_valid: false,
             makeup_amp: 1.0,
+            makeup_amp_valid: false,
             gain_amp_key: 0,
             gain_amp: 1.0,
         };
@@ -395,15 +420,8 @@ impl Dynamics {
     pub fn set_params(&mut self, p: DynamicsParams) {
         let old = self.params;
         self.params = p;
-        self.makeup_amp = db_to_amp(p.makeup_db);
-        self.curve = CurveParams::from_fields(
-            p.mode,
-            p.threshold_db,
-            p.knee_db,
-            p.ratio,
-            p.range_db,
-            p.hysteresis_db,
-        );
+        self.curve_valid = false;
+        self.makeup_amp_valid = false;
         self.computer.mode = p.mode;
         self.computer.threshold_db = p.threshold_db;
         self.computer.ratio = p.ratio;
@@ -482,11 +500,39 @@ impl Dynamics {
     }
 
     #[inline(always)]
+    fn ensure_curve(&mut self) {
+        if !self.curve_valid {
+            let p = self.params;
+            self.curve = CurveParams::from_fields(
+                p.mode,
+                p.threshold_db,
+                p.knee_db,
+                p.ratio,
+                p.range_db,
+                p.hysteresis_db,
+            );
+            self.curve_valid = true;
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn makeup_amp_cold(&mut self, makeup_db: f32) -> f32 {
+        let a = db_to_amp(makeup_db);
+        self.makeup_amp = a;
+        self.makeup_amp_valid = true;
+        a
+    }
+
+    #[inline(always)]
     fn amp_for(&mut self, g: f32, makeup_db: f32) -> f32 {
         // db_to_amp(+-0.0 + makeup_db) equals db_to_amp(makeup_db) bit for bit.
         let g_bits = g.to_bits();
-        if g_bits == 0 || g_bits == 0x8000_0000 {
-            return self.makeup_amp;
+        if g_bits << 1 == 0 {
+            if self.makeup_amp_valid {
+                return self.makeup_amp;
+            }
+            return self.makeup_amp_cold(makeup_db);
         }
         let db = g + makeup_db;
         let key = db.to_bits();
@@ -501,20 +547,60 @@ impl Dynamics {
     /// already-filtered amplitude, the result of [`Link`] over the channels);
     /// returns the linear gain with make-up included. This is the core of the
     /// `process*` methods, for callers that own the channel loop.
+    // shortcut: the per-sample API loses to the cache when parameters change every sample; keep the plain path here, process* uses the cache.
     #[inline]
     pub fn next_gain(&mut self, detector: f32) -> f32 {
         let is_comp = self.params.mode == DynamicsMode::Compressor;
-        let curve = self.curve;
-        let makeup_db = self.params.makeup_db;
-        match self.params.smoothing {
-            Smoothing::Level => self.gain::<false>(detector, is_comp, curve, makeup_db),
-            Smoothing::Gain => self.gain::<true>(detector, is_comp, curve, makeup_db),
-        }
+        let g = match self.params.smoothing {
+            Smoothing::Level => {
+                let level = self.follower.process_plain(detector);
+                self.computer.gain_db(level)
+            }
+            Smoothing::Gain => {
+                let level = self.follower.detect_plain(detector);
+                let g = self.computer.gain_db(level);
+                let s = self.gain_smoother.step(if is_comp { -g } else { g });
+                if is_comp {
+                    -s
+                } else {
+                    s
+                }
+            }
+        };
+        let g = if g.is_finite() { g.min(0.0) } else { 0.0 };
+        self.gain_db = g;
+        db_to_amp(g + self.params.makeup_db)
     }
 
     /// Process channels in place; the detector listens to the channels
     /// themselves. Frames beyond the shortest channel are left untouched.
     pub fn process(&mut self, channels: &mut [&mut [f32]]) {
+        let n_ch = channels.len();
+        if n_ch == 0 {
+            return;
+        }
+        let frames = channels.iter().map(|c| c.len()).min().unwrap_or(0);
+        if frames <= 8 {
+            for i in 0..frames {
+                let mut max = 0.0f32;
+                let mut sum = 0.0f32;
+                for c in 0..n_ch {
+                    let f = channels[c][i];
+                    let a = if f.is_finite() { f.abs() } else { 0.0 };
+                    max = max.max(a);
+                    sum += a;
+                }
+                let detector = match self.params.link {
+                    Link::Max => max,
+                    Link::Average => sum / n_ch as f32,
+                };
+                let gain = self.next_gain(detector);
+                for ch in channels.iter_mut() {
+                    ch[i] *= gain;
+                }
+            }
+            return;
+        }
         self.process_filtered(channels, None, |_, x| x);
     }
 
@@ -566,6 +652,10 @@ impl Dynamics {
             }
             frames = frames.min(k.iter().map(|c| c.len()).min().unwrap_or(0));
         }
+        if frames <= 8 {
+            self.process_short(channels, key, &mut filter, frames);
+            return;
+        }
         let is_comp = self.params.mode == DynamicsMode::Compressor;
         match (self.params.smoothing, self.params.link) {
             (Smoothing::Level, Link::Max) => {
@@ -583,6 +673,39 @@ impl Dynamics {
         }
     }
 
+    #[inline(always)]
+    fn process_short<F: FnMut(usize, f32) -> f32>(
+        &mut self,
+        channels: &mut [&mut [f32]],
+        key: Option<&[&[f32]]>,
+        filter: &mut F,
+        frames: usize,
+    ) {
+        let n_ch = channels.len();
+        for i in 0..frames {
+            let mut max = 0.0f32;
+            let mut sum = 0.0f32;
+            for c in 0..n_ch {
+                let raw = match key {
+                    Some(k) => k[c.min(k.len() - 1)][i],
+                    None => channels[c][i],
+                };
+                let f = filter(c, raw);
+                let a = if f.is_finite() { f.abs() } else { 0.0 };
+                max = max.max(a);
+                sum += a;
+            }
+            let detector = match self.params.link {
+                Link::Max => max,
+                Link::Average => sum / n_ch as f32,
+            };
+            let gain = self.next_gain(detector);
+            for ch in channels.iter_mut() {
+                ch[i] *= gain;
+            }
+        }
+    }
+
     fn process_frames<F: FnMut(usize, f32) -> f32, const GAIN: bool, const AVG: bool>(
         &mut self,
         channels: &mut [&mut [f32]],
@@ -592,6 +715,7 @@ impl Dynamics {
         is_comp: bool,
     ) {
         let n_ch = channels.len();
+        self.ensure_curve();
         let curve = self.curve;
         let makeup_db = self.params.makeup_db;
         for i in 0..frames {
