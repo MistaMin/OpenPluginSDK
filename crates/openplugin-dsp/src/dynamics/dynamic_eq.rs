@@ -343,7 +343,7 @@ impl DynamicEqBand {
                 };
                 det = det.max(self.det[c].process_sample(raw).abs());
             }
-            let level = self.follower.detect_plain(det) + SINE_PEAK_DB;
+            let level = self.follower.detect(det) + SINE_PEAK_DB;
             let target = self.params.static_delta_db(level).abs();
             self.engagement = self.smoother.step(target);
             if self.countdown == 0 {

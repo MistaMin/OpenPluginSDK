@@ -481,7 +481,7 @@ impl Dynamics {
         makeup_db: f32,
     ) -> f32 {
         let g = if GAIN {
-            let level = self.follower.detect(detector);
+            let level = self.follower.detect_cached(detector);
             let g = self.computer.gain_db_with(level, curve);
             // Feed "more attenuation" (compressor) or "more open" (gate) upward.
             let s = self.gain_smoother.step(if is_comp { -g } else { g });
@@ -491,7 +491,7 @@ impl Dynamics {
                 s
             }
         } else {
-            let level = self.follower.process(detector);
+            let level = self.follower.process_cached(detector);
             self.computer.gain_db_with(level, curve)
         };
         let g = if g.is_finite() { g.min(0.0) } else { 0.0 };
@@ -553,11 +553,11 @@ impl Dynamics {
         let is_comp = self.params.mode == DynamicsMode::Compressor;
         let g = match self.params.smoothing {
             Smoothing::Level => {
-                let level = self.follower.process_plain(detector);
+                let level = self.follower.process(detector);
                 self.computer.gain_db(level)
             }
             Smoothing::Gain => {
-                let level = self.follower.detect_plain(detector);
+                let level = self.follower.detect(detector);
                 let g = self.computer.gain_db(level);
                 // Feed "more attenuation" (compressor) or "more open" (gate) upward.
                 let s = self.gain_smoother.step(if is_comp { -g } else { g });

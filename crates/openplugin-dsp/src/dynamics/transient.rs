@@ -174,8 +174,8 @@ impl TransientShaper {
     /// returns the linear gain.
     #[inline]
     pub fn next_gain(&mut self, detector: f32) -> f32 {
-        let f = self.fast.process(detector);
-        let s = self.slow.process(detector);
+        let f = self.fast.process_cached(detector);
+        let s = self.slow.process_cached(detector);
         let d = f - s;
         let w = ((s - self.floor_db) / 6.0).clamp(0.0, 1.0);
         let raw = if d > 0.0 { self.attack * d } else { -self.sustain * d };

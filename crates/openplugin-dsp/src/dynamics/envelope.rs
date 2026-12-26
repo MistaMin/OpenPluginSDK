@@ -375,15 +375,14 @@ impl EnvelopeFollower {
 
     /// Level in dB before the ballistics (the RMS window still applies). Use it
     /// when the ballistics run elsewhere, for instance on the gain reduction.
-    #[inline(always)]
+    #[inline]
     pub fn detect(&mut self, sample: f32) -> f32 {
-        let x = self.level(sample) as f32;
-        self.amp_to_db_cached(x)
+        amp_to_db(self.level(sample) as f32)
     }
 
-    /// Plain reference version of `process` without the last-value cache.
+    /// Advance one sample; returns the smoothed level in dB.
     #[inline]
-    pub(crate) fn process_plain(&mut self, sample: f32) -> f32 {
+    pub fn process(&mut self, sample: f32) -> f32 {
         let x = self.level(sample);
         match self.domain {
             Domain::Log => {
@@ -394,15 +393,17 @@ impl EnvelopeFollower {
         }
     }
 
-    /// Plain reference version of `detect` without the last-value cache.
-    #[inline]
-    pub(crate) fn detect_plain(&mut self, sample: f32) -> f32 {
-        amp_to_db(self.level(sample) as f32)
+    /// Level in dB before the ballistics (the RMS window still applies). Use it
+    /// when the ballistics run elsewhere, for instance on the gain reduction.
+    #[inline(always)]
+    pub(crate) fn detect_cached(&mut self, sample: f32) -> f32 {
+        let x = self.level(sample) as f32;
+        self.amp_to_db_cached(x)
     }
 
     /// Advance one sample; returns the smoothed level in dB.
     #[inline(always)]
-    pub fn process(&mut self, sample: f32) -> f32 {
+    pub(crate) fn process_cached(&mut self, sample: f32) -> f32 {
         let x = self.level(sample);
         match self.domain {
             Domain::Log => {
@@ -584,17 +585,6 @@ mod tests {
         assert!((best - 20.0 * 0.5f32.log10()).abs() < 0.1, "{best}");
     }
 
-    fn process_fresh(e: &mut EnvelopeFollower, sample: f32) -> f32 {
-        e.last_log_in = 0;
-        e.last_amp_in = u32::MAX;
-        e.process(sample)
-    }
-
-    fn detect_fresh(e: &mut EnvelopeFollower, sample: f32) -> f32 {
-        e.last_amp_in = u32::MAX;
-        e.detect(sample)
-    }
-
     #[test]
     fn cached_log_and_amp_match_fresh_bits() {
         let samples = [
@@ -616,15 +606,15 @@ mod tests {
                         e.set_hold_ms(1.0);
                     }
                     for (k, &s) in samples.iter().cycle().take(samples.len() * 3).enumerate() {
-                        let want = process_fresh(&mut plain, s);
+                        let want = plain.process(s);
                         assert_eq!(
-                            cached.process(s).to_bits(),
+                            cached.process_cached(s).to_bits(),
                             want.to_bits(),
                             "process {topology:?} {detection:?} {domain:?} at {k}"
                         );
-                        let want = detect_fresh(&mut plain, s);
+                        let want = plain.detect(s);
                         assert_eq!(
-                            cached.detect(s).to_bits(),
+                            cached.detect_cached(s).to_bits(),
                             want.to_bits(),
                             "detect {topology:?} {detection:?} {domain:?} at {k}"
                         );
