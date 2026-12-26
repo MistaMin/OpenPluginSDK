@@ -134,13 +134,32 @@ impl Plugin for ConsoleEqPlugin {
     }
 
     fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
-        for (ch, channel_vec) in io.iter_mut().enumerate() {
-            let slice = &mut channel_vec[..frames];
-            let ch_idx = ch.min(1);
-            for s in slice {
-                let y1 = self.low_shelf[ch_idx].process_sample(*s);
-                let y2 = self.high_shelf[ch_idx].process_sample(y1);
-                *s = y2;
+        match io {
+            [] => {}
+            [ch0] => {
+                Biquad::process_cascade_mono(
+                    [&mut self.low_shelf[0], &mut self.high_shelf[0]],
+                    &mut ch0[..frames],
+                );
+            }
+            [ch0, ch1] => {
+                let [l0, l1] = &mut self.low_shelf;
+                let [h0, h1] = &mut self.high_shelf;
+                Biquad::process_cascade_stereo(
+                    [l0, h0],
+                    [l1, h1],
+                    &mut ch0[..frames],
+                    &mut ch1[..frames],
+                );
+            }
+            _ => {
+                for (ch, channel_vec) in io.iter_mut().enumerate() {
+                    let ch_idx = ch.min(1);
+                    Biquad::process_cascade_mono(
+                        [&mut self.low_shelf[ch_idx], &mut self.high_shelf[ch_idx]],
+                        &mut channel_vec[..frames],
+                    );
+                }
             }
         }
     }

@@ -86,6 +86,7 @@ impl Stops {
     pub fn get(&self, i: usize) -> (f32, Color) { (self.pos[i], self.col[i]) }
     pub fn first(&self) -> Color { self.col[0] }
     pub fn last(&self) -> Color { self.col[self.len as usize - 1] }
+    #[inline]
     pub fn at(&self, t: f32) -> Color {
         let n = self.len as usize;
         if !(t > self.pos[0]) { return self.col[0]; }

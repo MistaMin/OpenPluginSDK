@@ -383,6 +383,18 @@ impl Butterworth {
         }
     }
 
+    /// One second-order section, for the crossover lane engine.
+    #[inline]
+    pub(crate) fn lane_svf(&self, k: usize) -> &Svf {
+        &self.sections[k]
+    }
+
+    /// `(big_g, is_low_pass)` of the first-order pole, for the LR2 lanes.
+    #[inline]
+    pub(crate) fn pole_lane(&self) -> (f64, bool) {
+        (self.pole.big_g, self.pole.mode == OnePoleMode::LowPass)
+    }
+
     /// Filters one sample. Realtime-safe.
     #[inline]
     pub fn process_sample(&mut self, x: f32) -> f32 {

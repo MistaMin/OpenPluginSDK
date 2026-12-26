@@ -244,7 +244,9 @@ impl WavetableSet {
     #[inline]
     pub fn read(&self, level: usize, phase: f64) -> f32 {
         let data = &self.levels[level.min(self.levels.len() - 1)];
-        let pos = phase.rem_euclid(1.0) * self.size as f64;
+        // rem_euclid is a libm call: a phase already in 0..1 needs no wrap.
+        let phase = if (0.0..1.0).contains(&phase) { phase } else { phase.rem_euclid(1.0) };
+        let pos = phase * self.size as f64;
         let i = (pos as usize).min(self.size - 1);
         let f = (pos - i as f64) as f32;
         let (p0, p1, p2, p3) = (data[i], data[i + 1], data[i + 2], data[i + 3]);
@@ -272,12 +274,16 @@ impl WavetableSet {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WavetableOsc {
     phase: f64,
+    /// The level found for this step at this table size (see `next_normalized`).
+    step: u64,
+    size: usize,
+    level: usize,
 }
 
 impl WavetableOsc {
     /// An oscillator at phase 0.
     pub const fn new() -> Self {
-        Self { phase: 0.0 }
+        Self { phase: 0.0, step: 0, size: 0, level: 0 }
     }
 
     /// Phase in cycles, 0..1.
@@ -303,8 +309,13 @@ impl WavetableOsc {
     /// The same with the frequency as `hz / sample_rate`.
     pub fn next_normalized(&mut self, set: &WavetableSet, cycles_per_sample: f64) -> f32 {
         let ds = if cycles_per_sample.is_finite() { cycles_per_sample.clamp(0.0, 0.5) } else { 0.0 };
-        let level = set.level_for(ds);
-        let out = set.read(level, self.phase);
+        // level_for depends only on the step and the table size (the level count follows from the size).
+        if self.step != ds.to_bits() || self.size != set.size {
+            self.step = ds.to_bits();
+            self.size = set.size;
+            self.level = set.level_for(ds);
+        }
+        let out = set.read(self.level, self.phase);
         self.phase += ds;
         if self.phase >= 1.0 {
             self.phase -= 1.0;
@@ -365,6 +376,61 @@ mod tests {
         let mut o = WavetableOsc::new();
         for hz in [f32::NAN, -1.0, f32::INFINITY, 1e9] {
             assert!(o.next(&set, hz, 48_000.0).is_finite());
+        }
+    }
+
+    /// The read as it was before the wrap was skipped: `rem_euclid` on every call.
+    fn plain_read(set: &WavetableSet, level: usize, phase: f64) -> f32 {
+        let data = &set.levels[level.min(set.levels.len() - 1)];
+        let pos = phase.rem_euclid(1.0) * set.size as f64;
+        let i = (pos as usize).min(set.size - 1);
+        let f = (pos - i as f64) as f32;
+        let (p0, p1, p2, p3) = (data[i], data[i + 1], data[i + 2], data[i + 3]);
+        let a = -p0 + 3.0 * p1 - 3.0 * p2 + p3;
+        let b = 2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3;
+        let c = p2 - p0;
+        p1 + 0.5 * f * (c + f * (b + f * a))
+    }
+
+    #[test]
+    fn read_skips_the_wrap_without_changing_a_bit() {
+        for set in [WavetableSet::sine(), WavetableSet::saw(2048).unwrap()] {
+            for level in 0..set.level_count() {
+                for phase in [0.0, -0.0, 1e-300, 0.25, 1.0 - f64::EPSILON, 1.0, 1.0 + 1e-12, -1e-20, -0.25, 2.75, f64::NAN, f64::INFINITY] {
+                    assert_eq!(set.read(level, phase).to_bits(), plain_read(&set, level, phase).to_bits(), "level {level} phase {phase}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cached_level_is_the_plain_lookup_bit_for_bit() {
+        let sets = [WavetableSet::saw(2048).unwrap(), WavetableSet::sine(), WavetableSet::square(512).unwrap(), WavetableSet::saw(64).unwrap()];
+        let steps = [0.0, 1e-4, 0.01, 0.2, 0.5, 0.1, 0.3];
+        let mut osc = WavetableOsc::new();
+        let mut phase = 0.0f64;
+        for round in 0..24 {
+            let set = &sets[round % sets.len()];
+            let ds = steps[round % steps.len()];
+            if round == 12 {
+                osc = WavetableOsc::new(); // a reset
+                phase = 0.0;
+            }
+            if round % 5 == 4 {
+                osc.set_phase(0.7);
+                phase = 0.7;
+            }
+            for _ in 0..37 {
+                let got = osc.next_normalized(set, ds);
+                // The plain oscillator: level_for and the wrap on every sample.
+                let out = plain_read(set, set.level_for(ds), phase);
+                phase += ds;
+                if phase >= 1.0 {
+                    phase -= 1.0;
+                }
+                let want = if out.abs() < 1e-30 { 0.0 } else { out };
+                assert_eq!(got.to_bits(), want.to_bits(), "round {round} step {ds}");
+            }
         }
     }
 }

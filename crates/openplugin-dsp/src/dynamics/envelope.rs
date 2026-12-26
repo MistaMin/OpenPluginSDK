@@ -262,6 +262,10 @@ pub struct EnvelopeFollower {
     rms_ms: f32,
     rms_coef: f64,
     mean_square: f64,
+    last_log_in: u64,
+    last_log_db: f64,
+    last_amp_in: u32,
+    last_amp_db: f32,
 }
 
 impl EnvelopeFollower {
@@ -276,6 +280,10 @@ impl EnvelopeFollower {
             rms_ms: 10.0,
             rms_coef: 0.0,
             mean_square: 0.0,
+            last_log_in: 0,
+            last_log_db: 0.0,
+            last_amp_in: 0,
+            last_amp_db: FLOOR_DB,
         };
         e.rms_coef = coefficient(e.rms_ms, fs);
         e.reset();
@@ -348,16 +356,34 @@ impl EnvelopeFollower {
         }
     }
 
-    /// Level in dB before the ballistics (the RMS window still applies). Use it
-    /// when the ballistics run elsewhere, for instance on the gain reduction.
-    #[inline]
-    pub fn detect(&mut self, sample: f32) -> f32 {
-        amp_to_db(self.level(sample) as f32)
+    /// Test helper: force the next cached conversions to recompute.
+    #[cfg(test)]
+    pub(crate) fn forget_caches(&mut self) {
+        self.last_log_in = 0;
+        self.last_amp_in = u32::MAX;
     }
 
-    /// Advance one sample; returns the smoothed level in dB.
+    #[inline(always)]
+    fn amp_to_db_cached(&mut self, x: f32) -> f32 {
+        let bits = x.to_bits();
+        if bits != self.last_amp_in {
+            self.last_amp_in = bits;
+            self.last_amp_db = amp_to_db(x);
+        }
+        self.last_amp_db
+    }
+
+    /// Level in dB before the ballistics (the RMS window still applies). Use it
+    /// when the ballistics run elsewhere, for instance on the gain reduction.
+    #[inline(always)]
+    pub fn detect(&mut self, sample: f32) -> f32 {
+        let x = self.level(sample) as f32;
+        self.amp_to_db_cached(x)
+    }
+
+    /// Plain reference version of `process` without the last-value cache.
     #[inline]
-    pub fn process(&mut self, sample: f32) -> f32 {
+    pub(crate) fn process_plain(&mut self, sample: f32) -> f32 {
         let x = self.level(sample);
         match self.domain {
             Domain::Log => {
@@ -365,6 +391,37 @@ impl EnvelopeFollower {
                 self.ballistics.step(db as f32).max(FLOOR_DB)
             }
             Domain::Linear => amp_to_db(self.ballistics.step(x as f32)),
+        }
+    }
+
+    /// Plain reference version of `detect` without the last-value cache.
+    #[inline]
+    pub(crate) fn detect_plain(&mut self, sample: f32) -> f32 {
+        amp_to_db(self.level(sample) as f32)
+    }
+
+    /// Advance one sample; returns the smoothed level in dB.
+    #[inline(always)]
+    pub fn process(&mut self, sample: f32) -> f32 {
+        let x = self.level(sample);
+        match self.domain {
+            Domain::Log => {
+                let db = if x > FLOOR_LIN {
+                    let bits = x.to_bits();
+                    if bits != self.last_log_in {
+                        self.last_log_in = bits;
+                        self.last_log_db = 20.0 * x.log10();
+                    }
+                    self.last_log_db
+                } else {
+                    FLOOR_DB as f64
+                };
+                self.ballistics.step(db as f32).max(FLOOR_DB)
+            }
+            Domain::Linear => {
+                let y = self.ballistics.step(x as f32);
+                self.amp_to_db_cached(y)
+            }
         }
     }
 
@@ -525,6 +582,73 @@ mod tests {
             best = best.max(e.process(0.5 * (std::f32::consts::TAU * 1000.0 * n as f32 / FS).sin()));
         }
         assert!((best - 20.0 * 0.5f32.log10()).abs() < 0.1, "{best}");
+    }
+
+    fn process_fresh(e: &mut EnvelopeFollower, sample: f32) -> f32 {
+        e.last_log_in = 0;
+        e.last_amp_in = u32::MAX;
+        e.process(sample)
+    }
+
+    fn detect_fresh(e: &mut EnvelopeFollower, sample: f32) -> f32 {
+        e.last_amp_in = u32::MAX;
+        e.detect(sample)
+    }
+
+    #[test]
+    fn cached_log_and_amp_match_fresh_bits() {
+        let samples = [
+            0.5f32, 0.5, -0.5, 0.5, 0.0, -0.0, 0.0, 0.25, 0.25, 1.0e-12, -1.0e-12, 1.0e-10,
+            0.125, 0.125, f32::NAN, f32::INFINITY, -f32::INFINITY, 0.75, 0.75, 0.3, 0.3, 0.3,
+        ];
+        for &topology in &[Topology::Branching, Topology::Decoupled] {
+            for &detection in &[Detection::Peak, Detection::Rms] {
+                for &domain in &[Domain::Log, Domain::Linear] {
+                    let mut cached = EnvelopeFollower::new(FS);
+                    let mut plain = EnvelopeFollower::new(FS);
+                    for e in [&mut cached, &mut plain] {
+                        e.set_topology(topology);
+                        e.set_detection(detection);
+                        e.set_domain(domain);
+                        e.set_rms_ms(15.0);
+                        e.set_attack_ms(2.0);
+                        e.set_release_ms(50.0);
+                        e.set_hold_ms(1.0);
+                    }
+                    for (k, &s) in samples.iter().cycle().take(samples.len() * 3).enumerate() {
+                        let want = process_fresh(&mut plain, s);
+                        assert_eq!(
+                            cached.process(s).to_bits(),
+                            want.to_bits(),
+                            "process {topology:?} {detection:?} {domain:?} at {k}"
+                        );
+                        let want = detect_fresh(&mut plain, s);
+                        assert_eq!(
+                            cached.detect(s).to_bits(),
+                            want.to_bits(),
+                            "detect {topology:?} {detection:?} {domain:?} at {k}"
+                        );
+                        assert_eq!(cached.value_linear().to_bits(), plain.value_linear().to_bits());
+                        if k % 17 == 16 {
+                            cached.reset();
+                            plain.reset();
+                        }
+                        if k % 23 == 22 {
+                            for e in [&mut cached, &mut plain] {
+                                e.set_sample_rate(44_100.0);
+                                e.set_attack_ms(10.0);
+                                e.set_release_ms(200.0);
+                                e.set_hold_ms(4.0);
+                                e.set_rms_ms(5.0);
+                                e.set_domain(if k % 46 == 22 { Domain::Log } else { Domain::Linear });
+                                e.set_detection(if k % 46 == 22 { Detection::Rms } else { Detection::Peak });
+                                e.set_topology(if k % 46 == 22 { Topology::Decoupled } else { Topology::Branching });
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
