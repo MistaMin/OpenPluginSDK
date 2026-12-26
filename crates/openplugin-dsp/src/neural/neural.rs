@@ -352,10 +352,12 @@ impl Mat {
         let out = &mut out[..r1 - r0];
         let n = out.len();
         let x = &x[..self.cols];
+        assert!(r0 <= r1 && r1 <= self.rows && self.t.len() == self.rows * self.cols);
         let mut c = 0;
         while c + 8 <= x.len() {
             let base = c * self.rows + r0;
-            // `self.t` is `rows * cols` values and every caller has `r1 <= rows`.
+            // SAFETY: `self.t` has `rows * cols` values and `r1 <= rows`, so
+            // `base + k * rows + n <= (c + 8) * rows <= cols * rows` for `k < 8`.
             let w: [&[f32]; 8] = std::array::from_fn(|k| unsafe {
                 self.t.get_unchecked(base + k * self.rows..base + k * self.rows + n)
             });
