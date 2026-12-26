@@ -293,7 +293,7 @@ impl Framebuffer {
                     let pts: Vec<Point> = pts.iter().map(|p| p.mul(s)).collect();
                     let bb = bounds(&pts);
                     let fill = Fill::grad(*top, *bottom, !*diagonal, bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]);
-                    self.draw(&clips, bb, |px, py| poly_signed(&pts, px, py), &fill);
+                    self.paint_poly(&clips, &pts, bb, &fill);
                 }
                 Cmd::StrokePoly { pts, color, width, closed } => {
                     if pts.len() < 2 { continue; }
@@ -626,15 +626,16 @@ impl Framebuffer {
                 capsule_row_span(ax, ay, ex, ey, r_full, pyf)
                     .and_then(|(flo, fhi)| int_x_range(flo + 0.01, fhi - 0.01, xl, xh + 1))
             } else { None };
-            let (il, ih) = full.unwrap_or((usize::MAX, 0));
-            for xx in xl..=xh {
+            let (il, ih) = full.unwrap_or((xh + 1, xh));
+            if il <= ih && no_clip && color.a() == 255 {
+                self.pixels[yy * self.width + il..=yy * self.width + ih].fill(color.0 & 0x00ff_ffff);
+            } else {
+                for xx in il..=ih { self.paint_solid(clips, no_clip, xx, yy, 1.0, color); }
+            }
+            for xx in (xl..il).chain(ih + 1..=xh) {
                 let px = xx as f32 + 0.5;
-                if xx >= il && xx <= ih {
-                    self.paint_solid(clips, no_clip, xx, yy, 1.0, color);
-                } else {
-                    let cov = (0.5 - (seg_dist(px, py, a, b) - hw)).clamp(0.0, 1.0);
-                    if cov > 0.0 { self.paint_solid(clips, no_clip, xx, yy, cov, color); }
-                }
+                let cov = (0.5 - (seg_dist(px, py, a, b) - hw)).clamp(0.0, 1.0);
+                if cov > 0.0 { self.paint_solid(clips, no_clip, xx, yy, cov, color); }
             }
         }
     }
@@ -667,6 +668,56 @@ impl Framebuffer {
             for xx in lo..hi {
                 let cov = (0.5 - (std::mem::replace(&mut near[xx - x0], f32::MAX) - hw)).clamp(0.0, 1.0);
                 if cov > 0.0 { self.paint_solid(clips, no_clip, xx, yy, cov, color); }
+            }
+        }
+    }
+
+    /// [`poly_signed`] over a whole polygon. An edge is measured only at the pixels it can reach; any other pixel is
+    /// covered or empty by the crossings of its row, which is what `poly_signed` counts.
+    fn paint_poly(&mut self, clips: &[Clip], pts: &[Point], bb: [f32; 4], fill: &Fill) {
+        let (x0, y0, x1, y1) = self.area(clips, bb);
+        if x0 >= x1 || y0 >= y1 { return; }
+        if !pts.iter().all(|p| p.x.abs() <= EXACT && p.y.abs() <= EXACT) { return self.draw(clips, bb, |px, py| poly_signed(pts, px, py), fill); }
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        let reach = 0.5 + AA_GUARD;
+        let n = pts.len();
+        let mut near = vec![f32::MAX; x1 - x0];
+        let mut cross: Vec<f32> = Vec::new();
+        for yy in y0..y1 {
+            let py = yy as f32 + 0.5;
+            let pyf = py as f64;
+            cross.clear();
+            let (mut lo, mut hi) = (x1, x0);
+            for (i, &p) in pts.iter().enumerate() {
+                // The edge as `poly_dist` walks it; its crossing as `poly_signed` computes it, from the later point.
+                let q = pts[(i + 1) % n];
+                if pyf < p.y.min(q.y) as f64 - reach || pyf > p.y.max(q.y) as f64 + reach { continue; }
+                if (q.y > py) != (p.y > py) { cross.push((p.x - q.x) * (py - q.y) / (p.y - q.y) + q.x); }
+                let Some((l, h)) = capsule_row_span(p.x as f64, p.y as f64, q.x as f64, q.y as f64, reach, pyf) else { continue; };
+                let Some((l, h)) = int_x_range(l - 0.01, h + 0.01, x0, x1) else { continue; };
+                for xx in l..=h { near[xx - x0] = near[xx - x0].min(seg_dist(xx as f32 + 0.5, py, p, q)); }
+                (lo, hi) = (lo.min(l), hi.max(h + 1));
+            }
+            cross.sort_by(f32::total_cmp);
+            // Left of the first crossing and right of the last one a pixel is outside, so the run only reaches past them.
+            if let (Some(&f), Some(&l)) = (cross.first(), cross.last()) {
+                let (x0f, x1f) = (x0 as f32, x1 as f32);
+                lo = lo.min((f.floor() - 1.0).clamp(x0f, x1f) as usize);
+                hi = hi.max((l.ceil() + 1.0).clamp(x0f, x1f) as usize);
+            }
+            let mut c = 0;
+            for xx in lo..hi {
+                let px = xx as f32 + 0.5;
+                while c < cross.len() && cross[c] <= px { c += 1; }
+                let inside = (cross.len() - c) % 2 == 1;
+                let d = std::mem::replace(&mut near[xx - x0], f32::MAX);
+                let cov = if d < f32::MAX { (0.5 - if inside { -d } else { d }).clamp(0.0, 1.0) } else if inside { 1.0 } else { 0.0 };
+                // `paint_fill` written out: a call here slowed the ellipse path of the knobs (measured).
+                let cov = cov * clip_factor(clips, no_clip, px, py);
+                if cov <= 0.0 { continue; }
+                let col = fill.at(px, py);
+                let dst = &mut self.pixels[yy * self.width + xx];
+                if cov == 1.0 && col.a() == 255 { *dst = col.0 & 0x00ff_ffff; } else { blend(dst, col, cov); }
             }
         }
     }
@@ -1163,11 +1214,11 @@ mod tests {
             }
         }
         for (a, b) in lines {
-            for width in [0.0f32, 1.0, 2.5, 20.0, 100.0] {
-                check(format!("line {a:?} {b:?} {width}"), &|sc| sc.line(a, b, clear, width), &|fb, clips, s| {
+            for (color, width) in [(clear, 0.0f32), (clear, 1.0), (clear, 2.5), (clear, 20.0), (clear, 100.0), (solid, 2.5), (solid, 20.0)] {
+                check(format!("line {a:?} {b:?} {color:?} {width}"), &|sc| sc.line(a, b, color, width), &|fb, clips, s| {
                     let (a, b, hw) = (a.mul(s), b.mul(s), (width * s).max(1.0) * 0.5);
                     let bb = bounds(&[a, b]);
-                    plain_draw(fb, clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| seg_dist(px, py, a, b) - hw, &Fill::Solid(clear));
+                    plain_draw(fb, clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| seg_dist(px, py, a, b) - hw, &Fill::Solid(color));
                 });
             }
         }
@@ -1191,6 +1242,41 @@ mod tests {
                 let (bb, hw) = (bounds(&pts), (width * s).max(1.0) * 0.5);
                 plain_draw(fb, clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| poly_dist(&pts, false, px, py) - hw, &Fill::Solid(clear));
             });
+        }
+    }
+
+    #[test]
+    fn fill_polys_keep_the_per_pixel_pixels() {
+        let polys: [Vec<Point>; 9] = [
+            vec![Point::new(20.0, 20.0), Point::new(120.5, 20.0), Point::new(120.5, 90.25), Point::new(20.0, 90.25)],
+            (0..60).map(|i| Point::new(8.0 + i as f32 * 2.5, 70.0 + 90.0 * (i as f32 * 2.3).sin())).collect(),
+            (0..40).map(|i| Point::new(8.0 + i as f32 * 4.0, 60.0 + 30.0 * (i as f32 * 0.7).sin())).collect(),
+            vec![Point::new(20.0, 20.0), Point::new(60.0, 60.0), Point::new(20.0, 60.0), Point::new(60.0, 20.0)],
+            vec![Point::new(40.0, 40.0), Point::new(40.0, 40.0), Point::new(150.0, 100.0)],
+            vec![Point::new(-3000.0, 60.0), Point::new(90.0, 75.5), Point::new(3000.0, -2000.0)],
+            vec![Point::new(10.0, 60.0), Point::new(170.0, 60.0), Point::new(90.0, 61.0)],
+            vec![Point::new(20.0, 20.0), Point::new(f32::NAN, 60.0), Point::new(90.0, 75.5)],
+            vec![Point::new(5e6, 0.0), Point::new(0.0, 5e6), Point::new(-5e6, 0.0)],
+        ];
+        let (top, bottom) = (Color(0xff204060), Color(0xffc08040));
+        for pts in &polys {
+            for (s, clip) in [(1.0f32, None), (2.0, None), (1.5, Some(Rect::new(30.0, 25.0, 90.0, 70.0)))] {
+                for diagonal in [false, true] {
+                    let mut sc = Scene::new();
+                    if let Some(r) = clip { sc.clip_round(r, 6.0); }
+                    sc.cmds.push(Cmd::FillPoly { pts: pts.clone(), top, bottom, diagonal });
+                    let (mut fast, mut slow) = (Framebuffer::new(180, 150), Framebuffer::new(180, 150));
+                    fast.clear(Color(0xff374b5a));
+                    slow.clear(Color(0xff374b5a));
+                    fast.replay(&sc, s);
+                    let scaled: Vec<Point> = pts.iter().map(|p| p.mul(s)).collect();
+                    let bb = bounds(&scaled);
+                    let clips: Vec<Clip> = clip.map(|r| clip_of(r, 6.0, s)).into_iter().collect();
+                    let fill = Fill::grad(top, bottom, !diagonal, bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]);
+                    plain_draw(&mut slow, &clips, bb, |px, py| poly_signed(&scaled, px, py), &fill);
+                    assert!(fast.pixels == slow.pixels, "poly {pts:?} scale {s} clip {clip:?} diagonal {diagonal}");
+                }
+            }
         }
     }
 
