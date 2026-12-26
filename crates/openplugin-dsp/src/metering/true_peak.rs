@@ -65,6 +65,18 @@ fn design(phases: usize, taps: usize, beta: f64) -> [[f32; MAX_TAPS]; MAX_PHASES
     out
 }
 
+/// [`design`] with the phases side by side: `[k][p]` is tap `k` of phase `p`.
+fn tap_major(phases: usize, taps: usize, beta: f64) -> [[f32; MAX_PHASES]; MAX_TAPS] {
+    let by_phase = design(phases, taps, beta);
+    let mut out = [[0.0f32; MAX_PHASES]; MAX_TAPS];
+    for (p, row) in by_phase.iter().enumerate().take(phases) {
+        for (k, &c) in row.iter().enumerate().take(taps) {
+            out[k][p] = c;
+        }
+    }
+    out
+}
+
 /// The taps of [`TruePeak::new`], for the limiter's detector
 /// (`intersample`): `[p][k]` multiplies `x[n - k]`, 12 taps a phase.
 pub(crate) fn standard_taps() -> [[f32; MAX_TAPS]; MAX_PHASES] {
@@ -92,7 +104,8 @@ pub(crate) fn standard_taps() -> [[f32; MAX_TAPS]; MAX_PHASES] {
 /// ```
 #[derive(Debug, Clone)]
 pub struct TruePeak {
-    taps: [[f32; MAX_TAPS]; MAX_PHASES],
+    /// Tap-major: `taps[k][p]` is tap `k` of phase `p`.
+    taps: [[f32; MAX_PHASES]; MAX_TAPS],
     phases: usize,
     refine: bool,
     tail: [f32; 2],
@@ -111,13 +124,13 @@ impl TruePeak {
     /// The BS.1770-4 structure: 4 phases of 12 taps. See the module docs for
     /// its measured accuracy.
     pub fn new() -> Self {
-        Self { taps: design(4, STANDARD_TAPS, STANDARD_BETA), phases: 4, refine: false, tail: [0.0; 2], n: STANDARD_TAPS, hist: [0.0; MAX_TAPS] }
+        Self { taps: tap_major(4, STANDARD_TAPS, STANDARD_BETA), phases: 4, refine: false, tail: [0.0; 2], n: STANDARD_TAPS, hist: [0.0; MAX_TAPS] }
     }
 
     /// 8 phases of 16 taps with crest refinement: about 2.7 times the cost and
     /// 3 more samples of delay for much better accuracy below 0.4 fs.
     pub fn precise() -> Self {
-        Self { taps: design(PRECISE_PHASES, PRECISE_TAPS, PRECISE_BETA), phases: PRECISE_PHASES, refine: true, tail: [0.0; 2], n: PRECISE_TAPS, hist: [0.0; MAX_TAPS] }
+        Self { taps: tap_major(PRECISE_PHASES, PRECISE_TAPS, PRECISE_BETA), phases: PRECISE_PHASES, refine: true, tail: [0.0; 2], n: PRECISE_TAPS, hist: [0.0; MAX_TAPS] }
     }
 
     /// Delay in input samples: a reading returned for sample `n` describes the
@@ -132,23 +145,31 @@ impl TruePeak {
         self.tail = [0.0; 2];
     }
 
+    /// The sums of the first `P` phases over the newest samples, each in tap order: lane `p` is phase `p`,
+    /// so the lanes vectorise while every sum keeps its order (no fused multiply-add).
+    #[inline]
+    fn sums<const P: usize>(&self) -> [f32; P] {
+        let mut acc = [0.0f32; P];
+        for (taps, &h) in self.taps[..self.n].iter().zip(&self.hist) {
+            for (a, c) in acc.iter_mut().zip(taps) {
+                *a += h * c;
+            }
+        }
+        acc
+    }
+
     /// Feed one sample; returns the largest absolute value among the four
     /// interpolated points (linear amplitude, finite, never negative). A
     /// non-finite input counts as 0.
     #[inline]
     pub fn push(&mut self, x: f32) -> f32 {
         let x = if x.is_finite() { x } else { 0.0 };
-        let n = self.n;
-        self.hist.copy_within(0..n - 1, 1);
+        self.hist.copy_within(0..MAX_TAPS - 1, 1);
         self.hist[0] = x;
-        let mut peak = 0.0f32;
         if !self.refine {
-            for phase in &self.taps[..self.phases] {
-                let acc: f32 = phase[..n].iter().zip(&self.hist[..n]).map(|(a, b)| a * b).sum();
-                peak = peak.max(acc.abs());
-            }
-            return peak;
+            return self.sums::<4>().iter().fold(0.0f32, |peak, a| peak.max(a.abs()));
         }
+        let mut peak = 0.0f32;
         // Refined: sequence = two carried values, then this sample's outputs.
         // Every centre whose neighbours are known is tested; a local maximum
         // gets a parabolic vertex estimate, which recovers the peak that falls
@@ -156,9 +177,8 @@ impl TruePeak {
         let mut seq = [0.0f32; MAX_PHASES + 2];
         seq[0] = self.tail[0];
         seq[1] = self.tail[1];
-        for (p, phase) in self.taps[..self.phases].iter().enumerate() {
-            let acc: f32 = phase[..n].iter().zip(&self.hist[..n]).map(|(a, b)| a * b).sum();
-            seq[2 + p] = acc.abs();
+        for (s, a) in seq[2..].iter_mut().zip(self.sums::<PRECISE_PHASES>()) {
+            *s = a.abs();
         }
         let total = self.phases + 2;
         for c in 1..total - 1 {
@@ -259,6 +279,30 @@ mod tests {
             }
             let d = tp.delay();
             assert!(at + 1 >= d && at <= d, "peak at {at}, delay {d}");
+        }
+    }
+
+    /// `push` keeps every sum in tap order: it equals a plain sequential sum, bit for bit.
+    #[test]
+    fn push_matches_the_plain_sums() {
+        let taps = design(4, STANDARD_TAPS, STANDARD_BETA);
+        let mut tp = TruePeak::new();
+        let mut hist = [0.0f32; STANDARD_TAPS];
+        let mut seed = 1u32;
+        for _ in 0..4096 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let x = (seed >> 8) as f32 / 8_388_608.0 - 1.0;
+            hist.copy_within(0..STANDARD_TAPS - 1, 1);
+            hist[0] = x;
+            let mut want = 0.0f32;
+            for phase in taps.iter().take(4) {
+                let mut acc = 0.0f32;
+                for (h, c) in hist.iter().zip(phase) {
+                    acc += h * c;
+                }
+                want = want.max(acc.abs());
+            }
+            assert_eq!(tp.push(x).to_bits(), want.to_bits());
         }
     }
 }
