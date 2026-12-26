@@ -522,14 +522,28 @@ impl Framebuffer {
                 let half = ea * (r_in2 - ny2).sqrt() - 1e-3;
                 if half > 0.0 { int_x_range(cx_f - half, cx_f + half, xl, xh + 1) } else { None }
             } else { None };
-            let (il, ih) = inner.unwrap_or((usize::MAX, 0));
-            for xx in xl..=xh {
-                let px = xx as f32 + 0.5;
-                let cov = if xx >= il && xx <= ih {
-                    1.0
+            // The inside of the row is one run; only the edges are measured.
+            let (il, ih) = inner.map_or((usize::MAX, 0), |(l, h)| (l, h.min(xh)));
+            if il <= ih {
+                if no_clip {
+                    let row = &mut self.pixels[yy * self.width + il..=yy * self.width + ih];
+                    match fill {
+                        Fill::Grad { vertical: false, .. } => {
+                            for (i, dst) in row.iter_mut().enumerate() { blend(dst, fill.at((il + i) as f32 + 0.5, py), 1.0); }
+                        }
+                        _ => {
+                            let col = fill.at(0.0, py);
+                            if col.a() == 255 { row.fill(col.0 & 0x00ff_ffff); } else { blend_run(row, col, 1.0); }
+                        }
+                    }
                 } else {
-                    (0.5 - sd_ellipse(px, py, cx, cy, a, b)).clamp(0.0, 1.0)
-                };
+                    for xx in il..=ih { self.paint_fill(clips, no_clip, xx, yy, 1.0, fill); }
+                }
+            }
+            for xx in xl..=xh {
+                if xx >= il && xx <= ih { continue; }
+                let px = xx as f32 + 0.5;
+                let cov = (0.5 - sd_ellipse(px, py, cx, cy, a, b)).clamp(0.0, 1.0);
                 if cov > 0.0 { self.paint_fill(clips, no_clip, xx, yy, cov, fill); }
             }
         }
