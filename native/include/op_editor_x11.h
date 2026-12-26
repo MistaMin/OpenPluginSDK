@@ -29,7 +29,10 @@ double op_editor_display_scale(void);
 // The X connection's descriptor to watch for reading; -1 for a null editor or a
 // lost connection (stop watching it then).
 int32_t op_editor_fd(void* editor);
-// Handle the X events that arrived and draw a frame when one is due. Never blocks.
+// Handle the X events that arrived and draw a frame when one is due. Never blocks
+// itself, but a call to the host made from here may run the host's own loop (its
+// context menu). From inside that loop op_editor_pump does nothing, and
+// op_editor_destroy frees the editor when this call returns.
 void op_editor_pump(void* editor);
 #ifdef __cplusplus
 }

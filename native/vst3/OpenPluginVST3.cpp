@@ -2396,7 +2396,11 @@ public:
     void* editor() const { return editor_; }
     // The editor asks for the host's context menu on parameter `index`: the
     // host's IComponentHandler3 builds it (automation, MIDI learn) and pops
-    // it up at (x, y) in `view`. False when the host has none or cannot show it.
+    // it up at (x, y) in `view`. False when the host has none or cannot show it:
+    // the editor then opens its own. REAPER answers kResultFalse for every menu, also
+    // when the user chose an item, so the answer alone does not tell the two apart;
+    // a menu that was open for a moment was shown. The host may close the editor
+    // from the menu's own loop, and then nothing is left to open.
     bool popupHostMenu(IPlugView* view, ParamID index, int32 x, int32 y) {
         if (!componentHandler || !view) return false;
         FUnknownPtr<IComponentHandler3> handler(componentHandler);
@@ -2405,9 +2409,10 @@ public:
         ParamID id = ids_.id(index);
         IContextMenu* menu = handler->createContextMenu(view, &id);
         if (!menu) return false;
+        const auto opened = std::chrono::steady_clock::now();
         const tresult shown = menu->popup(x, y);
         menu->release();
-        return shown == kResultOk;
+        return shown == kResultOk || !editor_ || std::chrono::steady_clock::now() - opened >= std::chrono::milliseconds(200);
     }
     // The editor belongs to the view that opened it last. A host that opens a
     // second view replaces the first view's editor, so the first view must not
