@@ -187,12 +187,12 @@ impl GainComputer {
     }
 
     /// Stateless curve: gain change in dB for `level_db`, using the closed
-    /// threshold and no hysteresis.
+    /// (no hysteresis) threshold.
     pub fn static_gain_db(&self, level_db: f32) -> f32 {
         self.curve(level_db, self.threshold_db)
     }
 
-    /// Output level in dB for an input level, with the static curve applied.
+    /// Output level in dB for an input level in dB.
     pub fn static_output_db(&self, level_db: f32) -> f32 {
         level_db + self.static_gain_db(level_db)
     }
@@ -559,6 +559,7 @@ impl Dynamics {
             Smoothing::Gain => {
                 let level = self.follower.detect_plain(detector);
                 let g = self.computer.gain_db(level);
+                // Feed "more attenuation" (compressor) or "more open" (gate) upward.
                 let s = self.gain_smoother.step(if is_comp { -g } else { g });
                 if is_comp {
                     -s
@@ -575,32 +576,6 @@ impl Dynamics {
     /// Process channels in place; the detector listens to the channels
     /// themselves. Frames beyond the shortest channel are left untouched.
     pub fn process(&mut self, channels: &mut [&mut [f32]]) {
-        let n_ch = channels.len();
-        if n_ch == 0 {
-            return;
-        }
-        let frames = channels.iter().map(|c| c.len()).min().unwrap_or(0);
-        if frames <= 8 {
-            for i in 0..frames {
-                let mut max = 0.0f32;
-                let mut sum = 0.0f32;
-                for ch in channels.iter().take(n_ch) {
-                    let f = ch[i];
-                    let a = if f.is_finite() { f.abs() } else { 0.0 };
-                    max = max.max(a);
-                    sum += a;
-                }
-                let detector = match self.params.link {
-                    Link::Max => max,
-                    Link::Average => sum / n_ch as f32,
-                };
-                let gain = self.next_gain(detector);
-                for ch in channels.iter_mut() {
-                    ch[i] *= gain;
-                }
-            }
-            return;
-        }
         self.process_filtered(channels, None, |_, x| x);
     }
 
@@ -875,7 +850,7 @@ mod tests {
                                     let mut pl = cl.clone();
                                     let mut pr = cr.clone();
                                     cached.process(&mut [&mut cl, &mut cr]);
-                                    plain.process(&mut [&mut pl, &mut pr]);
+                                    process_plain(&mut plain, &mut [&mut pl, &mut pr], None);
                                     assert_bits(&cl, &pl, &format!("{what} L round {round}"));
                                     assert_bits(&cr, &pr, &format!("{what} R round {round}"));
                                     assert_eq!(cached.gain_db().to_bits(), plain.gain_db().to_bits(), "{what}");
@@ -954,7 +929,7 @@ mod tests {
             let mut cl = x.clone();
             let mut pl = x.clone();
             cached.process(&mut [&mut cl]);
-            plain.process(&mut [&mut pl]);
+            process_plain(&mut plain, &mut [&mut pl], None);
             assert_bits(&cl, &pl, &format!("variant {n}"));
             assert_eq!(cached.gain_db().to_bits(), plain.gain_db().to_bits(), "variant {n}");
         }
@@ -963,7 +938,7 @@ mod tests {
         let mut cl = x.clone();
         let mut pl = x.clone();
         cached.process(&mut [&mut cl]);
-        plain.process(&mut [&mut pl]);
+        process_plain(&mut plain, &mut [&mut pl], None);
         assert_bits(&cl, &pl, "after reset");
     }
 
