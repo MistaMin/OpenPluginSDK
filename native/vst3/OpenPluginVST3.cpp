@@ -797,7 +797,10 @@ public:
     }
     // Under `life_`. The new engine is made while the old one may still run a block; then the old
     // one leaves and its block drains, its state is kept, and only then does anything a block
-    // shares change (offline_, bypass and ARA buffers), before the new one is published.
+    // shares change (offline_, bypass and ARA buffers), before the new one is published. The new
+    // one is prepared last, once it has that state, the values held here and the host's mode
+    // (ABI 13): a plugin settles in `prepare` what it must not change while audio runs, and
+    // REAPER makes an engine for each offline render.
     tresult activate() {
         if (processSetup.maxSamplesPerBlock < 1) return kResultFalse;
         // The engine setState made to check a blob already holds that blob; it is
@@ -812,19 +815,24 @@ public:
         withdraw();
         keepChunk();
         retire();
-        offline_ = false;
         engine_ = next;
         // The plugin's state set while inactive, or kept from the engine that
         // just went away, goes into the new engine, then the values held here.
-        // The reset applies them, so the latency the host reads next (after a
+        // The prepare applies them, so the latency the host reads next (after a
         // kLatencyChanged restart, too) is the latency of these values. It carries
         // the session data held now, which the plugin may have set since it was kept.
         if (!adopted && !pendingBlob_.empty()) {
             const std::vector<uint8_t> kept = withSessionData(pendingBlob_);
             op_shell_load_state(engine_, kept.data(), static_cast<uint32_t>(kept.size()));
         }
-        pendingBlob_.clear();
         pushValues(engine_);
+        offline_ = processSetup.processMode == kOffline;
+        if (offline_) op_shell_set_offline(engine_, 1);
+        if (!op_shell_prepare(engine_)) {
+            retire();
+            return kResultFalse;
+        }
+        pendingBlob_.clear();
         op_shell_reset(engine_);
         prepareBypass();
         applyTrack();
@@ -1297,9 +1305,9 @@ private:
         return {processSetup.sampleRate >= 8000.0 ? processSetup.sampleRate : 48000.0,
                 processSetup.maxSamplesPerBlock >= 1 ? static_cast<uint32_t>(processSetup.maxSamplesPerBlock) : 512u, channels_, layoutIndex_};
     }
-    // A new engine on the selected layout, or null.
+    // A new engine on the selected layout, not prepared (`activate` does that), or null.
     void* makeEngine(const EngineSetup& setup) {
-        void* engine = op_shell_create(setup.rate, setup.block, setup.channels);
+        void* engine = op_shell_create_unprepared(setup.rate, setup.block, setup.channels);
         if (engine && setup.layout != kLegacyLayout && !op_shell_set_layout(engine, setup.layout)) {
             op_shell_destroy(engine);
             engine = nullptr;
@@ -2283,7 +2291,7 @@ public:
             if (read_all(stream, raw)) {
                 std::vector<double> loaded(count_);
                 bool ok = false;
-                if (void* scratch = op_shell_create(48000.0, 512, 2)) {
+                if (void* scratch = op_shell_create_unprepared(48000.0, 512, 2)) {
                     ok = op_shell_load_foreign_state(scratch, OP_FOREIGN_VST3_COMPONENT, raw.data(), static_cast<uint32_t>(raw.size())) != 0;
                     for (uint32_t i = 0; ok && i < count_; ++i) loaded[i] = static_cast<double>(op_shell_get_normalized(scratch, i));
                     op_shell_destroy(scratch);

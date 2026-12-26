@@ -26,7 +26,7 @@ The crate type includes `staticlib`. The native build links that archive. It doe
 | Call | Thread | Allocates |
 |---|---|---|
 | `op_shell_info`, `op_shell_param`, `op_shell_to_plain`, `op_shell_to_normalized` | message | no, after the first descriptor read |
-| `op_shell_create` | message, while inactive | yes |
+| `op_shell_create`, `op_shell_create_unprepared`, `op_shell_prepare` | message, while inactive | yes |
 | `op_shell_destroy`, `op_shell_reset` | message, while inactive | `destroy` frees |
 | `op_shell_set_plain`, `op_shell_set_normalized` | audio | no |
 | `op_shell_process` | audio | no |
@@ -63,6 +63,7 @@ Class IDs are 16 bytes from a 128-bit mix of the plugin id. VST3 prints them wit
 | `op_ara_*`, `op_shell_set_ara_link` (ABI 11) | message: the host's ARA model thread | yes |
 | `op_shell_session_data_new`, `_free`, `_attach`, `_compose` (ABI 12) | message | yes |
 | `op_shell_session_data_take_changed` (ABI 12) | message (the shells poll on their main thread) | no |
+| `op_shell_create_unprepared`, `op_shell_prepare` (ABI 13) | message | yes |
 | `op_shell_process_events` | audio | no |
 | `op_shell_midi_out`, `op_shell_midi_dropped` | audio thread, after the block | no |
 
@@ -70,7 +71,7 @@ Class IDs are 16 bytes from a 128-bit mix of the plugin id. VST3 prints them wit
 
 `OP_SHELL_ABI` in the header is the ABI version the shell was written for; `op_shell_abi_version()` and `OpShellInfo.abi` are the version of the library. The rule:
 
-- A version only adds: functions, enum values, struct fields at the end of a struct that carries `struct_size`. Nothing is removed, renamed or changed in meaning. Adding anything raises the number (1 was everything up to save/load state, 2 adds this section, 3 adds the parameter text calls below, 4 adds the host's track, 5 adds parameter groups, 6 adds telling the host about changes, 7 adds per-note expression, 8 adds identity pins, 9 adds the instance's own parameter table and its largest latency, 10 adds states the plugin replaces, 11 adds ARA, 12 adds session data).
+- A version only adds: functions, enum values, struct fields at the end of a struct that carries `struct_size`. Nothing is removed, renamed or changed in meaning. Adding anything raises the number (1 was everything up to save/load state, 2 adds this section, 3 adds the parameter text calls below, 4 adds the host's track, 5 adds parameter groups, 6 adds telling the host about changes, 7 adds per-note expression, 8 adds identity pins, 9 adds the instance's own parameter table and its largest latency, 10 adds states the plugin replaces, 11 adds ARA, 12 adds session data, 13 adds an engine that is prepared once, with its state and values).
 - A shell built against `OP_SHELL_ABI = N` works with any library of version N or higher, and must refuse a library below N (`op_shell_abi_version() < OP_SHELL_ABI`) instead of calling symbols that are missing. The shells that existed before ABI 2 compare `info.abi` for equality; they are built from the same header as the library, so that still holds. The Audio Unit shell (whose test stand-ins report the current ABI, and one reports an older one that must be refused) checks `op_shell_abi_version() >= OP_SHELL_ABI` and `info.abi >= OP_SHELL_ABI`; a library that fails the check leaves the unit without parameters, and `AudioUnitInitialize` returns `kAudioUnitErr_FailedInitialization`.
 - A change that cannot be additive gets new symbol names (a new prefix), so a mismatch fails at load instead of misbehaving.
 
@@ -290,6 +291,20 @@ Where the data travels in each format, presets and older builds: [FORMATS.md](FO
 
 Proofs: `vst3_session_data_proof`, `au_session_data_proof` and `aax_session_data_proof` over `examples/session_data`, built when `libexample_session_data.a` is next to `OP_RUST_LIB` (or given as `-DOP_SESSION_LIB`): every engine has the data before its first block, the data set while inactive included; saves and loads with changing data beside a running audio thread (400 rounds) lose no block; the state carries the data and a new instance that loads it has it; a state without data leaves the data empty; VST3 and the Audio Unit tell the host on the main thread, once per change; a class info the Audio Unit's base class refuses changes nothing, with and without an engine. On the Rust side `crates/openplugin-host/tests/session_data.rs`. The C++ stand-in plugins answer the calls with a holder that keeps nothing (`native/vst3/stub_session.h`).
 
+### One prepare, with the state and the values (ABI 13)
+
+`op_shell_create` prepares the plugin at once, on its default values, and `op_shell_set_layout` prepares it again. What a plugin settles only in `prepare` (a filter bank, an oversampling rate, its latency) is then still the default's when the first block comes, and a render starts with the change from the defaults to the project's values. A shell that already holds what the engine starts with uses two calls instead:
+
+- `void* op_shell_create_unprepared(double sample_rate, uint32_t max_block, uint32_t channels)` makes the engine with the arguments and failures of `op_shell_create`, without `prepare`. The shell then calls `op_shell_set_layout` (which only selects here), `op_shell_session_data_attach`, `op_shell_load_state`, `op_shell_set_normalized` or `op_shell_set_plain`, and `op_shell_set_offline`, as it needs. Calls that make a block return 0 until the engine is prepared.
+- `uint32_t op_shell_prepare(void* instance)` tells the plugin the render mode, gives it the values, and prepares it, once: the order a CLAP host's `activate` gives. A state loaded before it goes into the plugin once more after it, because a plugin may work its latency out only in a `load_state` that finds it prepared; a plugin whose parameters are its whole state gets no such load. `op_shell_latency` is then the latency of those values. 1 when the engine is prepared (a prepared one stays as it is), 0 for a NULL instance or a plugin that panicked.
+
+| Shell | |
+|---|---|
+| VST3 | `setActive(true)` prepares each engine this way, with the state and values of the last engine or of `setState`, and offline when `setupProcessing` said `kOffline`. REAPER makes an engine for each offline render. The scratch engine that checks a state in `setState` is not prepared before `setActive` adopts it |
+| Audio Unit, AAX | Still `op_shell_create`, then the values and a reset. `Plugin::reset` puts running changes at their targets, so a plugin that settles everything there starts right in every format |
+
+Proofs: `vst3_changes_proof` (one prepare for each engine, with the values and the mode, after a change of rate, block size and mode and after a project's state), `crates/openplugin-host/tests/shell_prepare.rs`.
+
 ### Channel order
 
 ABI channel order is canonical; shells reorder. Every bus the ABI carries (main in, main out, sidechain) lists its channels in the SDK's order: the CLAP surround order of `openplugin_core::layout` (`SpeakerLayout::surround_map`), ambisonic buses in ACN. The ABI never exposes a host's order (VST3 speaker arrangements, Audio Unit layout tags, Pro Tools film order). A shell reorders at its own edge, between the host's buffers and the pointer arrays it hands to `op_shell_process_events`.
@@ -335,7 +350,7 @@ Every shell offers the beds and reorders them at its edge:
 
 ### Layout selection
 
-`op_shell_layout_count()` is how many layouts the plugin offers; index 0 is its default. `op_shell_set_layout(instance, index)` selects one before the first block: it calls `Plugin::set_layout` and `prepare_layout`, and resizes the main and sidechain scratch to the layout's widths (main width is the larger of input and output, at least 1). It allocates and waits for a running block (at most two seconds), so it belongs to the activation step on the main thread. It returns 0, changing nothing, for a bad index, a layout the plugin refuses, or a timeout. `op_shell_create` still takes a channel count of 1 or 2; a shell that wants more selects a layout afterwards. `op_shell_layout_selected` reads the index back.
+`op_shell_layout_count()` is how many layouts the plugin offers; index 0 is its default. `op_shell_set_layout(instance, index)` selects one before the first block: it calls `Plugin::set_layout` and `prepare_layout` (an engine that is not prepared yet keeps the second for `op_shell_prepare`), and resizes the main and sidechain scratch to the layout's widths (main width is the larger of input and output, at least 1). It allocates and waits for a running block (at most two seconds), so it belongs to the activation step on the main thread. It returns 0, changing nothing, for a bad index, a layout the plugin refuses, or a timeout. `op_shell_create` still takes a channel count of 1 or 2; a shell that wants more selects a layout afterwards. `op_shell_layout_selected` reads the index back.
 
 ### The block
 
@@ -373,7 +388,7 @@ Tests: `crates/openplugin-host/tests/shell_events.rs` (notes, sorted and split d
 - **Transport.** `ProcessContext` becomes `OpTransport` each block (a host that sends none keeps the last, as the ABI says). Playing and recording map directly. Tempo, signature and quarter notes are passed only when the host marks them valid. `sample_pos` is `projectTimeSamples`; `seconds` is that over the sample rate. VST3 has no bar number: `bar_start` is `barPositionMusic` when valid, else the start of the bar holding the position under the current signature, and `bar_number` is `bar_start` over the bar length (zero-based, right while the signature is constant).
 - **Buses and layouts.** Buses follow the plugin's layouts (`op_shell_layout*`): a main input if any layout has input, a main output if any has output, an event bus per note port, and an aux input ("Sidechain", `kAux`, not `kDefaultActive`) if any layout has a sidechain. An instrument has no audio input bus; a note effect has no audio bus. `setBusArrangements` accepts a set of arrangements that equals the buses of one layout and selects it (`op_shell_set_layout` at the next `setActive`); anything else returns false and changes nothing, so the host reads the current arrangement back with `getBusArrangement`. A host that names no aux bus leaves the sidechain to the plugin. A plugin that declares only the default stereo layout still accepts mono in and out, as shells before ABI 2 did (the engine gets a one-channel bus); a plugin whose layouts VST3 cannot name falls back to mono and stereo.
 - **Channel order.** VST3 channels sit in ascending speaker-bit order. Bits 0..17 (L R C Lfe Ls Rs Lc Rc Cs Sl Sr Tc Tfl Tfc Tfr Trl Trc Trr) are numbered like the CLAP surround ids, so a speaker's role is its bit number; the shell builds a table from the layout's `roles[]` and hands the engine pointer arrays in the SDK's order. 7.1 differs between the two (VST3: L R C Lfe Ls Rs Sl Sr; SDK: FL FR FC LFE SL SR BL BR) and is reordered; 5.1 and 7.1.4 match. The SDK-only roles have their own VST3 speakers: TSL and TSR are `kSpeakerTsl` and `kSpeakerTsr` (bits 24, 25), FLW and FRW are `kSpeakerLw` and `kSpeakerRw` (bits 59, 60). So the beds are the SDK's named arrangements: 5.1.2 is `k51_2_TS` (L R C Lfe Ls Rs Tsl Tsr; `k51_2` has front heights Tfl Tfr instead and is refused), 5.1.4 is `k51_4`, 7.1.2 is `k71_2` (L R C Lfe Ls Rs Sl Sr Tsl Tsr) and 9.1.6 is Dolby's `k91_6_W` (with wides; the ITU `k91_6` has Lc Rc and is refused). In host order the wides come last (bits 59, 60), after the top side pair, so 9.1.6 is reordered. `static_assert`s in the shell check every bed's arrangement against the SDK constant. Mono is `kSpeakerM`; ambisonic buses are the ACN speakers up to 4th order. Discrete buses, ambisonics beyond 4th order and layouts with `Lfe2` cannot be named in VST3 and are not offered. Only the `k71Music` 7.1 (Ls Rs Sl Sr) matches the SDK's 7.1; `k71Cine` (Lc Rc) is refused. Bypass pairs host input channel `h` with host output channel `h`.
-- **Offline.** `ProcessData::processMode == kOffline` calls `op_shell_set_offline(1)` when it changes (`kRealtime` and `kPrefetch` clear it).
+- **Offline.** `ProcessData::processMode == kOffline` calls `op_shell_set_offline(1)` when it changes (`kRealtime` and `kPrefetch` clear it). A host that names the mode in `setupProcessing` has it in place before the plugin is prepared.
 - **Category.** From `op_shell_kind()`: an instrument is `Instrument|Synth` (or the plugin's own `Instrument|...`); an effect keeps the library's category (`Fx|EQ`, ...); a note effect is `Fx`, with event buses and no audio.
 - **Parameter text.** `ShellParameter::toString` and `fromString` call `op_shell_param_format` and `op_shell_param_parse` (ABI 3), so the host shows the plugin's own text and typed values go through `ParamInfo::parse`.
 
