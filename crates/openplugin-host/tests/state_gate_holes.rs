@@ -65,6 +65,8 @@ struct Run {
     rounds: u32,
     /// Start and end of each block that came out unprocessed.
     unprocessed: Vec<(Instant, Instant)>,
+    /// The start of every block, in real time.
+    starts: Vec<Instant>,
 }
 
 /// Blocks of `frames` on one thread, back to back (an offline render, `period` `None`) or one
@@ -76,7 +78,7 @@ fn beside(e: &HostSession, frames: usize, period: Option<Duration>, min_rounds: 
     let deadline = Instant::now() + RUN_LIMIT;
     let run = std::thread::scope(|scope| {
         let audio = scope.spawn(|| {
-            let mut unprocessed = Vec::new();
+            let (mut unprocessed, mut starts) = (Vec::new(), Vec::new());
             let mut n = 0u64;
             while !stop.load(Ordering::Acquire) {
                 STARTED.fetch_add(1, Ordering::AcqRel);
@@ -87,10 +89,11 @@ fn beside(e: &HostSession, frames: usize, period: Option<Duration>, min_rounds: 
                 FINISHED.fetch_add(1, Ordering::AcqRel);
                 n += 1;
                 if let Some(period) = period {
+                    starts.push(start);
                     std::thread::sleep(period);
                 }
             }
-            unprocessed
+            (unprocessed, starts)
         });
         let stopping = Stop(&stop);
         // The head start: the audio thread runs before the first call.
@@ -109,7 +112,8 @@ fn beside(e: &HostSession, frames: usize, period: Option<Duration>, min_rounds: 
         }
         let beside = STARTED.load(Ordering::Acquire) - first;
         drop(stopping);
-        Run { beside, rounds, unprocessed: audio.join().unwrap() }
+        let (unprocessed, starts) = audio.join().unwrap();
+        Run { beside, rounds, unprocessed, starts }
     });
     assert!(run.beside >= min_blocks, "only {} blocks ran beside {} rounds of calls", run.beside, run.rounds);
     assert!(period.is_some() || e.waited_blocks() > 0, "no block met a call at the gate in {} blocks", run.beside);
@@ -296,30 +300,35 @@ impl Plugin for ParamsOnly {
 #[test]
 fn in_real_time_a_save_that_fits_the_gap_costs_no_block() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let save = AUDIO_SPIN * 25;
+    let (save, period) = (AUDIO_SPIN * 25, Duration::from_millis(10));
     let e = engine_of(Box::new(SlowSave(Chunky::default(), save)), 48_000.0, 512, false);
     HELD.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    let run = beside(&e, 512, Some(Duration::from_millis(10)), 400, 100, |round| {
+    let run = beside(&e, 512, Some(period), 400, 100, |round| {
         assert!(e.save_bytes().is_some());
         // Not in step with the blocks.
         std::thread::sleep(Duration::from_micros(u64::from(round * 37 % 100) * 100));
     });
     assert_eq!(e.dry_blocks(), run.unprocessed.len() as u64);
-    // A save whose thread lost the processor no longer fits the gap: its block is excused. Without
-    // the wait for a good moment one save in 20 met a block (0.5 ms of every 10); a loaded machine
-    // may also wake the caller late, so a few are allowed.
+    // The gate's promise is for a stream whose blocks come on time: a block counts when it and the
+    // one before came within two periods. A virtual machine may wake threads tens of milliseconds
+    // late (macOS runners: a block every 48 ms), and then no gap is the usual one. A save whose
+    // thread lost the processor no longer fits the gap and is no measure either.
     let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-    let unexcused = run
-        .unprocessed
-        .iter()
-        .filter(|(start, end)| !held.iter().any(|(from, to)| from < end && to > start && *to - *from > save * 2))
-        .count();
+    let on_time = |start: &Instant| {
+        let at = run.starts.partition_point(|s| s < start);
+        at >= 2 && run.starts[at - 2..=at].windows(2).all(|two| two[1] - two[0] <= period * 2)
+    };
+    let stretched = |start: &Instant, end: &Instant| held.iter().any(|(from, to)| from < end && to > start && *to - *from > save * 2);
+    let steady = run.starts.iter().filter(|start| on_time(start)).count();
+    let dry = run.unprocessed.iter().filter(|(start, end)| on_time(start) && !stretched(start, end)).count();
+    // Without the wait for a good moment one save in 20 met a block (0.5 ms of every 10). The
+    // machine may still wake the caller late, so a few are allowed.
     assert!(
-        unexcused <= run.rounds as usize / 50,
-        "{unexcused} of {} blocks passed dry beside {} saves of {save:?} ({} dry in all, the longest save {:?})",
-        run.beside,
+        dry <= run.rounds as usize / 50,
+        "{dry} of {steady} blocks on time passed dry beside {} saves of {save:?} ({} of {} dry in all, the longest save {:?})",
         run.rounds,
         run.unprocessed.len(),
+        run.starts.len(),
         held.iter().map(|(from, to)| *to - *from).max()
     );
 }
