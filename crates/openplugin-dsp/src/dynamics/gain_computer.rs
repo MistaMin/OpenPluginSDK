@@ -584,8 +584,8 @@ impl Dynamics {
             for i in 0..frames {
                 let mut max = 0.0f32;
                 let mut sum = 0.0f32;
-                for c in 0..n_ch {
-                    let f = channels[c][i];
+                for ch in channels.iter().take(n_ch) {
+                    let f = ch[i];
                     let a = if f.is_finite() { f.abs() } else { 0.0 };
                     max = max.max(a);
                     sum += a;
