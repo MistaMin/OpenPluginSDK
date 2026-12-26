@@ -383,6 +383,12 @@ impl Butterworth {
         }
     }
 
+    /// The first second-order section, for the crossover lane engine.
+    #[inline]
+    pub(crate) fn first_svf(&self) -> &Svf {
+        &self.sections[0]
+    }
+
     /// Filters one sample. Realtime-safe.
     #[inline]
     pub fn process_sample(&mut self, x: f32) -> f32 {

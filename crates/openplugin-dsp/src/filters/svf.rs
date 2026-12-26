@@ -74,6 +74,299 @@ pub(crate) fn finite_out(y: f64) -> Option<f32> {
     }
 }
 
+/// Two `f64` lanes of one SVF step. Each operation is the IEEE one of
+/// [`Svf::step`] on its own lane, in the same order; there is no fused
+/// multiply-add and no reordered sum, so the bits are the scalar ones.
+/// aarch64 uses NEON and x86_64 SSE2; every other target runs two plain
+/// `f64`s.
+pub(crate) trait Lane: Copy {
+    /// Two `f32` lanes, the width an SVF hands to the next section.
+    type F32: Copy;
+    fn splat(a: f64) -> Self;
+    fn load(s: &[f64], i: usize) -> Self;
+    fn store(self, s: &mut [f64], i: usize);
+    fn load_f32(s: &[f32], i: usize) -> Self;
+    fn store_f32(v: Self::F32, s: &mut [f32], i: usize);
+    fn from_f32(v: Self::F32) -> Self;
+    fn to_f32(self) -> Self::F32;
+    fn add(self, b: Self) -> Self;
+    fn sub(self, b: Self) -> Self;
+    fn mul(self, b: Self) -> Self;
+    fn abs(self) -> Self;
+    fn le(self, b: Self) -> Self;
+    fn lt(self, b: Self) -> Self;
+    fn select(mask: Self, yes: Self, no: Self) -> Self;
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[allow(unused_unsafe)]
+mod lane {
+    use core::arch::aarch64::*;
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct Wide(float64x2_t);
+
+    // SAFETY (whole impl): NEON is a target feature of this build, and every
+    // intrinsic works on values or on the caller's slices only.
+    impl super::Lane for Wide {
+        type F32 = float32x2_t;
+        #[inline(always)]
+        fn splat(a: f64) -> Self {
+            Wide(unsafe { vdupq_n_f64(a) })
+        }
+        #[inline(always)]
+        fn load(s: &[f64], i: usize) -> Self {
+            Wide(unsafe { vld1q_f64(s.as_ptr().add(i)) })
+        }
+        #[inline(always)]
+        fn store(self, s: &mut [f64], i: usize) {
+            unsafe { vst1q_f64(s.as_mut_ptr().add(i), self.0) }
+        }
+        #[inline(always)]
+        fn load_f32(s: &[f32], i: usize) -> Self {
+            Wide(unsafe { vcvt_f64_f32(vld1_f32(s.as_ptr().add(i))) })
+        }
+        #[inline(always)]
+        fn store_f32(v: Self::F32, s: &mut [f32], i: usize) {
+            unsafe { vst1_f32(s.as_mut_ptr().add(i), v) }
+        }
+        #[inline(always)]
+        fn from_f32(v: Self::F32) -> Self {
+            Wide(unsafe { vcvt_f64_f32(v) })
+        }
+        #[inline(always)]
+        fn to_f32(self) -> Self::F32 {
+            unsafe { vcvt_f32_f64(self.0) }
+        }
+        #[inline(always)]
+        fn add(self, b: Self) -> Self {
+            Wide(unsafe { vaddq_f64(self.0, b.0) })
+        }
+        #[inline(always)]
+        fn sub(self, b: Self) -> Self {
+            Wide(unsafe { vsubq_f64(self.0, b.0) })
+        }
+        #[inline(always)]
+        fn mul(self, b: Self) -> Self {
+            Wide(unsafe { vmulq_f64(self.0, b.0) })
+        }
+        #[inline(always)]
+        fn abs(self) -> Self {
+            Wide(unsafe { vabsq_f64(self.0) })
+        }
+        #[inline(always)]
+        fn le(self, b: Self) -> Self {
+            Wide(unsafe { vreinterpretq_f64_u64(vcleq_f64(self.0, b.0)) })
+        }
+        #[inline(always)]
+        fn lt(self, b: Self) -> Self {
+            Wide(unsafe { vreinterpretq_f64_u64(vcltq_f64(self.0, b.0)) })
+        }
+        #[inline(always)]
+        fn select(mask: Self, yes: Self, no: Self) -> Self {
+            Wide(unsafe { vbslq_f64(vreinterpretq_u64_f64(mask.0), yes.0, no.0) })
+        }
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+#[allow(unused_unsafe)]
+mod lane {
+    use core::arch::x86_64::*;
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct Wide(__m128d);
+
+    // SAFETY (whole impl): SSE2 is a target feature of this build, and every
+    // intrinsic works on values or on the caller's slices only.
+    impl super::Lane for Wide {
+        type F32 = __m128;
+        #[inline(always)]
+        fn splat(a: f64) -> Self {
+            Wide(unsafe { _mm_set1_pd(a) })
+        }
+        #[inline(always)]
+        fn load(s: &[f64], i: usize) -> Self {
+            Wide(unsafe { _mm_loadu_pd(s.as_ptr().add(i)) })
+        }
+        #[inline(always)]
+        fn store(self, s: &mut [f64], i: usize) {
+            unsafe { _mm_storeu_pd(s.as_mut_ptr().add(i), self.0) }
+        }
+        #[inline(always)]
+        fn load_f32(s: &[f32], i: usize) -> Self {
+            unsafe {
+                let p = s.as_ptr().add(i) as *const __m128i;
+                Wide(_mm_cvtps_pd(_mm_castsi128_ps(_mm_loadl_epi64(p))))
+            }
+        }
+        #[inline(always)]
+        fn store_f32(v: Self::F32, s: &mut [f32], i: usize) {
+            unsafe {
+                _mm_storel_epi64(s.as_mut_ptr().add(i) as *mut __m128i, _mm_castps_si128(v))
+            }
+        }
+        #[inline(always)]
+        fn from_f32(v: Self::F32) -> Self {
+            Wide(unsafe { _mm_cvtps_pd(v) })
+        }
+        #[inline(always)]
+        fn to_f32(self) -> Self::F32 {
+            unsafe { _mm_cvtpd_ps(self.0) }
+        }
+        #[inline(always)]
+        fn add(self, b: Self) -> Self {
+            Wide(unsafe { _mm_add_pd(self.0, b.0) })
+        }
+        #[inline(always)]
+        fn sub(self, b: Self) -> Self {
+            Wide(unsafe { _mm_sub_pd(self.0, b.0) })
+        }
+        #[inline(always)]
+        fn mul(self, b: Self) -> Self {
+            Wide(unsafe { _mm_mul_pd(self.0, b.0) })
+        }
+        #[inline(always)]
+        fn abs(self) -> Self {
+            Wide(unsafe {
+                _mm_and_pd(
+                    self.0,
+                    _mm_castsi128_pd(_mm_set1_epi64x(0x7fff_ffff_ffff_ffff)),
+                )
+            })
+        }
+        #[inline(always)]
+        fn le(self, b: Self) -> Self {
+            Wide(unsafe { _mm_cmple_pd(self.0, b.0) })
+        }
+        #[inline(always)]
+        fn lt(self, b: Self) -> Self {
+            Wide(unsafe { _mm_cmplt_pd(self.0, b.0) })
+        }
+        #[inline(always)]
+        fn select(mask: Self, yes: Self, no: Self) -> Self {
+            Wide(unsafe {
+                _mm_or_pd(_mm_and_pd(mask.0, yes.0), _mm_andnot_pd(mask.0, no.0))
+            })
+        }
+    }
+}
+
+#[cfg(not(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    all(target_arch = "x86_64", target_feature = "sse2")
+)))]
+mod lane {
+    #[derive(Clone, Copy)]
+    pub(crate) struct Wide([f64; 2]);
+
+    impl super::Lane for Wide {
+        type F32 = [f32; 2];
+        #[inline(always)]
+        fn splat(a: f64) -> Self {
+            Wide([a, a])
+        }
+        #[inline(always)]
+        fn load(s: &[f64], i: usize) -> Self {
+            Wide([s[i], s[i + 1]])
+        }
+        #[inline(always)]
+        fn store(self, s: &mut [f64], i: usize) {
+            s[i] = self.0[0];
+            s[i + 1] = self.0[1];
+        }
+        #[inline(always)]
+        fn load_f32(s: &[f32], i: usize) -> Self {
+            Wide([f64::from(s[i]), f64::from(s[i + 1])])
+        }
+        #[inline(always)]
+        fn store_f32(v: Self::F32, s: &mut [f32], i: usize) {
+            s[i] = v[0];
+            s[i + 1] = v[1];
+        }
+        #[inline(always)]
+        fn from_f32(v: Self::F32) -> Self {
+            Wide([f64::from(v[0]), f64::from(v[1])])
+        }
+        #[inline(always)]
+        fn to_f32(self) -> Self::F32 {
+            [self.0[0] as f32, self.0[1] as f32]
+        }
+        #[inline(always)]
+        fn add(self, b: Self) -> Self {
+            Wide([self.0[0] + b.0[0], self.0[1] + b.0[1]])
+        }
+        #[inline(always)]
+        fn sub(self, b: Self) -> Self {
+            Wide([self.0[0] - b.0[0], self.0[1] - b.0[1]])
+        }
+        #[inline(always)]
+        fn mul(self, b: Self) -> Self {
+            Wide([self.0[0] * b.0[0], self.0[1] * b.0[1]])
+        }
+        #[inline(always)]
+        fn abs(self) -> Self {
+            Wide([self.0[0].abs(), self.0[1].abs()])
+        }
+        #[inline(always)]
+        fn le(self, b: Self) -> Self {
+            let m = |c: bool| f64::from_bits(if c { u64::MAX } else { 0 });
+            Wide([m(self.0[0] <= b.0[0]), m(self.0[1] <= b.0[1])])
+        }
+        #[inline(always)]
+        fn lt(self, b: Self) -> Self {
+            let m = |c: bool| f64::from_bits(if c { u64::MAX } else { 0 });
+            Wide([m(self.0[0] < b.0[0]), m(self.0[1] < b.0[1])])
+        }
+        #[inline(always)]
+        fn select(mask: Self, yes: Self, no: Self) -> Self {
+            let s = |m: f64, y: f64, n: f64| {
+                f64::from_bits((m.to_bits() & y.to_bits()) | (!m.to_bits() & n.to_bits()))
+            };
+            Wide([s(mask.0[0], yes.0[0], no.0[0]), s(mask.0[1], yes.0[1], no.0[1])])
+        }
+    }
+}
+
+pub(crate) use lane::Wide as LaneV;
+
+#[inline(always)]
+fn lane_flush<L: Lane>(v: L) -> L {
+    L::select(v.abs().lt(L::splat(FLUSH)), L::splat(0.0), v)
+}
+
+/// One [`Svf::process_sample`] step for two lanes: the same operations, in
+/// the same order, as `sanitize_in`, `step` and `finite_out`, including the
+/// flush and the reset on overflow. `x` must already be finite.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lane_step<L: Lane>(
+    x: L,
+    a1: L,
+    a2: L,
+    a3: L,
+    m0: L,
+    m1: L,
+    m2: L,
+    ic1: &mut L,
+    ic2: &mut L,
+) -> L::F32 {
+    let c1 = *ic1;
+    let c2 = *ic2;
+    let v3 = x.sub(c2);
+    let v1 = a1.mul(c1).add(a2.mul(v3));
+    let v2 = c2.add(a2.mul(c1)).add(a3.mul(v3));
+    let n1 = lane_flush(v1.add(v1).sub(c1));
+    let n2 = lane_flush(v2.add(v2).sub(c2));
+    let y = m0.mul(x).add(m1.mul(v1)).add(m2.mul(v2));
+    let ay = y.abs();
+    let fy = L::select(ay.lt(L::splat(FLUSH)), L::splat(0.0), y);
+    let ok = ay.le(L::splat(f64::from(f32::MAX)));
+    *ic1 = L::select(ok, n1, L::splat(0.0));
+    *ic2 = L::select(ok, n2, L::splat(0.0));
+    L::select(ok, fy, L::splat(0.0)).to_f32()
+}
+
 /// Response of an [`Svf`]. `f` is the corner or centre frequency, `Q` the
 /// quality, `A = 10^(gain_db / 40)`. Transfer functions use `s` normalised to
 /// `2 pi f`.
@@ -202,6 +495,12 @@ impl Svf {
         self.m0 = m0;
         self.m1 = m1;
         self.m2 = m2;
+    }
+
+    /// `[a1, a2, a3, m0, m1, m2]` of the configured response, for the lane engine.
+    #[inline]
+    pub(crate) fn lane_coeffs(&self) -> [f64; 6] {
+        [self.a1, self.a2, self.a3, self.m0, self.m1, self.m2]
     }
 
     /// One integrator step. Returns `(v1, v2)`: band-pass (peak gain `1/k`) and
