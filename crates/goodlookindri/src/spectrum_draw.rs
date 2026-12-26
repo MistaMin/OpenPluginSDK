@@ -242,83 +242,6 @@ fn visible_columns(n: usize, f_min: f32, f_max: f32, sample_rate: f64) -> usize 
     } else { n }
 }
 
-struct GramRowsKey {
-    n: usize,
-    rows: Vec<u8>,
-    f_min: u32,
-    f_max: u32,
-    sample_rate: u64,
-    map: i32,
-    palette: SpectrumPalette,
-    standard: u32,
-    range: [u32; 7],
-}
-
-impl GramRowsKey {
-    fn empty(st: &SpectrumSettings) -> Self {
-        Self { n: 0, rows: Vec::new(), f_min: 0, f_max: 0, sample_rate: 0, map: st.spectrogram_map, palette: st.palette, standard: st.standard, range: st.range }
-    }
-    fn set(&mut self, st: &SpectrumSettings, rows: &[u8], n: usize, f_min: f32, f_max: f32, sample_rate: f64) {
-        self.n = n;
-        self.rows.clear();
-        self.rows.extend_from_slice(rows);
-        self.f_min = f_min.to_bits();
-        self.f_max = f_max.to_bits();
-        self.sample_rate = sample_rate.to_bits();
-        self.map = st.spectrogram_map;
-        self.palette = st.palette;
-        self.standard = st.standard;
-        self.range = st.range;
-    }
-    fn matches(&self, st: &SpectrumSettings, rows: &[u8], n: usize, f_min: f32, f_max: f32, sample_rate: f64) -> bool {
-        self.n == n
-            && self.rows.len() == rows.len()
-            && self.rows.as_slice() == rows
-            && self.f_min == f_min.to_bits()
-            && self.f_max == f_max.to_bits()
-            && self.sample_rate == sample_rate.to_bits()
-            && self.map == st.spectrogram_map
-            && self.palette == st.palette
-            && self.standard == st.standard
-            && self.range == st.range
-    }
-}
-
-struct GramCache {
-    entries: Vec<(GramRowsKey, Arc<Image>)>,
-    next: usize,
-}
-
-thread_local! {
-    // Spectrogram images from rows, by every input that changes a pixel.
-    static GRAM_CACHE: RefCell<GramCache> = RefCell::new(GramCache { entries: Vec::new(), next: 0 });
-}
-
-const GRAM_CACHE_LEN: usize = 4;
-
-fn cached_gram_image(st: &SpectrumSettings, rows: &[u8], n: usize, f_min: f32, f_max: f32, sample_rate: f64) -> Option<Arc<Image>> {
-    if n == 0 || rows.len() < n || f_min <= 0.0 || f_max <= f_min { return None; }
-    // Tiny pictures stay on the plain path: a lookup costs more than it can save there.
-    if rows.len() < 1024 { return spectrogram_image(st, rows, n, f_min, f_max, sample_rate); }
-    GRAM_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some((_, img)) = cache.entries.iter().find(|(k, _)| k.matches(st, rows, n, f_min, f_max, sample_rate)) { return Some(img.clone()); }
-        let img = spectrogram_image(st, rows, n, f_min, f_max, sample_rate)?;
-        if cache.entries.len() < GRAM_CACHE_LEN {
-            let mut key = GramRowsKey::empty(st);
-            key.set(st, rows, n, f_min, f_max, sample_rate);
-            cache.entries.push((key, img.clone()));
-        } else {
-            let at = cache.next;
-            cache.next = (cache.next + 1) % GRAM_CACHE_LEN;
-            let (key, old) = &mut cache.entries[at];
-            key.set(st, rows, n, f_min, f_max, sample_rate);
-            *old = img.clone();
-        }
-        Some(img)
-    })
-}
-
 const DB_TOP: f32 = 0.0;
 const DB_BOTTOM: f32 = -90.0;
 const SCREEN_RADIUS: f32 = 4.0;
@@ -417,8 +340,8 @@ impl SpectrumView {
     }
     /// Column / bar / line / spectrogram paint from already-reduced bins.
     /// `gram` is row-major levels, `columns.len()` wide, age 0 at the top. `sample_rate` 0 draws every column.
-    /// The spectrogram image is reused while its rows, size and colours are unchanged; hosts that
-    /// repaint an unchanged history can still keep [`spectrogram_image`] and call [`Self::paint_gram_image`].
+    /// The spectrogram image is rebuilt on every call; hosts that repaint an unchanged history
+    /// should keep [`spectrogram_image`] and call [`Self::paint_gram_image`].
     pub fn paint_columns(
         scene: &mut Scene,
         plot: Rect,
@@ -474,7 +397,7 @@ fn paint_core(scene: &mut Scene, plot: Rect, st: &SpectrumSettings, columns: &[f
             let built;
             let img = match gram {
                 Gram::Img(i) => Some(i),
-                Gram::Rows(rows) => { built = cached_gram_image(st, rows, n, f_min, f_max, sample_rate); built.as_ref() }
+                Gram::Rows(rows) => { built = spectrogram_image(st, rows, n, f_min, f_max, sample_rate); built.as_ref() }
                 Gram::None => None,
             };
             if let Some(img) = img {
@@ -752,8 +675,11 @@ fn min_dist2_scalar(lo: &[f32], hi: &[f32], k0: usize, k1: usize, i: usize, yy: 
 /// Nearest squared distance from `(i, yy)` to the spans `lo[k]..=hi[k]` over `k0..=k1`.
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn min_dist2(lo: &[f32], hi: &[f32], k0: usize, k1: usize, i: usize, yy: f32, mut best: f32) -> f32 {
+    debug_assert!(k0 <= k1 && k1 < lo.len() && lo.len() == hi.len());
     let mut k = k0;
     if k1 >= k0 + 3 {
+        // SAFETY: `k0 <= k1 < lo.len() == hi.len()`. Each `load` reads four `f32` at `k` with
+        // `k + 4 <= k1 + 1`, so `k + 3 <= k1` stays inside both slices.
         unsafe {
             let iv = v4::splat(i as f32);
             let yv = v4::splat(yy);
@@ -934,16 +860,32 @@ impl TraceKey {
 }
 
 struct TraceCache {
-    entries: Vec<(TraceKey, Arc<Image>)>,
-    next: usize,
+    entries: Vec<(TraceKey, Arc<Image>, u64)>,
+    tick: u64,
+    bytes: usize,
 }
 
 thread_local! {
     // Trace images by every input that changes a pixel, so unchanged repaints reuse them.
-    static TRACE_CACHE: RefCell<TraceCache> = RefCell::new(TraceCache { entries: Vec::new(), next: 0 });
+    static TRACE_CACHE: RefCell<TraceCache> = RefCell::new(TraceCache { entries: Vec::new(), tick: 0, bytes: 0 });
 }
 
 const TRACE_CACHE_LEN: usize = 8;
+const TRACE_CACHE_BYTES: usize = 16 << 20;
+
+fn trace_cache_insert(cache: &mut TraceCache, key: TraceKey, img: Arc<Image>, tick: u64) -> bool {
+    let bytes = img.px.len() * 4;
+    // An image larger than the whole budget is painted and not kept.
+    if bytes > TRACE_CACHE_BYTES { return false; }
+    cache.bytes += bytes;
+    cache.entries.push((key, img, tick));
+    while cache.entries.len() > TRACE_CACHE_LEN || (cache.bytes > TRACE_CACHE_BYTES && cache.entries.len() > 1) {
+        let old = cache.entries.iter().enumerate().min_by_key(|(_, (_, _, t))| *t).map(|(i, _)| i).unwrap();
+        let entry = cache.entries.remove(old);
+        cache.bytes -= entry.1.px.len() * 4;
+    }
+    true
+}
 
 fn cached_trace_image(plot: Rect, st: &SpectrumSettings, columns: &[f32], curve: &Curve, nv: usize, f_min: f32, f_max: f32) -> Arc<Image> {
     // Tiny pictures stay on the plain path: a lookup costs more than it can save there.
@@ -952,19 +894,16 @@ fn cached_trace_image(plot: Rect, st: &SpectrumSettings, columns: &[f32], curve:
     }
     TRACE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if let Some((_, img)) = cache.entries.iter().find(|(k, _)| k.matches(plot, st, columns, nv, f_min, f_max)) { return img.clone(); }
-        let img = Arc::new(trace_image(plot, st, curve, columns.len(), nv, f_min, f_max));
-        if cache.entries.len() < TRACE_CACHE_LEN {
-            let mut key = TraceKey::empty(st);
-            key.set(plot, st, columns, nv, f_min, f_max);
-            cache.entries.push((key, img.clone()));
-        } else {
-            let at = cache.next;
-            cache.next = (cache.next + 1) % TRACE_CACHE_LEN;
-            let (key, old) = &mut cache.entries[at];
-            key.set(plot, st, columns, nv, f_min, f_max);
-            *old = img.clone();
+        cache.tick += 1;
+        let tick = cache.tick;
+        if let Some((_, img, t)) = cache.entries.iter_mut().find(|(k, _, _)| k.matches(plot, st, columns, nv, f_min, f_max)) {
+            *t = tick;
+            return img.clone();
         }
+        let img = Arc::new(trace_image(plot, st, curve, columns.len(), nv, f_min, f_max));
+        let mut key = TraceKey::empty(st);
+        key.set(plot, st, columns, nv, f_min, f_max);
+        trace_cache_insert(&mut cache, key, img.clone(), tick);
         img
     })
 }
@@ -1187,7 +1126,7 @@ mod tests {
         st.style = SpectrumStyle::Multicolour;
         st.palette = SpectrumPalette::Range;
         let plain = |st: &SpectrumSettings, cols: &[f32], plot: Rect, nv: usize, f_min: f32, f_max: f32| trace_plain(plot, st, cols, nv, f_min, f_max);
-        TRACE_CACHE.with(|c| c.borrow_mut().entries.clear());
+        TRACE_CACHE.with(|c| { let mut c = c.borrow_mut(); c.entries.clear(); c.bytes = 0; });
         let first = trace_cached(plot, &st, &cols, nv, 20.0, 20000.0);
         assert_eq!((first.w, first.h, first.px.to_vec()), plain(&st, &cols, plot, nv, 20.0, 20000.0));
         assert_eq!(first.id, trace_cached(plot, &st, &cols, nv, 20.0, 20000.0).id, "same inputs must reuse the image");
@@ -1220,7 +1159,7 @@ mod tests {
         check(&s7, &cols, plot, nv, 20.0, 20000.0);
         check(&st, &cols, Rect::new(10.0, 20.0, 16.0, 16.0), nv, 20.0, 20000.0);
         // After clearing the cache (a reset), the same inputs build the same pixels again.
-        TRACE_CACHE.with(|c| c.borrow_mut().entries.clear());
+        TRACE_CACHE.with(|c| { let mut c = c.borrow_mut(); c.entries.clear(); c.bytes = 0; });
         let fresh = trace_cached(plot, &st, &cols, nv, 20.0, 20000.0);
         assert_eq!((fresh.w, fresh.h, fresh.px.to_vec()), plain(&st, &cols, plot, nv, 20.0, 20000.0));
         assert_ne!(fresh.id, first.id);
@@ -1256,54 +1195,49 @@ mod tests {
         }
     }
 
-    fn gram_plain(st: &SpectrumSettings, rows: &[u8], n: usize, f_min: f32, f_max: f32, sr: f64) -> Option<(u32, u32, Vec<u32>)> {
-        spectrogram_image(st, rows, n, f_min, f_max, sr).map(|i| (i.w, i.h, i.px.to_vec()))
-    }
-
-    #[test]
-    fn gram_image_cache_matches_plain_for_every_input() {
-        let n = 64usize;
-        let rows: Vec<u8> = (0..n * 16).map(|i| (i % 251) as u8).collect();
-        let mut st = SpectrumSettings::default();
-        st.style = SpectrumStyle::Spectrogram;
-        st.spectrogram_map = MAP_SHADE;
-        st.palette = SpectrumPalette::Range;
-        let plain = |st: &SpectrumSettings, rows: &[u8], n: usize, f_min: f32, f_max: f32, sr: f64| gram_plain(st, rows, n, f_min, f_max, sr);
-        GRAM_CACHE.with(|c| c.borrow_mut().entries.clear());
-        let first = cached_gram_image(&st, &rows, n, 20.0, 20000.0, 48000.0).unwrap();
-        assert_eq!((first.w, first.h, first.px.to_vec()), plain(&st, &rows, n, 20.0, 20000.0, 48000.0).unwrap());
-        assert_eq!(first.id, cached_gram_image(&st, &rows, n, 20.0, 20000.0, 48000.0).unwrap().id, "same inputs must reuse the image");
-        let check = |st: &SpectrumSettings, rows: &[u8], n: usize, f_min: f32, f_max: f32, sr: f64| {
-            let got = cached_gram_image(st, rows, n, f_min, f_max, sr).unwrap();
-            assert_eq!((got.w, got.h, got.px.to_vec()), plain(st, rows, n, f_min, f_max, sr).unwrap());
-        };
-        let mut r2 = rows.clone(); r2[5] = r2[5].wrapping_add(7);
-        check(&st, &r2, n, 20.0, 20000.0, 48000.0);
-        let mut r3 = rows.clone(); r3.extend_from_slice(&[1, 2, 3]);
-        check(&st, &r3, n, 20.0, 20000.0, 48000.0);
-        check(&st, &rows, n / 2, 20.0, 20000.0, 48000.0);
-        check(&st, &rows, n, 30.0, 20000.0, 48000.0);
-        check(&st, &rows, n, 20.0, 24000.0, 48000.0);
-        check(&st, &rows, n, 20.0, 20000.0, 44100.0);
-        let mut s2 = st.clone(); s2.spectrogram_map = MAP_INFERNO;
-        check(&s2, &rows, n, 20.0, 20000.0, 48000.0);
-        let mut s3 = st.clone(); s3.palette = SpectrumPalette::Accent; s3.standard = 0xff224466;
-        check(&s3, &rows, n, 20.0, 20000.0, 48000.0);
-        let mut s4 = st.clone(); s4.range[3] = 0xff00ff00;
-        check(&s4, &rows, n, 20.0, 20000.0, 48000.0);
-        // Small rows stay on the plain path and still match.
-        let small: Vec<u8> = (0..64 * 8).map(|i| (i % 251) as u8).collect();
-        assert_eq!(cached_gram_image(&st, &small, 64, 20.0, 20000.0, 48000.0).unwrap().px.to_vec(), plain(&st, &small, 64, 20.0, 20000.0, 48000.0).unwrap().2);
-        // After clearing the cache (a reset), the same inputs build the same pixels again.
-        GRAM_CACHE.with(|c| c.borrow_mut().entries.clear());
-        let fresh = cached_gram_image(&st, &rows, n, 20.0, 20000.0, 48000.0).unwrap();
-        assert_eq!((fresh.w, fresh.h, fresh.px.to_vec()), plain(&st, &rows, n, 20.0, 20000.0, 48000.0).unwrap());
-        assert_ne!(fresh.id, first.id);
-    }
-
     #[test]
     fn level_curve_table_matches_level_curve() {
         let table = level_curve_table();
         for v in 0..=255u8 { assert_eq!(table[v as usize], level_curve(v)); }
+    }
+
+    #[test]
+    fn trace_cache_limits_entries_and_bytes() {
+        let st = SpectrumSettings::default();
+        let img = Arc::new(Image::new(780, 330, vec![0u32; 780 * 330]));
+        let mut cache = TraceCache { entries: Vec::new(), tick: 0, bytes: 0 };
+        for i in 0..12u64 {
+            let mut key = TraceKey::empty(&st);
+            key.plot_w = i as u32;
+            assert!(trace_cache_insert(&mut cache, key, img.clone(), i + 1));
+        }
+        assert_eq!(cache.entries.len(), 8);
+        assert_eq!(cache.bytes, 8 * 780 * 330 * 4);
+        assert_eq!(cache.entries.iter().map(|e| e.0.plot_w).collect::<Vec<_>>(), (4..12).collect::<Vec<_>>());
+        // A hit keeps an old image alive; the least recently used one goes first.
+        cache.entries[0].2 = 13;
+        let mut key = TraceKey::empty(&st);
+        key.plot_w = 100;
+        assert!(trace_cache_insert(&mut cache, key, img.clone(), 14));
+        assert_eq!(cache.entries.len(), 8);
+        assert!(cache.entries.iter().any(|e| e.0.plot_w == 4), "touched entry stays");
+        assert!(!cache.entries.iter().any(|e| e.0.plot_w == 5), "least recent entry goes");
+        // A 3840x2160 plot makes a 1920x1080 image: two fit in 16 MB.
+        let big = Arc::new(Image::new(1920, 1080, vec![0u32; 1920 * 1080]));
+        let mut cache = TraceCache { entries: Vec::new(), tick: 0, bytes: 0 };
+        for i in 0..12u64 {
+            let mut key = TraceKey::empty(&st);
+            key.plot_w = i as u32;
+            assert!(trace_cache_insert(&mut cache, key, big.clone(), i + 1));
+        }
+        assert_eq!(cache.entries.len(), 2);
+        assert_eq!(cache.bytes, 2 * 1920 * 1080 * 4);
+        assert!(cache.bytes <= 16 << 20);
+        // An image larger than the whole budget is painted and not kept.
+        let huge = Arc::new(Image::new(2500, 2000, vec![0u32; 2500 * 2000]));
+        let mut key = TraceKey::empty(&st);
+        key.plot_w = 99;
+        assert!(!trace_cache_insert(&mut cache, key, huge, 99));
+        assert_eq!(cache.entries.len(), 2);
     }
 }
