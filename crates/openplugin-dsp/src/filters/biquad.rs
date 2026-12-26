@@ -597,7 +597,7 @@ fn over_limit(v: f64) -> bool {
     !(v <= MAX_F32_F64)
 }
 
-/// Computes once and flushes x and y on the way; the reviewer's variant.
+/// Computes once and flushes x and y on the way.
 #[inline(always)]
 fn fast_sample_once(b: &mut Biquad, x: f32) -> f32 {
     let v = f64::from(x);
@@ -654,8 +654,35 @@ fn fast_sample_direct(b: &mut Biquad, x: f32) -> f32 {
     b.y1 as f32
 }
 
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn fast_sample_old(b: &mut Biquad, x: f32) -> f32 {
+    if x.is_finite() {
+        let xf = f64::from(x);
+        let ax = xf.abs();
+        if (1e-30..=MAX_F32_F64).contains(&ax) {
+            let y = b.b0 * xf + b.b1 * b.x1 + b.b2 * b.x2
+                - b.a1 * b.y1
+                - b.a2 * b.y2;
+            let ay = y.abs();
+            if (1e-30..=MAX_F32_F64).contains(&ay) {
+                b.x2 = b.x1;
+                b.x1 = xf;
+                b.y2 = b.y1;
+                b.y1 = y;
+                return y as f32;
+            }
+        }
+    }
+    b.process_sample(x)
+}
+
 #[inline(always)]
 fn fast_sample<const N: usize>(b: &mut Biquad, x: f32) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    if N == 3 {
+        return fast_sample_old(b, x);
+    }
     #[cfg(target_arch = "aarch64")]
     let direct = N == 4 || N == 8;
     #[cfg(target_arch = "x86_64")]
@@ -695,6 +722,12 @@ fn plain_mono<const N: usize>(mut bands: [&mut Biquad; N], buf: &mut [f32]) {
             let y = fast_sample::<N>(bands[5], y);
             let y = fast_sample::<N>(bands[6], y);
             *s = fast_sample::<N>(bands[7], y);
+        }
+    } else if N == 3 && cfg!(target_arch = "x86_64") && buf.len() == 1 {
+        for s in buf {
+            let mut v = *s;
+            for b in &mut bands { v = fast_sample_once(b, v); }
+            *s = v;
         }
     } else {
         for s in buf {
@@ -736,6 +769,9 @@ fn plain_stereo<const N: usize>(mut left: [&mut Biquad; N], mut right: [&mut Biq
             let y = fast_sample::<N>(right[4], y); let y = fast_sample::<N>(right[5], y);
             let y = fast_sample::<N>(right[6], y); *s = fast_sample::<N>(right[7], y);
         }
+    } else if N == 3 && cfg!(target_arch = "x86_64") && n == 1 {
+        for s in &mut left_buf[..n] { let mut v = *s; for b in &mut left { v = fast_sample_once(b, v); } *s = v; }
+        for s in &mut right_buf[..n] { let mut v = *s; for b in &mut right { v = fast_sample_once(b, v); } *s = v; }
     } else {
         for s in &mut left_buf[..n] { let mut v = *s; for b in &mut left { v = fast_sample::<N>(b, v); } *s = v; }
         for s in &mut right_buf[..n] { let mut v = *s; for b in &mut right { v = fast_sample::<N>(b, v); } *s = v; }
@@ -764,13 +800,11 @@ fn use_plain_stereo<const N: usize>(frames: usize) -> bool {
     if N == 0 {
         false
     } else if N == 1 {
-        cfg!(target_arch = "aarch64") && frames < 4
+        cfg!(target_arch = "aarch64") && frames < 32
     } else if N == 2 {
-        false
+        cfg!(target_arch = "aarch64") && frames < 2
     } else if N == 3 {
         frames < if cfg!(target_arch = "aarch64") { 8 } else { 4 }
-    } else if N == 4 || N == 8 {
-        frames < 8
     } else if N == 5 {
         frames < 4
     } else {
@@ -817,7 +851,6 @@ struct StereoLanes<const N: usize> {
     y1: [V2; N],
     y2: [V2; N],
     prev: [V2; N],
-    prev_fx: [V2; N],
 }
 
 impl<const N: usize> StereoLanes<N> {
@@ -833,22 +866,18 @@ impl<const N: usize> StereoLanes<N> {
             y1: [V2::zero(); N],
             y2: [V2::zero(); N],
             prev: [V2::zero(); N],
-            prev_fx: [V2::zero(); N],
         }
     }
 
     #[inline(always)]
-    fn step<const ALL: bool, const PREMASK: bool>(&mut self, inp: V2, t: usize, n: usize) -> V2 {
+    fn step<const ALL: bool>(&mut self, inp: V2, t: usize, n: usize) -> V2 {
         let max = V2::splat(MAX_F32_F64);
         let tiny = V2::splat(1e-30);
         let mut out = V2::zero();
         for k in (0..N).rev() {
             let x = if k == 0 { inp } else { self.prev[k - 1] };
-            let fx = if PREMASK {
-                if k == 0 { x.and(x.abs().ge(tiny)) } else { self.prev_fx[k - 1] }
-            } else {
-                V2::zero()
-            };
+            // A band's output is 0 or at least 1e-30, so only the block's input needs the flush.
+            let fx = if k == 0 { x.and(x.abs().ge(tiny)) } else { x };
             let px1 = self.x1[k];
             let px2 = self.x2[k];
             let py1 = self.y1[k];
@@ -865,14 +894,13 @@ impl<const N: usize> StereoLanes<N> {
             let ny1 = if good.all() {
                 if active {
                     self.x2[k] = px1;
-                    self.x1[k] = if PREMASK { fx } else { x.and(x.abs().ge(tiny)) };
+                    self.x1[k] = fx;
                     self.y2[k] = py1;
                     self.y1[k] = y;
                 }
                 y
             } else {
                 let ok = ay.le(max);
-                let fx = if PREMASK { fx } else { x.and(x.abs().ge(tiny)) };
                 let fy = y.and(ay.ge(tiny));
                 let nx2 = px1.and(ok);
                 let nx1 = fx.and(ok);
@@ -892,9 +920,6 @@ impl<const N: usize> StereoLanes<N> {
                 out = next;
             } else {
                 self.prev[k] = next;
-                if PREMASK {
-                    self.prev_fx[k] = next.and(next.abs().ge(tiny));
-                }
             }
         }
         out
@@ -917,7 +942,7 @@ fn cascade_stereo<const N: usize>(
 }
 
 #[inline(always)]
-fn drive_stereo_lanes<const N: usize, const PREMASK: bool>(
+fn drive_stereo_lanes<const N: usize>(
     lanes: &mut StereoLanes<N>,
     left_buf: &mut [f32],
     right_buf: &mut [f32],
@@ -927,18 +952,18 @@ fn drive_stereo_lanes<const N: usize, const PREMASK: bool>(
     if n >= N {
         for t in 0..lead {
             let inp = V2::pair(clean_input(left_buf[t]), clean_input(right_buf[t]));
-            lanes.step::<false, PREMASK>(inp, t, n);
+            lanes.step::<false>(inp, t, n);
         }
         for t in lead..n {
             let inp = V2::pair(clean_input(left_buf[t]), clean_input(right_buf[t]));
-            let out = lanes.step::<true, PREMASK>(inp, t, n);
+            let out = lanes.step::<true>(inp, t, n);
             let [ol, or] = V2::f32_lanes(out.to_f32());
             let oi = t - lead;
             left_buf[oi] = ol;
             right_buf[oi] = or;
         }
         for t in n..n + lead {
-            let out = lanes.step::<false, PREMASK>(V2::zero(), t, n);
+            let out = lanes.step::<false>(V2::zero(), t, n);
             let [ol, or] = V2::f32_lanes(out.to_f32());
             let oi = t - lead;
             left_buf[oi] = ol;
@@ -951,7 +976,7 @@ fn drive_stereo_lanes<const N: usize, const PREMASK: bool>(
             } else {
                 V2::zero()
             };
-            let out = lanes.step::<false, PREMASK>(inp, t, n);
+            let out = lanes.step::<false>(inp, t, n);
             if t >= lead {
                 let [ol, or] = V2::f32_lanes(out.to_f32());
                 let oi = t - lead;
@@ -985,16 +1010,7 @@ fn cascade_stereo_lanes<const N: usize>(
         lanes.y1[k] = V2::pair(bl.y1, br.y1);
         lanes.y2[k] = V2::pair(bl.y2, br.y2);
     }
-    // For long 8-band blocks on aarch64, precomputing the next band's masked
-    // input hides its latency; shorter blocks and other targets are faster without.
-    #[cfg(target_arch = "aarch64")]
-    if N >= 8 && n >= 64 {
-        drive_stereo_lanes::<N, true>(&mut lanes, left_buf, right_buf, n);
-    } else {
-        drive_stereo_lanes::<N, false>(&mut lanes, left_buf, right_buf, n);
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    drive_stereo_lanes::<N, false>(&mut lanes, left_buf, right_buf, n);
+    drive_stereo_lanes(&mut lanes, left_buf, right_buf, n);
     for k in 0..N {
         let [xl1, xr1] = V2::f64_lanes(lanes.x1[k]);
         let [xl2, xr2] = V2::f64_lanes(lanes.x2[k]);
