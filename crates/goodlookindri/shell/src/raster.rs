@@ -473,6 +473,25 @@ impl Framebuffer {
         if x0 < x1 && y0 < y1 { (x0, y0, x1, y1) } else { (0, 0, 0, 0) }
     }
 
+    /// Pixels `x0..x1` of row `y` with no clip: one colour for a solid or vertical gradient, else each pixel's own.
+    /// Out of line, so that the per-pixel callers compile as they did.
+    #[inline(never)]
+    fn fill_row(&mut self, y: usize, x0: usize, x1: usize, py: f32, fill: &Fill) {
+        let row = &mut self.pixels[y * self.width + x0..y * self.width + x1];
+        match fill {
+            Fill::Grad { vertical: false, .. } => {
+                for (i, dst) in row.iter_mut().enumerate() {
+                    let col = fill.at((x0 + i) as f32 + 0.5, py);
+                    if col.a() == 255 { *dst = col.0 & 0x00ff_ffff; } else { blend(dst, col, 1.0); }
+                }
+            }
+            _ => {
+                let col = fill.at(0.0, py);
+                if col.a() == 255 { row.fill(col.0 & 0x00ff_ffff); } else { blend_run(row, col, 1.0); }
+            }
+        }
+    }
+
     #[inline]
     fn paint_fill(&mut self, clips: &[Clip], no_clip: bool, x: usize, y: usize, cov: f32, fill: &Fill) {
         let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -503,6 +522,45 @@ impl Framebuffer {
             self.draw(clips, bb, |px, py| sd_ellipse(px, py, cx, cy, a, b), fill);
             return;
         }
+        // Small and clipped ellipses keep the pixel loop, which is cheaper for them.
+        if w < 8.0 || h < 8.0 || !clips.is_empty() { return self.paint_fill_ellipse_pixels(clips, r, fill); }
+        let (x0, y0, x1, y1) = self.area(clips, bb);
+        let (ea, eb) = (a.max(1e-3) as f64, b.max(1e-3) as f64);
+        let m = ea.min(eb);
+        let r_out = 1.0 + (0.5 + AA_GUARD) / m;
+        let r_in = 1.0 - (0.5 + AA_GUARD) / m;
+        let (r_out2, r_in2) = (r_out * r_out, if r_in > 0.0 { r_in * r_in } else { -1.0 });
+        let (cx_f, cy_f) = (cx as f64, cy as f64);
+        for yy in y0..y1 {
+            let py = yy as f32 + 0.5;
+            let ny = (py as f64 - cy_f) / eb;
+            let ny2 = ny * ny;
+            if ny2 >= r_out2 { continue; }
+            let half_out = ea * (r_out2 - ny2).sqrt() + 1e-3;
+            let Some((xl, xh)) = int_x_range(cx_f - half_out, cx_f + half_out, x0, x1) else { continue; };
+            let inner = if r_in > 0.0 && ny2 < r_in2 {
+                let half = ea * (r_in2 - ny2).sqrt() - 1e-3;
+                if half > 0.0 { int_x_range(cx_f - half, cx_f + half, xl, xh + 1) } else { None }
+            } else { None };
+            // The inside of the row is one run; the loop below measures only the edges.
+            let (il, ih) = inner.map_or((usize::MAX, 0), |(l, hi)| (l, hi.min(xh)));
+            let run = il <= ih;
+            if run { self.fill_row(yy, il, ih + 1, py, fill); }
+            for xx in xl..=xh {
+                if run && xx >= il && xx <= ih { continue; }
+                let px = xx as f32 + 0.5;
+                let cov = (0.5 - sd_ellipse(px, py, cx, cy, a, b)).clamp(0.0, 1.0);
+                if cov > 0.0 { self.paint_fill(clips, true, xx, yy, cov, fill); }
+            }
+        }
+    }
+
+    /// [`Self::paint_fill_ellipse`] for a small or clipped ellipse: every pixel measured, as before.
+    fn paint_fill_ellipse_pixels(&mut self, clips: &[Clip], r: Rect, fill: &Fill) {
+        let (x, y, w, h) = (r.x, r.y, r.w, r.h);
+        let (a, b) = (w * 0.5, h * 0.5);
+        let (cx, cy) = (x + a, y + b);
+        let bb = [x, y, x + w, y + h];
         let (x0, y0, x1, y1) = self.area(clips, bb);
         let no_clip = clips_cover(clips, x0, y0, x1, y1);
         let (ea, eb) = (a.max(1e-3) as f64, b.max(1e-3) as f64);
@@ -522,28 +580,14 @@ impl Framebuffer {
                 let half = ea * (r_in2 - ny2).sqrt() - 1e-3;
                 if half > 0.0 { int_x_range(cx_f - half, cx_f + half, xl, xh + 1) } else { None }
             } else { None };
-            // The inside of the row is one run; only the edges are measured.
-            let (il, ih) = inner.map_or((usize::MAX, 0), |(l, h)| (l, h.min(xh)));
-            if il <= ih {
-                if no_clip {
-                    let row = &mut self.pixels[yy * self.width + il..=yy * self.width + ih];
-                    match fill {
-                        Fill::Grad { vertical: false, .. } => {
-                            for (i, dst) in row.iter_mut().enumerate() { blend(dst, fill.at((il + i) as f32 + 0.5, py), 1.0); }
-                        }
-                        _ => {
-                            let col = fill.at(0.0, py);
-                            if col.a() == 255 { row.fill(col.0 & 0x00ff_ffff); } else { blend_run(row, col, 1.0); }
-                        }
-                    }
-                } else {
-                    for xx in il..=ih { self.paint_fill(clips, no_clip, xx, yy, 1.0, fill); }
-                }
-            }
+            let (il, ih) = inner.unwrap_or((usize::MAX, 0));
             for xx in xl..=xh {
-                if xx >= il && xx <= ih { continue; }
                 let px = xx as f32 + 0.5;
-                let cov = (0.5 - sd_ellipse(px, py, cx, cy, a, b)).clamp(0.0, 1.0);
+                let cov = if xx >= il && xx <= ih {
+                    1.0
+                } else {
+                    (0.5 - sd_ellipse(px, py, cx, cy, a, b)).clamp(0.0, 1.0)
+                };
                 if cov > 0.0 { self.paint_fill(clips, no_clip, xx, yy, cov, fill); }
             }
         }
@@ -697,18 +741,13 @@ impl Framebuffer {
         let y1 = (((y + h) as i64).max(0) as usize).min(self.height);
         let (cx0, cy0, cx1, cy1) = clip_box(clips, self.width, self.height);
         let (x0, y0, x1, y1) = (x0.max(cx0), y0.max(cy0), x1.min(cx1), y1.min(cy1));
-        if x0 >= x1 || y0 >= y1 { return true; }
-        // Inside every clip the coverage is exactly 1, and a solid or vertical gradient has one colour per row.
-        let no_clip = clips_cover(clips, x0, y0, x1, y1);
-        let rows_flat = !matches!(fill, Fill::Grad { vertical: false, .. });
+        // Wide rectangles inside every clip are filled row by row; the rest keep the pixel loop, which is cheaper for them.
+        if x1 >= x0 + 8 && clips_cover(clips, x0, y0, x1, y1) {
+            for yi in y0..y1 { self.fill_row(yi, x0, x1, yi as f32 + 0.5, fill); }
+            return true;
+        }
         for yi in y0..y1 {
             let py = yi as f32 + 0.5;
-            if no_clip && rows_flat {
-                let col = fill.at(0.0, py);
-                let row = &mut self.pixels[yi * self.width + x0..yi * self.width + x1];
-                if col.a() == 255 { row.fill(col.0 & 0x00ff_ffff); } else { blend_run(row, col, 1.0); }
-                continue;
-            }
             for xi in x0..x1 {
                 let px = xi as f32 + 0.5;
                 let cov = clip_coverage(clips, px, py);
@@ -754,9 +793,15 @@ fn clip_coverage(clips: &[Clip], px: f32, py: f32) -> f32 {
 }
 
 /// Source-over blend of `col` at `cov` into one opaque pixel.
-fn blend(dst: &mut u32, col: Color, cov: f32) { blend_run(std::slice::from_mut(dst), col, cov) }
+fn blend(dst: &mut u32, col: Color, cov: f32) {
+    let a = col.alpha_f() * cov;
+    if a <= 0.0 { return; }
+    let mix = |s: u8, d: u32| (d as f32 + (s as f32 - d as f32) * a).round() as u32;
+    let (dr, dg, db) = ((*dst >> 16) & 255, (*dst >> 8) & 255, *dst & 255);
+    *dst = (mix(col.r(), dr) << 16) | (mix(col.g(), dg) << 8) | mix(col.b(), db);
+}
 
-/// [`blend`] of one colour into a run of pixels: the alpha is worked out once for the whole run.
+/// [`blend`] of one colour into a run of pixels: the same formula, with the alpha worked out once for the run.
 fn blend_run(run: &mut [u32], col: Color, cov: f32) {
     let a = col.alpha_f() * cov;
     if a <= 0.0 { return; }
