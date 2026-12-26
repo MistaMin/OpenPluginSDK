@@ -779,7 +779,8 @@ fn median(values: &mut [f32]) -> f32 {
         return 0.0;
     }
     let middle = values.len() / 2;
-    *values.select_nth_unstable_by(middle, f32::total_cmp).1
+    // Every caller passes magnitudes: for a clear sign bit the bits sort as the numbers do.
+    *values.select_nth_unstable_by_key(middle, |v| v.to_bits()).1
 }
 
 fn median3(a: f32, b: f32, c: f32) -> f32 {
@@ -1467,6 +1468,48 @@ fn interpolate_low_chunk(x: &mut [f32], sizes: Sizes, sub: usize, s: &mut Scratc
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn median_total_cmp(values: &mut [f32]) -> f32 {
+        if values.is_empty() {
+            return 0.0;
+        }
+        let middle = values.len() / 2;
+        *values.select_nth_unstable_by(middle, f32::total_cmp).1
+    }
+
+    #[test]
+    fn integer_key_median_matches_total_cmp_on_magnitudes() {
+        let mut state = 0x1234_5678_9abc_def0_u64;
+        for len in 0..64 {
+            let mut a: Vec<f32> = (0..len)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    f32::from_bits((state >> 32) as u32).abs()
+                })
+                .collect();
+            let mut b = a.clone();
+            assert_eq!(median(&mut a).to_bits(), median_total_cmp(&mut b).to_bits(), "len {len}");
+        }
+        let mut special = [
+            0.0f32,
+            (-0.0f32).abs(),
+            f32::MIN_POSITIVE,
+            f32::from_bits(1),
+            f32::INFINITY,
+            f32::from_bits(0x7fc0_0001),
+            f32::from_bits(0x7fff_ffff),
+            0.25,
+            0.25,
+            1.5,
+        ];
+        let mut plain = special;
+        assert_eq!(median(&mut special).to_bits(), median_total_cmp(&mut plain).to_bits());
     }
 }
 
