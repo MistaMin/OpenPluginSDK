@@ -14,7 +14,8 @@ use crate::color::Color;
 use crate::scene::{Blend, Image, Paint, Point, Rect, Scene, Shape, Stops};
 use crate::spectrum::{self, colour_at, shade_colour, Analyser, SampleRing, SpectrogramHistory, FLOOR_DB};
 use std::f32::consts::FRAC_PI_2;
-use std::sync::Arc;
+use std::cell::RefCell;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpectrumStyle { Standard, Multicolour, Bars, Spectrogram }
@@ -200,7 +201,7 @@ pub fn spectrogram_image(settings: &SpectrumSettings, rows: &[u8], columns: usiz
     let shade = settings.spectrogram_map == MAP_SHADE;
     // Levels go through a contrast curve first, so quiet detail lifts out of the black and loud
     // partials reach the bright end of the ramp.
-    let curve: Vec<u8> = (0..256).map(|v| level_curve(v as u8)).collect();
+    let curve = level_curve_table();
     if !shade { for (v, l) in lut.iter_mut().enumerate() { *l = colour_map(settings.spectrogram_map, curve[v]); } }
     let base: Vec<u32> = if shade {
         (0..n).map(|c| {
@@ -225,6 +226,12 @@ pub fn level_curve(v: u8) -> u8 {
     let t = ((u - 0.04) / 0.92).clamp(0.0, 1.0);
     let sc = t * t * (3.0 - 2.0 * t);
     ((u + (sc - u) * 0.7).clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+static LEVEL_CURVE: OnceLock<[u8; 256]> = OnceLock::new();
+
+fn level_curve_table() -> &'static [u8; 256] {
+    LEVEL_CURVE.get_or_init(|| std::array::from_fn(|v| level_curve(v as u8)))
 }
 
 fn visible_columns(n: usize, f_min: f32, f_max: f32, sample_rate: f64) -> usize {
@@ -584,19 +591,143 @@ fn stroke_runs(scene: &mut Scene, pts: &[Point], color: Color, width: f32) {
     }
 }
 
-fn paint_trace(scene: &mut Scene, plot: Rect, st: &SpectrumSettings, columns: &[f32], hold: Option<&[f32]>, nv: usize, f_min: f32, f_max: f32) {
-    let n = columns.len();
+#[cfg(target_arch = "aarch64")]
+mod v4 {
+    use core::arch::aarch64::*;
+    #[derive(Clone, Copy)]
+    pub(super) struct V(float32x4_t);
+    #[inline(always)]
+    pub(super) unsafe fn splat(x: f32) -> V { V(unsafe { vdupq_n_f32(x) }) }
+    #[inline(always)]
+    pub(super) unsafe fn load(p: *const f32) -> V { V(unsafe { vld1q_f32(p) }) }
+    #[inline(always)]
+    pub(super) unsafe fn add(a: V, b: V) -> V { V(unsafe { vaddq_f32(a.0, b.0) }) }
+    #[inline(always)]
+    pub(super) unsafe fn sub(a: V, b: V) -> V { V(unsafe { vsubq_f32(a.0, b.0) }) }
+    #[inline(always)]
+    pub(super) unsafe fn mul(a: V, b: V) -> V { V(unsafe { vmulq_f32(a.0, b.0) }) }
+    #[inline(always)]
+    pub(super) unsafe fn max(a: V, b: V) -> V { V(unsafe { vmaxnmq_f32(a.0, b.0) }) }
+    /// `a` where `a < b` (ordered), else `b`.
+    #[inline(always)]
+    pub(super) unsafe fn lt_select(a: V, b: V) -> V {
+        let m = unsafe { vcltq_f32(a.0, b.0) };
+        V(unsafe { vbslq_f32(m, a.0, b.0) })
+    }
+    #[inline(always)]
+    pub(super) unsafe fn to_array(v: V) -> [f32; 4] {
+        let mut out = [0.0f32; 4];
+        unsafe { vst1q_f32(out.as_mut_ptr(), v.0) };
+        out
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+mod v4 {
+    use core::arch::x86_64::*;
+    #[derive(Clone, Copy)]
+    pub(super) struct V(__m128);
+    #[inline(always)]
+    pub(super) unsafe fn splat(x: f32) -> V { V(unsafe { _mm_set1_ps(x) }) }
+    #[inline(always)]
+    pub(super) unsafe fn load(p: *const f32) -> V { V(unsafe { _mm_loadu_ps(p) }) }
+    #[inline(always)]
+    pub(super) unsafe fn add(a: V, b: V) -> V { V(unsafe { _mm_add_ps(a.0, b.0) }) }
+    #[inline(always)]
+    pub(super) unsafe fn sub(a: V, b: V) -> V { V(unsafe { _mm_sub_ps(a.0, b.0) }) }
+    #[inline(always)]
+    pub(super) unsafe fn mul(a: V, b: V) -> V { V(unsafe { _mm_mul_ps(a.0, b.0) }) }
+    /// Rust's `max`: the non-NaN operand wins.
+    #[inline(always)]
+    pub(super) unsafe fn max(a: V, b: V) -> V {
+        let m = unsafe { _mm_max_ps(a.0, b.0) };
+        let b_nan = unsafe { _mm_cmpunord_ps(b.0, b.0) };
+        V(unsafe { _mm_or_ps(_mm_and_ps(b_nan, a.0), _mm_andnot_ps(b_nan, m)) })
+    }
+    /// `a` where `a < b` (ordered), else `b`.
+    #[inline(always)]
+    pub(super) unsafe fn lt_select(a: V, b: V) -> V {
+        let m = unsafe { _mm_cmplt_ps(a.0, b.0) };
+        V(unsafe { _mm_or_ps(_mm_and_ps(m, a.0), _mm_andnot_ps(m, b.0)) })
+    }
+    #[inline(always)]
+    pub(super) unsafe fn to_array(v: V) -> [f32; 4] {
+        let mut out = [0.0f32; 4];
+        unsafe { _mm_storeu_ps(out.as_mut_ptr(), v.0) };
+        out
+    }
+}
+
+#[cfg(any(test, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
+fn min_dist2_scalar(lo: &[f32], hi: &[f32], k0: usize, k1: usize, i: usize, yy: f32, best: f32) -> f32 {
+    let mut best = best;
+    for k in k0..=k1 {
+        let dx = k as f32 - i as f32;
+        let dx2 = dx * dx;
+        if dx2 >= best { continue; }
+        let dy = (lo[k] - yy).max(yy - hi[k]).max(0.0);
+        let d2 = dx2 + dy * dy;
+        if d2 < best { best = d2; }
+    }
+    best
+}
+
+/// Nearest squared distance from `(i, yy)` to the spans `lo[k]..=hi[k]` over `k0..=k1`.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn min_dist2(lo: &[f32], hi: &[f32], k0: usize, k1: usize, i: usize, yy: f32, mut best: f32) -> f32 {
+    debug_assert!(k0 <= k1 && k1 < lo.len() && lo.len() == hi.len());
+    let mut k = k0;
+    if k1 >= k0 + 3 {
+        // SAFETY: `k0 <= k1 < lo.len() == hi.len()`. Each `load` reads four `f32` at `k` with
+        // `k + 4 <= k1 + 1`, so `k + 3 <= k1` stays inside both slices.
+        unsafe {
+            let iv = v4::splat(i as f32);
+            let yv = v4::splat(yy);
+            let zero = v4::splat(0.0);
+            let ramp = v4::load([0.0f32, 1.0, 2.0, 3.0].as_ptr());
+            let mut bestv = v4::splat(best);
+            let end = k1 + 1;
+            while k + 4 <= end {
+                let kv = v4::add(v4::splat(k as f32), ramp);
+                let dx = v4::sub(kv, iv);
+                let dx2 = v4::mul(dx, dx);
+                let lov = v4::load(lo.as_ptr().add(k));
+                let hiv = v4::load(hi.as_ptr().add(k));
+                let dy = v4::max(v4::max(v4::sub(lov, yv), v4::sub(yv, hiv)), zero);
+                let d2 = v4::add(dx2, v4::mul(dy, dy));
+                bestv = v4::lt_select(d2, bestv);
+                k += 4;
+            }
+            for x in v4::to_array(bestv) { if x < best { best = x; } }
+        }
+    }
+    while k <= k1 {
+        let dx = k as f32 - i as f32;
+        let dx2 = dx * dx;
+        if dx2 < best {
+            let dy = (lo[k] - yy).max(yy - hi[k]).max(0.0);
+            let d2 = dx2 + dy * dy;
+            if d2 < best { best = d2; }
+        }
+        k += 1;
+    }
+    best
+}
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+fn min_dist2(lo: &[f32], hi: &[f32], k0: usize, k1: usize, i: usize, yy: f32, best: f32) -> f32 {
+    min_dist2_scalar(lo, hi, k0, k1, i, yy, best)
+}
+
+/// The fill and bloom image of a trace, from its curve, plot size, columns and colours.
+fn trace_image(plot: Rect, st: &SpectrumSettings, curve: &Curve, n: usize, nv: usize, f_min: f32, f_max: f32) -> Image {
     let alpha = st.opacity.clamp(0.0, 1.0);
     let multi = st.style == SpectrumStyle::Multicolour;
     let step = plot.w / n as f32;
-    // The trace runs edge to edge, or stops on the last column below Nyquist.
     let x_end = if nv >= n { plot.w } else { (nv as f32 - 0.5) * step };
-    if !(x_end > 0.0) { return; }
-    let curve = Curve::new(&columns[..nv]);
     let colour_at_x = |x: f32| -> Color {
         if multi { let t = (x / plot.w).clamp(0.0, 1.0); st.ramp_colour(t, f_min * (f_max / f_min).powf(t)) } else { st.trace_colour() }
     };
-
     // Fill and bloom image. Two texels per scene unit while that stays cheap.
     let area = plot.w * plot.h;
     let res = if area * 4.0 <= 800_000.0 { 2.0 } else { (800_000.0 / area).sqrt().clamp(0.5, 2.0) };
@@ -654,15 +785,7 @@ fn paint_trace(scene: &mut Scene, plot: Rect, st: &SpectrumSettings, columns: &[
             let mut core = 0.0;
             let mut g = 0.0;
             if yy >= g0 && yy <= g1 {
-                let mut best = reach * reach;
-                for k in k0..=k1 {
-                    let dx = k as f32 - i as f32;
-                    let dx2 = dx * dx;
-                    if dx2 >= best { continue; }
-                    let dy = (lo[k] - yy).max(yy - hi[k]).max(0.0);
-                    let d2 = dx2 + dy * dy;
-                    if d2 < best { best = d2; }
-                }
+                let best = min_dist2(&lo, &hi, k0, k1, i, yy, reach * reach);
                 if best < reach * reach {
                     let d = best.sqrt();
                     let fade = 1.0 - d / reach;
@@ -679,7 +802,127 @@ fn paint_trace(scene: &mut Scene, plot: Rect, st: &SpectrumSettings, columns: &[
             px[j * w + i] = (a << 24) | (ch(cr, hr) << 16) | (ch(cg, hg) << 8) | ch(cb, hb);
         }
     }
-    scene.image(&Arc::new(Image::new(w as u32, h as u32, px)), plot, 1.0);
+    Image::new(w as u32, h as u32, px)
+}
+
+struct TraceKey {
+    plot_w: u32,
+    plot_h: u32,
+    n: usize,
+    nv: usize,
+    columns: Vec<u32>,
+    f_min: u32,
+    f_max: u32,
+    style: SpectrumStyle,
+    opacity: u32,
+    bloom: u32,
+    palette: SpectrumPalette,
+    standard: u32,
+    range: [u32; 7],
+}
+
+impl TraceKey {
+    fn empty(st: &SpectrumSettings) -> Self {
+        Self { plot_w: 0, plot_h: 0, n: 0, nv: 0, columns: Vec::new(), f_min: 0, f_max: 0, style: st.style, opacity: 0, bloom: 0, palette: st.palette, standard: 0, range: st.range }
+    }
+    fn set(&mut self, plot: Rect, st: &SpectrumSettings, columns: &[f32], nv: usize, f_min: f32, f_max: f32) {
+        self.plot_w = plot.w.to_bits();
+        self.plot_h = plot.h.to_bits();
+        self.n = columns.len();
+        self.nv = nv;
+        self.f_min = f_min.to_bits();
+        self.f_max = f_max.to_bits();
+        self.style = st.style;
+        self.opacity = st.opacity.to_bits();
+        self.bloom = st.bloom.to_bits();
+        self.palette = st.palette;
+        self.standard = st.standard;
+        self.range = st.range;
+        self.columns.clear();
+        self.columns.extend(columns[..nv].iter().map(|v| v.to_bits()));
+    }
+    fn matches(&self, plot: Rect, st: &SpectrumSettings, columns: &[f32], nv: usize, f_min: f32, f_max: f32) -> bool {
+        self.plot_w == plot.w.to_bits()
+            && self.plot_h == plot.h.to_bits()
+            && self.n == columns.len()
+            && self.nv == nv
+            && self.f_min == f_min.to_bits()
+            && self.f_max == f_max.to_bits()
+            && self.style == st.style
+            && self.opacity == st.opacity.to_bits()
+            && self.bloom == st.bloom.to_bits()
+            && self.palette == st.palette
+            && self.standard == st.standard
+            && self.range == st.range
+            && self.columns.len() == nv
+            && self.columns.iter().zip(columns[..nv].iter()).all(|(a, b)| *a == b.to_bits())
+    }
+}
+
+struct TraceCache {
+    entries: Vec<(TraceKey, Arc<Image>, u64)>,
+    tick: u64,
+    bytes: usize,
+}
+
+thread_local! {
+    // Trace images by every input that changes a pixel, so unchanged repaints reuse them.
+    static TRACE_CACHE: RefCell<TraceCache> = RefCell::new(TraceCache { entries: Vec::new(), tick: 0, bytes: 0 });
+}
+
+const TRACE_CACHE_LEN: usize = 8;
+const TRACE_CACHE_BYTES: usize = 16 << 20;
+
+fn trace_cache_insert(cache: &mut TraceCache, key: TraceKey, img: Arc<Image>, tick: u64) -> bool {
+    let bytes = img.px.len() * 4;
+    // An image larger than the whole budget is painted and not kept.
+    if bytes > TRACE_CACHE_BYTES { return false; }
+    cache.bytes += bytes;
+    cache.entries.push((key, img, tick));
+    while cache.entries.len() > TRACE_CACHE_LEN || (cache.bytes > TRACE_CACHE_BYTES && cache.entries.len() > 1) {
+        let old = cache.entries.iter().enumerate().min_by_key(|(_, (_, _, t))| *t).map(|(i, _)| i).unwrap();
+        let entry = cache.entries.remove(old);
+        cache.bytes -= entry.1.px.len() * 4;
+    }
+    true
+}
+
+fn cached_trace_image(plot: Rect, st: &SpectrumSettings, columns: &[f32], curve: &Curve, nv: usize, f_min: f32, f_max: f32) -> Arc<Image> {
+    // Tiny pictures stay on the plain path: a lookup costs more than it can save there.
+    if plot.w * plot.h < 1024.0 {
+        return Arc::new(trace_image(plot, st, curve, columns.len(), nv, f_min, f_max));
+    }
+    TRACE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.tick += 1;
+        let tick = cache.tick;
+        if let Some((_, img, t)) = cache.entries.iter_mut().find(|(k, _, _)| k.matches(plot, st, columns, nv, f_min, f_max)) {
+            *t = tick;
+            return img.clone();
+        }
+        let img = Arc::new(trace_image(plot, st, curve, columns.len(), nv, f_min, f_max));
+        let mut key = TraceKey::empty(st);
+        key.set(plot, st, columns, nv, f_min, f_max);
+        trace_cache_insert(&mut cache, key, img.clone(), tick);
+        img
+    })
+}
+
+fn paint_trace(scene: &mut Scene, plot: Rect, st: &SpectrumSettings, columns: &[f32], hold: Option<&[f32]>, nv: usize, f_min: f32, f_max: f32) {
+    let n = columns.len();
+    let alpha = st.opacity.clamp(0.0, 1.0);
+    let multi = st.style == SpectrumStyle::Multicolour;
+    let step = plot.w / n as f32;
+    // The trace runs edge to edge, or stops on the last column below Nyquist.
+    let x_end = if nv >= n { plot.w } else { (nv as f32 - 0.5) * step };
+    if !(x_end > 0.0) { return; }
+    let curve = Curve::new(&columns[..nv]);
+    let colour_at_x = |x: f32| -> Color {
+        if multi { let t = (x / plot.w).clamp(0.0, 1.0); st.ramp_colour(t, f_min * (f_max / f_min).powf(t)) } else { st.trace_colour() }
+    };
+
+    let image = cached_trace_image(plot, st, columns, &curve, nv, f_min, f_max);
+    scene.image(&image, plot, 1.0);
 
     // Vector traces: peak hold first (dimmer, thinner), then the line with a hot core.
     let count = (x_end.ceil() as usize).max(2);
@@ -861,5 +1104,140 @@ mod tests {
         let c = Curve::new(&v);
         for (i, x) in v.iter().enumerate() { assert!((c.at(i as f32) - x).abs() < 1e-5); }
         for k in 0..600 { let y = c.at(k as f32 * 0.01); assert!((-1e-4..=10.0001).contains(&y)); }
+    }
+
+    fn trace_plain(plot: Rect, st: &SpectrumSettings, cols: &[f32], nv: usize, f_min: f32, f_max: f32) -> (u32, u32, Vec<u32>) {
+        let curve = Curve::new(&cols[..nv]);
+        let img = trace_image(plot, st, &curve, cols.len(), nv, f_min, f_max);
+        (img.w, img.h, img.px.to_vec())
+    }
+
+    fn trace_cached(plot: Rect, st: &SpectrumSettings, cols: &[f32], nv: usize, f_min: f32, f_max: f32) -> Arc<Image> {
+        let curve = Curve::new(&cols[..nv]);
+        cached_trace_image(plot, st, cols, &curve, nv, f_min, f_max)
+    }
+
+    #[test]
+    fn trace_image_cache_matches_plain_for_every_input() {
+        let (cols, _, _) = demo();
+        let nv = 50;
+        let plot = Rect::new(10.0, 20.0, 240.0, 120.0);
+        let mut st = SpectrumSettings::default();
+        st.style = SpectrumStyle::Multicolour;
+        st.palette = SpectrumPalette::Range;
+        let plain = |st: &SpectrumSettings, cols: &[f32], plot: Rect, nv: usize, f_min: f32, f_max: f32| trace_plain(plot, st, cols, nv, f_min, f_max);
+        TRACE_CACHE.with(|c| { let mut c = c.borrow_mut(); c.entries.clear(); c.bytes = 0; });
+        let first = trace_cached(plot, &st, &cols, nv, 20.0, 20000.0);
+        assert_eq!((first.w, first.h, first.px.to_vec()), plain(&st, &cols, plot, nv, 20.0, 20000.0));
+        assert_eq!(first.id, trace_cached(plot, &st, &cols, nv, 20.0, 20000.0).id, "same inputs must reuse the image");
+        // Moving the plot keeps the image; changing any input it depends on rebuilds the plain pixels.
+        assert_eq!(first.id, trace_cached(Rect::new(30.0, 40.0, 240.0, 120.0), &st, &cols, nv, 20.0, 20000.0).id);
+        let check = |st: &SpectrumSettings, cols: &[f32], plot: Rect, nv: usize, f_min: f32, f_max: f32| {
+            let got = trace_cached(plot, st, cols, nv, f_min, f_max);
+            assert_eq!((got.w, got.h, got.px.to_vec()), plain(st, cols, plot, nv, f_min, f_max));
+        };
+        let mut c2 = cols.clone(); c2[3] += 1.0;
+        check(&st, &c2, plot, nv, 20.0, 20000.0);
+        let mut c3 = cols.clone(); c3.push(-40.0);
+        check(&st, &c3, plot, nv, 20.0, 20000.0);
+        check(&st, &cols, Rect::new(10.0, 20.0, 260.0, 120.0), nv, 20.0, 20000.0);
+        check(&st, &cols, Rect::new(10.0, 20.0, 240.0, 140.0), nv, 20.0, 20000.0);
+        check(&st, &cols, plot, nv - 1, 20.0, 20000.0);
+        check(&st, &cols, plot, nv, 30.0, 20000.0);
+        check(&st, &cols, plot, nv, 20.0, 24000.0);
+        let mut s2 = st.clone(); s2.style = SpectrumStyle::Standard;
+        check(&s2, &cols, plot, nv, 20.0, 20000.0);
+        let mut s3 = st.clone(); s3.opacity = 0.4;
+        check(&s3, &cols, plot, nv, 20.0, 20000.0);
+        let mut s4 = st.clone(); s4.bloom = 0.3;
+        check(&s4, &cols, plot, nv, 20.0, 20000.0);
+        let mut s5 = st.clone(); s5.palette = SpectrumPalette::Amber;
+        check(&s5, &cols, plot, nv, 20.0, 20000.0);
+        let mut s6 = st.clone(); s6.palette = SpectrumPalette::Accent; s6.standard = 0xff112233;
+        check(&s6, &cols, plot, nv, 20.0, 20000.0);
+        let mut s7 = st.clone(); s7.range[2] = 0xff00ff00;
+        check(&s7, &cols, plot, nv, 20.0, 20000.0);
+        check(&st, &cols, Rect::new(10.0, 20.0, 16.0, 16.0), nv, 20.0, 20000.0);
+        // After clearing the cache (a reset), the same inputs build the same pixels again.
+        TRACE_CACHE.with(|c| { let mut c = c.borrow_mut(); c.entries.clear(); c.bytes = 0; });
+        let fresh = trace_cached(plot, &st, &cols, nv, 20.0, 20000.0);
+        assert_eq!((fresh.w, fresh.h, fresh.px.to_vec()), plain(&st, &cols, plot, nv, 20.0, 20000.0));
+        assert_ne!(fresh.id, first.id);
+    }
+
+    #[test]
+    fn min_dist2_lanes_match_scalar() {
+        let mut seed = 0x1234_5678u64;
+        let mut rnd = || { seed ^= seed >> 12; seed ^= seed << 25; seed ^= seed >> 27; seed.wrapping_mul(0x2545_F491_4F6C_DD1D) };
+        for case in 0..2000 {
+            let len = 1 + (rnd() % 40) as usize;
+            let mut lo = vec![0.0f32; len];
+            let mut hi = vec![0.0f32; len];
+            for j in 0..len {
+                let (a, b) = (((rnd() % 2000) as f32) / 20.0 - 50.0, ((rnd() % 2000) as f32) / 20.0 - 50.0);
+                lo[j] = a.min(b);
+                hi[j] = a.max(b);
+                if case % 7 == 0 && rnd() % 13 == 0 { lo[j] = f32::NAN; }
+                if case % 7 == 0 && rnd() % 17 == 0 { hi[j] = f32::NAN; }
+                if case % 11 == 0 && rnd() % 19 == 0 { lo[j] = f32::INFINITY; }
+                if case % 11 == 0 && rnd() % 23 == 0 { hi[j] = f32::NEG_INFINITY; }
+                if case % 5 == 0 && rnd() % 11 == 0 { lo[j] = -0.0; }
+                if case % 5 == 0 && rnd() % 13 == 0 { hi[j] = 0.0; }
+            }
+            let i = (rnd() % len as u64) as usize;
+            let yy = ((rnd() % 2000) as f32) / 20.0 - 50.0;
+            let k0 = (rnd() % (i as u64 + 1)) as usize;
+            let k1 = (i + (rnd() % (len - i) as u64) as usize).min(len - 1);
+            let best = [225.0f32, 1.0, 0.0, f32::NAN, f32::INFINITY][(rnd() % 5) as usize];
+            let a = min_dist2_scalar(&lo, &hi, k0, k1, i, yy, best);
+            let b = min_dist2(&lo, &hi, k0, k1, i, yy, best);
+            assert_eq!(a.to_bits(), b.to_bits(), "case {case}: i={i} k0={k0} k1={k1} yy={yy} best={best}");
+        }
+    }
+
+    #[test]
+    fn level_curve_table_matches_level_curve() {
+        let table = level_curve_table();
+        for v in 0..=255u8 { assert_eq!(table[v as usize], level_curve(v)); }
+    }
+
+    #[test]
+    fn trace_cache_limits_entries_and_bytes() {
+        let st = SpectrumSettings::default();
+        let img = Arc::new(Image::new(780, 330, vec![0u32; 780 * 330]));
+        let mut cache = TraceCache { entries: Vec::new(), tick: 0, bytes: 0 };
+        for i in 0..12u64 {
+            let mut key = TraceKey::empty(&st);
+            key.plot_w = i as u32;
+            assert!(trace_cache_insert(&mut cache, key, img.clone(), i + 1));
+        }
+        assert_eq!(cache.entries.len(), 8);
+        assert_eq!(cache.bytes, 8 * 780 * 330 * 4);
+        assert_eq!(cache.entries.iter().map(|e| e.0.plot_w).collect::<Vec<_>>(), (4..12).collect::<Vec<_>>());
+        // A hit keeps an old image alive; the least recently used one goes first.
+        cache.entries[0].2 = 13;
+        let mut key = TraceKey::empty(&st);
+        key.plot_w = 100;
+        assert!(trace_cache_insert(&mut cache, key, img.clone(), 14));
+        assert_eq!(cache.entries.len(), 8);
+        assert!(cache.entries.iter().any(|e| e.0.plot_w == 4), "touched entry stays");
+        assert!(!cache.entries.iter().any(|e| e.0.plot_w == 5), "least recent entry goes");
+        // A 3840x2160 plot makes a 1920x1080 image: two fit in 16 MB.
+        let big = Arc::new(Image::new(1920, 1080, vec![0u32; 1920 * 1080]));
+        let mut cache = TraceCache { entries: Vec::new(), tick: 0, bytes: 0 };
+        for i in 0..12u64 {
+            let mut key = TraceKey::empty(&st);
+            key.plot_w = i as u32;
+            assert!(trace_cache_insert(&mut cache, key, big.clone(), i + 1));
+        }
+        assert_eq!(cache.entries.len(), 2);
+        assert_eq!(cache.bytes, 2 * 1920 * 1080 * 4);
+        assert!(cache.bytes <= 16 << 20);
+        // An image larger than the whole budget is painted and not kept.
+        let huge = Arc::new(Image::new(2500, 2000, vec![0u32; 2500 * 2000]));
+        let mut key = TraceKey::empty(&st);
+        key.plot_w = 99;
+        assert!(!trace_cache_insert(&mut cache, key, huge, 99));
+        assert_eq!(cache.entries.len(), 2);
     }
 }
