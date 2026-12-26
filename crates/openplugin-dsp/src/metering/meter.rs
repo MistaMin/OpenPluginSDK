@@ -188,10 +188,27 @@ impl VuIec {
     /// One sample; returns the needle position (linear, RMS-calibrated).
     #[inline]
     pub fn next(&mut self, x: f32) -> f32 {
-        self.process(&[x]);
+        self.feed(&[x]);
         crate::finite_f32(self.y)
     }
 
+    /// Runs the kernel of the rate. Comparisons with factor 1 first, not a `match`: the
+    /// compiler then splits a caller's loop over `next` by the factor.
+    #[inline(always)]
+    fn feed(&mut self, block: &[f32]) {
+        let factor = self.rectifier.factor;
+        if factor < 2 {
+            self.run::<1>(block);
+        } else if factor < 4 {
+            self.run::<2>(block);
+        } else if factor < 8 {
+            self.run::<4>(block);
+        } else {
+            self.run::<8>(block);
+        }
+    }
+
+    #[inline(always)]
     fn run<const F: usize>(&mut self, block: &[f32]) {
         let (batches, rest) = block.split_at(if F == 1 { 0 } else { block.len() / 4 * 4 });
         for x in batches.chunks_exact(4) {
@@ -219,12 +236,7 @@ impl VuIec {
     /// Feeds a block and returns the needle position after its last sample
     /// (linear, RMS-calibrated). Non-finite samples count as 0. Realtime-safe.
     pub fn process(&mut self, block: &[f32]) -> f32 {
-        match self.rectifier.factor {
-            8 => self.run::<8>(block),
-            4 => self.run::<4>(block),
-            2 => self.run::<2>(block),
-            _ => self.run::<1>(block),
-        }
+        self.feed(block);
         self.y as f32
     }
 

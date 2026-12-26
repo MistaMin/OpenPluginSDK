@@ -235,14 +235,18 @@ pub(crate) fn interpolator(factor: usize) -> Taps {
 const LINE: usize = 80;
 
 /// The oversampling rectifier of [`Ppm`] and [`crate::VuIec`].
+///
+/// Aligned, so that no row of `taps` lies across a memory page; in this order, so that the
+/// compiler sees that a write to `line` changes neither `factor` nor `end`.
 #[derive(Clone, Copy, Debug)]
+#[repr(C, align(16))]
 pub(crate) struct Rectifier {
     pub(crate) factor: usize,
+    end: usize,
     taps: Taps,
     /// The input in order, the newest sample just before `end`. When the line is full,
     /// its last `TAPS - 1` samples move to the start.
     line: [f32; LINE],
-    end: usize,
 }
 
 /// `sum + taps * x` in four lanes, two roundings each. Written out because the compiler
@@ -409,7 +413,8 @@ impl Ppm {
     /// One sample; returns the linear reading.
     #[inline]
     pub fn next(&mut self, x: f32) -> f32 {
-        self.process(&[x])
+        self.feed(&[x]);
+        self.level
     }
 
     /// One detector step: each stage charges towards `v` while it is above
@@ -450,6 +455,23 @@ impl Ppm {
         }
     }
 
+    /// Runs the kernel of the rate. Comparisons with factor 1 first, not a `match`: the
+    /// compiler then splits a caller's loop over `next` by the factor.
+    #[inline(always)]
+    fn feed(&mut self, block: &[f32]) {
+        let factor = self.rectifier.factor;
+        if factor < 2 {
+            self.run::<1>(block);
+        } else if factor < 4 {
+            self.run::<2>(block);
+        } else if factor < 8 {
+            self.run::<4>(block);
+        } else {
+            self.run::<8>(block);
+        }
+    }
+
+    #[inline(always)]
     fn run<const F: usize>(&mut self, block: &[f32]) {
         let mut stage = self.stage;
         for &x in block {
@@ -462,12 +484,7 @@ impl Ppm {
 
     /// A block; returns the reading at its end.
     pub fn process(&mut self, block: &[f32]) -> f32 {
-        match self.rectifier.factor {
-            8 => self.run::<8>(block),
-            4 => self.run::<4>(block),
-            2 => self.run::<2>(block),
-            _ => self.run::<1>(block),
-        }
+        self.feed(block);
         self.level
     }
 
