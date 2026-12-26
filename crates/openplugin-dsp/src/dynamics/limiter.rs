@@ -329,6 +329,10 @@ impl Limiter {
             return;
         }
         let frames = channels[..nc].iter().map(|c| c.len()).min().unwrap_or(0);
+        if frames < intersample::SMALL {
+            self.process_frames(channels, nc, frames);
+            return;
+        }
         let mut peaks = [0.0f32; intersample::CHUNK];
         let mut gains = [0.0f32; intersample::CHUNK];
         let mut inputs = [0.0f32; intersample::CHUNK];
@@ -366,6 +370,54 @@ impl Limiter {
             // 6. The audio: delayed by `delay` frames and multiplied by the gains.
             self.block_audio(channels, nc, start, gains, inputs);
             start += len;
+        }
+    }
+
+    /// `process` for a call of fewer than `intersample::SMALL` frames: the baseline's
+    /// per-frame loop, step for step (the detector is read frame by frame, the gain
+    /// steps are `gain_of`, and the audio is delayed as before), with the zero count kept.
+    fn process_frames(&mut self, channels: &mut [&mut [f32]], nc: usize, frames: usize) {
+        if self.true_peak {
+            self.detector.begin_frames(nc);
+        }
+        for i in 0..frames {
+            // 1-2. Measure the frame.
+            let mut peak = 0.0f32;
+            let target = if self.true_peak {
+                for (c, ch) in channels[..nc].iter().enumerate() {
+                    peak = peak.max(self.detector.push(c, ch[i]));
+                }
+                self.detector.advance();
+                self.ceiling * self.margin
+            } else {
+                // The sample the true-peak detector would be reporting on: `DELAY` frames back.
+                let mut at = self.audio_pos + self.lookahead;
+                if at >= self.delay {
+                    at -= self.delay;
+                }
+                for c in 0..nc {
+                    peak = peak.max(self.audio[c * self.delay + at].abs());
+                }
+                self.ceiling
+            };
+            // 3. to 5. The gain of the frame.
+            let g = self.gain_of(peak, target);
+            // 6. Delay the audio and apply the gain.
+            for (c, ch) in channels[..nc].iter_mut().enumerate() {
+                let x = if ch[i].is_finite() { ch[i] } else { 0.0 };
+                let slot = c * self.delay + self.audio_pos;
+                let delayed = self.audio[slot];
+                self.audio[slot] = x;
+                ch[i] = delayed * g;
+                self.zeros[c] = if x.to_bits() == 0 { (self.zeros[c] + 1).min(self.delay) } else { 0 };
+            }
+            self.audio_pos += 1;
+            if self.audio_pos == self.delay {
+                self.audio_pos = 0;
+            }
+        }
+        if self.true_peak {
+            self.detector.end_frames(nc);
         }
     }
 
@@ -447,6 +499,7 @@ impl Limiter {
 
     /// The gain of one frame from its peak (steps 2 to 5 of the module docs).
     /// The frame's index is `self.n`, which advances.
+    #[inline(always)]
     fn gain_of(&mut self, peak: f32, target: f32) -> f32 {
         // 2. The gain the frame requires. A reading that overflowed to infinity gives gain 0.
         let u = if peak <= target {
@@ -691,7 +744,7 @@ mod tests {
                 let mut fast = Limiter::prepare_with_hold(48_000.0, 2, lookahead, 40.0, hold);
                 fast.set_true_peak(true_peak);
                 let mut plain = fast.clone();
-                let (mut at, lens) = (0usize, [1usize, 63, 64, 65, 1000, 4096, 37, 300, 7]);
+                let (mut at, lens) = (0usize, [1usize, 2, 15, 16, 63, 64, 65, 1000, 4096, 37, 300, 7]);
                 for round in 0..60 {
                     let len = lens[round % lens.len()];
                     if round % 9 == 4 {

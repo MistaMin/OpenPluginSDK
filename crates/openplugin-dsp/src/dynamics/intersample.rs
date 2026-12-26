@@ -97,6 +97,10 @@ const LANES: usize = 8;
 /// the largest point. The fit is capped just above that.
 const CREST_CAP: f32 = 1.025;
 
+/// Calls of fewer frames than this go frame by frame in the limiter (`push` and
+/// `advance`): the group set-up costs more than the skips save on so few frames.
+pub(crate) const SMALL: usize = 16;
+
 /// The sharp interpolator's continuous kernel: `sinc(t)` under a Hann window
 /// that reaches zero at `DELAY + 1`.
 fn sharp_kernel(t: f64) -> f64 {
@@ -362,30 +366,7 @@ impl InterSample {
                 }
                 for k in k0..k1 {
                     // Window of frame k: the N samples ending at it.
-                    let w = &line[k + 1..k + 1 + N];
-                    // Sharp: the previous interval's last point, sample i, the seven
-                    // points between, sample i + 1. Every centre has both neighbours.
-                    let f = folded_sum(w, sharp);
-                    let seq = [*last, w[DELAY - 1], f[0] + f[4], f[1] + f[5], f[2] + f[6], f[3], f[2] - f[6], f[1] - f[5], f[0] - f[4], w[DELAY]];
-                    *last = seq[SHARP_OVER];
-                    // The largest point, and the crest of the lobe it sits on. (Two
-                    // lobes whose tops both fall inside one sample interval would need a
-                    // component above the sample rate, so fitting the largest is enough.)
-                    let mut top = 0.0f32;
-                    let mut at = 1;
-                    for (q, v) in seq.iter().enumerate().take(SHARP_OVER + 1).skip(1) {
-                        let m = v.abs();
-                        at = if m > top { q } else { at };
-                        top = top.max(m);
-                    }
-                    let mut peak = crest(seq[at - 1], seq[at], seq[at + 1]);
-                    // The meter's three points between the samples and the short filter's
-                    // four at the odd eighths, at their own grid points with no fit.
-                    let mid = folded_sum(&w[DELAY - METER_TAPS / 2..DELAY + METER_TAPS / 2], others);
-                    for v in [mid[0] + mid[4], mid[1], mid[0] - mid[4], mid[2] + mid[6], mid[3] + mid[7], mid[3] - mid[7], mid[2] - mid[6]] {
-                        peak = peak.max(v.abs());
-                    }
-                    peaks[k] = peaks[k].max(peak);
+                    peaks[k] = peaks[k].max(frame_peak(&line[k + 1..k + 1 + N], last, sharp, others));
                 }
             }
         }
@@ -406,6 +387,74 @@ impl InterSample {
         }
         self.pos = (self.pos + len) % N;
     }
+
+    /// Starts a run of frames read one by one with `push` and `advance`: brings `last`
+    /// up to date where a skipped group left it stale.
+    pub(crate) fn begin_frames(&mut self, channels: usize) {
+        for c in 0..channels {
+            if std::mem::replace(&mut self.stale[c], false) {
+                let end = self.end[c];
+                let f = folded_sum(&self.ring[c * 2 * N + end..c * 2 * N + end + N], &self.sharp);
+                self.last[c] = f[0] - f[4];
+            }
+        }
+    }
+
+    /// Feeds channel `c` its sample of the current frame, as `read` does, and returns
+    /// the peak of the frame. Call once per channel, then `advance`.
+    pub(crate) fn push(&mut self, c: usize, x: f32) -> f32 {
+        let x = if x.is_finite() && x.abs() > 1.0e-30 { x } else { 0.0 };
+        let base = c * 2 * N + self.pos;
+        self.ring[base] = x;
+        self.ring[base + N] = x;
+        frame_peak(&self.ring[base + 1..base + 1 + N], &mut self.last[c], &self.sharp, &self.others)
+    }
+
+    /// Steps to the next frame, after every channel was pushed.
+    pub(crate) fn advance(&mut self) {
+        self.pos = if self.pos + 1 == N { 0 } else { self.pos + 1 };
+    }
+
+    /// Ends a run of pushed frames over the first `channels` channels. No quiet run
+    /// is counted across it (its count restarts at 0, which is safe), and the ends
+    /// follow the ring.
+    pub(crate) fn end_frames(&mut self, channels: usize) {
+        for c in 0..channels {
+            self.quiet[c] = 0;
+            self.end[c] = self.pos;
+        }
+        self.quiet[channels..].fill(0);
+    }
+
+}
+
+/// The peak of the frame whose window `w` is the N samples ending at it. `last` is
+/// the sharp interpolator's last point before the frame, and this sets it to the frame's.
+#[inline(always)]
+fn frame_peak(w: &[f32], last: &mut f32, sharp: &[[f32; LANES]], others: &[[f32; LANES]]) -> f32 {
+    // Sharp: the previous interval's last point, sample i, the seven
+    // points between, sample i + 1. Every centre has both neighbours.
+    let f = folded_sum(w, sharp);
+    let seq = [*last, w[DELAY - 1], f[0] + f[4], f[1] + f[5], f[2] + f[6], f[3], f[2] - f[6], f[1] - f[5], f[0] - f[4], w[DELAY]];
+    *last = seq[SHARP_OVER];
+    // The largest point, and the crest of the lobe it sits on. (Two
+    // lobes whose tops both fall inside one sample interval would need a
+    // component above the sample rate, so fitting the largest is enough.)
+    let mut top = 0.0f32;
+    let mut at = 1;
+    for (q, v) in seq.iter().enumerate().take(SHARP_OVER + 1).skip(1) {
+        let m = v.abs();
+        at = if m > top { q } else { at };
+        top = top.max(m);
+    }
+    let mut peak = crest(seq[at - 1], seq[at], seq[at + 1]);
+    // The meter's three points between the samples and the short filter's
+    // four at the odd eighths, at their own grid points with no fit.
+    let mid = folded_sum(&w[DELAY - METER_TAPS / 2..DELAY + METER_TAPS / 2], others);
+    for v in [mid[0] + mid[4], mid[1], mid[0] - mid[4], mid[2] + mid[6], mid[3] + mid[7], mid[3] - mid[7], mid[2] - mid[6]] {
+        peak = peak.max(v.abs());
+    }
+    peak
 }
 
 /// Whether no sample of `block` is loud: above `thr` in magnitude and finite
@@ -800,6 +849,36 @@ mod tests {
                 at += len;
             }
             assert!(zeros > 500, "offset {offset}: the quiet run was not skipped ({zeros} zero readings)");
+        }
+    }
+
+    /// The quiet run and the click again, read in blocks of fewer than `SMALL` frames
+    /// (frame by frame) mixed with blocks of 16, 2, 9 and a whole `CHUNK`: the state
+    /// the short reads leave (the run, `last`) carries on exactly.
+    #[test]
+    fn short_and_long_blocks_after_a_quiet_run_read_like_the_plain_detector() {
+        let target = 0.8846f32;
+        for offset in [0usize, 1, 5, 17, 40, 63] {
+            let streams: Vec<Vec<f32>> = (0..2).map(|c| quiet_then_click(offset + 3 * c)).collect();
+            let mut plain = Plain::new(2);
+            let mut fast = InterSample::new(2);
+            let (total, mut at, mut step, mut zeros) = (streams[0].len(), 0usize, 0usize, 0usize);
+            let lens = [1usize, 3, SMALL - 1, SMALL, 2, 9, CHUNK];
+            while at < total {
+                step += 1;
+                let len = lens[step % lens.len()].min(total - at);
+                let mut bufs: Vec<Vec<f32>> = streams.iter().map(|s| s[at..at + len].to_vec()).collect();
+                let refs: Vec<&mut [f32]> = bufs.iter_mut().map(|b| b.as_mut_slice()).collect();
+                let mut peaks = vec![0.0f32; len];
+                fast.read(&refs, 0, target, &mut peaks);
+                for (k, &p) in peaks.iter().enumerate() {
+                    let want = plain.frame(&[streams[0][at + k], streams[1][at + k]]);
+                    assert!(p == want || (p == 0.0 && want <= target), "offset {offset}, frame {}: read {p}, plain {want}", at + k);
+                    zeros += usize::from(p == 0.0);
+                }
+                at += len;
+            }
+            assert!(zeros > 100, "offset {offset}: the long blocks skipped nothing ({zeros} zero readings)");
         }
     }
 }
