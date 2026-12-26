@@ -46,6 +46,8 @@ struct Band {
     bypass: bool,
     solo: bool,
     trim_db: f32,
+    /// `db_to_amp(trim_db)`, recomputed only when the trim changes.
+    trim_amp: f32,
     /// Smoothed linear static gain (trim and solo mute).
     gain: f32,
 }
@@ -92,6 +94,7 @@ impl MultibandCompressor {
             bypass: false,
             solo: false,
             trim_db: 0.0,
+            trim_amp: db_to_amp(0.0),
             gain: 1.0,
         };
         Self {
@@ -160,7 +163,9 @@ impl MultibandCompressor {
     /// Output trim of a band in dB (+-60; NaN keeps the old value).
     pub fn set_band_trim_db(&mut self, band: usize, db: f32) {
         if db.is_finite() {
-            self.band[band.min(self.bands - 1)].trim_db = db.clamp(-60.0, 60.0);
+            let b = &mut self.band[band.min(self.bands - 1)];
+            b.trim_db = db.clamp(-60.0, 60.0);
+            b.trim_amp = db_to_amp(b.trim_db);
         }
     }
 
@@ -180,7 +185,7 @@ impl MultibandCompressor {
     fn retarget(&mut self, snap: bool) {
         let any_solo = self.band[..self.bands].iter().any(|b| b.solo);
         for b in &mut self.band[..self.bands] {
-            let target = if any_solo && !b.solo { 0.0 } else { db_to_amp(b.trim_db) };
+            let target = if any_solo && !b.solo { 0.0 } else { b.trim_amp };
             if snap {
                 b.gain = target;
             } else {
@@ -250,5 +255,37 @@ impl MultibandCompressor {
                 channels[c][i] = if acc.is_finite() { acc } else { 0.0 };
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_trim_matches_db_to_amp() {
+        let mut mb = MultibandCompressor::new(48_000.0, 2, 4, LrOrder::Lr4, &[100.0, 1000.0, 8000.0]);
+        let check = |mb: &MultibandCompressor| {
+            for b in &mb.band[..mb.bands] {
+                assert_eq!(b.trim_amp.to_bits(), db_to_amp(b.trim_db).to_bits());
+            }
+        };
+        check(&mb);
+        for (k, db) in [(0, -12.5f32), (1, 3.25), (2, 0.0), (3, 60.0)] {
+            mb.set_band_trim_db(k, db);
+            check(&mb);
+        }
+        mb.set_band_trim_db(2, f32::NAN);
+        check(&mb);
+        mb.set_band_trim_db(2, 200.0);
+        check(&mb);
+        mb.set_band_solo(1, true);
+        check(&mb);
+        mb.reset();
+        check(&mb);
+        let mut left = vec![0.1f32; 64];
+        let mut right = vec![-0.1f32; 64];
+        mb.process(&mut [&mut left, &mut right]);
+        check(&mb);
     }
 }
