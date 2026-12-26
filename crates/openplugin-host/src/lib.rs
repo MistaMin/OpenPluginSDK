@@ -167,6 +167,11 @@ struct Audio {
     sidechain64: Vec<Vec<f64>>,
     cursor: ParamCursor,
     applied_offline: Option<bool>,
+    /// The plugin was told of an offline render before a block: the next block still releases the
+    /// momentary parameters ([`HostSession::apply_offline`]).
+    release_due: bool,
+    /// False from [`HostSession::new_unprepared`] to [`HostSession::prepare_held`]: no block runs.
+    prepared: bool,
     channels: usize,
     side_channels: usize,
     max_block: usize,
@@ -179,6 +184,11 @@ struct Audio {
     midi_read: usize,
     /// Index into `supported_layouts` last selected.
     layout_index: u32,
+    /// The layout selected before the session was prepared ([`HostSession::prepare_held`]).
+    layout: Option<openplugin_core::IoConfig>,
+    /// The plugin's own state loaded before the session was prepared, for its second load
+    /// ([`HostSession::prepare_held`]).
+    chunk: Vec<u8>,
     /// [`Plugin::note_expressions`], read once at creation.
     expressions: openplugin_core::ExpressionSet,
     /// The MPE receiver of a plugin that asked for MPE ([`Plugin::mpe_input`]):
@@ -315,10 +325,32 @@ impl HostSession {
     ///
     /// Message thread. Allocates the scratch buffers and event queues the audio side then uses.
     pub fn new(
+        plugin: Box<dyn Plugin>,
+        sample_rate: f64,
+        max_block: usize,
+        channels: usize,
+    ) -> Result<Self, UnsupportedRate> {
+        Self::build(plugin, sample_rate, max_block, channels, true)
+    }
+
+    /// [`Self::new`] without the `prepare`, for a shell that has the host's layout, state and values
+    /// for the plugin first: select, load and store them, then call [`Self::prepare_held`]. No block
+    /// runs before that.
+    pub(crate) fn new_unprepared(
+        plugin: Box<dyn Plugin>,
+        sample_rate: f64,
+        max_block: usize,
+        channels: usize,
+    ) -> Result<Self, UnsupportedRate> {
+        Self::build(plugin, sample_rate, max_block, channels, false)
+    }
+
+    fn build(
         mut plugin: Box<dyn Plugin>,
         sample_rate: f64,
         max_block: usize,
         channels: usize,
+        prepare: bool,
     ) -> Result<Self, UnsupportedRate> {
         if !sample_rate_supported(sample_rate) || !plugin.accepts_sample_rate(sample_rate as f32) {
             return Err(UnsupportedRate(sample_rate));
@@ -342,9 +374,11 @@ impl HostSession {
             .unwrap_or(0)
             .min(MAX_AUDIO_CHANNELS);
         let rate = sample_rate as f32;
-        plugin.prepare(rate, max_block, channels);
         let mut cursor = ParamCursor::new(plane.len());
-        cursor.pull(&plane, plugin.as_mut());
+        if prepare {
+            plugin.prepare(rate, max_block, channels);
+            cursor.pull(&plane, plugin.as_mut());
+        }
         let latency = plugin.latency() as u32;
         let declared_max_latency = declared_max(plugin.as_ref());
         let tail = tail_seconds_of(plugin.tail(), rate);
@@ -359,6 +393,8 @@ impl HostSession {
                 sidechain64: (0..side_channels).map(|_| vec![0.0; max_block]).collect(),
                 cursor,
                 applied_offline: None,
+                release_due: false,
+                prepared: prepare,
                 channels,
                 side_channels,
                 max_block,
@@ -368,6 +404,8 @@ impl HostSession {
                 midi_out: Vec::with_capacity(block::MAX_MIDI_OUT),
                 midi_read: 0,
                 layout_index: 0,
+                layout: None,
+                chunk: Vec::new(),
                 expressions,
                 mpe,
             }),
@@ -824,6 +862,46 @@ impl HostSession {
         true
     }
 
+    /// Prepares a session made by [`Self::new_unprepared`], once, as a CLAP host's `activate` does:
+    /// the plugin first hears of an offline render and gets the values stored so far, so what it
+    /// settles only in `prepare` settles on them, and [`Self::latency`] is theirs. A session that
+    /// is prepared stays as it is.
+    ///
+    /// The plugin's own state is loaded again after the `prepare`: a plugin may work its latency
+    /// out only in a `load_state` that finds it prepared. Without that a VST3 host would read a
+    /// wrong latency, hear of the change in the first block, restart the plugin, and so on.
+    ///
+    /// False when a state call did not end within [`STATE_WAIT`].
+    /// Message thread; allocates.
+    pub(crate) fn prepare_held(&self) -> bool {
+        self.with_exclusive(|audio| {
+            if audio.prepared {
+                return;
+            }
+            self.tell_offline(audio);
+            audio.cursor.pull(&self.plane, audio.inner.as_mut());
+            match audio.layout {
+                Some(layout) => audio.inner.prepare_layout(audio.rate, audio.max_block, layout),
+                None => audio.inner.prepare(audio.rate, audio.max_block, audio.channels),
+            }
+            audio.prepared = true;
+            let chunk = std::mem::take(&mut audio.chunk);
+            if !chunk.is_empty() {
+                audio.inner.load_state(&chunk);
+            }
+            // As after every `prepare`: it may have rebuilt the DSP from other values.
+            audio.cursor.invalidate();
+            audio.cursor.pull(&self.plane, audio.inner.as_mut());
+            self.note_latency(audio.inner.latency());
+            self.note_info(audio.inner.info());
+            self.declared_max_latency
+                .store(declared_max(audio.inner.as_ref()), Ordering::Release);
+            self.tail
+                .store(tail_seconds_of(audio.inner.tail(), audio.rate).to_bits(), Ordering::Release);
+        })
+        .is_some()
+    }
+
     /// Resets the plugin now, or, when a state call holds the gate, at the
     /// start of the next block. The Audio Unit shell calls this from its
     /// render thread, so it never waits.
@@ -917,6 +995,9 @@ impl HostSession {
             if !matches!(applied, Ok(true)) {
                 return false;
             }
+            if !audio.prepared {
+                audio.chunk = chunk.to_vec();
+            }
             for (index, value) in session.values.iter().enumerate() {
                 self.plane.store(index, *value);
             }
@@ -949,6 +1030,10 @@ impl HostSession {
                 if let Some(value) = audio.inner.param(info.id) {
                     self.plane.store(index, value);
                 }
+            }
+            if !audio.prepared && !self.state_in_params {
+                // The plugin's own form of what it read, for the load after the `prepare`.
+                audio.chunk = catch_unwind(AssertUnwindSafe(|| audio.inner.save_state())).ok().flatten().unwrap_or_default();
             }
             audio.cursor.invalidate();
             self.note_latency(audio.inner.latency());
@@ -1262,6 +1347,20 @@ impl HostSession {
     }
 
     fn apply_offline(&self, audio: &mut Audio) {
+        self.tell_offline(audio);
+        if std::mem::take(&mut audio.release_due) {
+            let params = audio.inner.info().params;
+            for (index, param) in params.iter().enumerate() {
+                if param.flags.contains(ParamFlags::MOMENTARY) {
+                    self.plane.store(index, param.default);
+                }
+            }
+            release_momentary(audio.inner.as_mut());
+        }
+    }
+
+    /// Tells the plugin the mode the host set, once per change.
+    fn tell_offline(&self, audio: &mut Audio) {
         let flag = self.offline.load(Ordering::Acquire);
         let offline = match flag {
             1 => Some(false),
@@ -1271,15 +1370,7 @@ impl HostSession {
         if let Some(offline) = offline {
             if audio.applied_offline != Some(offline) {
                 audio.inner.set_offline(offline);
-                if offline {
-                    let params = audio.inner.info().params;
-                    for (index, param) in params.iter().enumerate() {
-                        if param.flags.contains(ParamFlags::MOMENTARY) {
-                            self.plane.store(index, param.default);
-                        }
-                    }
-                    release_momentary(audio.inner.as_mut());
-                }
+                audio.release_due = offline;
                 audio.applied_offline = Some(offline);
             }
         }

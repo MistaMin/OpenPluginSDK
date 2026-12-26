@@ -34,6 +34,8 @@ pub use openplugin_host::shell::{
     foreign_kinds, load_foreign_state,
     // ABI 11: the instance's ARA link.
     set_ara_link,
+    // ABI 13: an engine prepared once, with its state and values.
+    create_unprepared, prepare,
     // ABI 12: the instance's session data.
     session_data_attach, session_data_compose, session_data_free, session_data_new, session_data_take_changed,
 };
@@ -1135,6 +1137,22 @@ macro_rules! export_shell {
         ) -> *mut ::std::ffi::c_void {
             $crate::shell::create::<$plugin>(sample_rate, max_block, channels)
                 as *mut ::std::ffi::c_void
+        }
+
+        // ABI 13: an engine prepared once, with its state and values.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_create_unprepared(
+            sample_rate: f64,
+            max_block: u32,
+            channels: u32,
+        ) -> *mut ::std::ffi::c_void {
+            $crate::shell::create_unprepared::<$plugin>(sample_rate, max_block, channels)
+                as *mut ::std::ffi::c_void
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_prepare(instance: *mut ::std::ffi::c_void) -> u32 {
+            unsafe { $crate::shell::prepare(instance as *mut $crate::shell::ShellInstance) }
         }
 
         #[unsafe(no_mangle)]

@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 enum {
-    OP_SHELL_ABI = 12,
+    OP_SHELL_ABI = 13,
     OP_PARAM_LOG = 1,
     OP_PARAM_DISCRETE = 2,
     OP_PARAM_AUTOMATABLE = 4,
@@ -576,6 +576,23 @@ uint32_t op_shell_session_data_compose(const void* data, const uint8_t* blob, ui
 // 1 when the plugin set new data since the last call: tell the host its state changed.
 uint32_t op_shell_session_data_take_changed(const void* data);
 // ---- end of ABI 12 ----------------------------------------------------------
+
+// ---- ABI 13: one prepare, with the state and the values -------------------------
+// op_shell_create prepares the plugin at once, on its default values, and op_shell_set_layout
+// prepares it again. A shell that already holds what the engine starts with (the host's layout,
+// state, values and mode) makes it with op_shell_create_unprepared, calls op_shell_set_layout,
+// op_shell_load_state, op_shell_set_normalized and op_shell_set_offline as needed, and then
+// op_shell_prepare. The plugin is prepared once, with all of that in place, as in CLAP, gets its
+// own state again (a plugin may take its latency only from a load that finds it prepared), and
+// op_shell_latency is the latency of those values. Message thread, both of them.
+//
+// The arguments and failures of op_shell_create. Until op_shell_prepare the calls that make a
+// block return 0, op_shell_set_layout only selects, and op_shell_reset must not be called.
+void* op_shell_create_unprepared(double sample_rate, uint32_t max_block, uint32_t channels);
+// 1 when the engine is prepared (a prepared one stays as it is); 0 for a NULL instance, a plugin
+// that panicked, or a state call on another thread that did not end within 2 seconds.
+uint32_t op_shell_prepare(void* instance);
+// ---- end of ABI 13 ----------------------------------------------------------
 
 #if OP_HAS_TAIL
 // Optional, with -DOP_TAIL=ON: how long the output rings after the input
