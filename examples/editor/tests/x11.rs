@@ -1173,7 +1173,8 @@ mod linux {
             let desc = &*example_editor::lv2_descriptor(0);
             let ui = &*example_editor::lv2ui_descriptor(0);
             assert!(CStr::from_ptr(ui.uri).to_string_lossy().ends_with("#ui"));
-            assert!(example_editor::lv2ui_descriptor(1).is_null());
+            assert!(CStr::from_ptr((*example_editor::lv2ui_descriptor(1)).uri).to_string_lossy().ends_with("#ui_ports"));
+            assert!(example_editor::lv2ui_descriptor(2).is_null());
             assert!((ui.extension_data)(c"http://example.com/nothing".as_ptr()).is_null());
             // An X11 UI needs a parent window that exists, and its own plugin.
             assert!(lv2_instantiate(ui, desc.uri, None, std::ptr::null_mut()).0.is_null(), "no ui:parent");

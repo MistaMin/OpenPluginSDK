@@ -125,12 +125,16 @@ fn ttl_describes_an_x11_ui_driven_by_idle() {
     let resizable = lv2::plugin_ttl_sized(&Probe, Some(true));
     let ui = &resizable[resizable.find("#ui>\n").expect("ui subject")..];
     assert!(ui.contains("a ui:X11UI ;"));
-    assert!(ui.contains("lv2:requiredFeature ui:idleInterface , ui:parent ;"));
+    // Listed twice: the first requires instance-access, the second is for hosts without it.
+    let (first, second) = ui.split_at(ui.find("#ui_ports>\n").expect("second ui subject"));
+    assert!(first.contains("lv2:requiredFeature ui:idleInterface , ui:parent , <http://lv2plug.in/ns/ext/instance-access> ;"));
+    assert!(second.contains("lv2:requiredFeature ui:idleInterface , ui:parent ;"));
+    assert!(second.contains("lv2:optionalFeature <http://lv2plug.in/ns/ext/instance-access> , ui:touch , ui:resize ;"));
     assert!(ui.contains("lv2:extensionData ui:idleInterface ;"));
     assert!(ui.contains("lv2:extensionData ui:resize ."));
     assert!(ui.contains("ui:resize") && !ui.contains("noUserResize"));
     assert!(!resizable.contains("CocoaUI"));
-    assert!(resizable.contains("ui:ui <urn:openplugin:test-x11-ui#ui> ;"));
+    assert!(resizable.contains("ui:ui <urn:openplugin:test-x11-ui#ui> , <urn:openplugin:test-x11-ui#ui_ports> ;"));
     assert!(resizable.trim_end().ends_with('.'));
 
     let fixed = lv2::plugin_ttl_sized(&Probe, Some(false));
@@ -142,7 +146,9 @@ fn ttl_describes_an_x11_ui_driven_by_idle() {
     assert!(!none.contains("X11UI") && !none.contains("#ui>"));
 
     let manifest = lv2::manifest_ttl(&Probe, "libprobe", true);
-    assert!(manifest.contains("<urn:openplugin:test-x11-ui#ui>\n    a ui:X11UI ;\n    ui:binary <libprobe.so> ;"));
+    for ui in ["#ui", "#ui_ports"] {
+        assert!(manifest.contains(&format!("<urn:openplugin:test-x11-ui{ui}>\n    a ui:X11UI ;\n    ui:binary <libprobe.so> ;")));
+    }
     assert!(!manifest.contains("CocoaUI"));
     assert!(!lv2::manifest_ttl(&Probe, "libprobe", false).contains("X11UI"));
 }
@@ -170,9 +176,10 @@ fn bundles_describe_the_x11_ui() {
 fn descriptor_and_extension_data() {
     let desc = install();
     assert!(!desc.is_null());
-    assert!(lv2::lv2ui_descriptor(1).is_null());
+    assert!(lv2::lv2ui_descriptor(2).is_null());
     unsafe {
         assert_eq!(CStr::from_ptr((*desc).uri), c"urn:openplugin:test-x11-ui#ui");
+        assert_eq!(CStr::from_ptr((*lv2::lv2ui_descriptor(1)).uri), c"urn:openplugin:test-x11-ui#ui_ports");
         assert!(((*desc).extension_data)(std::ptr::null()).is_null());
     }
     assert!(ext(desc, c"http://lv2plug.in/ns/extensions/ui#showInterface").is_null());

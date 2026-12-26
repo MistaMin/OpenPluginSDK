@@ -200,7 +200,7 @@ The view calls `damage` after each tick and after each mouse or key call. It inv
 | LV2 | Control port writes, with `ui:touch` grabs for begin and end | `port_event` | `instance-access`, checked against this binary's instances |
 | VST3, AU, AAX | `OpEditorHost` callbacks into the C++ shell, which calls the host | `op_editor_set_plain` from the shell | `op_editor_bind`, checked against the live-instance table |
 
-Levels (`Editor::meters_changed`) take the same way as the engine binding. An LV2 host without `instance-access`, or one that runs the editor in a process of its own, shows none. One instance feeds one open editor.
+Levels (`Editor::meters_changed`) take the same way as the engine binding. An LV2 host without `instance-access`, or one that runs the editor in a process of its own, shows none. On Linux the LV2 editor is listed twice: `#ui` requires `instance-access`, because REAPER passes the handle only then, and `#ui_ports` is the same editor for hosts without it. One instance feeds one open editor.
 
 The host's parameter menu and the track have their own table above.
 

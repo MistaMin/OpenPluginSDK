@@ -20,6 +20,7 @@ Before 1.0 the SDK does not promise compatibility between releases: any release 
 - **`FdnReverb` spreads the modulation of its lines over a whole turn.** The starting phases were given in turns to a sine that takes radians, so all lines moved almost together. The default reverb sounds slightly different.
 - `LinearPhaseOversampler`, `plan_rate` and `TruePeakClipper` accept a factor of 8.
 - **Shell ABI 13** (`OP_SHELL_ABI` 12 to 13): `op_shell_create_unprepared` and `op_shell_prepare`, for the VST3 fix below. Only additions: a plugin rebuilds against it with no change.
+- **The LV2 editor shows its meters in REAPER on Linux** (`openplugin-targets`): the bundle lists the same editor twice, first with `instance-access` required, then without it for hosts that do not have the feature.
 
 ### Added
 
