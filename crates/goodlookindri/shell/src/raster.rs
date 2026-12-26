@@ -449,6 +449,7 @@ impl Framebuffer {
     fn shade_round(&mut self, clips: &[Clip], sh: &Sdf, shader: &Shader, mode: Blend) {
         const CHUNK: usize = 64;
         const SHORT: usize = 16;
+        const SMALL: usize = 24;
         /// `v.round() as u32` for 0 <= v < 2^24, in a form both SSE2 and NEON vectorise.
         fn near_int(v: f32) -> u32 { let t = v as i32; (t + (v - t as f32 >= 0.5) as i32) as u32 }
         /// One colour over a run, with the alpha and source channels worked out once.
@@ -486,24 +487,22 @@ impl Framebuffer {
             });
             return;
         }
-        if !sh.ellipse && sh.hx * 2.0 <= SHORT as f32 {
-            self.round_rows(clips, sh, None, |run, x, py, cov| {
-                if let [dst] = run {
-                    let px = x as f32 + 0.5;
-                    match (shader, mode) {
-                        (Shader::Linear { stops, ox, oy, dx, dy }, Blend::Over) => { let k = (py - oy) * dy; blend(dst, stops.at((px - ox) * dx + k), cov); }
-                        (_, Blend::Over) => blend(dst, shader.at(px, py), cov),
-                        _ => compose(dst, shader.at(px, py), cov, mode),
-                    }
-                    return;
-                }
+        struct Short<'a> { shader: &'a Shader, mode: Blend }
+        impl Short<'_> {
+            #[inline(never)]
+            fn run(&self, run: &mut [u32], x: usize, py: f32, cov: f32) {
                 let run = run.iter_mut().enumerate().map(|(i, dst)| (dst, (x + i) as f32 + 0.5));
-                match (shader, mode) {
+                match (self.shader, self.mode) {
                     (Shader::Linear { stops, ox, oy, dx, dy }, Blend::Over) => { let k = (py - oy) * dy; run.for_each(|(dst, px)| blend(dst, stops.at((px - ox) * dx + k), cov)) }
-                    (_, Blend::Over) => run.for_each(|(dst, px)| blend(dst, shader.at(px, py), cov)),
-                    _ => run.for_each(|(dst, px)| compose(dst, shader.at(px, py), cov, mode)),
+                    (_, Blend::Over) => run.for_each(|(dst, px)| blend(dst, self.shader.at(px, py), cov)),
+                    _ => run.for_each(|(dst, px)| compose(dst, self.shader.at(px, py), cov, self.mode)),
                 }
-            });
+            }
+        }
+        let short_ctx = Short { shader, mode };
+        let narrow = sh.hx * 2.0 <= SHORT as f32 || (sh.hx * 2.0 <= SMALL as f32 && sh.hy * 2.0 <= SMALL as f32);
+        if !sh.ellipse && narrow {
+            self.round_rows(clips, sh, None, |run, x, py, cov| short_ctx.run(run, x, py, cov));
             return;
         }
         // Unpacked stops and scratch buffers, built only when the first long run needs them.
@@ -708,13 +707,13 @@ impl Framebuffer {
                 }
                 return;
             }
-            if run.len() <= SHORT {
-                let run = run.iter_mut().enumerate().map(|(i, dst)| (dst, (x + i) as f32 + 0.5));
-                match (shader, mode) {
-                    (Shader::Linear { stops, ox, oy, dx, dy }, Blend::Over) => { let k = (py - oy) * dy; run.for_each(|(dst, px)| blend(dst, stops.at((px - ox) * dx + k), cov)) }
-                    (_, Blend::Over) => run.for_each(|(dst, px)| blend(dst, shader.at(px, py), cov)),
-                    _ => run.for_each(|(dst, px)| compose(dst, shader.at(px, py), cov, mode)),
-                }
+            let short = match shader {
+                Shader::Linear { stops, .. } | Shader::Radial { stops, .. } | Shader::Conic { stops, .. }
+                    if stops.len() > 2 && (stops.first().a() == 0 || stops.last().a() == 0) => CHUNK,
+                _ => SHORT,
+            };
+            if run.len() <= short {
+                short_ctx.run(run, x, py, cov);
                 return;
             }
             if let Shader::Linear { stops, ox, oy, dx, dy } = shader {
@@ -1029,6 +1028,7 @@ fn clip_coverage(clips: &[Clip], px: f32, py: f32) -> f32 {
 }
 
 /// Source-over blend of `col` at `cov` into one opaque pixel.
+#[inline(always)]
 fn blend(dst: &mut u32, col: Color, cov: f32) {
     let a = col.alpha_f() * cov;
     if a <= 0.0 { return; }
@@ -1038,6 +1038,7 @@ fn blend(dst: &mut u32, col: Color, cov: f32) {
 }
 
 /// [`blend`] for [`Blend::Over`]; `Add` and `Screen` only brighten.
+#[inline(always)]
 fn compose(dst: &mut u32, col: Color, cov: f32, mode: Blend) {
     let a = col.alpha_f() * cov;
     let ch = |s: u8, d: u32| -> u32 {
