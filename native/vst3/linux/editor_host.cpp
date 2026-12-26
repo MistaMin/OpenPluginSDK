@@ -23,6 +23,9 @@
 //     menu on that parameter and pops it up at the click; a click on the bare plate
 //     asks nothing; the controller takes IInfoListener::setChannelContextInfos with
 //     the editor open;
+//   - a host's menu that is dismissed (popup returns kResultFalse, as REAPER's does)
+//     is the only one; the editor's own opens when the host makes none, or makes one
+//     that it cannot show;
 //   - the host may close the view, and release it, while its menu is open: the menu's
 //     own loop runs inside the view's pump;
 //   - the view does not offer IPlugViewContentScaleSupport: its scale is the
@@ -107,11 +110,12 @@ struct Handler final : IComponentHandler, IComponentHandler3 {
     ParamID menuParam = 0xffffffff;
     IPlugView* menuView = nullptr;
     Menu menu;
+    bool hasMenu = true;
     IContextMenu* PLUGIN_API createContextMenu(IPlugView* view, const ParamID* id) override {
         ++menus;
         menuView = view;
         menuParam = id ? *id : 0xffffffff;
-        return &menu;
+        return hasMenu ? &menu : nullptr;
     }
     ParamID last = 0xffffffff;
     ParamValue value = -1.0;
@@ -233,6 +237,7 @@ struct Display {
     xcb_screen_t* screen = nullptr;
     uint32_t clock = 100000;
     int parents = 0;
+    std::vector<xcb_window_t> places;
 
     bool open() {
         int number = 0;
@@ -247,6 +252,25 @@ struct Display {
         // parent has a place of its own (as in examples/editor/tests/x11.rs).
         for (int i = 0; i < 16; ++i) xcb_generate_id(conn);
         return screen != nullptr;
+    }
+    // The pop-up windows on screen: mapped, on the root, not one of the proof's parents.
+    int popups() {
+        int count = 0;
+        for (const xcb_window_t window : children(screen->root)) {
+            count += std::find(places.begin(), places.end(), window) == places.end() && mapped(window);
+        }
+        return count;
+    }
+    void key(xcb_window_t window, uint8_t code) {
+        xcb_key_press_event_t event{};
+        event.response_type = XCB_KEY_PRESS;
+        event.detail = code;
+        event.time = ++clock;
+        event.root = screen->root;
+        event.event = window;
+        event.same_screen = 1;
+        xcb_send_event(conn, 0, window, XCB_EVENT_MASK_KEY_PRESS, reinterpret_cast<const char*>(&event));
+        sync();
     }
     // Returns once the server has handled everything sent so far.
     void sync() { std::free(xcb_get_input_focus_reply(conn, xcb_get_input_focus(conn), nullptr)); }
@@ -291,6 +315,7 @@ struct Display {
         }
         xcb_map_window(conn, window);
         sync();
+        places.push_back(window);
         return window;
     }
     void destroy(xcb_window_t window) {
@@ -514,6 +539,31 @@ int main(int argc, char** argv) {
         spin(0.2);
         CHECK(handler.menus == 1 && handler.begins == begins);
         std::printf("host menu: a right click opens the host's menu for parameter %u at the click\n", handler.menuParam);
+        // The user dismissed the host's menu: no second one opens in its place.
+        const int before = display.popups();
+        const auto ownMenu = [&](tresult result, bool hasMenu, double open) {
+            const int asked = handler.menus;
+            handler.menu.during = [open] { spin(open); };
+            handler.menu.result = result;
+            handler.hasMenu = hasMenu;
+            display.rightClick(editor, mx, my);
+            if (!spinUntil([&] { return handler.menus == asked + 1; })) return -1;
+            spin(0.3);
+            const int own = display.popups() - before;
+            if (own > 0) display.key(editor, 9);  // Escape
+            spin(0.2);
+            return display.popups() == before ? own : -1;
+        };
+        CHECK(ownMenu(kResultFalse, true, 0.4) == 0);
+        // The host has none, or one it cannot show: the editor's own opens, and Escape closes it.
+        CHECK(ownMenu(kResultOk, false, 0) == 1);
+        CHECK(ownMenu(kNotImplemented, true, 0) == 1);
+        CHECK(ownMenu(kResultFalse, true, 0) == 1);
+        handler.menu.during = nullptr;
+        handler.menu.result = kResultOk;
+        handler.hasMenu = true;
+        CHECK(handler.begins == begins);
+        std::printf("host menu: dismissed, no second menu opens; without one the editor's own does\n");
         // The host tells the track while the editor is open.
         Attributes info;
         info.strings[ChannelContext::kChannelNameKey] = u"Lead ♪";
