@@ -441,25 +441,27 @@ pub(crate) fn lane_step<L: Lane>(
 }
 
 /// One `OnePoleFilter::process_sample` step for two lanes, with the same
-/// flush and reset on overflow as the scalar path. `low_mask` is all ones in
+/// flush and reset on overflow as the scalar path. The normal path tests the
+/// plain state and flushes only in the slow path. `low_mask` is all ones in
 /// the low-pass lane and zero in the high-pass lane.
 #[inline(always)]
 pub(crate) fn lane_step_pole<L: Lane>(x: L, g: L, s: &mut L, low_mask: L) -> L::F32 {
     let v = x.sub(*s).mul(g);
     let lp = v.add(*s);
-    let ns = lane_flush(lp.add(v));
+    let r = lp.add(v);
     let y = L::select(low_mask, lp, x.sub(lp));
     let ay = y.abs();
     let tiny = L::splat(FLUSH);
     let normal = tiny
         .le(ay)
         .and(ay.le(L::splat(f64::from(f32::MAX))))
-        .and(tiny.le(ns.abs()))
+        .and(tiny.le(r.abs()))
         .all();
     if normal {
-        *s = ns;
+        *s = r;
         return y.to_f32();
     }
+    let ns = lane_flush(r);
     let fy = L::select(ay.lt(tiny), L::splat(0.0), y);
     let ok = ay.le(L::splat(f64::from(f32::MAX)));
     *s = L::select(ok, ns, L::splat(0.0));
