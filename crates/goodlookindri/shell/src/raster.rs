@@ -529,8 +529,7 @@ impl Framebuffer {
     /// Visits a rounded rectangle, or its outline `hw` to each side, as pieces of rows that have one coverage
     /// each: single pixels at the ends of a row, all pixels between them at once. Between the ends the nearest
     /// edge is above or below, or so far away that a fill is covered and an outline is not.
-    fn round_rows<F: FnMut(&mut [u32], usize, f32, f32)>(&mut self, clips: &[Clip], sh: &Sdf, hw: Option<f32>, mut paint: F) {
-        let (x0, y0, x1, y1) = self.area(clips, sh.bb(hw.unwrap_or(0.0)));
+    fn round_rows<F: FnMut(&mut [u32], usize, f32, f32)>(&mut self, clips: &[Clip], (x0, y0, x1, y1): (usize, usize, usize, usize), sh: &Sdf, hw: Option<f32>, mut paint: F) {
         let no_clip = clips_cover(clips, x0, y0, x1, y1);
         let corner = |r: f32, hx: f32, hy: f32| r.min(hx).min(hy).max(0.0);
         let clipped = if no_clip { Some((x0, x1)) } else { clip_columns(clips, x0, x1) };
@@ -560,7 +559,7 @@ impl Framebuffer {
     fn paint_round(&mut self, clips: &[Clip], b: Rect, r: f32, hw: Option<f32>, fill: &Fill) {
         let sh = Sdf { ellipse: false, cx: b.x + b.w * 0.5, cy: b.y + b.h * 0.5, hx: b.w * 0.5, hy: b.h * 0.5, r };
         let diagonal = matches!(fill, Fill::Grad { vertical: false, .. });
-        self.round_rows(clips, &sh, hw, |run, x, py, cov| {
+        self.round_rows(clips, self.area(clips, sh.bb(hw.unwrap_or(0.0))), &sh, hw, |run, x, py, cov| {
             if diagonal {
                 for (i, dst) in run.iter_mut().enumerate() { blend(dst, fill.at((x + i) as f32 + 0.5, py), cov); }
                 return;
@@ -608,7 +607,7 @@ impl Framebuffer {
             }
         }
         if let Shader::Solid(col) = *shader {
-            self.round_rows(clips, sh, None, |run, _x, _py, cov| {
+            self.round_rows(clips, self.area(clips, sh.bb(0.0)), sh, None, |run, _x, _py, cov| {
                 if let [dst] = run { compose(dst, col, cov, mode); } else { apply_run(run, col, cov, mode); }
             });
             return;
@@ -628,7 +627,7 @@ impl Framebuffer {
         let short_ctx = Short { shader, mode };
         let narrow = sh.hx * 2.0 <= SHORT as f32 || (sh.hx * 2.0 <= SMALL as f32 && sh.hy * 2.0 <= SMALL as f32);
         if !sh.ellipse && narrow {
-            self.round_rows(clips, sh, None, |run, x, py, cov| short_ctx.run(run, x, py, cov));
+            self.round_rows(clips, self.area(clips, sh.bb(0.0)), sh, None, |run, x, py, cov| short_ctx.run(run, x, py, cov));
             return;
         }
         // Unpacked stops and scratch buffers, built only when the first long run needs them.
@@ -820,7 +819,7 @@ impl Framebuffer {
             }
         }
         let mut prep: Option<Prep> = None;
-        self.round_rows(clips, sh, None, |run, x, py, cov| {
+        self.round_rows(clips, self.area(clips, sh.bb(0.0)), sh, None, |run, x, py, cov| {
             if let [dst] = run {
                 let px = x as f32 + 0.5;
                 match (shader, mode) {
@@ -866,228 +865,69 @@ impl Framebuffer {
         let op = opacity.clamp(0.0, 1.0);
         let (x, y, w, h) = (dest.x * s, dest.y * s, dest.w * s, dest.h * s);
         let (iw, ih) = (img.w as usize, img.h as usize);
-        if !(op > 0.0) || iw == 0 || ih == 0 || !(w > 0.0 && h > 0.0) { return; }
+        if op <= 0.0 || iw == 0 || ih == 0 || !(w > 0.0 && h > 0.0) { return; }
         let whole = |v: f32| (v - v.round()).abs() < 1e-3;
-        #[inline(always)]
-        fn over_pre_k1(dst: &mut u32, texel: u32, inv_lut: &[f32; 256]) {
-            let inv = inv_lut[(texel >> 24) as usize];
-            let ch = |s: u32, d: u32| (s as f32 + d as f32 * inv).round().min(255.0) as u32;
-            let d = *dst;
-            *dst = (ch((texel >> 16) & 255, (d >> 16) & 255) << 16)
-                | (ch((texel >> 8) & 255, (d >> 8) & 255) << 8)
-                | ch(texel & 255, d & 255);
-        }
-        static INV_ALPHA: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
-        let inv_alpha = || INV_ALPHA.get_or_init(|| std::array::from_fn(|a| 1.0 - (a as f32) / 255.0));
         if whole(x) && whole(y) && (w - iw as f32).abs() < 1e-3 && (h - ih as f32).abs() < 1e-3 {
             let (ox, oy) = (x.round() as i64, y.round() as i64);
             let (cx0, cy0, cx1, cy1) = clip_box(clips, self.width, self.height);
-            let j0 = (cy0 as i64).saturating_sub(oy).clamp(0, ih as i64) as usize;
-            let j1 = (cy1 as i64).saturating_sub(oy).clamp(0, ih as i64) as usize;
-            let i0 = (cx0 as i64).saturating_sub(ox).clamp(0, iw as i64) as usize;
-            let i1 = (cx1 as i64).saturating_sub(ox).clamp(0, iw as i64) as usize;
-            if i0 >= i1 || j0 >= j1 { return; }
-            let dx0 = (ox + i0 as i64) as usize;
-            let dx1 = (ox + i1 as i64) as usize;
-            let dy0 = (oy + j0 as i64) as usize;
-            let dy1 = (oy + j1 as i64) as usize;
-            let no_clip = clips.is_empty() || clips_cover(clips, dx0, dy0, dx1, dy1);
-            let inv_lut = inv_alpha();
-            if no_clip {
-                if op == 1.0 {
-                    for j in j0..j1 {
-                        let py = (oy + j as i64) as usize;
-                        let src_row = &img.px[j * iw + i0..j * iw + i1];
-                        let dst_row = &mut self.pixels[py * self.width + dx0..py * self.width + dx1];
-                        for (dst, &texel) in dst_row.iter_mut().zip(src_row) {
-                            if texel == 0 { continue; }
-                            if texel >= 0xff00_0000 { *dst = texel & 0x00ff_ffff; } else { over_pre_k1(dst, texel, inv_lut); }
+            let cut = |o: i64, n: usize, lo: usize, hi: usize| (o.max(lo as i64) as usize, o.saturating_add(n as i64).clamp(0, hi as i64) as usize);
+            let ((x0, x1), (y0, y1)) = (cut(ox, iw, cx0, cx1), cut(oy, ih, cy0, cy1));
+            if x0 >= x1 { return; }
+            let no_clip = x1 - x0 >= 4 && clips_cover(clips, x0, y0, x1, y1);
+            let (a, b) = if no_clip { (x0, x1) } else if x1 - x0 < ROW_MIN { (x1, x1) } else { clip_columns(clips, x0, x1).unwrap_or((x1, x1)) };
+            for y in y0..y1 {
+                let row = &mut self.pixels[y * self.width + x0..y * self.width + x1];
+                let src = &img.px[(y as i64 - oy) as usize * iw + (x0 as i64 - ox) as usize..][..x1 - x0];
+                let k = |x: usize| op * if no_clip { 1.0 } else { clip_coverage(clips, x as f32 + 0.5, y as f32 + 0.5) };
+                for x in (x0..a).chain(b..x1) {
+                    let k = k(x);
+                    if k > 0.0 { over_pre(&mut row[x - x0], unpack(src[x - x0]), k); }
+                }
+                let k = if a < b { k(a) } else { 0.0 };
+                if k > 0.0 {
+                    for (row, src) in row[a - x0..b - x0].chunks_mut(16).zip(src[a - x0..b - x0].chunks(16)) {
+                        if k == 1.0 && src.iter().fold(!0, |all, t| all & t) >= 0xff00_0000 {
+                            for (dst, t) in row.iter_mut().zip(src) { *dst = t & 0x00ff_ffff; }
+                        } else {
+                            for (dst, t) in row.iter_mut().zip(src) { over_pre(dst, unpack(*t), k); }
                         }
                     }
-                } else {
-                    for j in j0..j1 {
-                        let py = (oy + j as i64) as usize;
-                        let src_row = &img.px[j * iw + i0..j * iw + i1];
-                        let dst_row = &mut self.pixels[py * self.width + dx0..py * self.width + dx1];
-                        for (dst, &texel) in dst_row.iter_mut().zip(src_row) {
-                            if texel != 0 { over_pre(dst, unpack(texel), op); }
-                        }
-                    }
-                }
-                return;
-            }
-            for j in j0..j1 {
-                let py = (oy + j as i64) as usize;
-                let pyf = py as f32 + 0.5;
-                let (ca, cb) = clips.iter().try_fold((dx0, dx1), |(a, b), c| {
-                    let r = c.r.min(c.hx).min(c.hy).max(0.0);
-                    if !(c.hy <= EXACT * 0.5 && c.cy.abs() <= EXACT && r.is_finite()) { return None; }
-                    let dy = (pyf - c.cy).abs();
-                    if !(dy <= c.hy - 1.0) { return None; }
-                    let inset = if dy <= c.hy - r - 1.0 { 1.0 } else { r.max(1.0) };
-                    even_columns(c.cx, c.hx, inset, a, b)
-                }).unwrap_or((dx1, dx1));
-                let (a, b) = (ca - dx0, cb - dx0);
-                let src_row = &img.px[j * iw + i0..j * iw + i1];
-                let dst_row = &mut self.pixels[py * self.width + dx0..py * self.width + dx1];
-                if op == 1.0 {
-                    for (dst, &texel) in dst_row[a..b].iter_mut().zip(&src_row[a..b]) {
-                        if texel == 0 { continue; }
-                        if texel >= 0xff00_0000 { *dst = texel & 0x00ff_ffff; } else { over_pre_k1(dst, texel, inv_lut); }
-                    }
-                } else {
-                    for (dst, &texel) in dst_row[a..b].iter_mut().zip(&src_row[a..b]) {
-                        if texel != 0 { over_pre(dst, unpack(texel), op); }
-                    }
-                }
-                for idx in (0..a).chain(b..i1 - i0) {
-                    let texel = src_row[idx];
-                    if texel == 0 { continue; }
-                    let k = op * clip_coverage(clips, (dx0 + idx) as f32 + 0.5, pyf);
-                    if k > 0.0 { over_pre(&mut dst_row[idx], unpack(texel), k); }
                 }
             }
             return;
         }
         let (su, sv) = (iw as f32 / w, ih as f32 / h);
         let (cx, cy, hx, hy) = (x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5);
-        let (x0, y0, x1, y1) = self.area(clips, [x, y, x + w, y + h]);
-        if x0 >= x1 || y0 >= y1 { return; }
-        let nx = x1 - x0;
-        let ny = y1 - y0;
-        let ok = x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && su.is_finite() && sv.is_finite()
-            && (x + w).is_finite() && (y + h).is_finite() && x.abs() <= EXACT && y.abs() <= EXACT && w <= EXACT && h <= EXACT;
-        if !ok || nx * ny <= 64 {
-            for dy in y0..y1 {
-                let py = dy as f32 + 0.5;
-                for dx in x0..x1 {
-                    let px = dx as f32 + 0.5;
-                    let cc = clip_coverage(clips, px, py);
-                    if cc > 0.0 {
-                        let k = (0.5 - sd_round(px, py, cx, cy, hx, hy, 0.0)).clamp(0.0, 1.0) * cc * op;
-                        if k > 0.0 { over_pre(&mut self.pixels[dy * self.width + dx], bilinear(img, (px - x) * su - 0.5, (py - y) * sv - 0.5), k); }
-                    }
+        let area = self.area(clips, [x, y, x + w, y + h]);
+        let (nx, ny) = (area.2 - area.0, area.3 - area.1);
+        if nx >= 8 && nx * ny >= 128 {
+            // [`bilinear`], with each row of texels stretched once for all rows of pixels that use it.
+            let texels = |t: f32, n: usize| {
+                let (i, last) = (t.floor() as i64, n as i64 - 1);
+                (i.clamp(0, last) as usize, i.saturating_add(1).clamp(0, last) as usize, t - t.floor())
+            };
+            let mix = |a: [f32; 4], b: [f32; 4], t: f32| -> [f32; 4] { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t) };
+            let cols: Vec<_> = (area.0..area.2).map(|c| texels((c as f32 + 0.5 - x) * su - 0.5, iw)).collect();
+            let mut rows = [(ih, vec![]), (ih, vec![])];
+            self.round_rows(clips, area, &Sdf { ellipse: false, cx, cy, hx, hy, r: 0.0 }, None, |run, c, py, cov| {
+                let (a, b, t) = texels((py - y) * sv - 0.5, ih);
+                if rows[1].0 == a { rows.swap(0, 1); }
+                for ((have, row), want) in rows.iter_mut().zip([a, b]) {
+                    if *have == want { continue; }
+                    let src = &img.px[want * iw..][..iw];
+                    *have = want;
+                    row.clear();
+                    row.extend(cols.iter().map(|&(a, b, t)| mix(unpack(src[a]), unpack(src[b]), t)));
                 }
-            }
+                let k = cov * op;
+                if k > 0.0 { for ((dst, p), q) in run.iter_mut().zip(&rows[0].1[c - area.0..]).zip(&rows[1].1[c - area.0..]) { over_pre(dst, mix(*p, *q, t), k); } }
+            });
             return;
         }
-        let no_clip = clips.is_empty() || clips_cover(clips, x0, y0, x1, y1);
-        let (iwm1, ihm1) = (iw as i64 - 1, ih as i64 - 1);
-        #[derive(Clone, Copy)]
-        struct Col { x0: u32, x1: u32, tx: f32 }
-        let make_col = |dx: usize| {
-            let u = ((dx as f32 + 0.5) - x) * su - 0.5;
-            let fu = u.floor();
-            let xi = fu as i64;
-            Col { x0: xi.clamp(0, iwm1) as u32, x1: xi.saturating_add(1).clamp(0, iwm1) as u32, tx: u - fu }
-        };
-        let mut stack_cols = [Col { x0: 0, x1: 0, tx: 0.0 }; 32];
-        let mut vec_cols;
-        let cols: &[Col] = if nx <= stack_cols.len() {
-            for (i, c) in stack_cols[..nx].iter_mut().enumerate() { *c = make_col(x0 + i); }
-            &stack_cols[..nx]
-        } else {
-            vec_cols = Vec::with_capacity(nx);
-            for dx in x0..x1 { vec_cols.push(make_col(dx)); }
-            &vec_cols
-        };
-        let img_cols = if hy <= EXACT * 0.5 && cy.abs() <= EXACT { even_columns(cx, hx, 1.0, x0, x1) } else { None };
-        let bilinear_4 = |t00: u32, t10: u32, t01: u32, t11: u32, tx: f32, ty: f32| -> [f32; 4] {
-            let (p00, p10, p01, p11) = (unpack(t00), unpack(t10), unpack(t01), unpack(t11));
-            let mut o = [0.0; 4];
-            for i in 0..4 {
-                let top = p00[i] + (p10[i] - p00[i]) * tx;
-                let bot = p01[i] + (p11[i] - p01[i]) * tx;
-                o[i] = top + (bot - top) * ty;
-            }
-            o
-        };
-        let bilinear_opaque_rgb = |t00: u32, t10: u32, t01: u32, t11: u32, tx: f32, ty: f32| -> u32 {
-            let lerp = |a: u32, b: u32, c: u32, d: u32| {
-                let (a, b, c, d) = (a as f32, b as f32, c as f32, d as f32);
-                let top = a + (b - a) * tx;
-                let bot = c + (d - c) * tx;
-                (top + (bot - top) * ty).round().clamp(0.0, 255.0) as u32
-            };
-            let r = lerp((t00 >> 16) & 255, (t10 >> 16) & 255, (t01 >> 16) & 255, (t11 >> 16) & 255);
-            let g = lerp((t00 >> 8) & 255, (t10 >> 8) & 255, (t01 >> 8) & 255, (t11 >> 8) & 255);
-            let b = lerp(t00 & 255, t10 & 255, t01 & 255, t11 & 255);
-            (r << 16) | (g << 8) | b
-        };
-        let inv_lut = inv_alpha();
-        let blend_k1 = |dst: &mut u32, row0: &[u32], row1: &[u32], col: Col, ty: f32| {
-            let (c0, c1) = (col.x0 as usize, col.x1 as usize);
-            let (t00, t10) = (row0[c0], row0[c1]);
-            let (t01, t11) = (row1[c0], row1[c1]);
-            if (t00 | t10 | t01 | t11) == 0 { return; }
-            if (t00 & t10 & t01 & t11) >= 0xff00_0000 {
-                if t00 == t10 && t00 == t01 && t00 == t11 {
-                    *dst = t00 & 0x00ff_ffff;
-                } else {
-                    *dst = bilinear_opaque_rgb(t00, t10, t01, t11, col.tx, ty);
-                }
-                return;
-            }
-            if t00 == t10 && t00 == t01 && t00 == t11 {
-                over_pre_k1(dst, t00, inv_lut);
-                return;
-            }
-            over_pre(dst, bilinear_4(t00, t10, t01, t11, col.tx, ty), 1.0);
-        };
-        let blend_k = |dst: &mut u32, row0: &[u32], row1: &[u32], col: Col, ty: f32, k: f32| {
-            let (c0, c1) = (col.x0 as usize, col.x1 as usize);
-            let (t00, t10) = (row0[c0], row0[c1]);
-            let (t01, t11) = (row1[c0], row1[c1]);
-            if (t00 | t10 | t01 | t11) == 0 { return; }
-            if t00 == t10 && t00 == t01 && t00 == t11 {
-                over_pre(dst, unpack(t00), k);
-                return;
-            }
-            over_pre(dst, bilinear_4(t00, t10, t01, t11, col.tx, ty), k);
-        };
-        for dy in y0..y1 {
-            let py = dy as f32 + 0.5;
-            let v = (py - y) * sv - 0.5;
-            let fv = v.floor();
-            let ty = v - fv;
-            let yi = fv as i64;
-            let iy0 = yi.clamp(0, ihm1) as usize;
-            let iy1 = yi.saturating_add(1).clamp(0, ihm1) as usize;
-            let row0 = &img.px[iy0 * iw..(iy0 + 1) * iw];
-            let row1 = &img.px[iy1 * iw..(iy1 + 1) * iw];
-            let dst_row = &mut self.pixels[dy * self.width + x0..dy * self.width + x1];
-            let (a, b) = if (py - cy).abs() <= hy - 1.0 {
-                if let Some((ia, ib)) = img_cols {
-                    let (ca, cb) = if no_clip { (ia, ib) } else {
-                        clips.iter().try_fold((ia, ib), |(a, b), c| {
-                            let r = c.r.min(c.hx).min(c.hy).max(0.0);
-                            if !(c.hy <= EXACT * 0.5 && c.cy.abs() <= EXACT && r.is_finite()) { return None; }
-                            let dy = (py - c.cy).abs();
-                            if !(dy <= c.hy - 1.0) { return None; }
-                            let inset = if dy <= c.hy - r - 1.0 { 1.0 } else { r.max(1.0) };
-                            even_columns(c.cx, c.hx, inset, a, b)
-                        }).unwrap_or((ib, ib))
-                    };
-                    (ca - x0, cb - x0)
-                } else { (nx, nx) }
-            } else { (nx, nx) };
-            if op == 1.0 {
-                for (dst, &col) in dst_row[a..b].iter_mut().zip(&cols[a..b]) {
-                    blend_k1(dst, row0, row1, col, ty);
-                }
-            } else {
-                for (dst, &col) in dst_row[a..b].iter_mut().zip(&cols[a..b]) {
-                    blend_k(dst, row0, row1, col, ty, op);
-                }
-            }
-            for i in (0..a).chain(b..nx) {
-                let px = (x0 + i) as f32 + 0.5;
-                let cc = if no_clip { 1.0 } else { clip_coverage(clips, px, py) };
-                if cc <= 0.0 { continue; }
-                let k = (0.5 - sd_round(px, py, cx, cy, hx, hy, 0.0)).clamp(0.0, 1.0) * cc * op;
-                if k > 0.0 { blend_k(&mut dst_row[i], row0, row1, cols[i], ty, k); }
-            }
-        }
+        self.shade(clips, [x, y, x + w, y + h], |dst, px, py, cc| {
+            let k = (0.5 - sd_round(px, py, cx, cy, hx, hy, 0.0)).clamp(0.0, 1.0) * cc * op;
+            if k > 0.0 { over_pre(dst, bilinear(img, (px - x) * su - 0.5, (py - y) * sv - 0.5), k); }
+        });
     }
 
     /// The pixels a shape with the box `bb` can touch: one pixel wider, cut to the frame and the clips.
@@ -1513,7 +1353,6 @@ fn darken_run(run: &mut [u32], col: Color, cov: &[f32]) {
 }
 
 /// Premultiplied `0xAARRGGBB` as `[a, r, g, b]` in 0..255.
-#[inline(always)]
 fn unpack(p: u32) -> [f32; 4] { [(p >> 24) as f32, ((p >> 16) & 255) as f32, ((p >> 8) & 255) as f32, (p & 255) as f32] }
 
 /// Bilinear sample at texel coordinates (texel centres on integers), clamped at the edges.
@@ -1537,143 +1376,10 @@ fn bilinear(img: &Image, u: f32, v: f32) -> [f32; 4] {
 #[inline(always)]
 fn over_pre(dst: &mut u32, p: [f32; 4], k: f32) {
     let inv = 1.0 - p[0] / 255.0 * k;
-    let ch = |s: f32, d: u32| (s * k + d as f32 * inv).round().clamp(0.0, 255.0) as u32;
+    // `round`, which is a library call on x86_64: add the float below one half, cut off. SAFETY: `max` and `min` leave 0..=255, also from NaN.
+    let ch = |s: f32, d: u32| unsafe { (s * k + d as f32 * inv + 0.499_999_97).max(0.0).min(255.0).to_int_unchecked::<i32>() as u32 };
     let (dr, dg, db) = ((*dst >> 16) & 255, (*dst >> 8) & 255, *dst & 255);
     *dst = (ch(p[1], dr) << 16) | (ch(p[2], dg) << 8) | ch(p[3], db);
-}
-
-#[cfg(test)]
-mod image_tests {
-    use super::*;
-
-    fn plain_image(fb: &mut Framebuffer, clips: &[Clip], img: &Image, dest: Rect, opacity: f32, s: f32) {
-        let op = opacity.clamp(0.0, 1.0);
-        let (x, y, w, h) = (dest.x * s, dest.y * s, dest.w * s, dest.h * s);
-        let (iw, ih) = (img.w as usize, img.h as usize);
-        if op <= 0.0 || iw == 0 || ih == 0 || !(w > 0.0 && h > 0.0) { return; }
-        let whole = |v: f32| (v - v.round()).abs() < 1e-3;
-        if whole(x) && whole(y) && (w - iw as f32).abs() < 1e-3 && (h - ih as f32).abs() < 1e-3 {
-            let (ox, oy) = (x.round() as i64, y.round() as i64);
-            let (cx0, cy0, cx1, cy1) = clip_box(clips, fb.width, fb.height);
-            for j in 0..ih {
-                let py = oy + j as i64;
-                if py < cy0 as i64 || py >= cy1 as i64 { continue; }
-                for i in 0..iw {
-                    let px = ox + i as i64;
-                    if px < cx0 as i64 || px >= cx1 as i64 { continue; }
-                    let k = op * clip_coverage(clips, px as f32 + 0.5, py as f32 + 0.5);
-                    if k > 0.0 { over_pre(&mut fb.pixels[py as usize * fb.width + px as usize], unpack(img.px[j * iw + i]), k); }
-                }
-            }
-            return;
-        }
-        let (su, sv) = (iw as f32 / w, ih as f32 / h);
-        let (cx, cy, hx, hy) = (x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5);
-        fb.shade(clips, [x, y, x + w, y + h], |dst, px, py, cc| {
-            let k = (0.5 - sd_round(px, py, cx, cy, hx, hy, 0.0)).clamp(0.0, 1.0) * cc * op;
-            if k > 0.0 { over_pre(dst, bilinear(img, (px - x) * su - 0.5, (py - y) * sv - 0.5), k); }
-        });
-    }
-
-    fn make_img(w: u32, h: u32, mode: u32) -> Image {
-        let mut px = Vec::with_capacity((w * h) as usize);
-        for j in 0..h {
-            for i in 0..w {
-                let seed = i.wrapping_mul(2654435761) ^ j.wrapping_mul(2246822519);
-                let v = match mode {
-                    0 => 0,
-                    1 => 0xff00_0000 | (seed & 0x00ff_ffff),
-                    2 => 0xff12_3456,
-                    3 => {
-                        let a = match (i + j) % 5 { 0 => 0, 1 => 255, _ => seed & 255 };
-                        let r = ((seed >> 8) & 255) * a / 255;
-                        let g = ((seed >> 16) & 255) * a / 255;
-                        let b = ((seed >> 24) & 255) * a / 255;
-                        (a << 24) | (r << 16) | (g << 8) | b
-                    }
-                    _ => if i == 0 && j == 0 { 0x0011_2233 } else if j < h / 2 { 0 } else { 0xff00_0000 | (seed & 0x00ff_ffff) },
-                };
-                px.push(v);
-            }
-        }
-        Image::new(w, h, px)
-    }
-
-    #[test]
-    fn image_fast_paths_match_plain_bit_for_bit() {
-        let clip_cases: Vec<Vec<Clip>> = vec![
-            vec![],
-            vec![Clip { cx: 32.0, cy: 24.0, hx: 32.0, hy: 24.0, r: 0.0 }],
-            vec![Clip { cx: 20.0, cy: 18.0, hx: 16.0, hy: 14.0, r: 5.0 }],
-            vec![Clip { cx: 20.5, cy: 18.25, hx: 16.0, hy: 14.0, r: 0.75 }],
-            vec![
-                Clip { cx: 20.0, cy: 18.0, hx: 15.0, hy: 12.0, r: 4.0 },
-                Clip { cx: 26.0, cy: 22.0, hx: 14.0, hy: 13.0, r: 6.0 },
-            ],
-            vec![Clip { cx: 1e30, cy: 10.0, hx: 2e30, hy: 20.0, r: 0.0 }],
-            vec![Clip { cx: f32::NAN, cy: 10.0, hx: 20.0, hy: 20.0, r: 0.0 }],
-            vec![Clip { cx: 200.0, cy: 200.0, hx: 10.0, hy: 10.0, r: 2.0 }],
-        ];
-        let dests = [
-            Rect::new(4.0, 5.0, 12.0, 9.0),
-            Rect::new(-3.0, -2.0, 12.0, 9.0),
-            Rect::new(58.0, 42.0, 12.0, 9.0),
-            Rect::new(4.25, 5.5, 19.0, 13.5),
-            Rect::new(2.0, 3.0, 6.0, 4.5),
-            Rect::new(-4.5, 2.25, 30.0, 20.0),
-            Rect::new(1.0, 1.0, 1.0, 1.0),
-            Rect::new(f32::NAN, 1.0, 10.0, 10.0),
-            Rect::new(-1e15, -1e15, 12.0, 9.0),
-            Rect::new(1e15, 1e15, 12.0, 9.0),
-        ];
-        let imgs = [
-            make_img(12, 9, 0),
-            make_img(12, 9, 1),
-            make_img(12, 9, 2),
-            make_img(12, 9, 3),
-            make_img(12, 9, 4),
-            make_img(1, 1, 3),
-            make_img(2, 1, 3),
-            make_img(270, 5, 3),
-        ];
-        for img in &imgs {
-            for &dest in &dests {
-                for &op in &[0.0f32, 0.35, 0.5, 1.0, 1.5, -0.2, f32::NAN] {
-                    for &s in &[1.0f32, 1.5, 2.0] {
-                        for clips in &clip_cases {
-                            let (mut fast, mut plain) = (Framebuffer::new(64, 48), Framebuffer::new(64, 48));
-                            fast.clear(Color(0xff374b5a));
-                            plain.clear(Color(0xff374b5a));
-                            fast.image(clips, img, dest, op, s);
-                            plain_image(&mut plain, clips, img, dest, op, s);
-                            assert_eq!(
-                                fast.pixels, plain.pixels,
-                                "mismatch w={} h={} dest={dest:?} op={op} s={s} nclips={}",
-                                img.w, img.h, clips.len()
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        // Exhaustive check of 1:1 k==1 inverse-alpha shortcut across all 256 alpha values,
-        // including non-premultiplied channels (s > a) and full destination range endpoints.
-        for a in 0u32..=255 {
-            let mut px = Vec::new();
-            for s in [0u32, 1, 127, 128, 254, 255] {
-                px.push((a << 24) | (s << 16) | ((255 - s) << 8) | ((s + a) & 255));
-            }
-            let img = Image::new(px.len() as u32, 1, px);
-            for bg in [0x0000_0000u32, 0x007f_8081, 0x00ff_ffff] {
-                let (mut fast, mut plain) = (Framebuffer::new(img.w as usize, 1), Framebuffer::new(img.w as usize, 1));
-                fast.clear(Color(bg));
-                plain.clear(Color(bg));
-                fast.image(&[], &img, Rect::new(0.0, 0.0, img.w as f32, 1.0), 1.0, 1.0);
-                plain_image(&mut plain, &[], &img, Rect::new(0.0, 0.0, img.w as f32, 1.0), 1.0, 1.0);
-                assert_eq!(fast.pixels, plain.pixels, "k=1 mismatch a={a} bg={bg:#x}");
-            }
-        }
-    }
 }
 
 /// Blends one glyph's coverage with its top-left corner at (`ox`, `oy`), skipping pixels off the buffer.
@@ -1957,7 +1663,7 @@ mod tests {
 
     /// The per-pixel `shade_round` this file had before the row paths, as the reference.
     fn old_shade_round(fb: &mut Framebuffer, clips: &[Clip], sh: &Sdf, shader: &Shader, mode: Blend) {
-        fb.round_rows(clips, sh, None, |run, x, py, cov| {
+        fb.round_rows(clips, fb.area(clips, sh.bb(0.0)), sh, None, |run, x, py, cov| {
             let run = run.iter_mut().enumerate().map(|(i, dst)| (dst, (x + i) as f32 + 0.5));
             match (shader, mode) {
                 (Shader::Linear { stops, ox, oy, dx, dy }, Blend::Over) => { let k = (py - oy) * dy; run.for_each(|(dst, px)| blend(dst, stops.at((px - ox) * dx + k), cov)) }
@@ -1965,6 +1671,44 @@ mod tests {
                 _ => run.for_each(|(dst, px)| compose(dst, shader.at(px, py), cov, mode)),
             }
         });
+    }
+
+    /// Images against the formula of each pixel alone: 1:1 and scaled, whole, cut and faded, every alpha, channels above the alpha.
+    #[test]
+    fn image_rows_equal_single_pixels() {
+        let any = |w: u32, h: u32| Image::new(w, h, (0..w * h).map(|i| i.wrapping_mul(2_654_435_761) ^ i << 13).collect::<Vec<_>>());
+        let logo = Image::new(40, 24, (0..40 * 24u32).map(|i| if i % 40 < 20 { (0xff - i / 40 % 2) << 24 | i * 977 } else { (i % 3) * 0x4020_1008 }).collect::<Vec<_>>());
+        let alphas = Image::new(256, 6, (0..256 * 6u32).map(|i| (i % 256) << 24 | [0u32, 1, 127, 128, 254, 255][i as usize / 256] * 0x0001_0101).collect::<Vec<_>>());
+        let clip_sets = [
+            vec![], vec![clip_of(Rect::new(-9.0, -9.0, 400.0, 99.0), 4.0, 1.0)], vec![clip_of(Rect::new(9.0, 6.0, 31.0, 19.0), 5.0, 1.0)],
+            vec![clip_of(Rect::new(8.25, 5.5, 33.0, 16.75), 0.75, 1.0), clip_of(Rect::new(11.0, 2.0, 9.0, 40.0), 0.0, 1.0)], vec![Clip { cx: f32::NAN, cy: 9.0, hx: 9.0, hy: 9.0, r: 0.0 }],
+        ];
+        let mut drawn = 0;
+        for img in [&any(12, 9), &any(1, 1), &any(33, 7), &logo, &alphas] {
+            let (w, h) = (img.w as f32, img.h as f32);
+            for d in [[5.0, 4.0, w, h], [-3.0, -2.0, w, h], [5.0004, 20.0, w, h], [4.25, 3.5, w * 1.6, h * 2.5], [-4.5, 2.25, w * 3.0, h * 4.0], [6.0, 5.0, w * 0.6, h * 0.5], [7.5, 6.0, 1e-30, h]] {
+                for (clips, op) in clip_sets.iter().flat_map(|c| [1.0f32, 0.996, 0.35, 1.5, 0.0, f32::NAN].map(|op| (c, op))) {
+                    let mut fast = Framebuffer::new(270, 40);
+                    for (i, p) in fast.pixels.iter_mut().enumerate() { *p = (i as u32).wrapping_mul(40503) & 0x00ff_ffff; }
+                    let mut slow = Framebuffer::new(270, 40);
+                    slow.pixels.copy_from_slice(&fast.pixels);
+                    let [x, y, dw, dh] = d;
+                    let one = dw == w && dh == h;
+                    plain(&mut slow, clips, [x, y, x + dw, y + dh], |dst, px, py, cc| {
+                        let (cx, cy) = if one { (x.round() + w * 0.5, y.round() + h * 0.5) } else { (x + dw * 0.5, y + dh * 0.5) };
+                        let k = (0.5 - sd_round(px, py, cx, cy, dw * 0.5, dh * 0.5, 0.0)).clamp(0.0, 1.0) * cc * op.clamp(0.0, 1.0);
+                        if !(k > 0.0) { return; }
+                        let p = if one { unpack(img.px[(py - y.round()) as usize * img.w as usize + (px - x.round()) as usize]) } else { bilinear(img, (px - x) * (w / dw) - 0.5, (py - y) * (h / dh) - 0.5) };
+                        let ch = |s: f32, at: u32| ((s * k + (*dst >> at & 255) as f32 * (1.0 - p[0] / 255.0 * k)).round().clamp(0.0, 255.0) as u32) << at;
+                        *dst = ch(p[1], 16) | ch(p[2], 8) | ch(p[3], 0);
+                        drawn += 1;
+                    });
+                    fast.image(clips, img, Rect::new(x, y, dw, dh), op, 1.0);
+                    assert_eq!(fast.pixels, slow.pixels, "{}x{} at {d:?} opacity {op} clips {}", img.w, img.h, clips.len());
+                }
+            }
+        }
+        assert!(drawn > 100_000, "{drawn}");
     }
 
     #[test]
