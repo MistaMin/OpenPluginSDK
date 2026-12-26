@@ -74,6 +74,12 @@ pub mod editor {
         request: Rc<Cell<Option<(usize, RequestResize)>>>,
         menu: Rc<Cell<Option<(usize, ContextMenu)>>>,
         levels: Levels,
+        /// Inside [`pump`]: the view is in use further up the stack.
+        #[cfg(target_os = "linux")]
+        pumping: Cell<bool>,
+        /// [`destroy`] came inside [`pump`], which then frees the handle as it returns.
+        #[cfg(target_os = "linux")]
+        closing: Cell<bool>,
     }
 
     /// The level relay of the engine [`bind`] named, shared with the view's poll.
@@ -199,7 +205,16 @@ pub mod editor {
         editor.bind(None);
         let levels = Levels::default();
         match EditorView::new(editor, Some(poll_for(levels.clone()))) {
-            Some(view) => Box::into_raw(Box::new(Handle { view, request, menu, levels })) as *mut c_void,
+            Some(view) => Box::into_raw(Box::new(Handle {
+                view,
+                request,
+                menu,
+                levels,
+                #[cfg(target_os = "linux")]
+                pumping: Cell::new(false),
+                #[cfg(target_os = "linux")]
+                closing: Cell::new(false),
+            })) as *mut c_void,
             None => std::ptr::null_mut(),
         }
     }
@@ -475,14 +490,23 @@ pub mod editor {
 
     /// `op_editor_pump` (Linux): handle the X events that arrived and draw a
     /// frame when one is due. The shell calls it from the host's run loop: on
-    /// its timer and when the descriptor is readable. Never blocks.
+    /// its timer and when the descriptor is readable. Never blocks itself, but
+    /// the host may run a loop of its own in a call made from here (its context
+    /// menu): a call from inside that loop does nothing, and [`destroy`] there
+    /// takes effect when this returns.
     ///
     /// # Safety
     /// `editor` is null or from [`create`].
     #[cfg(target_os = "linux")]
     pub unsafe fn pump(editor: *mut c_void) {
-        if let Some(v) = unsafe { view(editor) } {
-            v.pump();
+        let handle = editor as *mut Handle;
+        if handle.is_null() || unsafe { (*handle).pumping.replace(true) } {
+            return;
+        }
+        unsafe { (*handle).view.pump() };
+        unsafe { (*handle).pumping.set(false) };
+        if unsafe { (*handle).closing.get() } {
+            drop(unsafe { Box::from_raw(handle) });
         }
     }
 
@@ -491,9 +515,17 @@ pub mod editor {
     /// # Safety
     /// `editor` is null or from [`create`], and not used again.
     pub unsafe fn destroy(editor: *mut c_void) {
-        if !editor.is_null() {
-            drop(unsafe { Box::from_raw(editor as *mut Handle) });
+        let handle = editor as *mut Handle;
+        if handle.is_null() {
+            return;
         }
+        // The view's pump is on the stack and still uses the handle.
+        #[cfg(target_os = "linux")]
+        if unsafe { (*handle).pumping.get() } {
+            unsafe { (*handle).closing.set(true) };
+            return;
+        }
+        drop(unsafe { Box::from_raw(handle) });
     }
     #[cfg(test)]
     mod tests {

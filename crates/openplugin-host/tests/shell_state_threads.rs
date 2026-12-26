@@ -2,12 +2,12 @@
 //! another thread.
 //!
 //! The rule under test (see `docs/SHELL.md`): a state call takes the plugin
-//! object through a gate the audio thread only try-locks. A block that starts
-//! while a call holds the gate is skipped (dry copy, still success); a call
-//! waits for a block already running, at most `STATE_WAIT`, and then fails
-//! without changing anything. No block ever runs against a half-restored
-//! plugin, and no saved blob is ever torn. The notes of a skipped block are
-//! delivered by the next one.
+//! object through a gate. In real time a block that meets a call which holds the
+//! plugin for longer than the gate's spin is skipped (dry copy, still success);
+//! offline it waits for the call. A call waits for a block already running, at
+//! most `STATE_WAIT`, and then fails without changing anything. No block ever
+//! runs against a half-restored plugin, and no saved blob is ever torn. The
+//! notes of a skipped block are delivered by the next one.
 
 #[path = "common/state_plugin.rs"]
 mod common;
@@ -191,6 +191,48 @@ fn a_call_gives_up_after_a_bounded_wait_and_changes_nothing() {
     HOLD_PROCESS.store(false, Ordering::SeqCst);
     audio.join().unwrap();
     assert_eq!(save(a.ptr()), before, "the timed-out load changed the state");
+    unsafe { shell::destroy(a.ptr()) };
+}
+
+/// An offline render beside a host that reads the state, through the calls the VST3 shell makes
+/// (`getState` is two saves, a block is `op_shell_process_events`): no block comes out as its raw
+/// input, and every state read is whole. A gate that lets a block pass for a call it could wait
+/// for fails here.
+#[test]
+fn offline_no_block_is_the_raw_input_while_the_state_is_read() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let a = Handle::new();
+    // Program 3: a processed block is 3.0 where the input is 1.0.
+    assert!(load(a.ptr(), &session(&[0.0, 0.25], &chunk(3, b"render"))));
+    let whole = save(a.ptr());
+    unsafe { shell::set_offline(a.ptr(), 1) };
+
+    let stop = AtomicBool::new(false);
+    let started = Instant::now();
+    let (blocks, raw, reads) = thread::scope(|scope| {
+        let audio = scope.spawn(|| {
+            let (mut blocks, mut raw) = (0usize, 0usize);
+            while !stop.load(Ordering::SeqCst) {
+                raw += usize::from(events_block(a, &[]).iter().any(|sample| *sample != 3.0));
+                blocks += 1;
+            }
+            (blocks, raw)
+        });
+        let mut reads = 0usize;
+        let mut torn = 0usize;
+        // On until blocks have met reads at the gate, however the threads are scheduled.
+        while (reads < 500 || shell::waited_blocks(a.ptr()) < 20) && started.elapsed() < Duration::from_secs(20) {
+            torn += usize::from(save(a.ptr()) != whole);
+            reads += 1;
+        }
+        stop.store(true, Ordering::SeqCst);
+        let (blocks, raw) = audio.join().unwrap();
+        assert_eq!(torn, 0, "{torn} of {reads} states read were not whole");
+        (blocks, raw, reads)
+    });
+    assert!(shell::waited_blocks(a.ptr()) > 0, "no block met a read in {blocks} blocks and {reads} reads");
+    assert_eq!(raw, 0, "{raw} of {blocks} blocks were not processed beside {reads} reads");
+    assert_eq!(shell::dry_blocks(a.ptr()), 0);
     unsafe { shell::destroy(a.ptr()) };
 }
 

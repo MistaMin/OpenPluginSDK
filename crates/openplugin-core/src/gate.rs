@@ -4,7 +4,14 @@
 //! `&mut self` on a host thread while the audio thread may be inside `process`. One atomic word
 //! arbitrates:
 //!
-//! - A state call ([`PluginGate::enter_state`]) first looks for a gap between blocks: it raises
+//! - In real time a state call ([`PluginGate::enter_state`]) first waits, on its own thread, for a
+//!   good moment: the first half of the usual gap after a block. The blocks of a stream come at a
+//!   steady pace, so the call then has about half a gap (5 ms at 512 frames and 48 kHz) before the
+//!   next one, where a call at any moment could be met by a block at once. It waits at most
+//!   [`GAP_WAIT`], and not at all offline, when no block ran lately, or when blocks follow each
+//!   other with no gap to speak of. The audio thread's part is the time of each block's start and
+//!   end: two reads of the clock, no wait.
+//! - The call then looks for a gap between blocks: it raises
 //!   a soft bit (`WANT`) and takes the plugin as soon as no block is in flight. A block that starts
 //!   while the bit is up spins at most [`AUDIO_SPIN`] for the call to take the plugin and give it
 //!   back, then goes ahead. The soft bit alone costs a block only in one case: a block that keeps
@@ -29,7 +36,7 @@
 //! thread keeps the processor, no other call follows it at once, and the block did not first see
 //! it after the soft bit's turn (the cap; the limits below have every case); offline a block waits for
 //! calls up to [`OFFLINE_WAIT`]. A long call (a chunk saved or loaded) still costs the blocks of
-//! its own length in real time. A block's wait is bounded by the soft bit's spin and then the
+//! its own length in real time that do not fit the gap it starts in. A block's wait is bounded by the soft bit's spin and then the
 //! budget: about twice [`AUDIO_SPIN`] in real time (more by the clock's polling and the thread's
 //! own preemption), [`AUDIO_SPIN`] and [`OFFLINE_WAIT`] offline.
 //!
@@ -63,6 +70,7 @@
 //! the parameter plane is the whole of it.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use crate::Plugin;
@@ -97,10 +105,90 @@ pub const GAP_WAIT: Duration = Duration::from_millis(50);
 /// thread loses the processor that long.
 pub const OFFLINE_WAIT: Duration = Duration::from_secs(2);
 
+/// A stream whose last block ended longer ago than this has stopped: a call need not wait for a
+/// good moment. Longer than any block in use (8192 frames at 44.1 kHz are 186 ms).
+const STREAM_IDLE: Duration = Duration::from_millis(200);
+
+/// How long after a block's end a call takes the plugin at the earliest, so that a host's block that
+/// arrives in several pieces, one right after the other, is over. A stream whose usual gap is
+/// shorter than this has no good moment to wait for.
+const SETTLE: Duration = Duration::from_micros(100);
+
+/// The zero of the times in [`Rhythm`]. Made on a host thread ([`has_state_chunk`], which every
+/// format entry calls for a new instance, or the first state call); the audio thread only reads it.
+static EPOCH: OnceLock<Instant> = OnceLock::new();
+
+/// When blocks run, written by the audio thread, read by a state call that looks for a good moment.
+/// Only a hint: whatever it says, the gate's word decides who has the plugin.
+#[derive(Debug, Default)]
+struct Rhythm {
+    /// The end of the last block, in nanoseconds from [`EPOCH`]; 0 before the first.
+    ended: AtomicU64,
+    /// The usual time from a block's end to the next one's start, in nanoseconds
+    /// ([`Rhythm::usual_gap`]).
+    gap: AtomicU64,
+}
+
+impl Rhythm {
+    const fn new() -> Self {
+        Self { ended: AtomicU64::new(0), gap: AtomicU64::new(0) }
+    }
+
+    fn now() -> Option<u64> {
+        EPOCH.get().map(|epoch| epoch.elapsed().as_nanos() as u64)
+    }
+
+    /// The usual gap after one more `gap`. A shorter gap counts at once, a longer one by a quarter of
+    /// the difference: after one late block, the half in which a call may start must still end before
+    /// the next block. A gap under an eighth of the usual one is taken for a piece of the
+    /// same host block and only wears the estimate down, so a stream of shorter blocks is learnt too.
+    fn usual_gap(usual: u64, gap: u64) -> u64 {
+        if usual == 0 {
+            gap
+        } else if gap >= usual {
+            usual + (gap - usual) / 4
+        } else if gap >= usual / 8 {
+            gap
+        } else {
+            usual - usual / 8
+        }
+    }
+
+    /// Audio thread: a block has the plugin.
+    fn block_starts(&self) {
+        let ended = self.ended.load(Ordering::Relaxed);
+        let Some(now) = Self::now() else { return };
+        let gap = now.saturating_sub(ended);
+        if ended != 0 && gap < STREAM_IDLE.as_nanos() as u64 {
+            self.gap.store(Self::usual_gap(self.gap.load(Ordering::Relaxed), gap), Ordering::Relaxed);
+        }
+    }
+
+    /// Audio thread: the block is over.
+    fn block_ends(&self) {
+        if let Some(now) = Self::now() {
+            self.ended.store(now.max(1), Ordering::Relaxed);
+        }
+    }
+
+    /// Whether a call that takes the plugin now has time before the next block, as far as known.
+    fn good_moment(&self) -> bool {
+        let (ended, gap) = (self.ended.load(Ordering::Relaxed), self.gap.load(Ordering::Relaxed));
+        let Some(now) = Self::now() else { return true };
+        let since = now.saturating_sub(ended);
+        let settle = SETTLE.as_nanos() as u64;
+        if ended == 0 || since >= STREAM_IDLE.as_nanos() as u64 || gap < settle {
+            return true;
+        }
+        since >= settle.min(gap / 4) && since <= gap / 2
+    }
+}
+
 /// The gate of one plugin instance. See the module documentation.
 #[derive(Debug, Default)]
 pub struct PluginGate {
     word: AtomicU32,
+    rhythm: Rhythm,
     offline: AtomicBool,
     dry: AtomicU64,
     waited: AtomicU64,
@@ -108,11 +196,18 @@ pub struct PluginGate {
 
 /// The audio thread's hold, for the length of one block.
 #[derive(Debug)]
-pub struct AudioHold<'a>(&'a AtomicU32);
+pub struct AudioHold<'a> {
+    word: &'a AtomicU32,
+    /// For a block: where its end is noted.
+    rhythm: Option<&'a Rhythm>,
+}
 
 impl Drop for AudioHold<'_> {
     fn drop(&mut self) {
-        self.0.fetch_and(!AUDIO, Ordering::Release);
+        if let Some(rhythm) = self.rhythm {
+            rhythm.block_ends();
+        }
+        self.word.fetch_and(!AUDIO, Ordering::Release);
     }
 }
 
@@ -128,7 +223,13 @@ impl Drop for StateHold<'_> {
 
 impl PluginGate {
     pub const fn new() -> Self {
-        Self { word: AtomicU32::new(0), offline: AtomicBool::new(false), dry: AtomicU64::new(0), waited: AtomicU64::new(0) }
+        Self {
+            word: AtomicU32::new(0),
+            rhythm: Rhythm::new(),
+            offline: AtomicBool::new(false),
+            dry: AtomicU64::new(0),
+            waited: AtomicU64::new(0),
+        }
     }
 
     /// Whether the host renders offline (not in real time): then a block waits for a state call
@@ -162,7 +263,7 @@ impl PluginGate {
     /// see the module documentation. Never allocates.
     pub fn enter_block(&self) -> Option<AudioHold<'_>> {
         if self.word.compare_exchange(0, AUDIO, Ordering::Acquire, Ordering::Relaxed).is_ok() {
-            return Some(AudioHold(&self.word));
+            return Some(self.block_hold());
         }
         self.waited.fetch_add(1, Ordering::Relaxed);
         let start = Instant::now();
@@ -185,7 +286,7 @@ impl PluginGate {
                 #[cfg(test)]
                 tests::before_exchange(&self.word);
                 match self.word.compare_exchange(word, word | AUDIO, Ordering::Acquire, Ordering::Acquire) {
-                    Ok(_) => return Some(AudioHold(&self.word)),
+                    Ok(_) => return Some(self.block_hold()),
                     // Lost to a call: a sight of a holder only if the word that beat it shows one.
                     Err(actual) => word = actual,
                 }
@@ -205,7 +306,7 @@ impl PluginGate {
                 if word & (AUDIO | STATE) == 0
                     && self.word.compare_exchange(word, word | AUDIO, Ordering::Acquire, Ordering::Relaxed).is_ok()
                 {
-                    return Some(AudioHold(&self.word));
+                    return Some(self.block_hold());
                 }
                 self.dry.fetch_add(1, Ordering::Relaxed);
                 return None;
@@ -228,15 +329,45 @@ impl PluginGate {
             return None;
         }
         self.word.compare_exchange(word, word | AUDIO, Ordering::Acquire, Ordering::Relaxed).ok()?;
-        Some(AudioHold(&self.word))
+        Some(AudioHold { word: &self.word, rhythm: None })
+    }
+
+    /// The hold of a block that has just taken the plugin.
+    fn block_hold(&self) -> AudioHold<'_> {
+        self.rhythm.block_starts();
+        AudioHold { word: &self.word, rhythm: Some(&self.rhythm) }
+    }
+
+    /// State side, in real time: waits for a moment with time before the next block, at most
+    /// [`GAP_WAIT`] and half of the caller's `wait`. Raises nothing, so no block notices.
+    fn wait_for_good_moment(&self, start: Instant, wait: Duration) {
+        EPOCH.get_or_init(Instant::now);
+        let limit = GAP_WAIT.min(wait / 2);
+        while !self.offline.load(Ordering::Acquire)
+            && (self.word.load(Ordering::Acquire) & AUDIO != 0 || !self.rhythm.good_moment())
+            && start.elapsed() < limit
+        {
+            // Asleep, not spinning: a thread that has used the processor for milliseconds is the
+            // first to lose it, and would then lose it while it holds the plugin. In a gap too
+            // short to sleep in, it looks again as soon as it can.
+            let nap = SETTLE.min(Duration::from_nanos(self.rhythm.gap.load(Ordering::Relaxed) / 8));
+            if nap >= SETTLE / 2 {
+                std::thread::sleep(nap);
+            } else {
+                std::thread::yield_now();
+            }
+        }
     }
 
     /// State side (a host thread, never the audio thread): takes the plugin in a gap between
-    /// blocks, or after [`GAP_WAIT`] announces itself and waits for the block in flight. `None`
-    /// after `wait`; nothing is left raised.
+    /// blocks, in real time early in one (see the module documentation), or after [`GAP_WAIT`]
+    /// without a gap announces itself and waits for the block in flight. `None` after `wait`;
+    /// nothing is left raised.
     pub fn enter_state(&self, wait: Duration) -> Option<StateHold<'_>> {
         let start = Instant::now();
+        self.wait_for_good_moment(start, wait);
         self.word.fetch_or(WANT, Ordering::AcqRel);
+        let looking = Instant::now();
         let mut announced = false;
         let mut spins = 0u32;
         loop {
@@ -253,7 +384,7 @@ impl PluginGate {
                 self.word.fetch_and(!(STATE | WANT), Ordering::AcqRel);
                 return None;
             }
-            if !announced && waited >= GAP_WAIT {
+            if !announced && looking.elapsed() >= GAP_WAIT {
                 announced = true;
                 self.word.fetch_or(STATE, Ordering::AcqRel);
             }
@@ -273,6 +404,8 @@ impl PluginGate {
 /// [`Plugin::save_state`] returns `None`. Without a chunk, saves and loads use
 /// the parameter plane alone and never take the gate, so no block is skipped.
 pub fn has_state_chunk(plugin: &mut dyn Plugin) -> bool {
+    // Before the instance's first block, so the audio thread never makes it.
+    EPOCH.get_or_init(Instant::now);
     !plugin.state_is_parameters_only() && plugin.save_state().is_some()
 }
 
@@ -425,17 +558,21 @@ mod tests {
         std::thread::scope(|scope| {
             let start = Instant::now();
             let call = scope.spawn(|| gate.enter_state(Duration::from_secs(5)).map(|_hold| ()));
-            // Look as soon as the call has raised its soft bit. Only a look that provably came
-            // before GAP_WAIT can say it has not announced itself (a loaded machine may come back
+            // Look as soon as the call has raised its soft bit (it first waited for a good moment).
+            // Only a look that provably came within GAP_WAIT of that, counted from the last look
+            // without the bit, can say it has not announced itself (a loaded machine may come back
             // later than that, and then the call has announced, as it should).
+            let mut without = start;
             let word = loop {
+                let before = Instant::now();
                 let word = gate.word.load(Ordering::Acquire);
                 if word & WANT != 0 || start.elapsed() > Duration::from_secs(5) {
                     break word;
                 }
+                without = before;
                 std::hint::spin_loop();
             };
-            let looked_by = start.elapsed();
+            let looked_by = without.elapsed();
             assert!(word & WANT != 0, "the call looks for a gap: {word:b}");
             if looked_by < GAP_WAIT {
                 assert!(word & STATE == 0, "and has not announced itself: {word:b} after {looked_by:?}");
@@ -445,6 +582,109 @@ mod tests {
         });
         assert_eq!(gate.word.load(Ordering::Acquire), 0, "nothing is left raised");
         assert_eq!(gate.dry_blocks(), 0);
+    }
+
+    /// A gate whose stream has just ended a block, with a usual gap of `gap`.
+    fn after_a_block(gap: Duration) -> PluginGate {
+        EPOCH.get_or_init(Instant::now);
+        let gate = PluginGate::new();
+        drop(gate.enter_block().expect("idle gate"));
+        gate.rhythm.gap.store(gap.as_nanos() as u64, Ordering::Relaxed);
+        gate
+    }
+
+    #[test]
+    fn in_real_time_a_call_late_in_the_gap_waits_for_the_next_block_to_end() {
+        // The next block is due: a call that took the plugin now would be in its way.
+        let gate = after_a_block(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(12));
+        let taken = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let start = Instant::now();
+            let call = scope.spawn(|| {
+                let hold = gate.enter_state(Duration::from_secs(5));
+                taken.store(true, Ordering::Release);
+                hold.is_some()
+            });
+            // A look within the call's wait (GAP_WAIT) shows nothing raised, not even the soft bit.
+            std::thread::sleep(Duration::from_millis(5));
+            let (word, early) = (gate.word.load(Ordering::Acquire), taken.load(Ordering::Acquire));
+            if start.elapsed() < GAP_WAIT {
+                assert!(word == 0 && !early, "the call took the plugin late in the gap");
+                assert!(gate.enter_block().is_some(), "the block that was due meets no call");
+                assert_eq!(gate.waited_blocks(), 0);
+            }
+            assert!(call.join().unwrap(), "and the call gets in after it");
+        });
+        assert_eq!(gate.word.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_call_waits_for_a_good_moment_at_most_gap_wait_and_half_its_own_wait() {
+        // The stream stopped just now, late in its gap: no block comes any more.
+        let gate = after_a_block(Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(1));
+        let start = Instant::now();
+        assert!(gate.enter_state(Duration::from_secs(60)).is_some());
+        let waited = start.elapsed();
+        assert!(waited < Duration::from_secs(20), "{waited:?}");
+        // A caller that does not wait gets its answer at once.
+        assert!(gate.enter_state(Duration::ZERO).is_some());
+        assert_eq!(gate.word.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn the_good_moment_is_the_first_half_of_the_usual_gap() {
+        EPOCH.get_or_init(Instant::now);
+        let ms = |ms: u64| Duration::from_millis(ms).as_nanos() as u64;
+        let ago = |ago: u64, gap: u64| {
+            let rhythm = Rhythm::new();
+            // The epoch may be younger than `ago`: wait until it is not.
+            while Rhythm::now().unwrap() <= ago {
+                std::thread::yield_now();
+            }
+            rhythm.ended.store(Rhythm::now().unwrap() - ago, Ordering::Relaxed);
+            rhythm.gap.store(gap, Ordering::Relaxed);
+            rhythm.good_moment()
+        };
+        assert!(Rhythm::new().good_moment(), "no block yet");
+        assert!(!ago(0, ms(10_000)), "a piece of the same host block may follow at once");
+        assert!(ago(ms(1), ms(10_000)));
+        assert!(!ago(ms(6), ms(10)), "the next block is near");
+        assert!(ago(ms(200), ms(10)), "the stream has stopped");
+        assert!(ago(0, 1_000), "blocks back to back: no gap to wait for");
+        // The pieces of a host block, one right after the other, are no gaps.
+        let rhythm = Rhythm::new();
+        rhythm.gap.store(ms(10), Ordering::Relaxed);
+        for _ in 0..4 {
+            rhythm.block_ends();
+            rhythm.block_starts();
+        }
+        assert!(rhythm.gap.load(Ordering::Relaxed) > ms(5));
+    }
+
+    #[test]
+    fn a_late_block_does_not_stretch_the_usual_gap_past_the_next_block() {
+        let ms = |ms: f64| (ms * 1e6) as u64;
+        let after = |usual: u64, gaps: &[f64]| gaps.iter().fold(usual, |usual, gap| Rhythm::usual_gap(usual, ms(*gap)));
+        // Blocks every 10 ms. A call may start in the first half of the usual gap: that half must
+        // end before the next block also when a block came late.
+        assert_eq!(after(0, &[10.0, 10.0]), ms(10.0));
+        for late in [12.0, 20.0, 40.0] {
+            assert!(after(ms(10.0), &[late]) / 2 < ms(10.0), "after a gap of {late} ms");
+            assert_eq!(after(ms(10.0), &[late, 10.0]), ms(10.0), "and forgotten with the next block");
+        }
+        // Host blocks in two and in four pieces keep a usual gap that a call can start in.
+        for pieces in [1, 3] {
+            let mut usual = ms(10.0);
+            for _ in 0..50 {
+                usual = after(after(usual, &vec![0.01; pieces]), &[10.0]);
+                assert!(usual >= ms(4.0) && usual <= ms(10.0), "{usual} ns with {pieces} short gaps between");
+            }
+        }
+        // A stream that changes to much shorter or longer blocks is learnt.
+        assert_eq!(after(ms(180.0), &[1.0; 30]), ms(1.0));
+        assert!(after(ms(1.0), &[180.0; 20]) > ms(170.0));
     }
 
     #[test]

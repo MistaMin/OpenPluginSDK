@@ -590,6 +590,7 @@ struct TrackState {
     uint32_t rgba = 0;
     uint32_t flags = 0;
     const char* nameOrNull() const { return name.empty() ? nullptr : name.c_str(); }
+    bool operator==(const TrackState& o) const { return valid == o.valid && name == o.name && rgba == o.rgba && flags == o.flags; }
 };
 
 // Component state. The head is unchanged since version 1: int32 version (1),
@@ -2151,9 +2152,13 @@ public:
     // The host's channel: name and colour (kind is not part of VST3's channel
     // context, so the flags stay 0). A call lists what the host knows; a key
     // that is absent keeps what was said before. The processor gets it as a
-    // message (the plugin object is its engine), the open editor directly.
+    // message (the plugin object is its engine), the open editor directly. A
+    // call that changes nothing goes no further: REAPER repeats the track at
+    // the start of every render, and telling the plugin takes it from the
+    // audio thread for a moment.
     tresult PLUGIN_API setChannelContextInfos(IAttributeList* list) SMTG_OVERRIDE {
         if (!list) return kInvalidArgument;
+        const TrackState before = track_;
         TChar name[256] = {};
         if (list->getString(ChannelContext::kChannelNameKey, name, sizeof(name)) == kResultTrue) track_.name = utf16_to_utf8(name);
         int64 color = 0;
@@ -2164,7 +2169,7 @@ public:
             track_.flags |= OP_TRACK_HAS_COLOUR;
         }
         track_.valid = true;
-        sendTrack();
+        if (!(track_ == before)) sendTrack();
         return kResultOk;
     }
     // A host may tell the track before it connects the two halves.
@@ -2399,7 +2404,11 @@ public:
     void* editor() const { return editor_; }
     // The editor asks for the host's context menu on parameter `index`: the
     // host's IComponentHandler3 builds it (automation, MIDI learn) and pops
-    // it up at (x, y) in `view`. False when the host has none or cannot show it.
+    // it up at (x, y) in `view`. False when the host has none or cannot show it:
+    // the editor then opens its own. REAPER answers kResultFalse for every menu, also
+    // when the user chose an item, so the answer alone does not tell the two apart;
+    // a menu that was open for a moment was shown. The host may close the editor
+    // from the menu's own loop, and then nothing is left to open.
     bool popupHostMenu(IPlugView* view, ParamID index, int32 x, int32 y) {
         if (!componentHandler || !view) return false;
         FUnknownPtr<IComponentHandler3> handler(componentHandler);
@@ -2408,9 +2417,10 @@ public:
         ParamID id = ids_.id(index);
         IContextMenu* menu = handler->createContextMenu(view, &id);
         if (!menu) return false;
+        const auto opened = std::chrono::steady_clock::now();
         const tresult shown = menu->popup(x, y);
         menu->release();
-        return shown == kResultOk;
+        return shown == kResultOk || !editor_ || std::chrono::steady_clock::now() - opened >= std::chrono::milliseconds(200);
     }
     // The editor belongs to the view that opened it last. A host that opens a
     // second view replaces the first view's editor, so the first view must not
