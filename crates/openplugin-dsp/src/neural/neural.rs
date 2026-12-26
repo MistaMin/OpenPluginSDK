@@ -313,9 +313,29 @@ impl Mat {
     #[inline(always)]
     fn add_rows(&self, r0: usize, r1: usize, x: &[f32], out: &mut [f32]) {
         let out = &mut out[..r1 - r0];
-        for (col, &xc) in self.t.chunks_exact(self.rows).zip(&x[..self.cols]) {
-            for (o, w) in out.iter_mut().zip(&col[r0..r1]) {
-                *o += w * xc;
+        let n = out.len();
+        let x = &x[..self.cols];
+        let mut c = 0;
+        while c + 8 <= x.len() {
+            let w: [&[f32]; 8] = std::array::from_fn(|k| &self.t[(c + k) * self.rows + r0..][..n]);
+            let xc: [f32; 8] = x[c..c + 8].try_into().unwrap();
+            for r in 0..n {
+                let mut o = out[r];
+                o += w[0][r] * xc[0];
+                o += w[1][r] * xc[1];
+                o += w[2][r] * xc[2];
+                o += w[3][r] * xc[3];
+                o += w[4][r] * xc[4];
+                o += w[5][r] * xc[5];
+                o += w[6][r] * xc[6];
+                o += w[7][r] * xc[7];
+                out[r] = o;
+            }
+            c += 8;
+        }
+        for c in c..x.len() {
+            for (o, w) in out.iter_mut().zip(&self.t[c * self.rows + r0..][..n]) {
+                *o += w * x[c];
             }
         }
     }
