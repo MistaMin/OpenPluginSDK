@@ -2033,6 +2033,11 @@ pub fn plugin_ttl_sized(plugin: &dyn Plugin, ui: Option<bool>) -> String {
     if map.notes_in || map.notes_out {
         out.push_str("    lv2:requiredFeature urid:map ;\n");
     }
+    #[cfg(all(feature = "editor", target_os = "linux"))]
+    if with_ui {
+        let _ = writeln!(out, "    ui:ui {} ;", ui_x11::UIS.map(|ui| format!("<{uri}{ui}>")).join(" , "));
+    }
+    #[cfg(not(all(feature = "editor", target_os = "linux")))]
     if with_ui {
         let _ = writeln!(out, "    ui:ui <{uri}#ui> ;");
     }
