@@ -23,6 +23,8 @@
 //     menu on that parameter and pops it up at the click; a click on the bare plate
 //     asks nothing; the controller takes IInfoListener::setChannelContextInfos with
 //     the editor open;
+//   - the host may close the view, and release it, while its menu is open: the menu's
+//     own loop runs inside the view's pump;
 //   - the view does not offer IPlugViewContentScaleSupport: its scale is the
 //     display's (Xft.dpi);
 //   - removed() takes the child window out, and tearing down with the processor
@@ -50,6 +52,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -66,9 +69,12 @@ using namespace Steinberg::Vst;
         }                                                              \
     } while (0)
 
-// The host's parameter menu: records the popup.
+// The host's parameter menu: records the popup, runs `during` while it is open and
+// answers `result`.
 struct Menu final : IContextMenu {
     int popups = 0;
+    tresult result = kResultOk;
+    std::function<void()> during;
     UCoord x = -1, y = -1;
     int32 PLUGIN_API getItemCount() override { return 0; }
     tresult PLUGIN_API getItem(int32, Item&, IContextMenuTarget**) override { return kResultFalse; }
@@ -78,7 +84,8 @@ struct Menu final : IContextMenu {
         ++popups;
         x = px;
         y = py;
-        return kResultOk;
+        if (during) during();
+        return result;
     }
     tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override {
         if (FUnknownPrivate::iidEqual(iid, IContextMenu::iid) || FUnknownPrivate::iidEqual(iid, FUnknown::iid)) {
@@ -671,6 +678,37 @@ int main(int argc, char** argv) {
         second->release();
         display.destroy(secondParent);
     }
+    // A host's menu runs its own loop inside popup, and in there the host may close the
+    // editor: a script closes the window, or the plugin is removed. The view is still
+    // inside its pump then. Repeated, since a freed editor need not fail the first time.
+    for (int round = 0; round < 20; ++round) {
+        IPlugView* closing = controller->createView(ViewType::kEditor);
+        CHECK(closing && closing->setFrame(&plugFrame) == kResultOk);
+        const xcb_window_t place = display.makeParent(rect.getWidth(), rect.getHeight());
+        CHECK(place && closing->attached(handle(place), kPlatformTypeX11EmbedWindowID) == kResultOk);
+        display.sync();
+        CHECK(display.children(place).size() == 1);
+        const xcb_window_t window = display.children(place)[0];
+        CHECK(spinUntil([&] { return display.painted(window); }));
+        bool closed = false;
+        handler.menu.result = round % 2 ? kResultOk : kResultFalse;
+        handler.menu.during = [&] {
+            // The host's loop keeps the view's timer going until the view is closed.
+            spin(0.05);
+            closed = closing->removed() == kResultOk && plugFrame.timers == 0 && plugFrame.descriptors == 0;
+            closing->setFrame(nullptr);
+            closing->release();
+            display.destroy(place);
+            spin(0.05);
+        };
+        display.rightClick(window, mx, my);
+        CHECK(spinUntil([&] { return closed; }));
+        handler.menu.during = nullptr;
+        spin(0.02);
+        CHECK(!display.exists(window));
+    }
+    handler.menu.result = kResultOk;
+    std::printf("the view closed 20 times while the host's menu was open\n");
     // Open once more, then tear down with the processor going first.
     view = controller->createView(ViewType::kEditor);
     CHECK(view && view->setFrame(&plugFrame) == kResultOk);
