@@ -124,8 +124,8 @@ static EPOCH: OnceLock<Instant> = OnceLock::new();
 struct Rhythm {
     /// The end of the last block, in nanoseconds from [`EPOCH`]; 0 before the first.
     ended: AtomicU64,
-    /// The usual time from a block's end to the next one's start, in nanoseconds: the longest of the
-    /// last gaps, forgotten by an eighth per block, so the pieces of one host block do not count.
+    /// The usual time from a block's end to the next one's start, in nanoseconds
+    /// ([`Rhythm::usual_gap`]).
     gap: AtomicU64,
 }
 
@@ -138,14 +138,29 @@ impl Rhythm {
         EPOCH.get().map(|epoch| epoch.elapsed().as_nanos() as u64)
     }
 
+    /// The usual gap after one more `gap`. A shorter gap counts at once, a longer one by a quarter of
+    /// the difference: after one late block, the half in which a call may start must still end before
+    /// the next block. A gap under an eighth of the usual one is taken for a piece of the
+    /// same host block and only wears the estimate down, so a stream of shorter blocks is learnt too.
+    fn usual_gap(usual: u64, gap: u64) -> u64 {
+        if usual == 0 {
+            gap
+        } else if gap >= usual {
+            usual + (gap - usual) / 4
+        } else if gap >= usual / 8 {
+            gap
+        } else {
+            usual - usual / 8
+        }
+    }
+
     /// Audio thread: a block has the plugin.
     fn block_starts(&self) {
         let ended = self.ended.load(Ordering::Relaxed);
         let Some(now) = Self::now() else { return };
         let gap = now.saturating_sub(ended);
         if ended != 0 && gap < STREAM_IDLE.as_nanos() as u64 {
-            let usual = self.gap.load(Ordering::Relaxed);
-            self.gap.store(gap.max(usual - usual / 8), Ordering::Relaxed);
+            self.gap.store(Self::usual_gap(self.gap.load(Ordering::Relaxed), gap), Ordering::Relaxed);
         }
     }
 
@@ -638,7 +653,7 @@ mod tests {
         assert!(!ago(ms(6), ms(10)), "the next block is near");
         assert!(ago(ms(200), ms(10)), "the stream has stopped");
         assert!(ago(0, 1_000), "blocks back to back: no gap to wait for");
-        // The usual gap is the longest of the last ones: the pieces of a host block do not count.
+        // The pieces of a host block, one right after the other, are no gaps.
         let rhythm = Rhythm::new();
         rhythm.gap.store(ms(10), Ordering::Relaxed);
         for _ in 0..4 {
@@ -646,6 +661,30 @@ mod tests {
             rhythm.block_starts();
         }
         assert!(rhythm.gap.load(Ordering::Relaxed) > ms(5));
+    }
+
+    #[test]
+    fn a_late_block_does_not_stretch_the_usual_gap_past_the_next_block() {
+        let ms = |ms: f64| (ms * 1e6) as u64;
+        let after = |usual: u64, gaps: &[f64]| gaps.iter().fold(usual, |usual, gap| Rhythm::usual_gap(usual, ms(*gap)));
+        // Blocks every 10 ms. A call may start in the first half of the usual gap: that half must
+        // end before the next block also when a block came late.
+        assert_eq!(after(0, &[10.0, 10.0]), ms(10.0));
+        for late in [12.0, 20.0, 40.0] {
+            assert!(after(ms(10.0), &[late]) / 2 < ms(10.0), "after a gap of {late} ms");
+            assert_eq!(after(ms(10.0), &[late, 10.0]), ms(10.0), "and forgotten with the next block");
+        }
+        // Host blocks in two and in four pieces keep a usual gap that a call can start in.
+        for pieces in [1, 3] {
+            let mut usual = ms(10.0);
+            for _ in 0..50 {
+                usual = after(after(usual, &vec![0.01; pieces]), &[10.0]);
+                assert!(usual >= ms(4.0) && usual <= ms(10.0), "{usual} ns with {pieces} short gaps between");
+            }
+        }
+        // A stream that changes to much shorter or longer blocks is learnt.
+        assert_eq!(after(ms(180.0), &[1.0; 30]), ms(1.0));
+        assert!(after(ms(1.0), &[180.0; 20]) > ms(170.0));
     }
 
     #[test]

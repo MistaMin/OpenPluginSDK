@@ -298,26 +298,34 @@ fn in_real_time_a_save_that_fits_the_gap_costs_no_block() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let save = AUDIO_SPIN * 25;
     let e = engine_of(Box::new(SlowSave(Chunky::default(), save)), 48_000.0, 512, false);
-    let mut calls: Vec<(Instant, Instant)> = Vec::new();
-    let run = beside(&e, 512, Some(Duration::from_millis(10)), 200, 100, |round| {
-        let start = Instant::now();
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let run = beside(&e, 512, Some(Duration::from_millis(10)), 400, 100, |round| {
         assert!(e.save_bytes().is_some());
-        calls.push((start, Instant::now()));
         // Not in step with the blocks.
         std::thread::sleep(Duration::from_micros(u64::from(round * 37 % 100) * 100));
     });
     assert_eq!(e.dry_blocks(), run.unprocessed.len() as u64);
-    // Without the wait for a good moment one save in 20 met a block (0.5 ms of every 10). A
-    // loaded machine may stretch a save or a gap, so a few are allowed.
-    let limit = calls.len() / 50;
+    // A save whose thread lost the processor no longer fits the gap: its block is excused. Without
+    // the wait for a good moment one save in 20 met a block (0.5 ms of every 10); a loaded machine
+    // may also wake the caller late, so a few are allowed.
+    let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let unexcused = run
+        .unprocessed
+        .iter()
+        .filter(|(start, end)| !held.iter().any(|(from, to)| from < end && to > start && *to - *from > save * 2))
+        .count();
     assert!(
-        run.unprocessed.len() <= limit,
-        "{} of {} blocks passed dry beside {} saves of {save:?}",
-        run.unprocessed.len(),
+        unexcused <= run.rounds as usize / 50,
+        "{unexcused} of {} blocks passed dry beside {} saves of {save:?} ({} dry in all, the longest save {:?})",
         run.beside,
-        calls.len()
+        run.rounds,
+        run.unprocessed.len(),
+        held.iter().map(|(from, to)| *to - *from).max()
     );
 }
+
+/// When each save of [`SlowSave`] had the plugin.
+static HELD: Mutex<Vec<(Instant, Instant)>> = Mutex::new(Vec::new());
 
 /// The test plugin with a save that takes a while.
 struct SlowSave(Chunky, Duration);
@@ -346,7 +354,9 @@ impl Plugin for SlowSave {
         while start.elapsed() < self.1 {
             std::hint::spin_loop();
         }
-        self.0.save_state()
+        let saved = self.0.save_state();
+        HELD.lock().unwrap_or_else(|e| e.into_inner()).push((start, Instant::now()));
+        saved
     }
     fn load_state(&mut self, data: &[u8]) -> bool {
         self.0.load_state(data)
