@@ -21,13 +21,6 @@ pub(crate) fn flush(x: f32) -> f32 {
     if (1.0e-20..1.0e18).contains(&a) { x } else { 0.0 }
 }
 
-/// `f64` twin of [`flush`] for filter states.
-#[inline]
-pub(crate) fn flush64(x: f64) -> f64 {
-    let a = x.abs();
-    if (1.0e-30..1.0e18).contains(&a) { x } else { 0.0 }
-}
-
 /// Smallest prime that is `>= n` (trial division; `n` is a few thousand at most).
 pub(crate) fn next_prime(n: usize) -> usize {
     let mut c = n.max(2);
@@ -96,6 +89,12 @@ impl Ring {
         unsafe { *self.buf.get_unchecked(self.w.wrapping_sub(d) & self.mask) }
     }
 
+    /// Largest delay the interpolating reader accepts.
+    #[inline]
+    pub(crate) fn max_delay(&self) -> f32 {
+        (self.buf.len() - 6) as f32
+    }
+
     /// First-order allpass (Thiran) fractional-delay read at delay `d >= 2`,
     /// with the interpolator's one state in `state`. Unlike a polynomial
     /// interpolator it has exactly unit gain at every frequency, so a
@@ -106,7 +105,7 @@ impl Ring {
     /// pole stays inside `(-0.34, 0.2]`.
     #[inline(always)]
     pub(crate) fn at_allpass(&mut self, d: f32, state: &mut f32) -> f32 {
-        let d = d.clamp(2.0, (self.buf.len() - 6) as f32);
+        let d = d.clamp(2.0, self.max_delay());
         let bits = d.to_bits();
         let (i, eta) = if bits == self.eta_d {
             (self.eta_i, self.eta)
