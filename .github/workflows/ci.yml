@@ -213,6 +213,21 @@ jobs:
       - name: Clippy, warnings as errors
         working-directory: OpenPluginSDK
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # The runner's own user is always elevated; a new administrator's shell is not. That user has
+      # no desktop session, so a task that Windows took waits until the timeout; a refused one
+      # fails at once with "Access is denied".
+      - name: run_in_desktop.ps1 from a shell that is not elevated
+        working-directory: OpenPluginSDK
+        shell: powershell
+        run: |
+          $password = ConvertTo-SecureString "Aa1!$([Guid]::NewGuid())" -AsPlainText -Force
+          New-LocalUser not-elevated -Password $password | Out-Null
+          Add-LocalGroupMember -SID S-1-5-32-544 -Member not-elevated
+          Start-Process powershell -Credential (New-Object PSCredential not-elevated, $password) -LoadUserProfile -Wait -RedirectStandardError "$env:TEMP\not-elevated.txt" `
+            -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $PWD\scripts\windows\run_in_desktop.ps1 -TimeoutSec 5 -Command exit"
+          $log = Get-Content -Raw "$env:TEMP\not-elevated.txt"
+          $log
+          if ($log -notmatch 'timed out after 5 s') { throw 'Windows did not take the task' }
       # Nothing from the download runs unless the checksum matches.
       - name: Download clap-validator and verify its checksum
         shell: pwsh

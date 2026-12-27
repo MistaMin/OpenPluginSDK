@@ -10,8 +10,10 @@ blocks `.ps1` files by default, so call them as
 A program started over SSH runs in session 0, which has no visible desktop:
 its windows never appear and screen captures are blank. This script runs a
 command in the desktop session of the user who is logged on at the PC, through
-a one-off scheduled task (interactive logon, highest privileges, no password),
-waits for it, and deletes the task again, also on a timeout or an error.
+a one-off scheduled task (interactive logon, no password), waits for it, and
+deletes the task again, also on a timeout or an error. The command is elevated
+when the caller is, as an administrator's SSH session is; from an ordinary
+shell it runs at the normal level.
 
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\run_in_desktop.ps1 `
