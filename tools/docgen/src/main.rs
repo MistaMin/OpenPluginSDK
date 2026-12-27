@@ -23,6 +23,7 @@ const ALL_CRATES: &[&str] = &[
     "openplugin-targets",
     "openplugin-host",
     "openplugin-standalone",
+    "openplugin-device",
     "openplugin-testing",
     "openplugin-port",
 ];
@@ -229,6 +230,15 @@ const PAGES: &[PageSpec] = &[
         page: "standalone",
         crate_dir: "openplugin-standalone",
         summary: "Standalone Player, MIDI queue, stand-in",
+        include_root: true,
+        modules: &[],
+        include_all_pub_mods: false,
+        extract_macro_exports: false,
+    },
+    PageSpec {
+        page: "device",
+        crate_dir: "openplugin-device",
+        summary: "Audio devices: list, play, record",
         include_root: true,
         modules: &[],
         include_all_pub_mods: false,
