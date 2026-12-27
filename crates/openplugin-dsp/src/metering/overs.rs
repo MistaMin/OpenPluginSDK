@@ -47,16 +47,7 @@ impl OverCounter {
     /// Counts runs of `run` samples (at least 1) whose magnitude is `threshold`
     /// or more. A threshold that is not a positive finite number is 1.0.
     pub fn new(run: u32, threshold: f32) -> Self {
-        Self {
-            run: run.max(1),
-            threshold: if threshold.is_finite() && threshold > 0.0 {
-                threshold
-            } else {
-                1.0
-            },
-            length: 0,
-            count: 0,
-        }
+        Self { run: run.max(1), threshold: if threshold.is_finite() && threshold > 0.0 { threshold } else { 1.0 }, length: 0, count: 0 }
     }
 
     /// Feeds a block; returns the overs completed in it.
@@ -110,17 +101,12 @@ mod tests {
 
     #[test]
     fn the_count_does_not_depend_on_the_block_size() {
-        let signal: Vec<f32> = (0..5_000)
-            .map(|n| 1.2 * (n as f32 * 0.05).sin() * (n as f32 * 0.0013).cos())
-            .collect();
+        let signal: Vec<f32> = (0..5_000).map(|n| 1.2 * (n as f32 * 0.05).sin() * (n as f32 * 0.0013).cos()).collect();
         let whole = overs(&signal);
         assert!(whole > 10, "the signal clips: {whole}");
         for size in [1, 7, 512] {
             let mut counter = OverCounter::default();
-            let sum: u32 = signal
-                .chunks(size)
-                .map(|block| counter.process(block))
-                .sum();
+            let sum: u32 = signal.chunks(size).map(|block| counter.process(block)).sum();
             assert_eq!((sum, counter.count()), (whole, whole), "blocks of {size}");
         }
     }
@@ -147,16 +133,9 @@ mod tests {
     fn odd_settings_are_made_usable() {
         assert_eq!(OverCounter::new(0, 0.5).process(&[0.5, 0.0, 0.7]), 2);
         for threshold in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
-            assert_eq!(
-                OverCounter::new(1, threshold).process(&[0.99, 1.0]),
-                1,
-                "{threshold}"
-            );
+            assert_eq!(OverCounter::new(1, threshold).process(&[0.99, 1.0]), 1, "{threshold}");
         }
-        let mut full = OverCounter {
-            count: u32::MAX,
-            ..OverCounter::default()
-        };
+        let mut full = OverCounter { count: u32::MAX, ..OverCounter::default() };
         assert_eq!(full.process(&[1.0; 3]), 1);
         assert_eq!(full.count(), u32::MAX);
     }

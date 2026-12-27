@@ -7,20 +7,9 @@ use std::sync::Arc;
 use openplugin_core::{AaxIds, Category, EditorState, ParamInfo, Plugin, PluginInfo, Tail, Unit};
 use openplugin_host::shell::{self, OpShellInfo};
 
-static PARAMS: [ParamInfo; 2] = [
-    ParamInfo::new("decay", "Decay", 0.1, 10.0, 2.0, Unit::Seconds),
-    ParamInfo::new("freeze", "Freeze", 0.0, 1.0, 0.0, Unit::Toggle),
-];
+static PARAMS: [ParamInfo; 2] = [ParamInfo::new("decay", "Decay", 0.1, 10.0, 2.0, Unit::Seconds), ParamInfo::new("freeze", "Freeze", 0.0, 1.0, 0.0, Unit::Toggle)];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.test.verb",
-    "Test Verb",
-    "OpenGrid",
-    "0.0.1",
-    Category::Reverb,
-    &PARAMS,
-)
-.with_editor(true);
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.verb", "Test Verb", "OpenGrid", "0.0.1", Category::Reverb, &PARAMS).with_editor(true);
 
 /// What the engine shows its editor.
 struct Shared {
@@ -67,11 +56,7 @@ impl Plugin for Verb {
         self.shared.blocks.fetch_add(1, Ordering::Relaxed);
     }
     fn tail(&self) -> Tail {
-        if self.freeze {
-            Tail::Infinite
-        } else {
-            Tail::Finite((self.decay * self.rate) as u32)
-        }
+        if self.freeze { Tail::Infinite } else { Tail::Finite((self.decay * self.rate) as u32) }
     }
     fn editor_state(&self) -> Option<EditorState> {
         Some(self.shared.clone())

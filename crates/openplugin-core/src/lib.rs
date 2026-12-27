@@ -90,21 +90,13 @@ pub use control_grid::ControlGrid;
 pub use denormal::DenormalGuard;
 #[cfg(feature = "automation")]
 pub use automation::{AutomationInterpolation, AutomationLane, AutomationMode};
-pub use layout::{
-    BusMeters, IoConfig, NotePorts, ParamFlags, PortKind, SpeakerLayout, Tail, STEREO_LAYOUTS,
-    BUS_METER_CHANNELS, MAX_AUDIO_CHANNELS,
-};
-pub use editor::{
-    Editor, EditorFactory, EditorHost, EditorState, Frame, Gesture, ParamMenu, ParamMenuAction,
-};
+pub use layout::{BusMeters, IoConfig, NotePorts, ParamFlags, PortKind, SpeakerLayout, Tail, STEREO_LAYOUTS, BUS_METER_CHANNELS, MAX_AUDIO_CHANNELS};
+pub use editor::{Editor, EditorFactory, EditorHost, EditorState, Frame, Gesture, ParamMenu, ParamMenuAction};
 #[doc(hidden)]
 pub use editor::{GestureQueue, ValueMirror};
 pub use gate::{has_state_chunk, AudioHold, PluginGate, StateHold};
 pub use expression::{Expression, ExpressionSet, NoteRef, VoiceInfo};
-pub use groups::{
-    check_group, group_name, group_parent, group_paths, groups_valid, GroupError, GROUP_MAX_BYTES,
-    GROUP_SEPARATOR,
-};
+pub use groups::{check_group, group_name, group_parent, group_paths, groups_valid, GroupError, GROUP_MAX_BYTES, GROUP_SEPARATOR};
 pub use identity::{AuIds, ParamIdMap, ParamPins, PinError, PinFormat, Vst3Ids};
 pub use info::{AaxIds, Category, PluginInfo};
 pub use meters::{Levels, MeterFrame};
@@ -114,9 +106,7 @@ pub use mpe::{MpeReceiver, MpeZones};
 pub use notify::HostNotifier;
 pub use param::{HostSpace, ParamInfo, ParamText, Skew, Taper, Unit};
 pub use plane::{ParamCursor, ParamPlane};
-pub use plugin::{
-    release_momentary, sample_rate_supported, Plugin, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE,
-};
+pub use plugin::{release_momentary, sample_rate_supported, Plugin, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 pub use preset::{Preset, PresetBank, PresetError};
 pub use ramp::SampleRamp;
 pub use seqlock::Seqlock;
@@ -124,8 +114,7 @@ pub use session_data::{OnLoad, SessionData};
 pub use shared_cache::SharedCache;
 pub use smooth::OnePole;
 pub use state::{
-    decode_params, decode_session, encode_params, encode_session, join_session, restore_params,
-    split_session, AbCompare, Session, SESSION_MAGIC, SESSION_VERSION, SNAPSHOT_MAGIC,
-    SNAPSHOT_VERSION, SNAPSHOT_VERSION_KEYED,
+    decode_params, decode_session, encode_params, encode_session, join_session, restore_params, split_session, AbCompare, Session, SESSION_MAGIC, SESSION_VERSION,
+    SNAPSHOT_MAGIC, SNAPSHOT_VERSION, SNAPSHOT_VERSION_KEYED,
 };
 pub use transport::{TrackInfo, Transport};

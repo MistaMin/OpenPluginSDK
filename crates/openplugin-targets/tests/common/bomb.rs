@@ -36,16 +36,9 @@ fn armed(mode: u32) -> bool {
 
 pub static PARAMS: [ParamInfo; 1] = [ParamInfo::new("level", "Level", 0.0, 1.0, 0.5, Unit::None)];
 
-pub static INFO: PluginInfo = PluginInfo::new(
-    "urn:openplugin:test-bomb",
-    "Test Bomb",
-    "Test",
-    "0.1.0",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://example.com")
-.with_email("a@b.c");
+pub static INFO: PluginInfo = PluginInfo::new("urn:openplugin:test-bomb", "Test Bomb", "Test", "0.1.0", Category::Utility, &PARAMS)
+    .with_url("https://example.com")
+    .with_email("a@b.c");
 
 #[derive(Default)]
 pub struct Bomb {

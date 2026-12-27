@@ -77,13 +77,7 @@ pub fn draw_faceplate(dl: &mut DrawList, w: f32, h: f32, code: &str) {
     dl.floor = Some(floor.0);
     gl_draw::set_knob_floor(floor);
     let mut scene = Scene::new();
-    hardware::draw_panel(
-        &mut scene,
-        Rect::new(0.0, 0.0, w, h),
-        GlColor(plate.bg_top),
-        GlColor(plate.bg_bottom),
-        plate.finish,
-    );
+    hardware::draw_panel(&mut scene, Rect::new(0.0, 0.0, w, h), GlColor(plate.bg_top), GlColor(plate.bg_bottom), plate.finish);
     commit(dl, scene);
 }
 
@@ -97,17 +91,7 @@ pub fn draw_faceplate(dl: &mut DrawList, w: f32, h: f32, code: &str) {
 /// [`draw_faceplate`] the texts and scale marks turn dark or light where they would not read.
 /// Editor (main) thread; allocates the knob's scenes.
 #[allow(clippy::too_many_arguments)] // public drawing API; grouping would break callers
-pub fn draw_knob(
-    dl: &mut DrawList,
-    cx: f32,
-    cy: f32,
-    radius: f32,
-    normalized: f32,
-    label: &str,
-    value_text: &str,
-    style_code: &str,
-    cap_color: Color,
-) {
+pub fn draw_knob(dl: &mut DrawList, cx: f32, cy: f32, radius: f32, normalized: f32, label: &str, value_text: &str, style_code: &str, cap_color: Color) {
     let tier = dl.knob_tier;
     let angle = knob_angle(normalized);
     let accent = gl_color(cap_color);
@@ -232,17 +216,7 @@ pub fn draw_slider(dl: &mut DrawList, x: f32, y: f32, w: f32, normalized: f32, l
 /// clamped, with a readout of `< C >`, `< L50` or `R50 >`. Otherwise as [`draw_knob`].
 pub fn draw_pan_knob(dl: &mut DrawList, cx: f32, cy: f32, radius: f32, pan: f32, label: &str) {
     let p = pan.clamp(-1.0, 1.0);
-    draw_knob(
-        dl,
-        cx,
-        cy,
-        radius,
-        p * 0.5 + 0.5,
-        label,
-        &format_pan(p),
-        "Ptr",
-        Color::rgb(0.75, 0.77, 0.80),
-    );
+    draw_knob(dl, cx, cy, radius, p * 0.5 + 0.5, label, &format_pan(p), "Ptr", Color::rgb(0.75, 0.77, 0.80));
 }
 
 fn format_pan(p: f32) -> String {
@@ -364,7 +338,7 @@ mod tests {
     #[test]
     fn inks_stay_where_they_read_and_without_a_plate() {
         let _paint = crate::render::paint_lock();
-        let inks = |code| texts(&on_plate(code, three_controls).1).into_iter().map(|t| t.1 .0).collect::<Vec<_>>();
+        let inks = |code| texts(&on_plate(code, three_controls).1).into_iter().map(|t| t.1.0).collect::<Vec<_>>();
         for code in [Some("Navy"), None] {
             let got = inks(code);
             for ink in [0xffffffff, 0xffb3cccc] {

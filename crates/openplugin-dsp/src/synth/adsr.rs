@@ -338,7 +338,11 @@ impl Adsr {
     fn shape(&self, curve: Curve, rising: bool, p: f64) -> f64 {
         match curve {
             Curve::Linear => {
-                if rising { p } else { 1.0 - p }
+                if rising {
+                    p
+                } else {
+                    1.0 - p
+                }
             }
             Curve::Exponential => {
                 let c = self.curvature;
@@ -366,12 +370,8 @@ impl Adsr {
                 } else {
                     let p = self.pos as f64 / self.len as f64;
                     self.level = match self.stage {
-                        Stage::Attack => {
-                            self.from + (self.to - self.from) * self.shape(self.attack_curve, true, p)
-                        }
-                        Stage::Decay => {
-                            self.to + (self.from - self.to) * self.shape(self.decay_curve, false, p)
-                        }
+                        Stage::Attack => self.from + (self.to - self.from) * self.shape(self.attack_curve, true, p),
+                        Stage::Decay => self.to + (self.from - self.to) * self.shape(self.decay_curve, false, p),
                         _ => self.to + (self.from - self.to) * self.shape(self.release_curve, false, p),
                     };
                 }
@@ -416,10 +416,7 @@ mod tests {
     #[test]
     fn stage_timings_are_exact_to_the_sample() {
         for sr in [22_050.0f32, 44_100.0, 48_000.0, 96_000.0, 192_000.0] {
-            for curves in [
-                (Curve::Linear, Curve::Linear, Curve::Linear),
-                (Curve::Exponential, Curve::Exponential, Curve::Exponential),
-            ] {
+            for curves in [(Curve::Linear, Curve::Linear, Curve::Linear), (Curve::Exponential, Curve::Exponential, Curve::Exponential)] {
                 let mut e = Adsr::new(sr);
                 e.set_ahdsr(0.013, 0.007, 0.021, 0.4, 0.034);
                 e.set_curves(curves.0, curves.1, curves.2);

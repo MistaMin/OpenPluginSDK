@@ -9,10 +9,7 @@ const SR: usize = 48_000;
 const S: f64 = SR as f64;
 
 fn params(mode: DepopMode) -> DepopParams {
-    DepopParams {
-        mode,
-        ..DepopParams::default()
-    }
+    DepopParams { mode, ..DepopParams::default() }
 }
 
 /// Runs a mono signal and takes the latency back out.
@@ -51,11 +48,7 @@ fn below(x: &[f32], hz: f64) -> Vec<f32> {
     let taps: Vec<f64> = (0..=2 * HALF)
         .map(|i| {
             let k = i as f64 - HALF as f64;
-            let sinc = if k == 0.0 {
-                2.0 * c
-            } else {
-                (TAU * c * k).sin() / (PI * k)
-            };
+            let sinc = if k == 0.0 { 2.0 * c } else { (TAU * c * k).sin() / (PI * k) };
             sinc * (0.54 + 0.46 * (PI * k / HALF as f64).cos())
         })
         .collect();
@@ -63,34 +56,19 @@ fn below(x: &[f32], hz: f64) -> Vec<f32> {
         .map(|n| {
             let lo = n.saturating_sub(HALF);
             let hi = (n + HALF + 1).min(x.len());
-            (lo..hi)
-                .map(|i| taps[i + HALF - n] * f64::from(x[i]))
-                .sum::<f64>() as f32
+            (lo..hi).map(|i| taps[i + HALF - n] * f64::from(x[i])).sum::<f64>() as f32
         })
         .collect()
 }
 
 /// Chords over a bass note, with a slow swell: no pops.
 fn music(seconds: usize) -> Vec<f32> {
-    const PARTS: &[(f64, f64)] = &[
-        (55.0, 0.05),
-        (110.0, 0.04),
-        (220.0, 0.08),
-        (277.2, 0.06),
-        (329.6, 0.06),
-        (659.3, 0.04),
-        (1318.5, 0.025),
-        (2637.0, 0.012),
-    ];
+    const PARTS: &[(f64, f64)] = &[(55.0, 0.05), (110.0, 0.04), (220.0, 0.08), (277.2, 0.06), (329.6, 0.06), (659.3, 0.04), (1318.5, 0.025), (2637.0, 0.012)];
     (0..seconds * SR)
         .map(|n| {
             let t = n as f64 / S;
             let swell = 0.8 + 0.2 * (TAU * 0.4 * t).sin();
-            (swell
-                * PARTS
-                    .iter()
-                    .map(|(f, a)| a * (TAU * f * t + f).sin())
-                    .sum::<f64>()) as f32
+            (swell * PARTS.iter().map(|(f, a)| a * (TAU * f * t + f).sin()).sum::<f64>()) as f32
         })
         .collect()
 }
@@ -117,9 +95,7 @@ fn voice(seconds: usize, f0: f64) -> Vec<f32> {
     let harmonics: Vec<(f64, f64)> = (1..=24)
         .map(|k| {
             let f = f0 * f64::from(k);
-            let formants = 1.0
-                + 5.0 * (-((f - 550.0) / 180.0).powi(2)).exp()
-                + 3.0 * (-((f - 1500.0) / 300.0).powi(2)).exp();
+            let formants = 1.0 + 5.0 * (-((f - 550.0) / 180.0).powi(2)).exp() + 3.0 * (-((f - 1500.0) / 300.0).powi(2)).exp();
             (f, 0.05 * formants / f64::from(k))
         })
         .collect();
@@ -133,11 +109,7 @@ fn voice(seconds: usize, f0: f64) -> Vec<f32> {
             } else {
                 0.0
             };
-            (envelope
-                * harmonics
-                    .iter()
-                    .map(|(f, a)| a * (TAU * f * t + f).sin())
-                    .sum::<f64>()) as f32
+            (envelope * harmonics.iter().map(|(f, a)| a * (TAU * f * t + f).sin()).sum::<f64>()) as f32
         })
         .collect()
 }
@@ -147,9 +119,7 @@ fn puff(into: &mut [f32], at: usize, level: f64) {
     for n in 0..SR / 5 {
         let t = n as f64 / S;
         let envelope = (1.0 - (-t / 0.004).exp()) * (-t / 0.025).exp();
-        let body = (TAU * 38.0 * t).sin()
-            + 0.6 * (TAU * 63.0 * t + 1.0).sin()
-            + 0.4 * (TAU * 87.0 * t + 2.0).sin();
+        let body = (TAU * 38.0 * t).sin() + 0.6 * (TAU * 63.0 * t + 1.0).sin() + 0.4 * (TAU * 87.0 * t + 2.0).sin();
         if let Some(sample) = into.get_mut(at + n) {
             *sample += (level * envelope * body) as f32;
         }
@@ -279,11 +249,7 @@ fn a_kick_drum_is_taken_for_a_pop() {
             let (d, removed) = run(p, &input);
             // An event that has ended must not hide the next hit.
             assert_eq!(d.events(), 7, "kick {name}, {mode:?}");
-            println!(
-                "kick {name}, {mode:?}: {} of 7 hits taken, removed {:.1} dB against the kick",
-                d.events(),
-                db(energy(&removed), energy(&kick)),
-            );
+            println!("kick {name}, {mode:?}: {} of 7 hits taken, removed {:.1} dB against the kick", d.events(), db(energy(&removed), energy(&kick)),);
         }
     }
 }
@@ -303,11 +269,7 @@ fn monitor_and_output_add_up_to_the_input() {
         removed.resize(input.len() + d.latency(), 0.0);
         d.process(&mut [&mut removed]);
         removed.drain(..d.latency());
-        let worst = add(&kept, &removed)
-            .iter()
-            .zip(&input)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0, f32::max);
+        let worst = add(&kept, &removed).iter().zip(&input).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         assert!(worst < 1e-6, "{mode:?}: {worst}");
     }
 }
@@ -316,11 +278,7 @@ fn monitor_and_output_add_up_to_the_input() {
 fn turning_the_corner_during_an_event_does_not_step() {
     let mut input = voice(2, 130.0);
     puff(&mut input, SR, 0.5);
-    let largest = |x: &[f32]| {
-        x.windows(2)
-            .map(|w| (w[1] - w[0]).abs())
-            .fold(0.0, f32::max)
-    };
+    let largest = |x: &[f32]| x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
     let mut d = Depop::new(SR as f32, 1);
     let mut out = input.clone();
     for (n, block) in out.chunks_mut(64).enumerate() {
@@ -330,11 +288,7 @@ fn turning_the_corner_during_an_event_does_not_step() {
         d.set_params(p);
         d.process(&mut [block]);
     }
-    println!(
-        "corner switched every 64 samples: largest step {:.4}, input {:.4}",
-        largest(&out),
-        largest(&input)
-    );
+    println!("corner switched every 64 samples: largest step {:.4}, input {:.4}", largest(&out), largest(&input));
     assert!(largest(&out) < 1.2 * largest(&input));
 }
 
@@ -357,14 +311,7 @@ fn any_block_size_gives_the_same_output() {
 
 #[test]
 fn every_common_rate_finds_and_reduces_the_thump() {
-    for rate in [
-        44_100.0_f32,
-        48_000.0,
-        88_200.0,
-        96_000.0,
-        176_400.0,
-        192_000.0,
-    ] {
+    for rate in [44_100.0_f32, 48_000.0, 88_200.0, 96_000.0, 176_400.0, 192_000.0] {
         let sr = f64::from(rate);
         let mut pulse = vec![0.0_f32; (2.0 * sr) as usize];
         let mut phase = 0.0_f64;
@@ -381,11 +328,7 @@ fn every_common_rate_finds_and_reduces_the_thump() {
         out.drain(..d.latency());
         let tail = (1.005 * sr) as usize..(1.3 * sr) as usize;
         let left = db(energy(&out[tail.clone()]), energy(&pulse[tail]));
-        println!(
-            "{rate} Hz: latency {} samples, {} event, {left:.1} dB of the pulse left",
-            d.latency(),
-            d.events()
-        );
+        println!("{rate} Hz: latency {} samples, {} event, {left:.1} dB of the pulse left", d.latency(), d.events());
         assert_eq!(d.events(), 1);
         assert!(left < -12.0);
     }

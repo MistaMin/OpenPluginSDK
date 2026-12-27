@@ -19,16 +19,9 @@ static PARAMS: [ParamInfo; 5] = [
     ParamInfo::new("mode", "Mode", 0.0, 2.0, 0.0, Unit::Choice).with_choices(&["Clean", "Soft", "Hard"]),
 ];
 
-pub static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.example.design-editor",
-    "Design Editor",
-    "OpenGrid",
-    "1.0.0",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://github.com/MistaMin/OpenPluginSDK")
-.with_editor(true);
+pub static INFO: PluginInfo = PluginInfo::new("com.opengrid.example.design-editor", "Design Editor", "OpenGrid", "1.0.0", Category::Utility, &PARAMS)
+    .with_url("https://github.com/MistaMin/OpenPluginSDK")
+    .with_editor(true);
 
 /// The layout, embedded in the binary.
 pub const DESIGN: &str = include_str!("../design.csv");

@@ -2,10 +2,7 @@ use openplugin::dsp::{Limiter, TruePeak};
 use openplugin::prelude::*;
 use openplugin_testing::check_ceiling;
 
-static PARAMS: [ParamInfo; 2] = [
-    ParamInfo::new("ceiling", "Ceiling", -12.0, 0.0, -1.0, Unit::Db),
-    ParamInfo::new("mix", "Mix", 0.0, 100.0, 100.0, Unit::Percent),
-];
+static PARAMS: [ParamInfo; 2] = [ParamInfo::new("ceiling", "Ceiling", -12.0, 0.0, -1.0, Unit::Db), ParamInfo::new("mix", "Mix", 0.0, 100.0, 100.0, Unit::Percent)];
 static INFO: PluginInfo = PluginInfo::new("test.ceiling", "Ceiling", "test", "0", Category::Dynamics, &PARAMS);
 static MONO: [IoConfig; 1] = [IoConfig { input: SpeakerLayout::Mono, output: SpeakerLayout::Mono, sidechain: None }];
 

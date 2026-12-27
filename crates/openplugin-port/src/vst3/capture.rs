@@ -112,7 +112,13 @@ unsafe extern "system" fn s_tell(this: *mut c_void, pos: *mut i64) -> TResult {
     OK
 }
 
-static STREAM_VTBL: StreamVtbl = StreamVtbl { base: UnknownVtbl { query_interface: s_query, add_ref: s_ref, release: s_unref }, read: s_read, write: s_write, seek: s_seek, tell: s_tell };
+static STREAM_VTBL: StreamVtbl = StreamVtbl {
+    base: UnknownVtbl { query_interface: s_query, add_ref: s_ref, release: s_unref },
+    read: s_read,
+    write: s_write,
+    seek: s_seek,
+    tell: s_tell,
+};
 
 impl MemStream {
     fn new(data: Vec<u8>) -> Self {
@@ -400,7 +406,11 @@ pub fn capture(job: &Job, sink: &mut Sink) -> Result<(), String> {
             }
             remaining -= 1;
             let mut name_buf = [0u16; 128];
-            let name = if call!(units, UnitInfoVtbl, get_program_name, info.id, idx, name_buf.as_mut_ptr()) == OK { c16(&name_buf) } else { format!("program {idx}") };
+            let name = if call!(units, UnitInfoVtbl, get_program_name, info.id, idx, name_buf.as_mut_ptr()) == OK {
+                c16(&name_buf)
+            } else {
+                format!("program {idx}")
+            };
             let mut notes = Vec::new();
             if let Some((pid, _, _, steps)) = selector {
                 let norm = if *steps > 0 { f64::from(idx) / f64::from(*steps) } else { 0.0 };

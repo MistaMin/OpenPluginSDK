@@ -32,8 +32,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use openplugin::core::{
-    Category, EditorState, Expression, ExpressionSet, IoConfig, MpeZones, NotePorts, NoteRef, ParamFlags, ParamInfo,
-    Plugin, PluginInfo, SpeakerLayout, Unit, VoiceInfo,
+    Category, EditorState, Expression, ExpressionSet, IoConfig, MpeZones, NotePorts, NoteRef, ParamFlags, ParamInfo, Plugin, PluginInfo, SpeakerLayout, Unit, VoiceInfo,
 };
 use openplugin::dsp::{Voice, VoiceAllocator, VoicePhase};
 
@@ -45,22 +44,14 @@ pub const TONE: usize = 1;
 
 static PARAMS: [ParamInfo; 2] = [
     ParamInfo::new("gain", "Gain", -60.0, 0.0, -6.0, Unit::Db),
-    ParamInfo::new("tone", "Tone", 0.0, 1.0, 0.0, Unit::None)
-        .with_flags(ParamFlags::AUTOMATABLE.union(ParamFlags::POLY_MODULATION)),
+    ParamInfo::new("tone", "Tone", 0.0, 1.0, 0.0, Unit::None).with_flags(ParamFlags::AUTOMATABLE.union(ParamFlags::POLY_MODULATION)),
 ];
 
 static LAYOUTS: [IoConfig; 1] = [IoConfig { input: SpeakerLayout::Absent, output: SpeakerLayout::Stereo, sidechain: None }];
 
-pub static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.example.expression-synth",
-    "Expression Synth",
-    "OpenGrid",
-    "1.0.0",
-    Category::Instrument,
-    &PARAMS,
-)
-.with_url("https://github.com/MistaMin/OpenPluginSDK")
-.with_instrument(true);
+pub static INFO: PluginInfo = PluginInfo::new("com.opengrid.example.expression-synth", "Expression Synth", "OpenGrid", "1.0.0", Category::Instrument, &PARAMS)
+    .with_url("https://github.com/MistaMin/OpenPluginSDK")
+    .with_instrument(true);
 
 /// What one voice is playing, as the last block left it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

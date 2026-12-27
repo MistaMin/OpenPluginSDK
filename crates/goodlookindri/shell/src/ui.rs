@@ -20,15 +20,35 @@ const ROW: f32 = 18.0;
 #[derive(Clone, Debug)]
 pub enum Kind {
     /// Focusable. Pressed on release inside, or activated with Enter or Space.
-    Button { label: String, colour: Color, style: PushStyle },
-    Lamp { colour: Color, lit: bool },
+    Button {
+        label: String,
+        colour: Color,
+        style: PushStyle,
+    },
+    Lamp {
+        colour: Color,
+        lit: bool,
+    },
     /// Horizontal level, 0 to 1.
-    Bar { value: f32, colour: Color },
+    Bar {
+        value: f32,
+        colour: Color,
+    },
     /// Focusable. The wheel scrolls it; Up and Down move the selection.
-    List { rows: Vec<String>, selected: usize, top: usize },
+    List {
+        rows: Vec<String>,
+        selected: usize,
+        top: usize,
+    },
     /// Word-wrapped, `\n` starts a new line. Clipped at the bottom edge.
-    Text { body: String, colour: Color },
-    Readout { text: String, colour: Color },
+    Text {
+        body: String,
+        colour: Color,
+    },
+    Readout {
+        text: String,
+        colour: Color,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -191,9 +211,7 @@ impl Ui {
                 let released_on = self.hit(x, y);
                 let pressed = self.pressed.take();
                 let action = match (pressed, released_on) {
-                    (Some(p), Some(r)) if p == r && matches!(self.widgets[p].kind, Kind::Button { .. }) => {
-                        Some(Action::Pressed(self.widgets[p].id))
-                    }
+                    (Some(p), Some(r)) if p == r && matches!(self.widgets[p].kind, Kind::Button { .. }) => Some(Action::Pressed(self.widgets[p].id)),
                     _ => None,
                 };
                 Response { redraw: pressed.is_some(), action }

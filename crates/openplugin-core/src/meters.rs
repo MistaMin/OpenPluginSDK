@@ -148,11 +148,7 @@ fn peaks(io: &[&mut [f32]], frames: usize) -> [f32; 2] {
 
 /// Linear to dBFS, -100 at the least.
 fn to_db(peak: f32) -> f32 {
-    if peak > 1e-5 {
-        20.0 * peak.log10()
-    } else {
-        -100.0
-    }
+    if peak > 1e-5 { 20.0 * peak.log10() } else { -100.0 }
 }
 
 fn max2(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {

@@ -173,21 +173,13 @@ pub fn polarity(left: f32, right: f32, invert_left: bool, invert_right: bool) ->
 /// Linear gain for dB; at or below -120 dB (and -inf, NaN) it is exactly 0.
 #[inline]
 pub fn db_to_gain(db: f32) -> f32 {
-    if db.is_nan() || db <= -120.0 {
-        0.0
-    } else {
-        10f32.powf(db.min(60.0) * 0.05)
-    }
+    if db.is_nan() || db <= -120.0 { 0.0 } else { 10f32.powf(db.min(60.0) * 0.05) }
 }
 
 /// dB for a linear gain, floored at -120 dB.
 #[inline]
 pub fn gain_to_db(gain: f32) -> f32 {
-    if gain.is_nan() || gain <= 1e-6 {
-        -120.0
-    } else {
-        20.0 * gain.log10()
-    }
+    if gain.is_nan() || gain <= 1e-6 { -120.0 } else { 20.0 * gain.log10() }
 }
 
 /// A gain in dB, smoothed per sample by the core one-pole (default 10 ms), so
@@ -332,11 +324,7 @@ pub use openplugin_core::DenormalGuard;
 
 /// `previous + (next - previous) * position`. `position` outside 0..1 is clamped.
 pub fn lerp(previous: f32, next: f32, position: f32) -> f32 {
-    let t = if position.is_finite() {
-        position.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let t = if position.is_finite() { position.clamp(0.0, 1.0) } else { 0.0 };
     let a = if previous.is_finite() { previous } else { 0.0 };
     let b = if next.is_finite() { next } else { 0.0 };
     a + (b - a) * t

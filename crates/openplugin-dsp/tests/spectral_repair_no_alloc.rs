@@ -76,9 +76,7 @@ fn spectral_repair_audio_path_does_not_allocate() {
     let (a, d) = disarm();
     assert!(a >= 1 && d >= 1, "allocator hook is not live");
 
-    let mut x: Vec<f32> = (0..16_384)
-        .map(|i| (i as f32 * 0.05).sin() * 0.3 + ((i * 2_654_435_761usize) % 1000) as f32 * 1e-4)
-        .collect();
+    let mut x: Vec<f32> = (0..16_384).map(|i| (i as f32 * 0.05).sin() * 0.3 + ((i * 2_654_435_761usize) % 1000) as f32 * 1e-4).collect();
     x[100] = f32::NAN;
     x[5000] = f32::INFINITY;
     x[9000] = f32::NEG_INFINITY;
@@ -107,24 +105,12 @@ fn spectral_repair_audio_path_does_not_allocate() {
     }
     r.stop_learning();
     let loaded = r.load_profile(&bytes);
-    for (i, rule) in [
-        GainRule::SpectralSubtraction,
-        GainRule::Wiener,
-        GainRule::MmseStsa,
-        GainRule::LogSpectralAmplitude,
-        GainRule::OmLsa,
-    ]
-    .into_iter()
-    .enumerate()
+    for (i, rule) in [GainRule::SpectralSubtraction, GainRule::Wiener, GainRule::MmseStsa, GainRule::LogSpectralAmplitude, GainRule::OmLsa]
+        .into_iter()
+        .enumerate()
     {
         for mode in [RepairMode::Reduce, RepairMode::Gate] {
-            r.set_params(RepairParams {
-                rule,
-                mode,
-                decision_directed: i != 0,
-                listen_removed: i == 1,
-                ..RepairParams::default()
-            });
+            r.set_params(RepairParams { rule, mode, decision_directed: i != 0, listen_removed: i == 1, ..RepairParams::default() });
             r.process(0, &x, &mut out);
             let mut buf = [0.0f32; 64];
             buf.copy_from_slice(&x[..64]);
@@ -141,12 +127,7 @@ fn spectral_repair_audio_path_does_not_allocate() {
             } else {
                 r.clear_profile();
             }
-            r.set_params(RepairParams {
-                rule,
-                noise_source: NoiseSource::Tracked,
-                decision_directed: true,
-                ..RepairParams::default()
-            });
+            r.set_params(RepairParams { rule, noise_source: NoiseSource::Tracked, decision_directed: true, ..RepairParams::default() });
             r.process(0, &x, &mut out);
             let mut buf = [0.0f32; 64];
             buf.copy_from_slice(&x[..64]);
@@ -162,11 +143,7 @@ fn spectral_repair_audio_path_does_not_allocate() {
     r.stop_learning();
     for link in [StereoLink::Independent, StereoLink::LinkedMax, StereoLink::MidSide] {
         for source in [NoiseSource::Learned, NoiseSource::Tracked] {
-            r.set_params(RepairParams {
-                noise_source: source,
-                stereo_link: link,
-                ..RepairParams::music()
-            });
+            r.set_params(RepairParams { noise_source: source, stereo_link: link, ..RepairParams::music() });
             xl.copy_from_slice(&x);
             xr.copy_from_slice(&x);
             r.process_stereo(&mut xl, &mut xr);

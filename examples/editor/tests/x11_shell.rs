@@ -196,7 +196,10 @@ mod linux {
         }
         let parent = conn.generate_id().expect("an id from the server");
         let aux = CreateWindowAux::new().override_redirect(1).background_pixel(0);
-        conn.create_window(0, parent, root, 520, 40, 500, 340, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap().check().expect("the parent window");
+        conn.create_window(0, parent, root, 520, 40, 500, 340, 0, WindowClass::INPUT_OUTPUT, 0, &aux)
+            .unwrap()
+            .check()
+            .expect("the parent window");
         conn.map_window(parent).unwrap().check().expect("the parent window on screen");
         let host = Host { conn, root, parent };
 

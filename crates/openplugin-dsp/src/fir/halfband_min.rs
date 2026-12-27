@@ -32,11 +32,7 @@ struct History {
 
 impl History {
     fn new(k: usize) -> Self {
-        Self {
-            buf: vec![0.0; 2 * k],
-            pos: 0,
-            k,
-        }
+        Self { buf: vec![0.0; 2 * k], pos: 0, k }
     }
     fn push(&mut self, x: f32) {
         self.pos = if self.pos == 0 { self.k - 1 } else { self.pos - 1 };
@@ -88,28 +84,14 @@ impl MinPhaseHalfband {
     /// Design for a base rate `sample_rate`, passband edge `passband_hz`
     /// (below the base Nyquist, e.g. 20 kHz at 44.1 kHz) and stopband
     /// attenuation `stopband_db` (10 to 130). Allocates.
-    pub fn design(
-        sample_rate: f64,
-        passband_hz: f64,
-        stopband_db: f64,
-    ) -> Result<Self, FirError> {
+    pub fn design(sample_rate: f64, passband_hz: f64, stopband_db: f64) -> Result<Self, FirError> {
         let nyq = sample_rate / 2.0;
-        if !(sample_rate.is_finite()
-            && passband_hz.is_finite()
-            && passband_hz > 0.0
-            && passband_hz < nyq
-            && (10.0..=130.0).contains(&stopband_db))
-        {
+        if !(sample_rate.is_finite() && passband_hz.is_finite() && passband_hz > 0.0 && passband_hz < nyq && (10.0..=130.0).contains(&stopband_db)) {
             return Err(FirError::BadSpec);
         }
         let over = 2.0 * sample_rate;
         let transition = sample_rate - 2.0 * passband_hz;
-        let proto = design_kaiser_f64(
-            FirKind::LowPass { cutoff_hz: nyq },
-            over,
-            2.0 * stopband_db + 10.0,
-            transition,
-        )?;
+        let proto = design_kaiser_f64(FirKind::LowPass { cutoff_hz: nyq }, over, 2.0 * stopband_db + 10.0, transition)?;
         let h = minphase_from_linear_f64(&proto)?;
         let taps: Vec<f32> = h.iter().map(|&v| v as f32).collect();
         Ok(Self::from_taps(taps))
@@ -126,14 +108,7 @@ impl MinPhaseHalfband {
                 odd[i / 2] = t;
             }
         }
-        Self {
-            taps,
-            even,
-            odd,
-            up: History::new(k),
-            down_even: History::new(k),
-            down_odd: History::new(k),
-        }
+        Self { taps, even, odd, up: History::new(k), down_even: History::new(k), down_odd: History::new(k) }
     }
 
     /// The filter at the 2x rate (unity passband gain).
@@ -170,8 +145,7 @@ impl MinPhaseHalfband {
         assert!(oversampled.len() >= output.len() * 2);
         for (i, y) in output.iter_mut().enumerate() {
             self.down_even.push(oversampled[2 * i]);
-            *y = dot(&self.even, self.down_even.window())
-                + dot(&self.odd, self.down_odd.window());
+            *y = dot(&self.even, self.down_even.window()) + dot(&self.odd, self.down_odd.window());
             self.down_odd.push(oversampled[2 * i + 1]);
         }
     }

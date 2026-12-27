@@ -11,8 +11,8 @@ use Shape::{Dome, Fillet, Flat, Line};
 
 /// Codes of the styles that have a lit model, in catalogue order.
 pub const STYLE_CODES: [&str; 35] = [
-    "Brit", "N", "A", "FS", "Mtl", "Wd", "Bk", "Pie", "Snk", "Slv", "Rd", "Ptr", "Dm", "Sq", "Fat", "Pag", "Lvr", "Tab", "Wh", "Knl", "Skt",
-    "Rib", "Chr", "Key", "Brz", "Chk", "Ivr", "Mpl", "Dbl", "Mini", "Tl", "Mic", "Ebn", "Wnt", "Rck",
+    "Brit", "N", "A", "FS", "Mtl", "Wd", "Bk", "Pie", "Snk", "Slv", "Rd", "Ptr", "Dm", "Sq", "Fat", "Pag", "Lvr", "Tab", "Wh", "Knl", "Skt", "Rib", "Chr", "Key", "Brz",
+    "Chk", "Ivr", "Mpl", "Dbl", "Mini", "Tl", "Mic", "Ebn", "Wnt", "Rck",
 ];
 
 /// Lit model of a catalogue style, by code or legacy alias. `None` for the display and
@@ -239,20 +239,16 @@ fn slv() -> KnobModel {
     let top = Material { metallic: 0.5, ..Material::plastic(0.88, 0.89, 0.90, 0.5) }.with_grain(0.012);
     let ring = Material::plastic(0.06, 0.065, 0.07, 0.5);
     let skirt = Material::satin_aluminium();
-    KnobModel::new(vec![
-        seg(Dome, 0.0, 0.52, 0.92, 0.91, top),
-        seg(Dome, 0.52, 0.58, 0.91, 0.86, top),
-        seg(Line, 0.58, 0.61, 0.86, 0.20, polished()),
-    ])
-    .with_under(vec![
-        seg(Flat, 0.0, 0.79, 0.20, 0.20, ring),
-        seg(Line, 0.79, 0.82, 0.20, 0.28, skirt),
-        seg(Flat, 0.82, 0.92, 0.28, 0.28, skirt),
-        seg(Dome, 0.92, 0.99, 0.28, 0.03, skirt),
-    ])
-    .with_edge(0.012)
-    .with_pointer(Pointer::groove(0.08, 0.53, 0.095, 0.012, Material::ink()))
-    .with_mark(Pointer::dot(0.70, 0.09, 0.0, white()))
+    KnobModel::new(vec![seg(Dome, 0.0, 0.52, 0.92, 0.91, top), seg(Dome, 0.52, 0.58, 0.91, 0.86, top), seg(Line, 0.58, 0.61, 0.86, 0.20, polished())])
+        .with_under(vec![
+            seg(Flat, 0.0, 0.79, 0.20, 0.20, ring),
+            seg(Line, 0.79, 0.82, 0.20, 0.28, skirt),
+            seg(Flat, 0.82, 0.92, 0.28, 0.28, skirt),
+            seg(Dome, 0.92, 0.99, 0.28, 0.03, skirt),
+        ])
+        .with_edge(0.012)
+        .with_pointer(Pointer::groove(0.08, 0.53, 0.095, 0.012, Material::ink()))
+        .with_mark(Pointer::dot(0.70, 0.09, 0.0, white()))
 }
 
 /// Round black body with a ribbed shoulder, a glossy cap disc in the accent colour set
@@ -429,21 +425,17 @@ fn knl() -> KnobModel {
 /// down the skirt and is repeated on the crown.
 fn skt() -> KnobModel {
     let black = Material::black_polished();
-    KnobModel::new(vec![
-        seg(Dome, 0.0, 0.34, 1.0, 0.985, black),
-        seg(Dome, 0.34, 0.43, 0.985, 0.92, black),
-        seg(Line, 0.43, 0.49, 0.92, 0.30, black),
-    ])
-    .with_under(vec![
-        seg(Flat, 0.0, 0.50, 0.34, 0.34, black),
-        seg(Fillet, 0.50, 0.90, 0.34, 0.11, black),
-        seg(Line, 0.90, 0.95, 0.11, 0.08, black),
-        seg(Dome, 0.95, 0.985, 0.08, 0.02, black),
-    ])
-    .with_angular(Angular { r_out: 0.49, ..Angular::flutes(14, 0.07, 0.40) })
-    .with_edge(0.016)
-    .with_pointer(Pointer::line(0.55, 0.94, 0.07, accent_paint()))
-    .with_mark(Pointer::line(0.08, 0.36, 0.07, accent_paint()))
+    KnobModel::new(vec![seg(Dome, 0.0, 0.34, 1.0, 0.985, black), seg(Dome, 0.34, 0.43, 0.985, 0.92, black), seg(Line, 0.43, 0.49, 0.92, 0.30, black)])
+        .with_under(vec![
+            seg(Flat, 0.0, 0.50, 0.34, 0.34, black),
+            seg(Fillet, 0.50, 0.90, 0.34, 0.11, black),
+            seg(Line, 0.90, 0.95, 0.11, 0.08, black),
+            seg(Dome, 0.95, 0.985, 0.08, 0.02, black),
+        ])
+        .with_angular(Angular { r_out: 0.49, ..Angular::flutes(14, 0.07, 0.40) })
+        .with_edge(0.016)
+        .with_pointer(Pointer::line(0.55, 0.94, 0.07, accent_paint()))
+        .with_mark(Pointer::line(0.08, 0.36, 0.07, accent_paint()))
 }
 
 /// Large knob moulded in the item colour with broad ribs that run up onto the crown.

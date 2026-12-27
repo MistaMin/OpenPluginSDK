@@ -224,7 +224,15 @@ impl Sink {
     }
 
     /// Record one state with its blobs (role, bytes) and parameter values.
-    pub fn add(&mut self, name: &str, kind: &str, location: Option<String>, blobs: Vec<(&str, Vec<u8>)>, params: Vec<ParamValue>, notes: Vec<String>) -> Result<(), String> {
+    pub fn add(
+        &mut self,
+        name: &str,
+        kind: &str,
+        location: Option<String>,
+        blobs: Vec<(&str, Vec<u8>)>,
+        params: Vec<ParamValue>,
+        notes: Vec<String>,
+    ) -> Result<(), String> {
         let n = self.states.len();
         let mut out = Vec::new();
         for (role, bytes) in blobs {
@@ -312,7 +320,17 @@ pub struct CaptureOptions {
 impl CaptureOptions {
     /// Options with the defaults: 120 s timeout, format from the extension, 128 presets, no sets.
     pub fn new(helper: PathBuf, out_dir: PathBuf) -> Self {
-        Self { helper, timeout: Duration::from_secs(120), format: None, out_dir, max_presets: 128, sets: Vec::new(), load_component: None, load_controller: None, env: Vec::new() }
+        Self {
+            helper,
+            timeout: Duration::from_secs(120),
+            format: None,
+            out_dir,
+            max_presets: 128,
+            sets: Vec::new(),
+            load_component: None,
+            load_controller: None,
+            env: Vec::new(),
+        }
     }
 }
 
@@ -325,7 +343,9 @@ pub fn run(path: &Path, opts: &CaptureOptions) -> Result<Vec<(Capture, PathBuf)>
     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
     let format = match &opts.format {
         Some(f) => f.clone(),
-        None => bundle::format_of(&path).ok_or("cannot tell the format from the extension: use .clap, .vst3 or .component, or pass --format")?.to_string(),
+        None => bundle::format_of(&path)
+            .ok_or("cannot tell the format from the extension: use .clap, .vst3 or .component, or pass --format")?
+            .to_string(),
     };
     if !["clap", "vst3", "au"].contains(&format.as_str()) {
         return Err(format!("cannot capture format {format}: use clap, vst3 or au"));

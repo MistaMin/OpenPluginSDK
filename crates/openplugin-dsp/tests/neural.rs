@@ -36,8 +36,7 @@ fn conv(r: &mut Rng, i: usize, o: usize, k: usize, d: usize, act: &str) -> Value
            "weights":r.vec(o*k*i,s),"bias":r.vec(o,0.3)})
 }
 fn model_json(input: usize, residual: bool, layers: Vec<Value>) -> String {
-    json!({"version":1,"sample_rate":44100,"input_size":input,"residual":residual,"layers":layers})
-        .to_string()
+    json!({"version":1,"sample_rate":44100,"input_size":input,"residual":residual,"layers":layers}).to_string()
 }
 
 // ---------- independent reference: plain f64 loops over the JSON ----------
@@ -91,17 +90,14 @@ fn reference(text: &str, xs: &[f32], cond: f32) -> Vec<f64> {
                     let o = l.spec["out"].as_u64().unwrap() as usize;
                     let (w, b) = (nums(&l.spec, "weights"), nums(&l.spec, "bias"));
                     let a = l.spec["activation"].as_str().unwrap();
-                    v = (0..o)
-                        .map(|r| act(a, b[r] + (0..i).map(|c| w[r * i + c] * v[c]).sum::<f64>()))
-                        .collect();
+                    v = (0..o).map(|r| act(a, b[r] + (0..i).map(|c| w[r * i + c] * v[c]).sum::<f64>())).collect();
                 }
                 "gru" => {
                     let h = l.h.len();
                     let (wx, wh, b) = (nums(&l.spec, "w_x"), nums(&l.spec, "w_h"), nums(&l.spec, "b"));
                     let gate = |blk: usize, j: usize, hv: &[f64]| -> f64 {
                         let r = blk * h + j;
-                        b[r] + (0..i).map(|c| wx[r * i + c] * v[c]).sum::<f64>()
-                            + (0..h).map(|c| wh[r * h + c] * hv[c]).sum::<f64>()
+                        b[r] + (0..i).map(|c| wx[r * i + c] * v[c]).sum::<f64>() + (0..h).map(|c| wh[r * h + c] * hv[c]).sum::<f64>()
                     };
                     let z: Vec<f64> = (0..h).map(|j| sig(gate(0, j, &l.h))).collect();
                     let rr: Vec<f64> = (0..h).map(|j| sig(gate(1, j, &l.h))).collect();
@@ -115,12 +111,9 @@ fn reference(text: &str, xs: &[f32], cond: f32) -> Vec<f64> {
                     let (wx, wh, b) = (nums(&l.spec, "w_x"), nums(&l.spec, "w_h"), nums(&l.spec, "b"));
                     let gate = |blk: usize, j: usize| -> f64 {
                         let r = blk * h + j;
-                        b[r] + (0..i).map(|c| wx[r * i + c] * v[c]).sum::<f64>()
-                            + (0..h).map(|c| wh[r * h + c] * l.h[c]).sum::<f64>()
+                        b[r] + (0..i).map(|c| wx[r * i + c] * v[c]).sum::<f64>() + (0..h).map(|c| wh[r * h + c] * l.h[c]).sum::<f64>()
                     };
-                    let g: Vec<[f64; 4]> = (0..h)
-                        .map(|j| [sig(gate(0, j)), sig(gate(1, j)), gate(2, j).tanh(), sig(gate(3, j))])
-                        .collect();
+                    let g: Vec<[f64; 4]> = (0..h).map(|j| [sig(gate(0, j)), sig(gate(1, j)), gate(2, j).tanh(), sig(gate(3, j))]).collect();
                     for (j, gj) in g.iter().enumerate() {
                         l.c[j] = gj[1] * l.c[j] + gj[0] * gj[2];
                         l.h[j] = gj[3] * l.c[j].tanh();
@@ -195,17 +188,17 @@ fn stacks_match_the_reference() {
         (2, false, vec![recurrent(&mut r, "gru", 2, 33), dense(&mut r, 33, 1, "identity")]),
         (1, true, vec![recurrent(&mut r, "lstm", 1, 64), dense(&mut r, 64, 1, "identity")]),
         (1, false, vec![recurrent(&mut r, "gru", 1, 64), dense(&mut r, 64, 1, "identity")]),
-        (1, false, vec![
-            conv(&mut r, 1, 6, 3, 1, "tanh"),
-            conv(&mut r, 6, 6, 3, 2, "tanh"),
-            conv(&mut r, 6, 4, 2, 7, "relu"),
-            dense(&mut r, 4, 1, "identity"),
-        ]),
-        (2, true, vec![
-            conv(&mut r, 2, 5, 4, 3, "tanh"),
-            recurrent(&mut r, "gru", 5, 6),
-            dense(&mut r, 6, 1, "identity"),
-        ]),
+        (
+            1,
+            false,
+            vec![
+                conv(&mut r, 1, 6, 3, 1, "tanh"),
+                conv(&mut r, 6, 6, 3, 2, "tanh"),
+                conv(&mut r, 6, 4, 2, 7, "relu"),
+                dense(&mut r, 4, 1, "identity"),
+            ],
+        ),
+        (2, true, vec![conv(&mut r, 2, 5, 4, 3, "tanh"), recurrent(&mut r, "gru", 5, 6), dense(&mut r, 6, 1, "identity")]),
     ];
     for (k, (input, res, layers)) in stacks.into_iter().enumerate() {
         let text = model_json(input, res, layers);
@@ -447,11 +440,7 @@ fn conv_history_counts_against_the_budget() {
     assert!(text.len() < 100_000, "{}", text.len());
     assert!(matches!(err(&text), ModelError::Size(_)));
     // The same through the constructors.
-    let layers = (0..16)
-        .map(|_| {
-            Layer::Conv1d(Conv1d::new(1, 1, 64, 4096, Activation::Tanh, vec![0.0; 64], vec![0.0]).unwrap())
-        })
-        .collect();
+    let layers = (0..16).map(|_| Layer::Conv1d(Conv1d::new(1, 1, 64, 4096, Activation::Tanh, vec![0.0; 64], vec![0.0]).unwrap())).collect();
     assert!(matches!(Model::new(1, 48_000.0, false, layers), Err(ModelError::Size(_))));
 }
 
@@ -466,11 +455,15 @@ fn at_most_256_layers() {
 fn a_huge_sample_does_not_silence_a_recurrent_model() {
     for (ty, g) in [("gru", 3), ("lstm", 4)] {
         // The dense layer turns 3e30 into +inf and -inf; their sum in the cell is NaN.
-        let text = model_json(1, false, vec![
-            json!({"type":"dense","in":1,"out":2,"activation":"identity","weights":[1e9,-1e9],"bias":[0.0,0.0]}),
-            json!({"type":ty,"in":2,"hidden":1,"w_x":vec![1e-9; 2*g],"w_h":vec![0.5; g],"b":vec![0.1; g]}),
-            json!({"type":"dense","in":1,"out":1,"activation":"identity","weights":[1.0],"bias":[0.0]}),
-        ]);
+        let text = model_json(
+            1,
+            false,
+            vec![
+                json!({"type":"dense","in":1,"out":2,"activation":"identity","weights":[1e9,-1e9],"bias":[0.0,0.0]}),
+                json!({"type":ty,"in":2,"hidden":1,"w_x":vec![1e-9; 2*g],"w_h":vec![0.5; g],"b":vec![0.1; g]}),
+                json!({"type":"dense","in":1,"out":1,"activation":"identity","weights":[1.0],"bias":[0.0]}),
+            ],
+        );
         let mut m = Model::from_json(&text).unwrap();
         assert!(m.process_sample(0.5, 0.0) != 0.0);
         m.process_sample(3e30, 0.0);

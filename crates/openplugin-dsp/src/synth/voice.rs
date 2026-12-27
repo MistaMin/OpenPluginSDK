@@ -204,26 +204,14 @@ pub struct SampleVoice {
 
 impl Default for SampleVoice {
     fn default() -> Self {
-        Self {
-            cursor: 0.0,
-            increment: 1.0,
-            gain: 1.0,
-            note: 0,
-            active: false,
-        }
+        Self { cursor: 0.0, increment: 1.0, gain: 1.0, note: 0, active: false }
     }
 }
 
 impl SampleVoice {
     /// An idle voice.
     pub const fn new() -> Self {
-        Self {
-            cursor: 0.0,
-            increment: 1.0,
-            gain: 1.0,
-            note: 0,
-            active: false,
-        }
+        Self { cursor: 0.0, increment: 1.0, gain: 1.0, note: 0, active: false }
     }
 
     /// Whether the voice is playing.
@@ -288,15 +276,7 @@ struct Slot {
 
 impl Slot {
     const fn idle() -> Self {
-        Self {
-            note: 0,
-            reference: NoteRef::ALL,
-            active: false,
-            released: false,
-            age: 0,
-            pos: 0,
-            level: 0.0,
-        }
+        Self { note: 0, reference: NoteRef::ALL, active: false, released: false, age: 0, pos: 0, level: 0.0 }
     }
 }
 
@@ -316,12 +296,7 @@ impl<const N: usize> Polyphony<N> {
     /// `N` idle slots with linear attack and release lengths in samples (0 is
     /// instant).
     pub const fn new(attack: u32, release: u32) -> Self {
-        Self {
-            slots: [Slot::idle(); N],
-            attack,
-            release,
-            clock: 0,
-        }
+        Self { slots: [Slot::idle(); N], attack, release, clock: 0 }
     }
 
     /// Starts `note` in a free slot, or the oldest one when all are busy, and
@@ -345,23 +320,8 @@ impl<const N: usize> Polyphony<N> {
             .slots
             .iter()
             .position(|slot| !slot.active)
-            .unwrap_or_else(|| {
-                self.slots
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, slot)| slot.age)
-                    .map(|(i, _)| i)
-                    .unwrap_or(0)
-            });
-        self.slots[index] = Slot {
-            note,
-            reference,
-            active: true,
-            released: false,
-            age: self.clock,
-            pos: 0,
-            level: if self.attack == 0 { 1.0 } else { 0.0 },
-        };
+            .unwrap_or_else(|| self.slots.iter().enumerate().min_by_key(|(_, slot)| slot.age).map(|(i, _)| i).unwrap_or(0));
+        self.slots[index] = Slot { note, reference, active: true, released: false, age: self.clock, pos: 0, level: if self.attack == 0 { 1.0 } else { 0.0 } };
         Some(index)
     }
 
@@ -393,11 +353,7 @@ impl<const N: usize> Polyphony<N> {
     /// Indices of the sounding slots (held or releasing) whose note `target`
     /// names: where to send an expression or a modulation. Allocates nothing.
     pub fn matching(&self, target: NoteRef) -> impl Iterator<Item = usize> + '_ {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter(move |(_, s)| s.active && target.matches(s.reference))
-            .map(|(i, _)| i)
+        self.slots.iter().enumerate().filter(move |(_, s)| s.active && target.matches(s.reference)).map(|(i, _)| i)
     }
 
     /// Starts the release of every held slot.

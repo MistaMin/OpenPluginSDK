@@ -71,14 +71,7 @@ pub struct PluginInfo {
 
 impl PluginInfo {
     /// An effect with no URL, e-mail or editor.
-    pub const fn new(
-        id: &'static str,
-        name: &'static str,
-        vendor: &'static str,
-        version: &'static str,
-        category: Category,
-        params: &'static [ParamInfo],
-    ) -> Self {
+    pub const fn new(id: &'static str, name: &'static str, vendor: &'static str, version: &'static str, category: Category, params: &'static [ParamInfo]) -> Self {
         Self { id, name, vendor, url: "", email: "", version, category, params, is_instrument: false, has_editor: false }
     }
 

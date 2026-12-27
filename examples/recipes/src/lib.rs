@@ -71,10 +71,7 @@ mod tests {
         let index_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/INDEX.md");
         let index = std::fs::read_to_string(&index_path).unwrap();
         for (file, _) in RECIPES {
-            assert!(
-                index.contains(&format!("(recipes/{file})")),
-                "docs/INDEX.md does not link recipes/{file}"
-            );
+            assert!(index.contains(&format!("(recipes/{file})")), "docs/INDEX.md does not link recipes/{file}");
         }
     }
 
@@ -83,10 +80,7 @@ mod tests {
         for (file, text) in RECIPES {
             for info in fenced_blocks(text) {
                 assert!(!info.is_empty(), "{file}: bare ``` fence is compiled as Rust; use ```rust, ```toml, ```bash, or ```text");
-                assert!(
-                    !info.contains("ignore") && !info.contains("no_run"),
-                    "{file}: unchecked Rust fence ```{info}"
-                );
+                assert!(!info.contains("ignore") && !info.contains("no_run"), "{file}: unchecked Rust fence ```{info}");
             }
         }
     }

@@ -235,13 +235,8 @@ impl EarlyReflections {
             let gain = if tap.gain.is_finite() { tap.gain } else { 0.0 } * self.level;
             let pan = if tap.pan.is_finite() { tap.pan.clamp(-1.0, 1.0) } else { 0.0 };
             let theta = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
-            let delay = ((time * self.size * 0.001 * self.sample_rate).round() as usize)
-                .min(self.max_delay);
-            self.slots[i] = Slot {
-                delay,
-                gl: gain * theta.cos(),
-                gr: gain * theta.sin(),
-            };
+            let delay = ((time * self.size * 0.001 * self.sample_rate).round() as usize).min(self.max_delay);
+            self.slots[i] = Slot { delay, gl: gain * theta.cos(), gr: gain * theta.sin() };
         }
     }
 
@@ -328,13 +323,7 @@ mod tests {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0
         };
-        for pattern in [
-            EarlyPattern::SmallRoom,
-            EarlyPattern::LargeRoom,
-            EarlyPattern::Hall,
-            EarlyPattern::Dense,
-            EarlyPattern::Slap,
-        ] {
+        for pattern in [EarlyPattern::SmallRoom, EarlyPattern::LargeRoom, EarlyPattern::Hall, EarlyPattern::Dense, EarlyPattern::Slap] {
             let mut a = EarlyReflections::new(48_000.0);
             let mut b = EarlyReflections::new(48_000.0);
             for e in [&mut a, &mut b] {
@@ -367,13 +356,7 @@ mod tests {
 
     #[test]
     fn every_pattern_is_well_formed() {
-        for p in [
-            EarlyPattern::SmallRoom,
-            EarlyPattern::LargeRoom,
-            EarlyPattern::Hall,
-            EarlyPattern::Dense,
-            EarlyPattern::Slap,
-        ] {
+        for p in [EarlyPattern::SmallRoom, EarlyPattern::LargeRoom, EarlyPattern::Hall, EarlyPattern::Dense, EarlyPattern::Slap] {
             let taps = p.taps();
             assert!(!taps.is_empty() && taps.len() <= MAX_EARLY_TAPS);
             assert!(taps.windows(2).all(|w| w[0].time_ms < w[1].time_ms));

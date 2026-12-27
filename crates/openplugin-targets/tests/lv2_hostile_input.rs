@@ -36,21 +36,11 @@ thread_local! {
     static PREPARED_RATE: Cell<f32> = const { Cell::new(f32::NAN) };
 }
 
-static PARAMS: [ParamInfo; 2] = [
-    ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db),
-    ParamInfo::new("mute", "Mute", 0.0, 1.0, 0.0, Unit::Toggle),
-];
+static PARAMS: [ParamInfo; 2] = [ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db), ParamInfo::new("mute", "Mute", 0.0, 1.0, 0.0, Unit::Toggle)];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "urn:openplugin:fuzz-gain",
-    "Fuzz Gain",
-    "OpenGrid",
-    "0.1.0-beta.1",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://github.com/MistaMin/OpenPluginSDK")
-.with_email("contact@mistamin.com");
+static INFO: PluginInfo = PluginInfo::new("urn:openplugin:fuzz-gain", "Fuzz Gain", "OpenGrid", "0.1.0-beta.1", Category::Utility, &PARAMS)
+    .with_url("https://github.com/MistaMin/OpenPluginSDK")
+    .with_email("contact@mistamin.com");
 
 #[derive(Clone, Copy)]
 struct FuzzGain {
@@ -60,10 +50,7 @@ struct FuzzGain {
 
 impl Default for FuzzGain {
     fn default() -> Self {
-        Self {
-            db: 0.0,
-            mute: false,
-        }
+        Self { db: 0.0, mute: false }
     }
 }
 
@@ -73,11 +60,7 @@ fn fuzz_gain() -> Box<dyn Plugin> {
 
 impl FuzzGain {
     fn linear(&self) -> f32 {
-        if self.mute {
-            0.0
-        } else {
-            10f32.powf(self.db / 20.0)
-        }
+        if self.mute { 0.0 } else { 10f32.powf(self.db / 20.0) }
     }
 }
 
@@ -131,11 +114,7 @@ impl Plugin for FuzzGain {
 fn expected_linear(gain: f32, mute: f32) -> f32 {
     let db = PARAMS[0].clamp(gain);
     let mute = PARAMS[1].clamp(mute) >= 0.5;
-    if mute {
-        0.0
-    } else {
-        10f32.powf(db / 20.0)
-    }
+    if mute { 0.0 } else { 10f32.powf(db / 20.0) }
 }
 
 /// Deterministic linear congruential generator (Numerical Recipes constants).
@@ -178,30 +157,10 @@ enum Audio {
     Mixed,
 }
 
-const AUDIO_MODES: [Audio; 8] = [
-    Audio::Silence,
-    Audio::Quiet,
-    Audio::Nan,
-    Audio::PosInf,
-    Audio::NegInf,
-    Audio::Huge,
-    Audio::Subnormal,
-    Audio::Mixed,
-];
+const AUDIO_MODES: [Audio; 8] = [Audio::Silence, Audio::Quiet, Audio::Nan, Audio::PosInf, Audio::NegInf, Audio::Huge, Audio::Subnormal, Audio::Mixed];
 
 fn fill_audio(buffer: &mut [f32], mode: Audio) {
-    let mixed = [
-        f32::NAN,
-        0.75,
-        f32::INFINITY,
-        f32::NEG_INFINITY,
-        f32::MAX,
-        -f32::MAX,
-        f32::from_bits(1),
-        -0.0,
-        0.0,
-        -0.25,
-    ];
+    let mixed = [f32::NAN, 0.75, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, -f32::MAX, f32::from_bits(1), -0.0, 0.0, -0.25];
     for (index, sample) in buffer.iter_mut().enumerate() {
         *sample = match mode {
             Audio::Silence => 0.0,
@@ -243,10 +202,7 @@ impl Host {
 
     fn instantiate(&self, sample_rate: f64) -> *mut c_void {
         let instance = self.try_instantiate(sample_rate);
-        assert!(
-            !instance.is_null(),
-            "instantiate returned null at {sample_rate} Hz"
-        );
+        assert!(!instance.is_null(), "instantiate returned null at {sample_rate} Hz");
         instance
     }
 
@@ -275,11 +231,7 @@ impl Host {
 /// it keeps the sentinel the host put there.
 fn assert_tail(output: &[f32], frames: usize, iteration: usize) {
     for (index, &value) in output.iter().enumerate().skip(frames) {
-        assert_eq!(
-            value.to_bits(),
-            SENTINEL.to_bits(),
-            "iteration {iteration}: wrote past the {frames}-frame block at sample {index}"
-        );
+        assert_eq!(value.to_bits(), SENTINEL.to_bits(), "iteration {iteration}: wrote past the {frames}-frame block at sample {index}");
     }
 }
 
@@ -291,10 +243,7 @@ fn assert_tail(output: &[f32], frames: usize, iteration: usize) {
 /// times 24 dB is not representable), and non-finite input is not inspected
 /// because NaN and `0 * inf` legitimately propagate.
 fn check_written(output: &[f32], input: &[f32], frames: usize, linear: f32, iteration: usize) {
-    assert!(
-        frames <= output.len() && frames <= input.len(),
-        "iteration {iteration}: block larger than the buffers"
-    );
+    assert!(frames <= output.len() && frames <= input.len(), "iteration {iteration}: block larger than the buffers");
     let probes = [0usize, frames / 2, frames.saturating_sub(1)];
     for &index in &probes {
         let x = input[index];
@@ -302,21 +251,12 @@ fn check_written(output: &[f32], input: &[f32], frames: usize, linear: f32, iter
         if !x.is_finite() {
             continue;
         }
-        assert!(
-            !y.is_nan(),
-            "iteration {iteration}: finite input {x} at sample {index} produced NaN"
-        );
+        assert!(!y.is_nan(), "iteration {iteration}: finite input {x} at sample {index} produced NaN");
         let expected = f64::from(x) * f64::from(linear);
         if expected.abs() <= f64::from(f32::MAX) / 2.0 {
-            assert!(
-                y.is_finite(),
-                "iteration {iteration}: finite input {x} at sample {index} produced {y}"
-            );
+            assert!(y.is_finite(), "iteration {iteration}: finite input {x} at sample {index} produced {y}");
             let tolerance = expected.abs() * 1e-4 + 1e-6;
-            assert!(
-                (f64::from(y) - expected).abs() <= tolerance,
-                "iteration {iteration}: sample {index} is {y}, expected {expected} (gain {linear})"
-            );
+            assert!((f64::from(y) - expected).abs() <= tolerance, "iteration {iteration}: sample {index} is {y}, expected {expected} (gain {linear})");
         }
     }
 }
@@ -369,11 +309,7 @@ fn randomized_hostile_values_and_lifecycle_orders_survive() {
             _ => 48_000.0,
         };
 
-        let gain_value = if iteration % 11 == 0 {
-            rng.bits()
-        } else {
-            rng.pick(&specials)
-        };
+        let gain_value = if iteration % 11 == 0 { rng.bits() } else { rng.pick(&specials) };
         let mute_value = rng.pick(&specials);
         // Two cells hold each control so a port can be reconnected to a
         // different buffer without changing the value the block must see.
@@ -406,16 +342,8 @@ fn randomized_hostile_values_and_lifecycle_orders_survive() {
         host.connect(instance, 2, output.as_mut_ptr() as *mut c_void);
         host.connect(instance, 3, output.as_mut_ptr() as *mut c_void);
 
-        host.connect(
-            instance,
-            AUDIO_PORTS,
-            std::ptr::addr_of_mut!(gain_a) as *mut c_void,
-        );
-        host.connect(
-            instance,
-            AUDIO_PORTS + 1,
-            std::ptr::addr_of_mut!(mute_a) as *mut c_void,
-        );
+        host.connect(instance, AUDIO_PORTS, std::ptr::addr_of_mut!(gain_a) as *mut c_void);
+        host.connect(instance, AUDIO_PORTS + 1, std::ptr::addr_of_mut!(mute_a) as *mut c_void);
 
         // Run without activate on every fourth iteration, otherwise activate
         // first; some iterations activate twice.
@@ -444,16 +372,8 @@ fn randomized_hostile_values_and_lifecycle_orders_survive() {
             host.deactivate(instance);
         }
         if iteration % 17 == 0 && block > 0 {
-            host.connect(
-                instance,
-                AUDIO_PORTS,
-                std::ptr::addr_of_mut!(gain_b) as *mut c_void,
-            );
-            host.connect(
-                instance,
-                AUDIO_PORTS + 1,
-                std::ptr::addr_of_mut!(mute_b) as *mut c_void,
-            );
+            host.connect(instance, AUDIO_PORTS, std::ptr::addr_of_mut!(gain_b) as *mut c_void);
+            host.connect(instance, AUDIO_PORTS + 1, std::ptr::addr_of_mut!(mute_b) as *mut c_void);
             host.run(instance, 1);
         }
 
@@ -462,11 +382,7 @@ fn randomized_hostile_values_and_lifecycle_orders_survive() {
         if block == 0 {
             assert_tail(&output, 0, iteration);
         } else {
-            let input = if iteration % 3 == 0 {
-                &input_b
-            } else {
-                &input_a
-            };
+            let input = if iteration % 3 == 0 { &input_b } else { &input_a };
             check_written(&output, input, block, linear, iteration);
             assert_tail(&output, block, iteration);
         }
@@ -477,16 +393,8 @@ fn randomized_hostile_values_and_lifecycle_orders_survive() {
         // control cells also reconnect the control ports after the churn.
         let mut clean_gain = 6.0f32;
         let mut clean_mute = 0.0f32;
-        host.connect(
-            instance,
-            AUDIO_PORTS,
-            std::ptr::addr_of_mut!(clean_gain) as *mut c_void,
-        );
-        host.connect(
-            instance,
-            AUDIO_PORTS + 1,
-            std::ptr::addr_of_mut!(clean_mute) as *mut c_void,
-        );
+        host.connect(instance, AUDIO_PORTS, std::ptr::addr_of_mut!(clean_gain) as *mut c_void);
+        host.connect(instance, AUDIO_PORTS + 1, std::ptr::addr_of_mut!(clean_mute) as *mut c_void);
         input_a[..64].fill(0.25);
         input_b[..64].fill(0.25);
         host.run(instance, 64);
@@ -519,19 +427,11 @@ fn reconnected_ports_and_lifecycle_order_stay_safe() {
     assert!(descriptor(u32::MAX).is_null());
     let extension = unsafe { ((*host.0).extension_data)(std::ptr::null()) };
     assert!(extension.is_null());
-    let extension =
-        unsafe { ((*host.0).extension_data)(c"http://lv2plug.in/ns/ext/state".as_ptr()) };
+    let extension = unsafe { ((*host.0).extension_data)(c"http://lv2plug.in/ns/ext/state".as_ptr()) };
     assert!(extension.is_null());
 
     // `instantiate` does not read its descriptor argument.
-    let null_descriptor = unsafe {
-        ((*host.0).instantiate)(
-            std::ptr::null(),
-            48_000.0,
-            std::ptr::null(),
-            std::ptr::null(),
-        )
-    };
+    let null_descriptor = unsafe { ((*host.0).instantiate)(std::ptr::null(), 48_000.0, std::ptr::null(), std::ptr::null()) };
     assert!(!null_descriptor.is_null());
     host.cleanup(null_descriptor);
 
@@ -554,29 +454,14 @@ fn reconnected_ports_and_lifecycle_order_stay_safe() {
     host.connect(instance, 2, output_a.as_mut_ptr() as *mut c_void);
     host.connect(instance, 0, input_b.as_mut_ptr() as *mut c_void);
     host.connect(instance, 2, output_b.as_mut_ptr() as *mut c_void);
-    host.connect(
-        instance,
-        AUDIO_PORTS,
-        std::ptr::addr_of_mut!(gain_zero) as *mut c_void,
-    );
-    host.connect(
-        instance,
-        AUDIO_PORTS + 1,
-        std::ptr::addr_of_mut!(mute_off) as *mut c_void,
-    );
-    host.connect(
-        instance,
-        AUDIO_PORTS,
-        std::ptr::addr_of_mut!(gain_six) as *mut c_void,
-    );
+    host.connect(instance, AUDIO_PORTS, std::ptr::addr_of_mut!(gain_zero) as *mut c_void);
+    host.connect(instance, AUDIO_PORTS + 1, std::ptr::addr_of_mut!(mute_off) as *mut c_void);
+    host.connect(instance, AUDIO_PORTS, std::ptr::addr_of_mut!(gain_six) as *mut c_void);
 
     host.activate(instance);
     host.run(instance, 8);
     for &sample in &output_b[..8] {
-        assert!(
-            (sample - -0.5 * six_db).abs() < 1e-5,
-            "reconnected input or control did not win: {sample}"
-        );
+        assert!((sample - -0.5 * six_db).abs() < 1e-5, "reconnected input or control did not win: {sample}");
     }
     assert_tail(&output_a, 0, 0);
     assert_eq!(output_b[8], -7.0, "wrote past the requested block");
@@ -589,37 +474,19 @@ fn reconnected_ports_and_lifecycle_order_stay_safe() {
 
     // Connect a control after deactivate, then activate and run: the new
     // value applies.
-    host.connect(
-        instance,
-        AUDIO_PORTS,
-        std::ptr::addr_of_mut!(gain_zero) as *mut c_void,
-    );
+    host.connect(instance, AUDIO_PORTS, std::ptr::addr_of_mut!(gain_zero) as *mut c_void);
     host.activate(instance);
     host.run(instance, 8);
     for &sample in &output_b[..8] {
-        assert!(
-            (sample - -0.5).abs() < 1e-5,
-            "control connected after deactivate was ignored: {sample}"
-        );
+        assert!((sample - -0.5).abs() < 1e-5, "control connected after deactivate was ignored: {sample}");
     }
 
     // Out-of-range control ports are ignored, not written through.
-    host.connect(
-        instance,
-        AUDIO_PORTS + 2,
-        std::ptr::addr_of_mut!(gain_six) as *mut c_void,
-    );
-    host.connect(
-        instance,
-        u32::MAX,
-        std::ptr::addr_of_mut!(gain_six) as *mut c_void,
-    );
+    host.connect(instance, AUDIO_PORTS + 2, std::ptr::addr_of_mut!(gain_six) as *mut c_void);
+    host.connect(instance, u32::MAX, std::ptr::addr_of_mut!(gain_six) as *mut c_void);
     host.run(instance, 8);
     for &sample in &output_b[..8] {
-        assert!(
-            (sample - -0.5).abs() < 1e-5,
-            "an out-of-range control port changed the gain: {sample}"
-        );
+        assert!((sample - -0.5).abs() < 1e-5, "an out-of-range control port changed the gain: {sample}");
     }
 
     // Null audio data is checked by the adapter: missing input reads silence
@@ -634,32 +501,17 @@ fn reconnected_ports_and_lifecycle_order_stay_safe() {
 
     // In-place processing: input and output on the same buffer.
     let mut in_place = [0.5f32; 16];
-    host.connect(
-        instance,
-        AUDIO_PORTS,
-        std::ptr::addr_of_mut!(gain_six) as *mut c_void,
-    );
+    host.connect(instance, AUDIO_PORTS, std::ptr::addr_of_mut!(gain_six) as *mut c_void);
     host.connect(instance, 0, in_place.as_mut_ptr() as *mut c_void);
     host.connect(instance, 2, in_place.as_mut_ptr() as *mut c_void);
     host.run(instance, 8);
     for &sample in &in_place[..8] {
-        assert!(
-            (sample - 0.5 * six_db).abs() < 1e-5,
-            "in-place gain is {sample}"
-        );
+        assert!((sample - 0.5 * six_db).abs() < 1e-5, "in-place gain is {sample}");
     }
 
     // A toggle rounds its control value to a switch: 1.0 mutes the output.
-    host.connect(
-        instance,
-        AUDIO_PORTS,
-        std::ptr::addr_of_mut!(gain_zero) as *mut c_void,
-    );
-    host.connect(
-        instance,
-        AUDIO_PORTS + 1,
-        std::ptr::addr_of_mut!(mute_on) as *mut c_void,
-    );
+    host.connect(instance, AUDIO_PORTS, std::ptr::addr_of_mut!(gain_zero) as *mut c_void);
+    host.connect(instance, AUDIO_PORTS + 1, std::ptr::addr_of_mut!(mute_on) as *mut c_void);
     in_place.fill(0.5);
     host.run(instance, 8);
     for &sample in &in_place[..8] {
@@ -667,26 +519,15 @@ fn reconnected_ports_and_lifecycle_order_stay_safe() {
     }
 
     // A clean run after all of the above still has the expected gain.
-    host.connect(
-        instance,
-        AUDIO_PORTS,
-        std::ptr::addr_of_mut!(gain_six) as *mut c_void,
-    );
-    host.connect(
-        instance,
-        AUDIO_PORTS + 1,
-        std::ptr::addr_of_mut!(mute_off) as *mut c_void,
-    );
+    host.connect(instance, AUDIO_PORTS, std::ptr::addr_of_mut!(gain_six) as *mut c_void);
+    host.connect(instance, AUDIO_PORTS + 1, std::ptr::addr_of_mut!(mute_off) as *mut c_void);
     host.connect(instance, 0, input_a.as_mut_ptr() as *mut c_void);
     host.connect(instance, 2, output_b.as_mut_ptr() as *mut c_void);
     input_a.fill(0.25);
     output_b.fill(SENTINEL);
     host.run(instance, 8);
     for &sample in &output_b[..8] {
-        assert!(
-            (sample - 0.25 * six_db).abs() < 1e-5,
-            "clean run is {sample}"
-        );
+        assert!((sample - 0.25 * six_db).abs() < 1e-5, "clean run is {sample}");
     }
     assert_eq!(output_b[8], SENTINEL, "clean run wrote past its block");
 
@@ -700,28 +541,11 @@ fn instantiate_rates_use_the_shared_range() {
     let mut output = [SENTINEL; 64];
 
     // Rates in the shared 1 kHz..=768 kHz range are prepared exactly.
-    for &rate in &[
-        1_000.0,
-        1_001.0,
-        1_234.567_8,
-        7_999.0,
-        8_000.0,
-        44_100.0,
-        48_000.0,
-        96_000.0,
-        768_000.0,
-    ] {
+    for &rate in &[1_000.0, 1_001.0, 1_234.567_8, 7_999.0, 8_000.0, 44_100.0, 48_000.0, 96_000.0, 768_000.0] {
         let instance = host.try_instantiate(rate);
-        assert!(
-            !instance.is_null(),
-            "instantiate rejected the supported rate {rate}"
-        );
+        assert!(!instance.is_null(), "instantiate rejected the supported rate {rate}");
         let prepared = PREPARED_RATE.with(|cell| cell.get());
-        assert_eq!(
-            prepared.to_bits(),
-            (rate as f32).to_bits(),
-            "sample rate {rate} prepared the plugin with {prepared}"
-        );
+        assert_eq!(prepared.to_bits(), (rate as f32).to_bits(), "sample rate {rate} prepared the plugin with {prepared}");
         host.connect(instance, 0, input.as_mut_ptr() as *mut c_void);
         host.connect(instance, 1, input.as_mut_ptr() as *mut c_void);
         host.connect(instance, 2, output.as_mut_ptr() as *mut c_void);
@@ -730,10 +554,7 @@ fn instantiate_rates_use_the_shared_range() {
         host.run(instance, 64);
         host.cleanup(instance);
         for &sample in &output {
-            assert!(
-                (sample - 0.25).abs() < 1e-6,
-                "rate {rate} processed {sample}"
-            );
+            assert!((sample - 0.25).abs() < 1e-6, "rate {rate} processed {sample}");
         }
     }
 
@@ -742,37 +563,16 @@ fn instantiate_rates_use_the_shared_range() {
         let instance = host.try_instantiate(rate);
         assert!(!instance.is_null(), "unknown rate {rate} was rejected");
         let prepared = PREPARED_RATE.with(|cell| cell.get());
-        assert_eq!(
-            prepared.to_bits(),
-            48_000.0f32.to_bits(),
-            "unknown rate {rate} prepared the plugin with {prepared}"
-        );
+        assert_eq!(prepared.to_bits(), 48_000.0f32.to_bits(), "unknown rate {rate} prepared the plugin with {prepared}");
         host.cleanup(instance);
     }
 
     // Non-finite rates and rates outside the shared range fail before prepare.
-    for &rate in &[
-        f64::NAN,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        -1.0,
-        -48_000.0,
-        999.0,
-        768_001.0,
-        1.0e9,
-        f64::MAX,
-    ] {
+    for &rate in &[f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, -48_000.0, 999.0, 768_001.0, 1.0e9, f64::MAX] {
         PREPARED_RATE.with(|cell| cell.set(-1.0));
         let instance = host.try_instantiate(rate);
-        assert!(
-            instance.is_null(),
-            "instantiate accepted the hostile rate {rate}"
-        );
-        assert_eq!(
-            PREPARED_RATE.with(|cell| cell.get()),
-            -1.0,
-            "rate {rate} reached prepare"
-        );
+        assert!(instance.is_null(), "instantiate accepted the hostile rate {rate}");
+        assert_eq!(PREPARED_RATE.with(|cell| cell.get()), -1.0, "rate {rate} reached prepare");
     }
 }
 
@@ -784,21 +584,13 @@ fn repeated_instantiate_and_cleanup_has_no_reused_state() {
     let mut output = [SENTINEL; 64];
 
     for iteration in 0..256usize {
-        let mut gain = if iteration % 2 == 0 {
-            12.0f32
-        } else {
-            -12.0f32
-        };
+        let mut gain = if iteration % 2 == 0 { 12.0f32 } else { -12.0f32 };
         let instance = host.instantiate(rates[iteration % rates.len()]);
         host.connect(instance, 0, input.as_mut_ptr() as *mut c_void);
         host.connect(instance, 1, input.as_mut_ptr() as *mut c_void);
         host.connect(instance, 2, output.as_mut_ptr() as *mut c_void);
         host.connect(instance, 3, output.as_mut_ptr() as *mut c_void);
-        host.connect(
-            instance,
-            AUDIO_PORTS,
-            std::ptr::addr_of_mut!(gain) as *mut c_void,
-        );
+        host.connect(instance, AUDIO_PORTS, std::ptr::addr_of_mut!(gain) as *mut c_void);
         if iteration % 3 != 0 {
             host.activate(instance);
         }
@@ -817,10 +609,7 @@ fn repeated_instantiate_and_cleanup_has_no_reused_state() {
         host.connect(fresh, 2, output.as_mut_ptr() as *mut c_void);
         host.run(fresh, 32);
         for &sample in &output[..32] {
-            assert!(
-                (sample - 0.25).abs() < 1e-6,
-                "iteration {iteration}: a fresh instance reused state and processed {sample}"
-            );
+            assert!((sample - 0.25).abs() < 1e-6, "iteration {iteration}: a fresh instance reused state and processed {sample}");
         }
         host.cleanup(fresh);
     }

@@ -195,11 +195,7 @@ impl SincKernel {
                 i = s + (i - s).rem_euclid(e - s);
             }
         }
-        if i < 0 || i >= data.len() as i64 {
-            0.0
-        } else {
-            data[i as usize]
-        }
+        if i < 0 || i >= data.len() as i64 { 0.0 } else { data[i as usize] }
     }
 
     /// The band-limited value of `data` at fractional position `pos` (in input
@@ -409,12 +405,7 @@ mod tests {
 
     #[test]
     fn passband_ripple_and_stopband_attenuation_meet_the_design() {
-        for (q, ripple_max, stop_max) in [
-            (Quality::Low, 0.1, -58.0),
-            (Quality::Medium, 0.02, -78.0),
-            (Quality::High, 0.005, -98.0),
-            (Quality::Best, 0.001, -118.0),
-        ] {
+        for (q, ripple_max, stop_max) in [(Quality::Low, 0.1, -58.0), (Quality::Medium, 0.02, -78.0), (Quality::High, 0.005, -98.0), (Quality::Best, 0.001, -118.0)] {
             let k = SincKernel::new(q);
             let (ripple, stop) = kernel_response(&k);
             println!("{q:?}: passband edge {:.4}, ripple {ripple:.5} dB, stopband {stop:.1} dB", k.passband_edge());

@@ -13,33 +13,51 @@ pub struct SampleRing {
     data: Box<[AtomicU32]>,
     write_pos: AtomicU64,
 }
-impl Default for SampleRing { fn default() -> Self { Self::new() } }
+impl Default for SampleRing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl SampleRing {
     pub fn new() -> Self {
         let mut v = Vec::with_capacity(CAPACITY);
-        for _ in 0..CAPACITY { v.push(AtomicU32::new(0)); }
+        for _ in 0..CAPACITY {
+            v.push(AtomicU32::new(0));
+        }
         Self { data: v.into_boxed_slice(), write_pos: AtomicU64::new(0) }
     }
     pub fn push(&self, channels: &[&[f32]]) {
-        if channels.is_empty() { return; }
+        if channels.is_empty() {
+            return;
+        }
         let n = channels[0].len();
-        if n == 0 { return; }
+        if n == 0 {
+            return;
+        }
         let w = self.write_pos.load(Ordering::Relaxed);
         let inv = 1.0 / channels.len() as f32;
         for i in 0..n {
             let mut s = 0.0f32;
-            for ch in channels { s += ch[i]; }
+            for ch in channels {
+                s += ch[i];
+            }
             let idx = ((w + i as u64) as usize) & (CAPACITY - 1);
             self.data[idx].store((s * inv).to_bits(), Ordering::Relaxed);
         }
         self.write_pos.store(w + n as u64, Ordering::Release);
     }
-    pub fn position(&self) -> u64 { self.write_pos.load(Ordering::Acquire) }
+    pub fn position(&self) -> u64 {
+        self.write_pos.load(Ordering::Acquire)
+    }
     pub fn copy_latest(&self, dst: &mut [f32]) -> bool {
         let count = dst.len();
-        if count == 0 || count > CAPACITY / 2 { return false; }
+        if count == 0 || count > CAPACITY / 2 {
+            return false;
+        }
         let end = self.write_pos.load(Ordering::Acquire);
-        if end < count as u64 { return false; }
+        if end < count as u64 {
+            return false;
+        }
         let start = end - count as u64;
         for i in 0..count {
             let idx = ((start + i as u64) as usize) & (CAPACITY - 1);
@@ -61,16 +79,29 @@ pub struct RealFft {
     zi: Vec<f32>,
 }
 impl RealFft {
-    pub fn new(n: usize) -> Self { let mut f = Self { size: 0, half: 0, rev: vec![], cos_t: vec![], sin_t: vec![], wr: vec![], wi: vec![], zr: vec![], zi: vec![] }; f.configure(n); f }
+    pub fn new(n: usize) -> Self {
+        let mut f = Self { size: 0, half: 0, rev: vec![], cos_t: vec![], sin_t: vec![], wr: vec![], wi: vec![], zr: vec![], zi: vec![] };
+        f.configure(n);
+        f
+    }
     pub fn configure(&mut self, n: usize) {
-        self.size = n; self.half = n / 2;
+        self.size = n;
+        self.half = n / 2;
         let mut bits = 0;
-        while (1usize << bits) < self.half { bits += 1; }
-        self.rev = (0..self.half).map(|i| {
-            let mut r = 0usize;
-            for b in 0..bits { if i & (1 << b) != 0 { r |= 1 << (bits - 1 - b); } }
-            r
-        }).collect();
+        while (1usize << bits) < self.half {
+            bits += 1;
+        }
+        self.rev = (0..self.half)
+            .map(|i| {
+                let mut r = 0usize;
+                for b in 0..bits {
+                    if i & (1 << b) != 0 {
+                        r |= 1 << (bits - 1 - b);
+                    }
+                }
+                r
+            })
+            .collect();
         let tw = (self.half / 2).max(1);
         self.cos_t = vec![0.0; tw];
         self.sin_t = vec![0.0; tw];
@@ -89,7 +120,9 @@ impl RealFft {
         self.zr = vec![0.0; self.half];
         self.zi = vec![0.0; self.half];
     }
-    pub fn size(&self) -> usize { self.size }
+    pub fn size(&self) -> usize {
+        self.size
+    }
     pub fn forward(&mut self, input: &[f32], re: &mut [f32], im: &mut [f32]) {
         let half = self.half;
         for i in 0..half {
@@ -106,12 +139,16 @@ impl RealFft {
                 for j in 0..h {
                     let c = self.cos_t[j * step];
                     let s = self.sin_t[j * step];
-                    let ar = self.zr[i + j]; let ai = self.zi[i + j];
-                    let br = self.zr[i + j + h]; let bi = self.zi[i + j + h];
+                    let ar = self.zr[i + j];
+                    let ai = self.zi[i + j];
+                    let br = self.zr[i + j + h];
+                    let bi = self.zi[i + j + h];
                     let tr = br * c - bi * s;
                     let ti = br * s + bi * c;
-                    self.zr[i + j + h] = ar - tr; self.zi[i + j + h] = ai - ti;
-                    self.zr[i + j] = ar + tr; self.zi[i + j] = ai + ti;
+                    self.zr[i + j + h] = ar - tr;
+                    self.zi[i + j + h] = ai - ti;
+                    self.zr[i + j] = ar + tr;
+                    self.zi[i + j] = ai + ti;
                 }
                 i += len;
             }
@@ -120,12 +157,18 @@ impl RealFft {
         for k in 0..=half {
             let a = k % half;
             let b = (half - k) % half;
-            let zkr = self.zr[a]; let zki = self.zi[a];
-            let zcr = self.zr[b]; let zci = -self.zi[b];
-            let er = 0.5 * (zkr + zcr); let ei = 0.5 * (zki + zci);
-            let dr = 0.5 * (zkr - zcr); let di = 0.5 * (zki - zci);
-            let orr = di; let oi = -dr;
-            let c = self.wr[k]; let s = self.wi[k];
+            let zkr = self.zr[a];
+            let zki = self.zi[a];
+            let zcr = self.zr[b];
+            let zci = -self.zi[b];
+            let er = 0.5 * (zkr + zcr);
+            let ei = 0.5 * (zki + zci);
+            let dr = 0.5 * (zkr - zcr);
+            let di = 0.5 * (zki - zci);
+            let orr = di;
+            let oi = -dr;
+            let c = self.wr[k];
+            let s = self.wi[k];
             re[k] = er + orr * c - oi * s;
             im[k] = ei + orr * s + oi * c;
         }
@@ -152,12 +195,30 @@ pub struct Analyser {
 }
 impl Default for Analyser {
     fn default() -> Self {
-        Self { n: 0, sr: 48000.0, norm: 1.0, tilt: 0.0, fall: 24.0, fft: RealFft::new(2), window: vec![], frame: vec![], re: vec![], im: vec![], display: vec![], hold: vec![], tilt_db: vec![], last_pos: 0, frames: 0, have_frame: false }
+        Self {
+            n: 0,
+            sr: 48000.0,
+            norm: 1.0,
+            tilt: 0.0,
+            fall: 24.0,
+            fft: RealFft::new(2),
+            window: vec![],
+            frame: vec![],
+            re: vec![],
+            im: vec![],
+            display: vec![],
+            hold: vec![],
+            tilt_db: vec![],
+            last_pos: 0,
+            frames: 0,
+            have_frame: false,
+        }
     }
 }
 impl Analyser {
     pub fn configure(&mut self, fft_size: usize, sample_rate: f64) {
-        self.n = fft_size; self.sr = sample_rate;
+        self.n = fft_size;
+        self.sr = sample_rate;
         self.fft.configure(fft_size);
         self.window.resize(fft_size, 0.0);
         let mut sum = 0.0f64;
@@ -174,35 +235,62 @@ impl Analyser {
         self.display = vec![FLOOR_DB; bins];
         self.hold = vec![FLOOR_DB; bins];
         self.tilt_db = vec![0.0; bins];
-        self.last_pos = 0; self.have_frame = false;
+        self.last_pos = 0;
+        self.have_frame = false;
         let tilt = self.tilt;
         self.set_tilt(tilt);
     }
-    pub fn set_sample_rate(&mut self, s: f64) { if s != self.sr && self.n > 0 { let n = self.n; self.configure(n, s); } }
+    pub fn set_sample_rate(&mut self, s: f64) {
+        if s != self.sr && self.n > 0 {
+            let n = self.n;
+            self.configure(n, s);
+        }
+    }
     pub fn set_tilt(&mut self, db_per_octave: f32) {
         self.tilt = db_per_octave;
         for k in 0..self.tilt_db.len() {
             self.tilt_db[k] = if k == 0 { 0.0 } else { self.tilt * ((k as f64 * self.sr / self.n as f64) as f32 / 1000.0).log2() };
         }
     }
-    pub fn set_fall(&mut self, db_per_second: f32) { self.fall = db_per_second; }
-    pub fn fft_size(&self) -> usize { self.n }
-    pub fn num_bins(&self) -> usize { self.n / 2 + 1 }
-    pub fn sample_rate(&self) -> f64 { self.sr }
-    pub fn display_db(&self) -> &[f32] { &self.display }
-    pub fn hold_db(&self) -> &[f32] { &self.hold }
-    pub fn frames_analysed(&self) -> u64 { self.frames }
+    pub fn set_fall(&mut self, db_per_second: f32) {
+        self.fall = db_per_second;
+    }
+    pub fn fft_size(&self) -> usize {
+        self.n
+    }
+    pub fn num_bins(&self) -> usize {
+        self.n / 2 + 1
+    }
+    pub fn sample_rate(&self) -> f64 {
+        self.sr
+    }
+    pub fn display_db(&self) -> &[f32] {
+        &self.display
+    }
+    pub fn hold_db(&self) -> &[f32] {
+        &self.hold
+    }
+    pub fn frames_analysed(&self) -> u64 {
+        self.frames
+    }
     pub fn analyse(&mut self, ring: &SampleRing, min_new: u64) -> bool {
         let pos = ring.position();
-        if self.have_frame && pos - self.last_pos < min_new { return false; }
-        if !ring.copy_latest(&mut self.frame) { return false; }
-        self.last_pos = pos; self.have_frame = true;
+        if self.have_frame && pos - self.last_pos < min_new {
+            return false;
+        }
+        if !ring.copy_latest(&mut self.frame) {
+            return false;
+        }
+        self.last_pos = pos;
+        self.have_frame = true;
         let frame = self.frame.clone();
         self.process(&frame);
         true
     }
     pub fn process(&mut self, samples: &[f32]) {
-        for i in 0..self.n { self.frame[i] = samples[i] * self.window[i]; }
+        for i in 0..self.n {
+            self.frame[i] = samples[i] * self.window[i];
+        }
         self.fft.forward(&self.frame.clone(), &mut self.re, &mut self.im);
         let n = self.n;
         let norm = self.norm;
@@ -238,7 +326,11 @@ pub fn to_columns(db: &[f32], sample_rate: f64, cols: usize, f_min: f32, f_max: 
     let mut f0 = f_min as f64;
     for c in 0..cols {
         let f1 = f0 * ratio;
-        if f0 >= nyquist { out[c] = FLOOR_DB; f0 = f1; continue; }
+        if f0 >= nyquist {
+            out[c] = FLOOR_DB;
+            f0 = f1;
+            continue;
+        }
         let b0 = f0 / bin_hz;
         let b1 = f1.min(nyquist) / bin_hz;
         let i0 = b0.ceil() as i32;
@@ -247,7 +339,9 @@ pub fn to_columns(db: &[f32], sample_rate: f64, cols: usize, f_min: f32, f_max: 
             let mut m = FLOOR_DB;
             let lo = i0.max(1);
             let hi = i1.min(num_bins as i32 - 1);
-            for i in lo..=hi { m = m.max(db[i as usize]); }
+            for i in lo..=hi {
+                m = m.max(db[i as usize]);
+            }
             out[c] = m;
         } else {
             let b = 0.5 * (b0 + b1);
@@ -264,10 +358,15 @@ pub fn smooth_columns(input: &[f32], out: &mut [f32], octaves_spanned: f32, deno
     let cols = input.len();
     let per = cols as f32 / octaves_spanned;
     let w = (per / denominator as f32 * 0.5).round().max(1.0) as i32;
-    if w <= 1 { out[..cols].copy_from_slice(input); return; }
+    if w <= 1 {
+        out[..cols].copy_from_slice(input);
+        return;
+    }
     let box_pass = |src: &[f32], dst: &mut [f32], prefix: &mut [f64]| {
         prefix[0] = 0.0;
-        for i in 0..cols { prefix[i + 1] = prefix[i] + 10f64.powf(src[i] as f64 / 10.0); }
+        for i in 0..cols {
+            prefix[i + 1] = prefix[i] + 10f64.powf(src[i] as f64 / 10.0);
+        }
         let r = w / 2;
         for i in 0..cols {
             let lo = (i as i32 - r).max(0) as usize;
@@ -280,17 +379,37 @@ pub fn smooth_columns(input: &[f32], out: &mut [f32], octaves_spanned: f32, deno
     box_pass(scratch, out, prefix);
 }
 
-pub struct SpectrogramHistory { cols: usize, nrows: usize, head: usize, count: usize, data: Vec<u8> }
+pub struct SpectrogramHistory {
+    cols: usize,
+    nrows: usize,
+    head: usize,
+    count: usize,
+    data: Vec<u8>,
+}
 impl SpectrogramHistory {
-    pub fn new() -> Self { Self { cols: 0, nrows: 0, head: 0, count: 0, data: vec![] } }
-    pub fn configure(&mut self, columns: usize, rows: usize) {
-        self.cols = columns; self.nrows = rows; self.data = vec![0; columns * rows]; self.head = 0; self.count = 0;
+    pub fn new() -> Self {
+        Self { cols: 0, nrows: 0, head: 0, count: 0, data: vec![] }
     }
-    pub fn columns(&self) -> usize { self.cols }
-    pub fn rows(&self) -> usize { self.nrows }
-    pub fn filled(&self) -> usize { self.count }
+    pub fn configure(&mut self, columns: usize, rows: usize) {
+        self.cols = columns;
+        self.nrows = rows;
+        self.data = vec![0; columns * rows];
+        self.head = 0;
+        self.count = 0;
+    }
+    pub fn columns(&self) -> usize {
+        self.cols
+    }
+    pub fn rows(&self) -> usize {
+        self.nrows
+    }
+    pub fn filled(&self) -> usize {
+        self.count
+    }
     pub fn push(&mut self, db: &[f32], floor_level_db: f32, ceil_level_db: f32) {
-        if self.nrows == 0 { return; }
+        if self.nrows == 0 {
+            return;
+        }
         self.head = (self.head + self.nrows - 1) % self.nrows;
         let scale = 255.0 / (ceil_level_db - floor_level_db);
         let start = self.head * self.cols;
@@ -305,13 +424,19 @@ impl SpectrogramHistory {
         &self.data[i * self.cols..(i + 1) * self.cols]
     }
 }
-impl Default for SpectrogramHistory { fn default() -> Self { Self::new() } }
+impl Default for SpectrogramHistory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 pub fn heat_colour(v: u8) -> u32 {
     const STOPS: [(f32, i32, i32, i32); 6] = [(0.0, 0, 0, 0), (0.18, 10, 20, 90), (0.40, 140, 20, 150), (0.62, 245, 90, 30), (0.82, 255, 215, 60), (1.0, 255, 255, 235)];
     let t = v as f32 / 255.0;
     let mut i = 0;
-    while i < 4 && t > STOPS[i + 1].0 { i += 1; }
+    while i < 4 && t > STOPS[i + 1].0 {
+        i += 1;
+    }
     let u = ((t - STOPS[i].0) / (STOPS[i + 1].0 - STOPS[i].0)).clamp(0.0, 1.0);
     let mix = |a: i32, b: i32| (a as f32 + (b as f32 - a as f32) * u).round() as u32;
     0xff00_0000 | (mix(STOPS[i].1, STOPS[i + 1].1) << 16) | (mix(STOPS[i].2, STOPS[i + 1].2) << 8) | mix(STOPS[i].3, STOPS[i + 1].3)
@@ -326,26 +451,43 @@ pub fn shade_colour(base: u32, v: u8) -> u32 {
     0xff00_0000 | (ch(16) << 16) | (ch(8) << 8) | ch(0)
 }
 
-pub struct Range { pub name: &'static str, pub lo: f32, pub hi: f32 }
+pub struct Range {
+    pub name: &'static str,
+    pub lo: f32,
+    pub hi: f32,
+}
 pub const RANGES: [Range; 7] = [
-    Range { name: "SUB", lo: 20.0, hi: 60.0 }, Range { name: "BASS", lo: 60.0, hi: 250.0 },
-    Range { name: "LOW MID", lo: 250.0, hi: 500.0 }, Range { name: "MID", lo: 500.0, hi: 2000.0 },
-    Range { name: "HIGH MID", lo: 2000.0, hi: 4000.0 }, Range { name: "PRESENCE", lo: 4000.0, hi: 8000.0 },
+    Range { name: "SUB", lo: 20.0, hi: 60.0 },
+    Range { name: "BASS", lo: 60.0, hi: 250.0 },
+    Range { name: "LOW MID", lo: 250.0, hi: 500.0 },
+    Range { name: "MID", lo: 500.0, hi: 2000.0 },
+    Range { name: "HIGH MID", lo: 2000.0, hi: 4000.0 },
+    Range { name: "PRESENCE", lo: 4000.0, hi: 8000.0 },
     Range { name: "AIR", lo: 8000.0, hi: 30000.0 },
 ];
 pub const DEFAULT_COLOURS: [u32; 7] = [0xffff3b4a, 0xffff9a1f, 0xffffe23a, 0xff5be85a, 0xff35e0d0, 0xff3f8ff0, 0xffc05cff];
 
 pub fn colour_at(freq: f32, cols: &[u32; 7]) -> u32 {
     let centres: [f32; 7] = std::array::from_fn(|i| (RANGES[i].lo * RANGES[i].hi).sqrt());
-    if freq <= centres[0] { return cols[0]; }
-    if freq >= centres[6] { return cols[6]; }
+    if freq <= centres[0] {
+        return cols[0];
+    }
+    if freq >= centres[6] {
+        return cols[6];
+    }
     let mut i = 0;
-    while freq > centres[i + 1] { i += 1; }
+    while freq > centres[i + 1] {
+        i += 1;
+    }
     let t = (freq.ln() - centres[i].ln()) / (centres[i + 1].ln() - centres[i].ln());
     let mix = |a: u32, b: u32, sh: u32| (((a >> sh) & 255) as f32 * (1.0 - t) + ((b >> sh) & 255) as f32 * t).round() as u32 & 255;
     0xff00_0000 | (mix(cols[i], cols[i + 1], 16) << 16) | (mix(cols[i], cols[i + 1], 8) << 8) | mix(cols[i], cols[i + 1], 0)
 }
 pub fn range_index_for(freq: f32) -> usize {
-    for i in 0..7 { if freq < RANGES[i].hi { return i; } }
+    for i in 0..7 {
+        if freq < RANGES[i].hi {
+            return i;
+        }
+    }
     6
 }

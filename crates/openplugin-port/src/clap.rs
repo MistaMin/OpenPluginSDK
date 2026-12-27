@@ -191,7 +191,11 @@ fn read_param(pp: *const clap_plugin, params: &clap_plugin_params, info: &clap_p
     let to_text = |value: f64| -> String {
         let Some(f) = params.value_to_text else { return String::new() };
         let mut buf = [0 as c_char; 256];
-        if unsafe { f(pp, info.id, value, buf.as_mut_ptr(), buf.len() as u32) } { fixed(&buf) } else { String::new() }
+        if unsafe { f(pp, info.id, value, buf.as_mut_ptr(), buf.len() as u32) } {
+            fixed(&buf)
+        } else {
+            String::new()
+        }
     };
     let mut flags = Vec::new();
     let mut add = |bit: u32, name: &str| {

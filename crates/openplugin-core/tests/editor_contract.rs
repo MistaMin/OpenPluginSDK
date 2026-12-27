@@ -3,10 +3,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use openplugin_core::editor::{
-    AccessAction, DamageRect, DamageTracker, Editor, EditorHost, Frame, Gesture, GestureQueue,
-    ParamMenuAction, SizeRange, ValueMirror,
-};
+use openplugin_core::editor::{AccessAction, DamageRect, DamageTracker, Editor, EditorHost, Frame, Gesture, GestureQueue, ParamMenuAction, SizeRange, ValueMirror};
 use openplugin_core::TrackInfo;
 
 #[test]

@@ -159,12 +159,14 @@ fn session_data_is_saved_and_loaded_without_calling_the_plugin_and_marks_the_sta
     let (callbacks, dirty) = (CALLBACKS.load(Ordering::SeqCst), DIRTY.load(Ordering::SeqCst));
     // The plugin (its editor, a worker) sets data: the host is asked for a main-thread callback,
     // and that callback marks the state dirty.
-    assert!(std::thread::spawn({
-        let data = data.clone();
-        move || data.set(b"folder=/stems;key=7")
-    })
-    .join()
-    .unwrap());
+    assert!(
+        std::thread::spawn({
+            let data = data.clone();
+            move || data.set(b"folder=/stems;key=7")
+        })
+        .join()
+        .unwrap()
+    );
     assert_eq!(CALLBACKS.load(Ordering::SeqCst), callbacks + 1);
     assert_eq!(DIRTY.load(Ordering::SeqCst), dirty);
     main_thread(a.as_plugin());

@@ -19,15 +19,8 @@ use openplugin::prelude::*;
 
 static PARAMS: [ParamInfo; 1] = [ParamInfo::new("level", "Level", 0.0, 1.0, 0.5, Unit::None)];
 
-pub static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.test.session-data",
-    "Session Data",
-    "OpenGrid",
-    "1.0.0",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://github.com/MistaMin/OpenPluginSDK");
+pub static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.session-data", "Session Data", "OpenGrid", "1.0.0", Category::Utility, &PARAMS)
+    .with_url("https://github.com/MistaMin/OpenPluginSDK");
 
 /// The newest engine's session data, for the exports.
 static NEWEST: Mutex<Option<SessionData>> = Mutex::new(None);

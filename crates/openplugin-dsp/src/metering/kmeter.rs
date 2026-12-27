@@ -121,21 +121,8 @@ impl KMeter {
     pub fn new(sample_rate: f32, scale: KScale, channels: usize) -> Self {
         let rate = crate::rate::effective_rate(sample_rate);
         let len = ((rate * 0.6).round() as usize).max(1);
-        let channel = Channel {
-            ring: vec![0.0; len].into_boxed_slice(),
-            pos: 0,
-            sum: 0.0,
-            fresh: 0.0,
-            peak: 0.0,
-            held: 0.0,
-            hold_left: 0,
-        };
-        Self {
-            scale,
-            channels: vec![channel; channels.max(1)],
-            hold_samples: (rate * 1.5) as u32,
-            fall: 10f32.powf(-20.0 / 20.0 / rate),
-        }
+        let channel = Channel { ring: vec![0.0; len].into_boxed_slice(), pos: 0, sum: 0.0, fresh: 0.0, peak: 0.0, held: 0.0, hold_left: 0 };
+        Self { scale, channels: vec![channel; channels.max(1)], hold_samples: (rate * 1.5) as u32, fall: 10f32.powf(-20.0 / 20.0 / rate) }
     }
 
     /// The scale in use.
@@ -198,21 +185,13 @@ impl KMeter {
     pub fn rms_dbfs(&self, channel: usize) -> f32 {
         let Some(ch) = self.channels.get(channel) else { return FLOOR_DB };
         let mean_square = (ch.sum / ch.ring.len() as f64).max(0.0);
-        if mean_square < 1e-12 {
-            FLOOR_DB
-        } else {
-            (10.0 * (2.0 * mean_square).log10()) as f32
-        }
+        if mean_square < 1e-12 { FLOOR_DB } else { (10.0 * (2.0 * mean_square).log10()) as f32 }
     }
 
     /// The RMS reading on the K scale (0 at the scale's reference).
     pub fn rms_k(&self, channel: usize) -> f32 {
         let db = self.rms_dbfs(channel);
-        if db <= FLOOR_DB {
-            FLOOR_DB
-        } else {
-            db - self.scale.reference_dbfs()
-        }
+        if db <= FLOOR_DB { FLOOR_DB } else { db - self.scale.reference_dbfs() }
     }
 
     /// Held sample peak in dBFS.
@@ -228,11 +207,7 @@ impl KMeter {
     /// Held peak on the K scale.
     pub fn peak_k(&self, channel: usize) -> f32 {
         let db = self.peak_hold_dbfs(channel);
-        if db <= FLOOR_DB {
-            FLOOR_DB
-        } else {
-            db - self.scale.reference_dbfs()
-        }
+        if db <= FLOOR_DB { FLOOR_DB } else { db - self.scale.reference_dbfs() }
     }
 }
 

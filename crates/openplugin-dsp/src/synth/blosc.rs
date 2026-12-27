@@ -151,7 +151,6 @@ pub enum BlWave {
     Triangle,
 }
 
-
 const RING: usize = 16;
 
 /// A band-limited oscillator. See the module documentation.
@@ -187,15 +186,7 @@ enum Ev {
 impl BandlimitedOsc {
     /// A new oscillator at phase 0 with 4-point residuals.
     pub const fn new(wave: BlWave) -> Self {
-        Self {
-            wave,
-            order: BlepOrder::Four,
-            width: 0.5,
-            phase: 0.0,
-            acc: [0.0; RING],
-            n: 0,
-            last_wrap: None,
-        }
+        Self { wave, order: BlepOrder::Four, width: 0.5, phase: 0.0, acc: [0.0; RING], n: 0, last_wrap: None }
     }
 
     /// Choose the residual order. Changing it mid-note may click once.
@@ -266,7 +257,11 @@ impl BandlimitedOsc {
                 if high { 1.0 } else { -1.0 }
             }
             BlWave::Triangle => {
-                if ph < 0.5 { 1.0 - 4.0 * ph } else { 4.0 * ph - 3.0 }
+                if ph < 0.5 {
+                    1.0 - 4.0 * ph
+                } else {
+                    4.0 * ph - 3.0
+                }
             }
         }
     }
@@ -328,11 +323,7 @@ impl BandlimitedOsc {
 
     /// The same with the frequency as a fraction of the sample rate (`hz / sample_rate`).
     pub fn next_normalized(&mut self, cycles_per_sample: f64, sync: Option<f32>) -> f32 {
-        let ds = if cycles_per_sample.is_finite() {
-            cycles_per_sample.clamp(0.0, 0.5)
-        } else {
-            0.0
-        };
+        let ds = if cycles_per_sample.is_finite() { cycles_per_sample.clamp(0.0, 0.5) } else { 0.0 };
         let mut sync = sync.and_then(|s| {
             let s = f64::from(s);
             (s.is_finite() && s > 0.0 && s <= 1.0).then_some(s)

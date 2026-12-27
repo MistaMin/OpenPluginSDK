@@ -8,8 +8,7 @@ use goodlookindri::scene::{Point, Rect, Scene};
 use goodlookindri::theme::{TITLE, Theme};
 use openplugin_core::MeterFrame;
 use openplugin_core::editor::{
-    AccessAction, AccessNode, AccessRange, DamageRect, DamageTracker, Editor, EditorHost, Frame,
-    Key, Modifiers, ParamMenu, ParamMenuAction, SizeRange, TextEdit, Tooltip,
+    AccessAction, AccessNode, AccessRange, DamageRect, DamageTracker, Editor, EditorHost, Frame, Key, Modifiers, ParamMenu, ParamMenuAction, SizeRange, TextEdit, Tooltip,
 };
 
 use super::meter::{Bars, Level};
@@ -67,21 +66,12 @@ impl PanelEditor {
     pub fn new(panel: Panel, host: EditorHost) -> Self {
         let content = Content::of(&panel);
         let page = Page::new(&content);
-        let Panel {
-            info,
-            theme,
-            left,
-            right,
-            graphs,
-            ..
-        } = panel;
+        let Panel { info, theme, left, right, graphs, .. } = panel;
 
         // `ControlSet` works in points of the page; the host's menu opens in points of the view.
         let zoom = Rc::new(Shared::new(1.0_f32));
         let (menu, z) = (host.clone(), zoom.clone());
-        let host = host.with_context_menu(move |param, x, y| {
-            menu.context_menu(param as usize, x as f32 * z.get(), y as f32 * z.get())
-        });
+        let host = host.with_context_menu(move |param, x, y| menu.context_menu(param as usize, x as f32 * z.get(), y as f32 * z.get()));
         let mut controls = ControlSet::new(host);
         for cell in &page.cells {
             let param = cell.param.expect("only a known parameter has a control");
@@ -104,20 +94,12 @@ impl PanelEditor {
         }
         let parts = whats
             .into_iter()
-            .map(|what| Part {
-                what,
-                reach: DamageRect::new(0.0, 0.0, 0.0, 0.0),
-                scene: Scene::new(),
-                stale: true,
-            })
+            .map(|what| Part { what, reach: DamageRect::new(0.0, 0.0, 0.0, 0.0), scene: Scene::new(), stale: true })
             .collect();
         let mut canvas = SceneCanvas::new(page.w, page.h);
         canvas.set_background(theme.window.0);
         Self {
-            values: Values {
-                info,
-                now: info.params.iter().map(|p| p.clamp(p.default)).collect(),
-            },
+            values: Values { info, now: info.params.iter().map(|p| p.clamp(p.default)).collect() },
             theme,
             controls,
             keys: false,
@@ -239,14 +221,7 @@ impl PanelEditor {
 }
 
 /// Everything that never moves: floor, cards, titles, scales.
-fn draw_fixed(
-    theme: &Theme,
-    page: &Page,
-    meters: &[Bars],
-    graphs: &[Graph],
-    s: &mut Scene,
-    h: f32,
-) {
+fn draw_fixed(theme: &Theme, page: &Page, meters: &[Bars], graphs: &[Graph], s: &mut Scene, h: f32) {
     theme.background(s, page.w, h);
     let at = Point::new(24.0, 26.0);
     s.text(at, page.name.as_str(), theme.text, TITLE, false);
@@ -335,11 +310,7 @@ impl Editor for PanelEditor {
     }
 
     fn render(&mut self, scale: f32) -> Frame<'_> {
-        let scale = if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            1.0
-        };
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         // From the pixels the view expects, so that the frame is never one pixel off.
         let s = (self.size.0 as f32 * scale).round().max(1.0) / self.page.w;
         let h = (self.size.1 as f32 * scale).round().max(1.0) / s;
@@ -350,16 +321,7 @@ impl Editor for PanelEditor {
             self.mark(|_| true);
         }
         self.collect();
-        let Self {
-            theme,
-            page,
-            meters,
-            graphs,
-            parts,
-            canvas,
-            damage,
-            ..
-        } = self;
+        let Self { theme, page, meters, graphs, parts, canvas, damage, .. } = self;
         let frame = canvas.frame_parts(
             s,
             0,

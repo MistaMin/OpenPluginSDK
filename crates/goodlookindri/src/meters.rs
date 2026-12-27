@@ -12,7 +12,9 @@ use crate::color::Color;
 use crate::light::LightRig;
 use crate::scene::{Blend, Paint, Point, Rect, Scene, Shape, Stops};
 
-fn lim(v: f32, lo: f32, hi: f32) -> f32 { v.max(lo).min(hi) }
+fn lim(v: f32, lo: f32, hi: f32) -> f32 {
+    v.max(lo).min(hi)
+}
 
 fn box_at(w: f32, h: f32, c: Point) -> Rect {
     Rect::new(c.x - w * 0.5, c.y - h * 0.5, w, h)
@@ -20,8 +22,12 @@ fn box_at(w: f32, h: f32, c: Point) -> Rect {
 fn ellipse_c(c: Point, rx: f32, ry: f32) -> Rect {
     Rect::new(c.x - rx, c.y - ry, rx * 2.0, ry * 2.0)
 }
-fn with_y(r: Rect, y: f32) -> Rect { Rect::new(r.x, y, r.w, r.h) }
-fn with_h(r: Rect, h: f32) -> Rect { Rect::new(r.x, r.y, r.w, h) }
+fn with_y(r: Rect, y: f32) -> Rect {
+    Rect::new(r.x, y, r.w, r.h)
+}
+fn with_h(r: Rect, h: f32) -> Rect {
+    Rect::new(r.x, r.y, r.w, h)
+}
 fn text_c(scene: &mut Scene, r: Rect, text: &str, color: Color, size: f32) {
     scene.text(r.center(), text, color, size, true);
 }
@@ -34,11 +40,19 @@ fn vline(scene: &mut Scene, x: f32, y0: f32, y1: f32, color: Color, w: f32) {
 
 const WHITE: Color = Color(0xffffffff);
 const BLACK: Color = Color(0xff000000);
-fn white(a: f32) -> Color { WHITE.with_alpha(a) }
-fn black(a: f32) -> Color { BLACK.with_alpha(a) }
-fn clear(c: Color) -> Color { c.with_alpha(0.0) }
+fn white(a: f32) -> Color {
+    WHITE.with_alpha(a)
+}
+fn black(a: f32) -> Color {
+    BLACK.with_alpha(a)
+}
+fn clear(c: Color) -> Color {
+    c.with_alpha(0.0)
+}
 
-fn rig() -> LightRig { LightRig::studio() }
+fn rig() -> LightRig {
+    LightRig::studio()
+}
 
 /// Gradient angle for [`Paint::Linear`] that starts (t = 0) on the lit side and runs away from the key.
 fn light_angle() -> f32 {
@@ -84,7 +98,13 @@ pub fn db_position(db: f32, floor_db: f32, ceil_db: f32) -> f32 {
     lim((db - floor_db) / (ceil_db - floor_db), 0.0, 1.0)
 }
 pub fn ladder_colour(db: f32) -> Color {
-    if db > -3.0 { Color(0xffe5382a) } else if db > -12.0 { Color(0xfff0b323) } else { Color(0xff3ccf5a) }
+    if db > -3.0 {
+        Color(0xffe5382a)
+    } else if db > -12.0 {
+        Color(0xfff0b323)
+    } else {
+        Color(0xff3ccf5a)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -92,7 +112,10 @@ pub fn ladder_colour(db: f32) -> Color {
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VuFace { Cream, Black }
+pub enum VuFace {
+    Cream,
+    Black,
+}
 
 fn juce_arc(scene: &mut Scene, c: Point, rad: f32, from: f32, to: f32, color: Color, width: f32) {
     let k = -std::f32::consts::FRAC_PI_2;
@@ -120,7 +143,11 @@ fn meter_bezel(scene: &mut Scene, r: Rect) -> (Rect, f32) {
     (win, wr)
 }
 
-struct Mark<'a> { pos: f32, label: &'a str, red: bool }
+struct Mark<'a> {
+    pos: f32,
+    label: &'a str,
+    red: bool,
+}
 
 struct DialSpec<'a> {
     /// Face radial stops when fully backlit, centre to corners.
@@ -287,13 +314,21 @@ fn draw_dial(scene: &mut Scene, r: Rect, needle: f32, s: &DialSpec) {
     let inset = (h * 0.035).max(2.0);
     let ra = if s.paper.perceived_brightness() > 0.5 { 1.0 } else { 0.45 };
     scene.stroke_poly(
-        vec![Point::new(f.x + inset, f.bottom() - h * 0.14), Point::new(f.x + inset, f.bottom() - inset), Point::new(f.x + w * 0.22, f.bottom() - inset)],
+        vec![
+            Point::new(f.x + inset, f.bottom() - h * 0.14),
+            Point::new(f.x + inset, f.bottom() - inset),
+            Point::new(f.x + w * 0.22, f.bottom() - inset),
+        ],
         white(0.12 * ra),
         0.6,
         false,
     );
     scene.stroke_poly(
-        vec![Point::new(f.right() - w * 0.22, f.bottom() - inset), Point::new(f.right() - inset, f.bottom() - inset), Point::new(f.right() - inset, f.bottom() - h * 0.14)],
+        vec![
+            Point::new(f.right() - w * 0.22, f.bottom() - inset),
+            Point::new(f.right() - inset, f.bottom() - inset),
+            Point::new(f.right() - inset, f.bottom() - h * 0.14),
+        ],
         white(0.08 * ra),
         0.6,
         false,
@@ -425,7 +460,13 @@ pub fn draw_led(scene: &mut Scene, s: Rect, colour: Color, brightness: f32) {
     let off = Stops::new(&[(0.0, c.darker(0.60)), (0.30, c.darker(0.74)), (0.70, c.darker(0.82)), (0.92, c.darker(0.66)), (1.0, c.darker(0.86))]);
     scene.fill_round_linear(s, rr, off, down);
     if k > 0.0 {
-        let on = Stops::new(&[(0.0, c.darker(0.22).with_alpha(k)), (0.20, c.mix(WHITE, 0.30).with_alpha(k)), (0.46, c.mix(WHITE, 0.06).with_alpha(k)), (0.80, c.darker(0.22).with_alpha(k)), (1.0, c.darker(0.58).with_alpha(k))]);
+        let on = Stops::new(&[
+            (0.0, c.darker(0.22).with_alpha(k)),
+            (0.20, c.mix(WHITE, 0.30).with_alpha(k)),
+            (0.46, c.mix(WHITE, 0.06).with_alpha(k)),
+            (0.80, c.darker(0.22).with_alpha(k)),
+            (1.0, c.darker(0.58).with_alpha(k)),
+        ]);
         scene.fill_round_linear(s, rr, on, down);
         // The die behind the lens: a hot core that falls off toward the ends.
         let core = s.reduced(s.w * 0.14, s.h * 0.16);
@@ -444,7 +485,9 @@ pub fn draw_led(scene: &mut Scene, s: Rect, colour: Color, brightness: f32) {
 /// Additive bloom around a lit LED, light spilling onto what surrounds it.
 pub fn draw_led_bloom(scene: &mut Scene, s: Rect, colour: Color, brightness: f32) {
     let k = lim(brightness, 0.0, 1.0);
-    if k <= 0.0 { return; }
+    if k <= 0.0 {
+        return;
+    }
     let e = (s.w.min(s.h) * 0.35).clamp(2.0, 5.0);
     // A tinted spill that also shows on pale panels, then the additive light.
     scene.glow_round(s.expanded(e), 2.0 + e, colour.with_alpha(0.10 * k), e * 1.6, Blend::Over);
@@ -476,12 +519,22 @@ pub(crate) fn led_ladder(scene: &mut Scene, r: Rect, horizontal: bool, level_db:
         } else {
             Rect::new(r.x, r.bottom() - (i + 1) as f32 * seg_len - i as f32 * gap, r.w, seg_len)
         };
-        let k = if !lit { 0.0 } else if level_db >= db - 1.5 || i as f32 == peak_idx { 1.0 } else { 0.72 };
+        let k = if !lit {
+            0.0
+        } else if level_db >= db - 1.5 || i as f32 == peak_idx {
+            1.0
+        } else {
+            0.72
+        };
         draw_led(scene, s, c, k);
-        if k > 0.0 { blooms.push((s, c, k)); }
+        if k > 0.0 {
+            blooms.push((s, c, k));
+        }
     }
     recess_shadow(scene, ch, 1.8, 0.8);
-    for (s, c, k) in blooms { draw_led_bloom(scene, s, c, k); }
+    for (s, c, k) in blooms {
+        draw_led_bloom(scene, s, c, k);
+    }
 }
 
 pub fn draw_stereo_ladder(scene: &mut Scene, r: Rect, db_l: f32, db_r: f32, peak_db: f32) {
@@ -518,7 +571,12 @@ fn screen_glass(scene: &mut Scene, r: Rect, radius: f32) {
     let shape = Shape::Round(r, radius);
     recess_shadow(scene, shape, 3.2, 0.85);
     let g = Rect::new(r.x + 1.0, r.y + 1.0, (r.w - 2.0).max(0.0), r.h * 0.55);
-    scene.fill_shape(Shape::Round(g, (radius - 1.0).max(0.0)), Paint::Linear { stops: Stops::new(&[(0.0, white(0.11)), (0.4, white(0.035)), (1.0, white(0.0))]), angle: std::f32::consts::FRAC_PI_2 }, 0.0, Blend::Screen);
+    scene.fill_shape(
+        Shape::Round(g, (radius - 1.0).max(0.0)),
+        Paint::Linear { stops: Stops::new(&[(0.0, white(0.11)), (0.4, white(0.035)), (1.0, white(0.0))]), angle: std::f32::consts::FRAC_PI_2 },
+        0.0,
+        Blend::Screen,
+    );
     scene.stroke_round(r, radius, black(0.9), 1.0);
 }
 
@@ -537,7 +595,12 @@ pub fn draw_segment_arc(scene: &mut Scene, r: Rect, level01: f32, lit: Color) {
     let band = |grow: f32| -> Vec<Point> {
         let m = 24;
         let (a0, a1) = (-half - grow / rad, half + grow / rad);
-        let mut pts: Vec<Point> = (0..=m).map(|i| { let t = i as f32 / m as f32; at(a0 + (a1 - a0) * t, r_out(t) + grow) }).collect();
+        let mut pts: Vec<Point> = (0..=m)
+            .map(|i| {
+                let t = i as f32 / m as f32;
+                at(a0 + (a1 - a0) * t, r_out(t) + grow)
+            })
+            .collect();
         pts.extend((0..=m).rev().map(|i| at(a0 + (a1 - a0) * i as f32 / m as f32, r_in - grow)));
         pts
     };
@@ -552,19 +615,31 @@ pub fn draw_segment_arc(scene: &mut Scene, r: Rect, level01: f32, lit: Color) {
         let w = da * 0.62;
         (vec![at(a - w, r_in), at(a - w, r_out(f)), at(a + w, r_out(f)), at(a + w, r_in)], f)
     };
-    let col_at = |f: f32| if f > 0.86 { red } else if f > 0.72 { lit.mix(Color(0xffffc530), 0.75) } else { lit };
+    let col_at = |f: f32| {
+        if f > 0.86 {
+            red
+        } else if f > 0.72 {
+            lit.mix(Color(0xffffc530), 0.75)
+        } else {
+            lit
+        }
+    };
     let on = |f: f32| f <= level01 + 0.5 / n as f32;
     // Unlit lenses.
     for i in 0..n {
         let (pts, f) = wedge(i);
-        if on(f) { continue; }
+        if on(f) {
+            continue;
+        }
         let c = col_at(f);
         scene.fill_poly(pts, c.darker(0.70), c.darker(0.84));
     }
     // Bloom under the lit run, then the lenses.
     for i in 0..n {
         let (_, f) = wedge(i);
-        if !on(f) { continue; }
+        if !on(f) {
+            continue;
+        }
         let a = (-1.0 + 2.0 * f) * half;
         let mid = at(a, (r_in + r_out(f)) * 0.5);
         let len = r_out(f) - r_in;
@@ -572,7 +647,9 @@ pub fn draw_segment_arc(scene: &mut Scene, r: Rect, level01: f32, lit: Color) {
     }
     for i in 0..n {
         let (pts, f) = wedge(i);
-        if !on(f) { continue; }
+        if !on(f) {
+            continue;
+        }
         let c = col_at(f);
         let a = (-1.0 + 2.0 * f) * half;
         scene.fill_poly(pts, c.mix(WHITE, 0.22), c.darker(0.20));
@@ -606,18 +683,24 @@ pub fn draw_vector_fan(scene: &mut Scene, r: Rect, level01: f32, lit: Color) {
     let on = |f: f32| f <= level01 + 0.5 / n as f32;
     for i in 0..n {
         let (x, hgt, f) = line(i);
-        if !on(f) { vline(scene, x, b.bottom(), b.bottom() - hgt, c.with_alpha(0.13), 1.1); }
+        if !on(f) {
+            vline(scene, x, b.bottom(), b.bottom() - hgt, c.with_alpha(0.13), 1.1);
+        }
     }
     for i in 0..n {
         let (x, hgt, f) = line(i);
-        if !on(f) { continue; }
+        if !on(f) {
+            continue;
+        }
         let bar = Rect::new(x - 0.6, b.bottom() - hgt, 1.2, hgt);
         scene.glow_round(bar.expanded(4.5), 5.0, c.with_alpha(0.085), 4.5, Blend::Add);
         scene.glow_round(bar.expanded(1.6), 2.2, c.with_alpha(0.16), 1.6, Blend::Add);
     }
     for i in 0..n {
         let (x, hgt, f) = line(i);
-        if !on(f) { continue; }
+        if !on(f) {
+            continue;
+        }
         let bar = Rect::new(x - 0.65, b.bottom() - hgt, 1.3, hgt);
         scene.fill_round_linear(bar, 0.65, Stops::new(&[(0.0, c.mix(WHITE, 0.75)), (0.12, c.mix(WHITE, 0.35)), (1.0, c.darker(0.12))]), std::f32::consts::FRAC_PI_2);
         scene.glow_ellipse(box_at(4.4, 4.4, Point::new(x, b.bottom() - hgt)), c.mix(WHITE, 0.6).with_alpha(0.55), 1.8, Blend::Add);
@@ -637,9 +720,23 @@ fn seg_poly(s: char, x0: f32, x1: f32, y0: f32, y1: f32, th: f32) -> (Vec<Point>
     let bar = |a: Point, b: Point| -> (Vec<Point>, Point, Point) {
         let horiz = (a.y - b.y).abs() < 1e-3;
         let pts = if horiz {
-            vec![Point::new(a.x, a.y), Point::new(a.x + h, a.y - h), Point::new(b.x - h, b.y - h), Point::new(b.x, b.y), Point::new(b.x - h, b.y + h), Point::new(a.x + h, a.y + h)]
+            vec![
+                Point::new(a.x, a.y),
+                Point::new(a.x + h, a.y - h),
+                Point::new(b.x - h, b.y - h),
+                Point::new(b.x, b.y),
+                Point::new(b.x - h, b.y + h),
+                Point::new(a.x + h, a.y + h),
+            ]
         } else {
-            vec![Point::new(a.x, a.y), Point::new(a.x + h, a.y + h), Point::new(b.x + h, b.y - h), Point::new(b.x, b.y), Point::new(b.x - h, b.y - h), Point::new(a.x - h, a.y + h)]
+            vec![
+                Point::new(a.x, a.y),
+                Point::new(a.x + h, a.y + h),
+                Point::new(b.x + h, b.y - h),
+                Point::new(b.x, b.y),
+                Point::new(b.x - h, b.y - h),
+                Point::new(a.x - h, a.y + h),
+            ]
         };
         (pts.into_iter().map(skew).collect(), skew(a), skew(b))
     };
@@ -664,12 +761,17 @@ pub fn draw_seven_segment(scene: &mut Scene, r: Rect, text: &str, lit: Color, ba
     let mut cells = String::new();
     let mut dots = Vec::new();
     for ch in text.chars() {
-        if ch == '.' && !dots.is_empty() { *dots.last_mut().unwrap() = true; continue; }
+        if ch == '.' && !dots.is_empty() {
+            *dots.last_mut().unwrap() = true;
+            continue;
+        }
         cells.push(ch);
         dots.push(false);
     }
     let n = cells.chars().count();
-    if n == 0 { return; }
+    if n == 0 {
+        return;
+    }
     let dim = lit.alpha_f();
     let c = lit.with_alpha(1.0);
     if background {
@@ -689,13 +791,27 @@ pub fn draw_seven_segment(scene: &mut Scene, r: Rect, text: &str, lit: Color, ba
         let dw = cw * 0.76;
         let xc = b.x + (i as f32 + 0.5) * cw;
         let (x0, x1) = (xc - dw * 0.5, xc + dw * 0.5);
-        let on = if cc.is_ascii_digit() { SEGS[cc as usize - '0' as usize] } else if cc == '-' || cc == '+' { "g" } else { "" };
+        let on = if cc.is_ascii_digit() {
+            SEGS[cc as usize - '0' as usize]
+        } else if cc == '-' || cc == '+' {
+            "g"
+        } else {
+            ""
+        };
         for s in ['a', 'b', 'c', 'd', 'e', 'f', 'g'] {
             let seg = seg_poly(s, x0, x1, b.y, b.bottom(), th);
-            if on.contains(s) { on_segs.push(seg); } else if background { scene.fill_poly(seg.0, c.with_alpha(0.07 * dim), c.with_alpha(0.07 * dim)); }
+            if on.contains(s) {
+                on_segs.push(seg);
+            } else if background {
+                scene.fill_poly(seg.0, c.with_alpha(0.07 * dim), c.with_alpha(0.07 * dim));
+            }
         }
         let dp = Point::new(x1 + th * 0.75 - ch * 0.045, b.bottom() - th * 0.5);
-        if dots[i] { dot_at.push(dp); } else if background { scene.fill_ellipse_solid(box_at(th, th, dp), c.with_alpha(0.07 * dim)); }
+        if dots[i] {
+            dot_at.push(dp);
+        } else if background {
+            scene.fill_ellipse_solid(box_at(th, th, dp), c.with_alpha(0.07 * dim));
+        }
     }
     // Bloom for every lit segment first, so no halo lies over a neighbour's core.
     let halo = (th * 2.2).clamp(1.6, 7.0);
@@ -704,7 +820,9 @@ pub fn draw_seven_segment(scene: &mut Scene, r: Rect, text: &str, lit: Color, ba
         scene.glow_round(bb.expanded(halo + th * 0.3), halo + th * 0.3, c.with_alpha(0.15 * dim), halo, Blend::Add);
         scene.glow_round(bb.expanded(th * 1.1), th * 1.1, c.with_alpha(0.20 * dim), th * 0.9, Blend::Add);
     }
-    for p in &dot_at { scene.glow_ellipse(box_at(th * 4.6, th * 4.6, *p), c.with_alpha(0.30 * dim), th * 1.8, Blend::Add); }
+    for p in &dot_at {
+        scene.glow_ellipse(box_at(th * 4.6, th * 4.6, *p), c.with_alpha(0.30 * dim), th * 1.8, Blend::Add);
+    }
     let core = c.mix(Color(0xfffff4e0), 0.62);
     for (pts, a, e) in on_segs {
         scene.fill_poly(pts, c.mix(WHITE, 0.16).with_alpha(dim), c.darker(0.10).with_alpha(dim));
@@ -716,7 +834,9 @@ pub fn draw_seven_segment(scene: &mut Scene, r: Rect, text: &str, lit: Color, ba
         scene.fill_ellipse_solid(box_at(th * 1.15, th * 1.15, p), c.mix(WHITE, 0.16).with_alpha(dim));
         scene.fill_ellipse_solid(box_at(th * 0.5, th * 0.5, p), core.with_alpha(0.8 * dim));
     }
-    if background { screen_glass(scene, r, 3.0); }
+    if background {
+        screen_glass(scene, r, 3.0);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -725,14 +845,20 @@ pub fn draw_seven_segment(scene: &mut Scene, r: Rect, text: &str, lit: Color, ba
 
 /// Ring around a jewel lamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LampBezel { Chrome, Black, Flush }
+pub enum LampBezel {
+    Chrome,
+    Black,
+    Flush,
+}
 
 /// Jewel lamp in a chrome bezel; see [`draw_jewel`].
 pub fn draw_lamp(scene: &mut Scene, c: Point, radius: f32, colour: Color, on: bool) {
     draw_jewel(scene, c, radius, colour, if on { 1.0 } else { 0.0 }, bezel_for(radius));
 }
 
-fn bezel_for(_radius: f32) -> LampBezel { LampBezel::Chrome }
+fn bezel_for(_radius: f32) -> LampBezel {
+    LampBezel::Chrome
+}
 
 /// Jewel lamp: a lens of `radius` at `c` with radial shading and a rim, a hot core and
 /// additive bloom spilling onto the panel when lit (`brightness` 0..1), a dull translucent
@@ -835,7 +961,13 @@ pub fn draw_lit_key(scene: &mut Scene, r: Rect, text: &str, lit: bool, lamp: Col
         scene.fill_shape(cap, Paint::Solid(lamp.darker(0.38)), 0.0, Blend::Over);
         let hot = lamp.mix(Color(0xfffff6e6), 0.7);
         let inner = Stops::new(&[(0.0, hot), (0.35, lamp.mix(hot, 0.35)), (0.75, lamp), (1.0, lamp.darker(0.1))]);
-        let ip = Paint::Radial { stops: inner, center: face.center(), rx: face.w * 0.6, ry: face.h * 0.75, focus: Point::new(face.center().x, face.y + face.h * 0.42) };
+        let ip = Paint::Radial {
+            stops: inner,
+            center: face.center(),
+            rx: face.w * 0.6,
+            ry: face.h * 0.75,
+            focus: Point::new(face.center().x, face.y + face.h * 0.42),
+        };
         scene.fill_shape(cap.expanded(-1.0), ip, (face.h * 0.28).max(2.0), Blend::Over);
         scene.stroke_round(face.reduced(0.4, 0.4), fr, lamp.mix(WHITE, 0.75).with_alpha(0.9), 0.8);
     } else {
@@ -865,7 +997,10 @@ pub fn draw_lit_key(scene: &mut Scene, r: Rect, text: &str, lit: bool, lamp: Col
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FaderCap { Oval, Console }
+pub enum FaderCap {
+    Oval,
+    Console,
+}
 
 /// Fader in a slot; vertical when `r` is taller than wide, with a printed 0..10 scale.
 pub fn draw_slot_fader(scene: &mut Scene, r: Rect, prop01: f32, cap: FaderCap, cap_colour: Color) {
@@ -892,7 +1027,14 @@ pub fn draw_fader_on(scene: &mut Scene, r: Rect, prop01: f32, cap: FaderCap, cap
     };
     let t0 = cap_along * 0.5 + 1.0;
     let t1 = (len - cap_along * 0.5 - 1.0).max(t0);
-    let along = |p: f32| { let p = lim(p, 0.0, 1.0); if vertical { t1 - (t1 - t0) * p } else { t0 + (t1 - t0) * p } };
+    let along = |p: f32| {
+        let p = lim(p, 0.0, 1.0);
+        if vertical {
+            t1 - (t1 - t0) * p
+        } else {
+            t0 + (t1 - t0) * p
+        }
+    };
     let mid = wid * 0.5;
 
     // Slot: a lower-lip highlight peeking out below / right, the black slot over it, inner shadow.
@@ -900,10 +1042,16 @@ pub fn draw_fader_on(scene: &mut Scene, r: Rect, prop01: f32, cap: FaderCap, cap
     let slot = rect(t0 - sw * 0.5, mid - sw * 0.5, (t1 - t0) + sw, sw);
     let sr = sw * 0.5;
     scene.stroke_round(slot.translated(0.4, 0.8), sr, white(if pale { 0.75 } else { 0.26 }), 0.9);
-    if pale { scene.stroke_round(slot.translated(-0.3, -0.6), sr, black(0.30), 0.8); }
+    if pale {
+        scene.stroke_round(slot.translated(-0.3, -0.6), sr, black(0.30), 0.8);
+    }
     scene.fill_round(slot, sr, Color(0xff030404), Color(0xff030404), true);
     recess_shadow(scene, Shape::Round(slot, sr), 2.5, 0.9);
-    let rail_a = if vertical { (slot.x + slot.w * 0.5, slot.y + sr, slot.x + slot.w * 0.5, slot.bottom() - sr) } else { (slot.x + sr, slot.y + slot.h * 0.5, slot.right() - sr, slot.y + slot.h * 0.5) };
+    let rail_a = if vertical {
+        (slot.x + slot.w * 0.5, slot.y + sr, slot.x + slot.w * 0.5, slot.bottom() - sr)
+    } else {
+        (slot.x + sr, slot.y + slot.h * 0.5, slot.right() - sr, slot.y + slot.h * 0.5)
+    };
     scene.line(Point::new(rail_a.0, rail_a.1), Point::new(rail_a.2, rail_a.3), white(0.06), 0.7);
 
     if scale {

@@ -88,50 +88,16 @@ pub const fn partner_role(role: u8) -> Option<u8> {
 
 /// True for the left member of a pair.
 pub const fn is_left_role(role: u8) -> bool {
-    matches!(
-        role,
-        SURROUND_FL
-            | SURROUND_BL
-            | SURROUND_FLC
-            | SURROUND_SL
-            | SURROUND_TFL
-            | SURROUND_TBL
-            | SURROUND_TSL
-            | SURROUND_FLW
-    )
+    matches!(role, SURROUND_FL | SURROUND_BL | SURROUND_FLC | SURROUND_SL | SURROUND_TFL | SURROUND_TBL | SURROUND_TSL | SURROUND_FLW)
 }
 
 const MAP_STEREO: [u8; 2] = [SURROUND_FL, SURROUND_FR];
 const MAP_LCR: [u8; 3] = [SURROUND_FL, SURROUND_FR, SURROUND_FC];
 const MAP_QUAD: [u8; 4] = [SURROUND_FL, SURROUND_FR, SURROUND_BL, SURROUND_BR];
 const MAP_50: [u8; 5] = [SURROUND_FL, SURROUND_FR, SURROUND_FC, SURROUND_BL, SURROUND_BR];
-const MAP_51: [u8; 6] = [
-    SURROUND_FL,
-    SURROUND_FR,
-    SURROUND_FC,
-    SURROUND_LFE,
-    SURROUND_BL,
-    SURROUND_BR,
-];
-const MAP_61: [u8; 7] = [
-    SURROUND_FL,
-    SURROUND_FR,
-    SURROUND_FC,
-    SURROUND_LFE,
-    SURROUND_BL,
-    SURROUND_BR,
-    SURROUND_BC,
-];
-const MAP_71: [u8; 8] = [
-    SURROUND_FL,
-    SURROUND_FR,
-    SURROUND_FC,
-    SURROUND_LFE,
-    SURROUND_SL,
-    SURROUND_SR,
-    SURROUND_BL,
-    SURROUND_BR,
-];
+const MAP_51: [u8; 6] = [SURROUND_FL, SURROUND_FR, SURROUND_FC, SURROUND_LFE, SURROUND_BL, SURROUND_BR];
+const MAP_61: [u8; 7] = [SURROUND_FL, SURROUND_FR, SURROUND_FC, SURROUND_LFE, SURROUND_BL, SURROUND_BR, SURROUND_BC];
+const MAP_71: [u8; 8] = [SURROUND_FL, SURROUND_FR, SURROUND_FC, SURROUND_LFE, SURROUND_SL, SURROUND_SR, SURROUND_BL, SURROUND_BR];
 const MAP_714: [u8; 12] = [
     SURROUND_FL,
     SURROUND_FR,
@@ -147,16 +113,7 @@ const MAP_714: [u8; 12] = [
     SURROUND_TBR,
 ];
 /// 5.1.2: 5.1, then the top side pair (Dolby L R C LFE Ls Rs Ltm Rtm).
-const MAP_512: [u8; 8] = [
-    SURROUND_FL,
-    SURROUND_FR,
-    SURROUND_FC,
-    SURROUND_LFE,
-    SURROUND_BL,
-    SURROUND_BR,
-    SURROUND_TSL,
-    SURROUND_TSR,
-];
+const MAP_512: [u8; 8] = [SURROUND_FL, SURROUND_FR, SURROUND_FC, SURROUND_LFE, SURROUND_BL, SURROUND_BR, SURROUND_TSL, SURROUND_TSR];
 /// 5.1.4: 5.1, then front and back height pairs, as 7.1.4 does.
 const MAP_514: [u8; 10] = [
     SURROUND_FL,
@@ -503,11 +460,7 @@ pub static STEREO_LAYOUTS: &[IoConfig] = &[IoConfig::STEREO];
 
 impl IoConfig {
     /// Stereo in, stereo out, no sidechain.
-    pub const STEREO: Self = Self {
-        input: SpeakerLayout::Stereo,
-        output: SpeakerLayout::Stereo,
-        sidechain: None,
-    };
+    pub const STEREO: Self = Self { input: SpeakerLayout::Stereo, output: SpeakerLayout::Stereo, sidechain: None };
 
     /// The wider of the main input and output, in channels: the number of
     /// slices `process` gets. An invalid layout counts as 0.
@@ -633,10 +586,7 @@ pub struct NotePorts {
 
 impl Default for NotePorts {
     fn default() -> Self {
-        Self {
-            input: true,
-            output: false,
-        }
+        Self { input: true, output: false }
     }
 }
 
@@ -733,11 +683,7 @@ pub struct BusMeters {
 
 impl BusMeters {
     /// No channels, every peak at -100 dB and no reduction.
-    pub const SILENT: Self = Self {
-        channels: 0,
-        peak_db: [-100.0; BUS_METER_CHANNELS],
-        reduction_db: [0.0; BUS_METER_CHANNELS],
-    };
+    pub const SILENT: Self = Self { channels: 0, peak_db: [-100.0; BUS_METER_CHANNELS], reduction_db: [0.0; BUS_METER_CHANNELS] };
 }
 
 impl Default for BusMeters {
@@ -868,11 +814,7 @@ mod tests {
 
     #[test]
     fn sidechain_is_not_part_of_the_main_count() {
-        let config = IoConfig {
-            input: SpeakerLayout::Surround51,
-            output: SpeakerLayout::Surround51,
-            sidechain: Some(SpeakerLayout::Stereo),
-        };
+        let config = IoConfig { input: SpeakerLayout::Surround51, output: SpeakerLayout::Surround51, sidechain: Some(SpeakerLayout::Stereo) };
         assert_eq!(config.main_channels(), 6);
         assert_eq!(config.sidechain_channels(), 2);
         assert!(config.name().contains("5.1"));

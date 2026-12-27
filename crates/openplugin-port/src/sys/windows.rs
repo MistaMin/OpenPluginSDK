@@ -36,15 +36,7 @@ fn last_error() -> String {
     let code = unsafe { GetLastError() };
     let mut buf = [0u16; 512];
     let n = unsafe {
-        FormatMessageW(
-            FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-            std::ptr::null(),
-            code,
-            0,
-            buf.as_mut_ptr(),
-            buf.len() as u32,
-            std::ptr::null_mut(),
-        )
+        FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, std::ptr::null(), code, 0, buf.as_mut_ptr(), buf.len() as u32, std::ptr::null_mut())
     };
     let text = String::from_utf16_lossy(&buf[..(n as usize).min(buf.len())]);
     let text = text.trim();

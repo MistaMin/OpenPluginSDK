@@ -190,11 +190,7 @@ mod arch {
     }
 
     pub fn flush_bits() -> u64 {
-        if daz_supported() {
-            FTZ | DAZ
-        } else {
-            FTZ
-        }
+        if daz_supported() { FTZ | DAZ } else { FTZ }
     }
 
     pub fn partial_flush_bits() -> Option<u64> {
@@ -454,9 +450,6 @@ mod tests {
         let guard = DenormalGuard::new();
         let (_, flushed) = run(1.0e-39);
         drop(guard);
-        println!(
-            "denormal timing on {}: normal {normal:?}, subnormal {slow:?}, subnormal with the guard {flushed:?}",
-            std::env::consts::ARCH
-        );
+        println!("denormal timing on {}: normal {normal:?}, subnormal {slow:?}, subnormal with the guard {flushed:?}", std::env::consts::ARCH);
     }
 }

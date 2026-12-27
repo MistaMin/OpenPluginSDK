@@ -56,11 +56,7 @@ pub fn f32_to_i24(sample: f32) -> i32 {
 }
 
 fn finite(value: f32) -> f32 {
-    if value.is_finite() {
-        value
-    } else {
-        0.0
-    }
+    if value.is_finite() { value } else { 0.0 }
 }
 
 #[cfg(test)]

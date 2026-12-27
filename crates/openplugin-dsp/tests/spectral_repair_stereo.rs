@@ -3,10 +3,7 @@
 //! (one channel, unequal buffers, a bypassed side under the link); mixing it
 //! with the per-channel calls; and hostile host blocks in every stereo mode.
 
-use openplugin_dsp::{
-    Identity, NoiseSource, ProfileError, RepairConfig, RepairParams, SpectralRepair, StereoLink,
-    Stft, WhiteNoise,
-};
+use openplugin_dsp::{Identity, NoiseSource, ProfileError, RepairConfig, RepairParams, SpectralRepair, StereoLink, Stft, WhiteNoise};
 
 const SR: f32 = 48_000.0;
 const FRAME: usize = 1024;
@@ -17,9 +14,7 @@ fn white(n: usize, seed: u64, sigma: f32) -> Vec<f32> {
 }
 
 fn tone(n: usize, hz: f64, amplitude: f32) -> Vec<f32> {
-    (0..n)
-        .map(|i| amplitude * (2.0 * std::f64::consts::PI * hz * i as f64 / SR as f64).sin() as f32)
-        .collect()
+    (0..n).map(|i| amplitude * (2.0 * std::f64::consts::PI * hz * i as f64 / SR as f64).sin() as f32).collect()
 }
 
 fn power(x: &[f32]) -> f64 {
@@ -95,10 +90,7 @@ fn v1_bytes(r: &SpectralRepair) -> Vec<u8> {
 /// The mid powers, then the side powers, from the end of version 2 bytes.
 fn mid_side(bytes: &[u8], bins: usize) -> Vec<f32> {
     let end = bytes.len() - 4;
-    bytes[end - 8 * bins..end]
-        .chunks(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect()
+    bytes[end - 8 * bins..end].chunks(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
 }
 
 /// A mid tone, a side tone and noise common to both channels through the music
@@ -353,12 +345,7 @@ fn stereo_without_a_profile_is_the_identity_path() {
         r.set_params(RepairParams { stereo_link: link, ..RepairParams::music() });
         let (mut l, mut rr) = x.clone();
         stereo(&mut r, &mut l, &mut rr, 100);
-        let worst = l
-            .iter()
-            .zip(&want_l)
-            .chain(rr.iter().zip(&want_r))
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0, f32::max);
+        let worst = l.iter().zip(&want_l).chain(rr.iter().zip(&want_r)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         if link == StereoLink::MidSide {
             // Encoding to mid and side and back rounds.
             assert!(worst < 1e-6, "{link:?}: {worst}");
@@ -402,10 +389,7 @@ fn per_channel_calls_before_and_between_stereo_calls_keep_the_audio() {
         stereo(&mut r, &mut l, &mut rr, 256);
         let lat = r.latency();
         for y in [&l, &rr] {
-            assert!(
-                y[3 * lat..].iter().zip(&x[2 * lat..]).all(|(a, b)| (a - b).abs() < 1e-4),
-                "part of a hop on channel {ch}"
-            );
+            assert!(y[3 * lat..].iter().zip(&x[2 * lat..]).all(|(a, b)| (a - b).abs() < 1e-4), "part of a hop on channel {ch}");
         }
     }
     // Switching both ways under every link, reducing: the frames keep coming.

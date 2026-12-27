@@ -4,9 +4,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use openplugin_core::{
-    Category, IoConfig, NotePorts, ParamInfo, Plugin, PluginInfo, SpeakerLayout, Transport, Unit,
-};
+use openplugin_core::{Category, IoConfig, NotePorts, ParamInfo, Plugin, PluginInfo, SpeakerLayout, Transport, Unit};
 
 /// The last transport a plugin was given.
 pub static TRANSPORT: Mutex<Option<Transport>> = Mutex::new(None);
@@ -17,31 +15,16 @@ pub static EVENTS: AtomicUsize = AtomicUsize::new(0);
 
 pub static PARAMS: [ParamInfo; 1] = [ParamInfo::new("level", "Level", 0.0, 1.0, 0.5, Unit::None)];
 
-pub static SYNTH_INFO: PluginInfo = PluginInfo::new(
-    "urn:openplugin:test-synth",
-    "Test Synth",
-    "Test",
-    "0.1.0",
-    Category::Instrument,
-    &PARAMS,
-)
-.with_url("https://example.com")
-.with_email("a@b.c")
-.with_instrument(true);
+pub static SYNTH_INFO: PluginInfo = PluginInfo::new("urn:openplugin:test-synth", "Test Synth", "Test", "0.1.0", Category::Instrument, &PARAMS)
+    .with_url("https://example.com")
+    .with_email("a@b.c")
+    .with_instrument(true);
 
-pub static DUCK_INFO: PluginInfo = PluginInfo::new(
-    "urn:openplugin:test-duck",
-    "Test Duck",
-    "Test",
-    "0.1.0",
-    Category::Dynamics,
-    &PARAMS,
-)
-.with_url("https://example.com")
-.with_email("a@b.c");
+pub static DUCK_INFO: PluginInfo = PluginInfo::new("urn:openplugin:test-duck", "Test Duck", "Test", "0.1.0", Category::Dynamics, &PARAMS)
+    .with_url("https://example.com")
+    .with_email("a@b.c");
 
-static DUCK_LAYOUTS: [IoConfig; 1] =
-    [IoConfig { input: SpeakerLayout::Stereo, output: SpeakerLayout::Stereo, sidechain: Some(SpeakerLayout::Stereo) }];
+static DUCK_LAYOUTS: [IoConfig; 1] = [IoConfig { input: SpeakerLayout::Stereo, output: SpeakerLayout::Stereo, sidechain: Some(SpeakerLayout::Stereo) }];
 
 /// Fixed-size queue of outgoing MIDI, so the plugin never allocates.
 pub struct Queue {

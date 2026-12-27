@@ -232,7 +232,11 @@ impl Instance {
         let mut out = Out { bytes: Vec::new(), overflow: false };
         let stream = clap_ostream { ctx: (&mut out as *mut Out).cast(), write: Some(out_write) };
         if !unsafe { save(self.p, &stream) } {
-            return Err(if out.overflow { "the state is larger than the blob limit".into() } else { "clap.state save returned false".into() });
+            return Err(if out.overflow {
+                "the state is larger than the blob limit".into()
+            } else {
+                "clap.state save returned false".into()
+            });
         }
         Ok(out.bytes)
     }
@@ -343,7 +347,9 @@ unsafe extern "C" fn rc_extra(_: *const PdReceiver, _: *const c_char, _: *const 
 fn walk(root: &Path, extensions: &[String], limit: usize) -> Vec<PathBuf> {
     let wants = |p: &Path| {
         extensions.is_empty()
-            || extensions.iter().any(|e| e.is_empty() || p.extension().is_some_and(|x| x.to_string_lossy().eq_ignore_ascii_case(e.trim_start_matches('.'))))
+            || extensions
+                .iter()
+                .any(|e| e.is_empty() || p.extension().is_some_and(|x| x.to_string_lossy().eq_ignore_ascii_case(e.trim_start_matches('.'))))
     };
     let mut out = Vec::new();
     let mut todo = vec![(root.to_path_buf(), 0usize)];
@@ -522,7 +528,10 @@ pub fn capture(job: &Job, sink: &mut Sink) -> Result<(), String> {
     let found = discover(entry, &mut notes);
     sink.notes.append(&mut notes);
     let me = text(plugin_id);
-    let mine: Vec<&Found> = found.iter().filter(|f| f.entry.plugin_ids.is_empty() || f.entry.plugin_ids.iter().any(|(abi, id)| abi == "clap" && *id == me)).collect();
+    let mine: Vec<&Found> = found
+        .iter()
+        .filter(|f| f.entry.plugin_ids.is_empty() || f.entry.plugin_ids.iter().any(|(abi, id)| abi == "clap" && *id == me))
+        .collect();
     if mine.is_empty() {
         if !found.is_empty() {
             sink.notes.push(format!("the provider lists {} presets, none for this plugin", found.len()));

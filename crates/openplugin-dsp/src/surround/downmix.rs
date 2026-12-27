@@ -68,10 +68,8 @@
 //! downmix is the identity.
 
 use openplugin_core::layout::{
-    SURROUND_BC, SURROUND_BL, SURROUND_BR, SURROUND_FC, SURROUND_FL, SURROUND_FLC, SURROUND_FR,
-    SURROUND_FRC, SURROUND_LFE, SURROUND_SL, SURROUND_SR, SURROUND_TBC, SURROUND_TBL, SURROUND_TBR,
-    SURROUND_TC, SURROUND_TFC, SURROUND_TFL, SURROUND_TFR, SURROUND_TSL, SURROUND_TSR, SURROUND_FLW,
-    SURROUND_FRW, SpeakerLayout,
+    SURROUND_BC, SURROUND_BL, SURROUND_BR, SURROUND_FC, SURROUND_FL, SURROUND_FLC, SURROUND_FR, SURROUND_FRC, SURROUND_LFE, SURROUND_SL, SURROUND_SR, SURROUND_TBC,
+    SURROUND_TBL, SURROUND_TBR, SURROUND_TC, SURROUND_TFC, SURROUND_TFL, SURROUND_TFR, SURROUND_TSL, SURROUND_TSR, SURROUND_FLW, SURROUND_FRW, SpeakerLayout,
 };
 
 /// Role of the single channel of a `Mono` layout. Not a CLAP surround id.
@@ -162,20 +160,12 @@ pub struct UpmixSettings {
 
 impl Default for UpmixSettings {
     fn default() -> Self {
-        Self {
-            centre_db: f32::NEG_INFINITY,
-            surround_fill: SurroundFill::Silent,
-            surround_db: HALF_POWER_DB,
-        }
+        Self { centre_db: f32::NEG_INFINITY, surround_fill: SurroundFill::Silent, surround_db: HALF_POWER_DB }
     }
 }
 
 fn lin(db: f32) -> f32 {
-    if db.is_nan() || db <= -120.0 {
-        0.0
-    } else {
-        10f32.powf(db.min(24.0) / 20.0)
-    }
+    if db.is_nan() || db <= -120.0 { 0.0 } else { 10f32.powf(db.min(24.0) / 20.0) }
 }
 
 /// Roles of a layout in channel order. `Mono` is `[ROLE_MONO]`; `Stereo` is
@@ -218,11 +208,7 @@ fn stereo_gains(role: u8, s: &MixSettings) -> (f32, f32) {
 }
 
 fn is_left(role: u8) -> bool {
-    matches!(
-        role,
-        SURROUND_FL | SURROUND_FLC | SURROUND_BL | SURROUND_SL | SURROUND_TFL | SURROUND_TBL
-            | SURROUND_TSL | SURROUND_FLW
-    )
+    matches!(role, SURROUND_FL | SURROUND_FLC | SURROUND_BL | SURROUND_SL | SURROUND_TFL | SURROUND_TBL | SURROUND_TSL | SURROUND_FLW)
 }
 
 fn is_surround(role: u8) -> bool {
@@ -239,19 +225,11 @@ struct Matrix {
 
 impl Matrix {
     fn new(outputs: usize, inputs: usize) -> Self {
-        Self {
-            inputs,
-            outputs,
-            coef: vec![0.0; outputs * inputs],
-        }
+        Self { inputs, outputs, coef: vec![0.0; outputs * inputs] }
     }
 
     fn normalize_peak(&mut self) {
-        let worst = self
-            .coef
-            .chunks(self.inputs.max(1))
-            .map(|row| row.iter().map(|v| v.abs()).sum::<f32>())
-            .fold(0.0f32, f32::max);
+        let worst = self.coef.chunks(self.inputs.max(1)).map(|row| row.iter().map(|v| v.abs()).sum::<f32>()).fold(0.0f32, f32::max);
         if worst > 1.0 {
             let k = 1.0 / worst;
             for v in &mut self.coef {
@@ -326,11 +304,7 @@ pub struct Downmix {
 impl Downmix {
     /// Fold a layout with a speaker map (including `Mono` and `Stereo`).
     /// `None` for ambisonic, discrete or absent layouts.
-    pub fn for_layout(
-        layout: SpeakerLayout,
-        target: DownmixTarget,
-        settings: MixSettings,
-    ) -> Option<Self> {
+    pub fn for_layout(layout: SpeakerLayout, target: DownmixTarget, settings: MixSettings) -> Option<Self> {
         Some(Self::from_roles(roles_of(layout)?, target, settings))
     }
 
@@ -340,12 +314,7 @@ impl Downmix {
             DownmixTarget::Stereo => 2,
             DownmixTarget::Mono => 1,
         };
-        let mut me = Self {
-            roles: roles.to_vec(),
-            target,
-            settings,
-            matrix: Matrix::new(outputs, roles.len()),
-        };
+        let mut me = Self { roles: roles.to_vec(), target, settings, matrix: Matrix::new(outputs, roles.len()) };
         me.rebuild();
         me
     }
@@ -429,11 +398,7 @@ impl Upmix {
 
     /// Upmix to an arbitrary list of channel roles, in channel order.
     pub fn from_roles(roles: &[u8], settings: UpmixSettings) -> Self {
-        let mut me = Self {
-            roles: roles.to_vec(),
-            settings,
-            matrix: Matrix::new(roles.len(), 2),
-        };
+        let mut me = Self { roles: roles.to_vec(), settings, matrix: Matrix::new(roles.len(), 2) };
         me.rebuild();
         me
     }
@@ -520,11 +485,7 @@ mod tests {
 
     #[test]
     fn bs775_five_one_coefficients() {
-        let d = dm(
-            SpeakerLayout::Surround51,
-            DownmixTarget::Stereo,
-            MixSettings::default(),
-        );
+        let d = dm(SpeakerLayout::Surround51, DownmixTarget::Stereo, MixSettings::default());
         // L R C LFE Ls Rs
         let expect_l = [1.0, 0.0, G, 0.0, G, 0.0];
         let expect_r = [0.0, 1.0, G, 0.0, 0.0, G];
@@ -538,28 +499,17 @@ mod tests {
 
     #[test]
     fn lfe_dropped_by_default_and_optional() {
-        let mut d = dm(
-            SpeakerLayout::Surround51,
-            DownmixTarget::Stereo,
-            MixSettings::default(),
-        );
+        let mut d = dm(SpeakerLayout::Surround51, DownmixTarget::Stereo, MixSettings::default());
         let out = fold(&d, &impulse(6, 3));
         assert_eq!((out[0][0], out[1][0]), (0.0, 0.0));
-        d.set_settings(MixSettings {
-            lfe_db: 0.0,
-            ..MixSettings::default()
-        });
+        d.set_settings(MixSettings { lfe_db: 0.0, ..MixSettings::default() });
         let out = fold(&d, &impulse(6, 3));
         assert!((out[0][0] - 1.0).abs() < EPS && (out[1][0] - 1.0).abs() < EPS);
     }
 
     #[test]
     fn levels_are_in_db() {
-        let s = MixSettings {
-            centre_db: -6.0,
-            surround_db: -4.5,
-            ..MixSettings::default()
-        };
+        let s = MixSettings { centre_db: -6.0, surround_db: -4.5, ..MixSettings::default() };
         let d = dm(SpeakerLayout::Surround50, DownmixTarget::Stereo, s);
         assert!((d.coefficient(0, 2) - 0.501187).abs() < 1e-5);
         assert!((d.coefficient(0, 3) - 0.595662).abs() < 1e-5); // A/52 surmixlev
@@ -587,39 +537,21 @@ mod tests {
 
     #[test]
     fn mono_target_and_mono_source() {
-        let d = dm(
-            SpeakerLayout::Stereo,
-            DownmixTarget::Mono,
-            MixSettings::default(),
-        );
+        let d = dm(SpeakerLayout::Stereo, DownmixTarget::Mono, MixSettings::default());
         let out = fold(&d, &[vec![0.6], vec![0.2]]);
         assert!((out[0][0] - 0.4).abs() < EPS);
-        let d = dm(
-            SpeakerLayout::Mono,
-            DownmixTarget::Stereo,
-            MixSettings::default(),
-        );
+        let d = dm(SpeakerLayout::Mono, DownmixTarget::Stereo, MixSettings::default());
         let out = fold(&d, &[vec![0.5]]);
         assert_eq!((out[0][0], out[1][0]), (0.5, 0.5));
-        let d = dm(
-            SpeakerLayout::Surround50,
-            DownmixTarget::Mono,
-            MixSettings::default(),
-        );
+        let d = dm(SpeakerLayout::Surround50, DownmixTarget::Mono, MixSettings::default());
         let out = fold(&d, &impulse(5, 2));
         assert!((out[0][0] - G).abs() < 1e-5);
     }
 
     #[test]
     fn non_speaker_layouts_have_no_fold() {
-        for l in [
-            SpeakerLayout::Absent,
-            SpeakerLayout::Ambisonic(1),
-            SpeakerLayout::Discrete(4),
-        ] {
-            assert!(
-                Downmix::for_layout(l, DownmixTarget::Stereo, MixSettings::default()).is_none()
-            );
+        for l in [SpeakerLayout::Absent, SpeakerLayout::Ambisonic(1), SpeakerLayout::Discrete(4)] {
+            assert!(Downmix::for_layout(l, DownmixTarget::Stereo, MixSettings::default()).is_none());
             assert!(Upmix::for_layout(l, UpmixSettings::default()).is_none());
         }
     }
@@ -628,19 +560,8 @@ mod tests {
     fn role_only_map_works_for_any_role_list() {
         // A layout that does not exist in the SDK, in an unusual order, plus
         // an unknown role that must stay silent.
-        let roles = [
-            SURROUND_TFL,
-            SURROUND_FR,
-            200,
-            SURROUND_SR,
-            SURROUND_FC,
-            SURROUND_LFE,
-            SURROUND_FL,
-        ];
-        let s = MixSettings {
-            lfe_db: -6.0,
-            ..MixSettings::default()
-        };
+        let roles = [SURROUND_TFL, SURROUND_FR, 200, SURROUND_SR, SURROUND_FC, SURROUND_LFE, SURROUND_FL];
+        let s = MixSettings { lfe_db: -6.0, ..MixSettings::default() };
         let d = Downmix::from_roles(&roles, DownmixTarget::Stereo, s);
         assert_eq!(d.input_channels(), 7);
         assert!((d.coefficient(0, 0) - G).abs() < 1e-5); // height to left
@@ -655,25 +576,15 @@ mod tests {
 
     #[test]
     fn peak_normalisation_prevents_clipping() {
-        let s = MixSettings {
-            normalize: Normalize::Peak,
-            ..MixSettings::default()
-        };
+        let s = MixSettings { normalize: Normalize::Peak, ..MixSettings::default() };
         let d = dm(SpeakerLayout::Surround714, DownmixTarget::Stereo, s);
         let ins = vec![vec![1.0f32]; 12];
         let out = fold(&d, &ins);
         assert!(out[0][0] <= 1.0 + 1e-5 && out[1][0] <= 1.0 + 1e-5);
-        assert!(
-            (out[0][0] - 1.0).abs() < 1e-5,
-            "worst row lands on full scale"
-        );
+        assert!((out[0][0] - 1.0).abs() < 1e-5, "worst row lands on full scale");
         let d = dm(SpeakerLayout::Surround50, DownmixTarget::Stereo, s);
         assert!((d.coefficient(0, 0) - 1.0 / (1.0 + 2.0 * G)).abs() < 1e-5);
-        let d = dm(
-            SpeakerLayout::Surround714,
-            DownmixTarget::Stereo,
-            MixSettings::default(),
-        );
+        let d = dm(SpeakerLayout::Surround714, DownmixTarget::Stereo, MixSettings::default());
         assert!(fold(&d, &ins)[0][0] > 1.0);
         let d = dm(SpeakerLayout::Stereo, DownmixTarget::Stereo, s);
         assert_eq!(d.coefficient(0, 0), 1.0);
@@ -682,10 +593,7 @@ mod tests {
     struct Lcg(u64);
     impl Lcg {
         fn next(&mut self) -> f32 {
-            self.0 = self
-                .0
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             // uniform in [-sqrt(3), sqrt(3)]: unit variance
             (((self.0 >> 40) as f32) / (1u64 << 24) as f32 * 2.0 - 1.0) * 3f32.sqrt()
         }
@@ -695,14 +603,8 @@ mod tests {
     fn uncorrelated_equal_level_five_oh_folds_to_expected_power() {
         let n = 200_000;
         let mut rng = Lcg(7);
-        let ins: Vec<Vec<f32>> = (0..5)
-            .map(|_| (0..n).map(|_| rng.next()).collect())
-            .collect();
-        let d = dm(
-            SpeakerLayout::Surround50,
-            DownmixTarget::Stereo,
-            MixSettings::default(),
-        );
+        let ins: Vec<Vec<f32>> = (0..5).map(|_| (0..n).map(|_| rng.next()).collect()).collect();
+        let d = dm(SpeakerLayout::Surround50, DownmixTarget::Stereo, MixSettings::default());
         let out = fold(&d, &ins);
         let power = |v: &[f32]| v.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / v.len() as f64;
         assert!((power(&ins[0]) - 1.0).abs() < 0.02);
@@ -741,11 +643,7 @@ mod tests {
 
     #[test]
     fn upmix_centre_and_side_fill() {
-        let s = UpmixSettings {
-            centre_db: HALF_POWER_DB,
-            surround_fill: SurroundFill::Side,
-            surround_db: 0.0,
-        };
+        let s = UpmixSettings { centre_db: HALF_POWER_DB, surround_fill: SurroundFill::Side, surround_db: 0.0 };
         let up = Upmix::for_layout(SpeakerLayout::Surround51, s).unwrap();
         // L R C LFE Ls Rs
         let mut o = vec![vec![0.0f32; 1]; 6];
@@ -766,11 +664,7 @@ mod tests {
 
     #[test]
     fn short_slices_do_not_panic() {
-        let d = dm(
-            SpeakerLayout::Surround51,
-            DownmixTarget::Stereo,
-            MixSettings::default(),
-        );
+        let d = dm(SpeakerLayout::Surround51, DownmixTarget::Stereo, MixSettings::default());
         let a = [1.0f32; 4];
         let b = [1.0f32; 2];
         let mut l = [9.0f32; 4];
@@ -782,12 +676,7 @@ mod tests {
 
     #[test]
     fn atmos_beds_fold_every_channel() {
-        for layout in [
-            SpeakerLayout::Surround512,
-            SpeakerLayout::Surround514,
-            SpeakerLayout::Surround712,
-            SpeakerLayout::Surround916,
-        ] {
+        for layout in [SpeakerLayout::Surround512, SpeakerLayout::Surround514, SpeakerLayout::Surround712, SpeakerLayout::Surround916] {
             let d = dm(layout, DownmixTarget::Stereo, MixSettings::default());
             for (i, role) in layout.roles().iter().enumerate() {
                 if *role == SURROUND_LFE {

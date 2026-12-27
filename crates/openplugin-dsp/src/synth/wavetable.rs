@@ -120,12 +120,7 @@ impl WavetableSet {
         fwd.process(&mut spec);
         let norm = 1.0 / m as f64;
         let source_harmonics = (m - 1) / 2;
-        Ok(Self::from_spectrum(
-            |h| spec[h] * norm,
-            source_harmonics,
-            size,
-            &mut planner,
-        ))
+        Ok(Self::from_spectrum(|h| spec[h] * norm, source_harmonics, size, &mut planner))
     }
 
     /// Build from sine amplitudes: `amps[0]` is the fundamental, `amps[1]` the 2nd harmonic, and so on.
@@ -153,12 +148,7 @@ impl WavetableSet {
         ))
     }
 
-    fn from_spectrum<F: Fn(usize) -> Complex<f64>>(
-        coeff: F,
-        source_harmonics: usize,
-        size: usize,
-        planner: &mut FftPlanner<f64>,
-    ) -> Self {
+    fn from_spectrum<F: Fn(usize) -> Complex<f64>>(coeff: F, source_harmonics: usize, size: usize, planner: &mut FftPlanner<f64>) -> Self {
         let inv = planner.plan_fft_inverse(size);
         let top = size / 8;
         let mut levels = Vec::new();
@@ -204,9 +194,7 @@ impl WavetableSet {
 
     /// Square wave from odd harmonics `4/(pi h)`.
     pub fn square(size: usize) -> Result<Self, WavetableError> {
-        let amps: Vec<f32> = (1..=size / 8)
-            .map(|h| if h % 2 == 1 { 4.0 / (std::f32::consts::PI * h as f32) } else { 0.0 })
-            .collect();
+        let amps: Vec<f32> = (1..=size / 8).map(|h| if h % 2 == 1 { 4.0 / (std::f32::consts::PI * h as f32) } else { 0.0 }).collect();
         Self::from_harmonics(&amps, size)
     }
 
@@ -368,10 +356,7 @@ mod tests {
     fn rejects_bad_input() {
         assert_eq!(WavetableSet::from_cycle(&[0.0; 8], 100).unwrap_err(), WavetableError::BadSize);
         assert_eq!(WavetableSet::from_cycle(&[0.0; 2], 256).unwrap_err(), WavetableError::BadCycle);
-        assert_eq!(
-            WavetableSet::from_cycle(&[0.0, f32::NAN, 0.0, 0.0], 256).unwrap_err(),
-            WavetableError::NonFinite
-        );
+        assert_eq!(WavetableSet::from_cycle(&[0.0, f32::NAN, 0.0, 0.0], 256).unwrap_err(), WavetableError::NonFinite);
         let set = WavetableSet::sine();
         let mut o = WavetableOsc::new();
         for hz in [f32::NAN, -1.0, f32::INFINITY, 1e9] {

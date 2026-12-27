@@ -28,29 +28,57 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Point { pub x: f32, pub y: f32 }
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
 impl Point {
-    pub fn new(x: f32, y: f32) -> Self { Self { x, y } }
-    pub fn add(self, o: Point) -> Self { Self { x: self.x + o.x, y: self.y + o.y } }
-    pub fn mul(self, s: f32) -> Self { Self { x: self.x * s, y: self.y * s } }
-    pub fn sub(self, o: Point) -> Self { Self { x: self.x - o.x, y: self.y - o.y } }
+    pub fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+    pub fn add(self, o: Point) -> Self {
+        Self { x: self.x + o.x, y: self.y + o.y }
+    }
+    pub fn mul(self, s: f32) -> Self {
+        Self { x: self.x * s, y: self.y * s }
+    }
+    pub fn sub(self, o: Point) -> Self {
+        Self { x: self.x - o.x, y: self.y - o.y }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
 impl Rect {
-    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self { Self { x, y, w, h } }
-    pub fn right(self) -> f32 { self.x + self.w }
-    pub fn bottom(self) -> f32 { self.y + self.h }
-    pub fn center(self) -> Point { Point::new(self.x + self.w * 0.5, self.y + self.h * 0.5) }
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+    pub fn right(self) -> f32 {
+        self.x + self.w
+    }
+    pub fn bottom(self) -> f32 {
+        self.y + self.h
+    }
+    pub fn center(self) -> Point {
+        Point::new(self.x + self.w * 0.5, self.y + self.h * 0.5)
+    }
     pub fn contains(self, p: Point) -> bool {
         p.x >= self.x && p.y >= self.y && p.x < self.right() && p.y < self.bottom()
     }
-    pub fn translated(self, dx: f32, dy: f32) -> Self { Self { x: self.x + dx, y: self.y + dy, ..self } }
+    pub fn translated(self, dx: f32, dy: f32) -> Self {
+        Self { x: self.x + dx, y: self.y + dy, ..self }
+    }
     pub fn reduced(self, dx: f32, dy: f32) -> Self {
         Self { x: self.x + dx, y: self.y + dy, w: (self.w - dx * 2.0).max(0.0), h: (self.h - dy * 2.0).max(0.0) }
     }
-    pub fn expanded(self, d: f32) -> Self { self.reduced(-d, -d) }
+    pub fn expanded(self, d: f32) -> Self {
+        self.reduced(-d, -d)
+    }
 }
 
 pub const MAX_STOPS: usize = 6;
@@ -59,7 +87,11 @@ pub const MAX_STOPS: usize = 6;
 /// Colours mix in sRGB with straight alpha, like [`Color::mix`]. Outside the first and last stop
 /// the end colour is held.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Stops { len: u8, pos: [f32; MAX_STOPS], col: [Color; MAX_STOPS] }
+pub struct Stops {
+    len: u8,
+    pos: [f32; MAX_STOPS],
+    col: [Color; MAX_STOPS],
+}
 impl Stops {
     /// Stops past [`MAX_STOPS`] are dropped, positions clamped to 0..1 and sorted. Empty is transparent.
     pub fn new(stops: &[(f32, Color)]) -> Self {
@@ -67,29 +99,47 @@ impl Stops {
         for &(p, c) in stops.iter().take(MAX_STOPS) {
             let mut i = s.len as usize;
             let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
-            while i > 0 && s.pos[i - 1] > p { s.pos[i] = s.pos[i - 1]; s.col[i] = s.col[i - 1]; i -= 1; }
+            while i > 0 && s.pos[i - 1] > p {
+                s.pos[i] = s.pos[i - 1];
+                s.col[i] = s.col[i - 1];
+                i -= 1;
+            }
             s.pos[i] = p;
             s.col[i] = c;
             s.len += 1;
         }
-        if s.len == 0 { s.len = 1; }
+        if s.len == 0 {
+            s.len = 1;
+        }
         s
     }
-    pub fn two(a: Color, b: Color) -> Self { Self::new(&[(0.0, a), (1.0, b)]) }
+    pub fn two(a: Color, b: Color) -> Self {
+        Self::new(&[(0.0, a), (1.0, b)])
+    }
     /// Evenly spaced from 0 to 1.
     pub fn even(cols: &[Color]) -> Self {
         let n = cols.len().clamp(1, MAX_STOPS);
         let v: Vec<(f32, Color)> = cols.iter().take(n).enumerate().map(|(i, c)| (if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 }, *c)).collect();
         Self::new(&v)
     }
-    pub fn len(&self) -> usize { self.len as usize }
-    pub fn get(&self, i: usize) -> (f32, Color) { (self.pos[i], self.col[i]) }
-    pub fn first(&self) -> Color { self.col[0] }
-    pub fn last(&self) -> Color { self.col[self.len as usize - 1] }
+    pub fn len(&self) -> usize {
+        self.len as usize
+    }
+    pub fn get(&self, i: usize) -> (f32, Color) {
+        (self.pos[i], self.col[i])
+    }
+    pub fn first(&self) -> Color {
+        self.col[0]
+    }
+    pub fn last(&self) -> Color {
+        self.col[self.len as usize - 1]
+    }
     #[inline]
     pub fn at(&self, t: f32) -> Color {
         let n = self.len as usize;
-        if !(t > self.pos[0]) { return self.col[0]; }
+        if !(t > self.pos[0]) {
+            return self.col[0];
+        }
         for i in 1..n {
             if t <= self.pos[i] {
                 let span = self.pos[i] - self.pos[i - 1];
@@ -102,15 +152,28 @@ impl Stops {
 
 /// Outline for the 3D 2.0 commands. `Round`'s radius is clamped to half the shorter side.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Shape { Ellipse(Rect), Round(Rect, f32) }
+pub enum Shape {
+    Ellipse(Rect),
+    Round(Rect, f32),
+}
 impl Shape {
-    pub fn rect(self) -> Rect { match self { Shape::Ellipse(r) | Shape::Round(r, _) => r } }
+    pub fn rect(self) -> Rect {
+        match self {
+            Shape::Ellipse(r) | Shape::Round(r, _) => r,
+        }
+    }
     pub fn translated(self, d: Point) -> Self {
-        match self { Shape::Ellipse(r) => Shape::Ellipse(r.translated(d.x, d.y)), Shape::Round(r, k) => Shape::Round(r.translated(d.x, d.y), k) }
+        match self {
+            Shape::Ellipse(r) => Shape::Ellipse(r.translated(d.x, d.y)),
+            Shape::Round(r, k) => Shape::Round(r.translated(d.x, d.y), k),
+        }
     }
     /// Grows (or with negative `d` shrinks) every side; a round rect's radius follows.
     pub fn expanded(self, d: f32) -> Self {
-        match self { Shape::Ellipse(r) => Shape::Ellipse(r.expanded(d)), Shape::Round(r, k) => Shape::Round(r.expanded(d), (k + d).max(0.0)) }
+        match self {
+            Shape::Ellipse(r) => Shape::Ellipse(r.expanded(d)),
+            Shape::Round(r, k) => Shape::Round(r.expanded(d), (k + d).max(0.0)),
+        }
     }
 }
 
@@ -120,13 +183,26 @@ pub enum Paint {
     Solid(Color),
     /// `angle` in radians, screen space: 0 runs left → right, π/2 top → bottom. t = 0 and t = 1
     /// fall on the shape's bounds along that direction (CSS `linear-gradient`).
-    Linear { stops: Stops, angle: f32 },
+    Linear {
+        stops: Stops,
+        angle: f32,
+    },
     /// t = 0 at `focus`, t = 1 on the ellipse `center`, `rx`, `ry` (SVG focal radial). A focus
     /// outside 98% of that ellipse is pulled in.
-    Radial { stops: Stops, center: Point, rx: f32, ry: f32, focus: Point },
+    Radial {
+        stops: Stops,
+        center: Point,
+        rx: f32,
+        ry: f32,
+        focus: Point,
+    },
     /// t runs once around `center`, starting at `start` radians (0 = 3 o'clock) and going
     /// clockwise on screen. Repeat the first stop last for a seamless turn.
-    Conic { stops: Stops, center: Point, start: f32 },
+    Conic {
+        stops: Stops,
+        center: Point,
+        start: f32,
+    },
 }
 
 /// Compositing for [`Cmd::Fill`]. `Add` and `Screen` brighten only (lights, bloom, glints).
@@ -145,7 +221,12 @@ static NEXT_IMAGE: AtomicU64 = AtomicU64::new(1);
 /// Premultiplied sRGB `0xAARRGGBB` pixels, top row first. Each constructed image gets a new
 /// process-wide `id`; equality is by `id` only, so hosts can key texture caches on it.
 #[derive(Clone)]
-pub struct Image { pub id: u64, pub w: u32, pub h: u32, pub px: Arc<[u32]> }
+pub struct Image {
+    pub id: u64,
+    pub w: u32,
+    pub h: u32,
+    pub px: Arc<[u32]>,
+}
 impl Image {
     /// `px` must hold `w * h` premultiplied pixels.
     pub fn new(w: u32, h: u32, px: impl Into<Arc<[u32]>>) -> Self {
@@ -163,10 +244,16 @@ impl Image {
         Self::new(w, h, px.iter().map(|p| pm(*p)).collect::<Vec<u32>>())
     }
 }
-impl PartialEq for Image { fn eq(&self, o: &Self) -> bool { self.id == o.id } }
+impl PartialEq for Image {
+    fn eq(&self, o: &Self) -> bool {
+        self.id == o.id
+    }
+}
 impl Eq for Image {}
 impl std::fmt::Debug for Image {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "Image {{ id: {}, w: {}, h: {} }}", self.id, self.w, self.h) }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Image {{ id: {}, w: {}, h: {} }}", self.id, self.w, self.h)
+    }
 }
 
 /// Linear gradient stops are the two colours. `vertical` paints top→bottom; otherwise the
@@ -177,36 +264,110 @@ impl std::fmt::Debug for Image {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Cmd {
-    FillEllipse { rect: Rect, top: Color, bottom: Color, diagonal: bool },
-    StrokeEllipse { rect: Rect, color: Color, width: f32 },
-    FillRoundRect { rect: Rect, radius: f32, top: Color, bottom: Color, vertical: bool },
-    StrokeRoundRect { rect: Rect, radius: f32, color: Color, width: f32 },
-    FillRect { rect: Rect, top: Color, bottom: Color, vertical: bool },
-    Line { a: Point, b: Point, color: Color, width: f32 },
+    FillEllipse {
+        rect: Rect,
+        top: Color,
+        bottom: Color,
+        diagonal: bool,
+    },
+    StrokeEllipse {
+        rect: Rect,
+        color: Color,
+        width: f32,
+    },
+    FillRoundRect {
+        rect: Rect,
+        radius: f32,
+        top: Color,
+        bottom: Color,
+        vertical: bool,
+    },
+    StrokeRoundRect {
+        rect: Rect,
+        radius: f32,
+        color: Color,
+        width: f32,
+    },
+    FillRect {
+        rect: Rect,
+        top: Color,
+        bottom: Color,
+        vertical: bool,
+    },
+    Line {
+        a: Point,
+        b: Point,
+        color: Color,
+        width: f32,
+    },
     /// Closed fill. `diagonal` uses a top-left → bottom-right gradient across the bounds of `pts`.
-    FillPoly { pts: Vec<Point>, top: Color, bottom: Color, diagonal: bool },
-    StrokePoly { pts: Vec<Point>, color: Color, width: f32, closed: bool },
+    FillPoly {
+        pts: Vec<Point>,
+        top: Color,
+        bottom: Color,
+        diagonal: bool,
+    },
+    StrokePoly {
+        pts: Vec<Point>,
+        color: Color,
+        width: f32,
+        closed: bool,
+    },
     /// Angles in radians, 0 = +x in standard math, matching JUCE `addCentredArc` (0 = 3 o'clock, clockwise positive in screen space).
-    StrokeArc { center: Point, radius: f32, from: f32, to: f32, color: Color, width: f32 },
-    Text { at: Point, text: String, color: Color, size: f32, center: bool },
+    StrokeArc {
+        center: Point,
+        radius: f32,
+        from: f32,
+        to: f32,
+        color: Color,
+        width: f32,
+    },
+    Text {
+        at: Point,
+        text: String,
+        color: Color,
+        size: f32,
+        center: bool,
+    },
     /// Push/pop a clip rounded-rect. Hosts that cannot clip may ignore these.
-    ClipRound { rect: Rect, radius: f32 },
+    ClipRound {
+        rect: Rect,
+        radius: f32,
+    },
     PopClip,
     /// Shape filled with `paint`. `feather` (scene units) > 0 fades the edge inward: fully
     /// painted `feather` inside the outline, zero on it, smoothstep between. 0 is the usual
     /// one-pixel anti-aliased edge.
-    Fill { shape: Shape, paint: Paint, feather: f32, blend: Blend },
+    Fill {
+        shape: Shape,
+        paint: Paint,
+        feather: f32,
+        blend: Blend,
+    },
     /// Drop shadow under `shape` (offset it yourself, see [`crate::light::LightRig::shadow_offset`]).
     /// Coverage is ½·erfc(d / (σ√2)) of the shape's signed distance, so it is ~1 well inside and
     /// half on the outline. Composited as a multiply toward `color` scaled by its alpha, which keeps
     /// the hue of what is underneath.
-    Shadow { shape: Shape, sigma: f32, color: Color },
+    Shadow {
+        shape: Shape,
+        sigma: f32,
+        color: Color,
+    },
     /// Shadow inside `shape`, as if cast by its rim onto a recess: the outline moved by `offset`
     /// is blurred by `sigma`, and the darkening is where that moved shape does not cover.
-    InnerShadow { shape: Shape, offset: Point, sigma: f32, color: Color },
+    InnerShadow {
+        shape: Shape,
+        offset: Point,
+        sigma: f32,
+        color: Color,
+    },
     /// Premultiplied image stretched into `dest` (bilinear, clamped at the edges). An exact
     /// device-pixel fit is copied 1:1.
-    Image { img: Arc<Image>, dest: Rect, opacity: f32 },
+    Image {
+        img: Arc<Image>,
+        dest: Rect,
+        opacity: f32,
+    },
     /// `Text` after this, in the same scene, uses this face. A scene starts with
     /// [`FontId::DEFAULT`]. Hosts that draw text with their own font may ignore it.
     Font(FontId),
@@ -222,11 +383,17 @@ impl FontId {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Scene { pub cmds: Vec<Cmd> }
+pub struct Scene {
+    pub cmds: Vec<Cmd>,
+}
 
 impl Scene {
-    pub fn new() -> Self { Self { cmds: Vec::new() } }
-    pub fn clear(&mut self) { self.cmds.clear(); }
+    pub fn new() -> Self {
+        Self { cmds: Vec::new() }
+    }
+    pub fn clear(&mut self) {
+        self.cmds.clear();
+    }
 
     pub fn fill_ellipse(&mut self, rect: Rect, top: Color, bottom: Color) {
         self.cmds.push(Cmd::FillEllipse { rect, top, bottom, diagonal: top != bottom });
@@ -262,9 +429,15 @@ impl Scene {
         self.cmds.push(Cmd::Text { at, text: text.into(), color, size, center });
     }
     /// Text after this uses `font` (see [`Cmd::Font`]).
-    pub fn font(&mut self, font: FontId) { self.cmds.push(Cmd::Font(font)); }
-    pub fn clip_round(&mut self, rect: Rect, radius: f32) { self.cmds.push(Cmd::ClipRound { rect, radius }); }
-    pub fn pop_clip(&mut self) { self.cmds.push(Cmd::PopClip); }
+    pub fn font(&mut self, font: FontId) {
+        self.cmds.push(Cmd::Font(font));
+    }
+    pub fn clip_round(&mut self, rect: Rect, radius: f32) {
+        self.cmds.push(Cmd::ClipRound { rect, radius });
+    }
+    pub fn pop_clip(&mut self) {
+        self.cmds.push(Cmd::PopClip);
+    }
 
     pub fn ellipse_at(c: Point, radius: f32) -> Rect {
         Rect::new(c.x - radius, c.y - radius, radius * 2.0, radius * 2.0)
@@ -301,9 +474,15 @@ impl Scene {
     pub fn glow_round(&mut self, rect: Rect, radius: f32, color: Color, feather: f32, blend: Blend) {
         self.fill_shape(Shape::Round(rect, radius), Paint::Solid(color), feather, blend);
     }
-    pub fn shadow(&mut self, shape: Shape, sigma: f32, color: Color) { self.cmds.push(Cmd::Shadow { shape, sigma, color }); }
-    pub fn shadow_ellipse(&mut self, rect: Rect, sigma: f32, color: Color) { self.shadow(Shape::Ellipse(rect), sigma, color); }
-    pub fn shadow_round(&mut self, rect: Rect, radius: f32, sigma: f32, color: Color) { self.shadow(Shape::Round(rect, radius), sigma, color); }
+    pub fn shadow(&mut self, shape: Shape, sigma: f32, color: Color) {
+        self.cmds.push(Cmd::Shadow { shape, sigma, color });
+    }
+    pub fn shadow_ellipse(&mut self, rect: Rect, sigma: f32, color: Color) {
+        self.shadow(Shape::Ellipse(rect), sigma, color);
+    }
+    pub fn shadow_round(&mut self, rect: Rect, radius: f32, sigma: f32, color: Color) {
+        self.shadow(Shape::Round(rect, radius), sigma, color);
+    }
     pub fn inner_shadow(&mut self, shape: Shape, offset: Point, sigma: f32, color: Color) {
         self.cmds.push(Cmd::InnerShadow { shape, offset, sigma, color });
     }
@@ -320,14 +499,18 @@ impl Scene {
                     let (a, b, vertical) = two_stop(*shape, paint);
                     if *feather > 0.0 {
                         let k = |c: Color| c.with_alpha(1.0 - (1.0 - c.alpha_f()).powf(1.0 / 3.0));
-                        for i in 0..3 { out.basic_fill(shape.expanded(-feather * (1.0 + 2.0 * i as f32) / 6.0), k(a), k(b), vertical); }
+                        for i in 0..3 {
+                            out.basic_fill(shape.expanded(-feather * (1.0 + 2.0 * i as f32) / 6.0), k(a), k(b), vertical);
+                        }
                     } else {
                         out.basic_fill(*shape, a, b, vertical);
                     }
                 }
                 Cmd::Shadow { shape, sigma, color } => {
                     let c = color.with_alpha(color.alpha_f() * 0.3);
-                    for i in 0..4 { out.basic_fill(shape.expanded(sigma * (1.5 - 0.75 * i as f32)), c, c, true); }
+                    for i in 0..4 {
+                        out.basic_fill(shape.expanded(sigma * (1.5 - 0.75 * i as f32)), c, c, true);
+                    }
                 }
                 Cmd::InnerShadow { shape, sigma, color, .. } => {
                     let (c, w) = (color.with_alpha(color.alpha_f() * 0.5), sigma.max(0.5));
@@ -358,11 +541,19 @@ fn two_stop(shape: Shape, paint: &Paint) -> (Color, Color, bool) {
             let (dx, dy) = (angle.cos(), angle.sin());
             let vertical = dx.abs() < 0.38;
             let flip = if vertical { dy < 0.0 } else { dx < 0.0 };
-            if flip { (stops.last(), stops.first(), vertical) } else { (stops.first(), stops.last(), vertical) }
+            if flip {
+                (stops.last(), stops.first(), vertical)
+            } else {
+                (stops.first(), stops.last(), vertical)
+            }
         }
         Paint::Radial { stops, center, focus, .. } => {
             let flip = focus.x + focus.y > center.x + center.y + 1e-3 * shape.rect().w.max(1.0);
-            if flip { (stops.last(), stops.first(), false) } else { (stops.first(), stops.last(), false) }
+            if flip {
+                (stops.last(), stops.first(), false)
+            } else {
+                (stops.first(), stops.last(), false)
+            }
         }
         Paint::Conic { stops, .. } => (stops.first(), stops.at(0.5), false),
     }

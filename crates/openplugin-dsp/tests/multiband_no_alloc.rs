@@ -6,8 +6,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openplugin_dsp::{
-    DeEssDetect, DeEssMode, DeEsser, DynEqKind, DynEqMode, DynamicEqBand, DynamicEqParams, DynamicsParams, LrOrder,
-    MultibandCompressor, TransientShaper, TruePeakClipper,
+    DeEssDetect, DeEssMode, DeEsser, DynEqKind, DynEqMode, DynamicEqBand, DynamicEqParams, DynamicsParams, LrOrder, MultibandCompressor, TransientShaper, TruePeakClipper,
 };
 
 thread_local! {

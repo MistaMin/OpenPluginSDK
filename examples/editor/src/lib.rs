@@ -40,16 +40,9 @@ static PARAMS: [ParamInfo; 2] = [
 ];
 const _: () = assert!(openplugin::core::groups_valid(&PARAMS));
 
-pub static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.example.editor-gain",
-    "Example Gain",
-    "OpenGrid",
-    "1.0.0",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://github.com/MistaMin/OpenPluginSDK")
-.with_editor(true);
+pub static INFO: PluginInfo = PluginInfo::new("com.opengrid.example.editor-gain", "Example Gain", "OpenGrid", "1.0.0", Category::Utility, &PARAMS)
+    .with_url("https://github.com/MistaMin/OpenPluginSDK")
+    .with_editor(true);
 
 mod files {
     include!(concat!(env!("OUT_DIR"), "/presets.rs"));
@@ -394,53 +387,49 @@ impl Editor for GainEditor {
         let damage = self.damage.pending();
         let reach: Vec<DamageRect> = controls.iter().map(|c| self.reach(c)).collect();
         let meter_reach = DamageRect::from_tuple(lay.meter).expanded(METER_REACH * lay.scale);
-        let frame = self.canvas.frame_parts(scale, 0, plate, |dl, repaint| {
-            // A part that cannot reach into what is repainted is not even built. The canvas may
-            // repaint more than the damage (all of it at a new scale), so it is the one to ask.
-            let touched = |r: &DamageRect| repaint.touches(r);
-            let mut parts = Scene::new();
-            for (c, _) in controls.iter().zip(&reach).filter(|(_, r)| touched(r)) {
-                let (x, y, w, h) = c.area.bounds();
-                match c.kind {
-                    ControlKind::Knob => draw_knob(
-                        dl,
-                        x + w * 0.5,
-                        y + h * 0.5,
-                        w * 0.5,
-                        c.normalized(),
-                        "GAIN",
-                        &c.info.format(c.value()),
-                        "Brit",
-                        Color::RED,
-                    ),
-                    ControlKind::Toggle => {
-                        switches::draw_toggle(&mut parts, rect((x, y, w, h)), c.is_on(), switches::ToggleStyle::Bat, GlColor(0xffe08030));
-                        parts.text(
-                            openplugin::dri::goodlookindri::scene::Point::new(lay.legend.0, lay.legend.1),
-                            "WARM",
-                            GlColor(0xffffffff),
-                            11.0 * lay.scale,
-                            true,
-                        );
+        let frame = self.canvas.frame_parts(
+            scale,
+            0,
+            plate,
+            |dl, repaint| {
+                // A part that cannot reach into what is repainted is not even built. The canvas may
+                // repaint more than the damage (all of it at a new scale), so it is the one to ask.
+                let touched = |r: &DamageRect| repaint.touches(r);
+                let mut parts = Scene::new();
+                for (c, _) in controls.iter().zip(&reach).filter(|(_, r)| touched(r)) {
+                    let (x, y, w, h) = c.area.bounds();
+                    match c.kind {
+                        ControlKind::Knob => draw_knob(dl, x + w * 0.5, y + h * 0.5, w * 0.5, c.normalized(), "GAIN", &c.info.format(c.value()), "Brit", Color::RED),
+                        ControlKind::Toggle => {
+                            switches::draw_toggle(&mut parts, rect((x, y, w, h)), c.is_on(), switches::ToggleStyle::Bat, GlColor(0xffe08030));
+                            parts.text(
+                                openplugin::dri::goodlookindri::scene::Point::new(lay.legend.0, lay.legend.1),
+                                "WARM",
+                                GlColor(0xffffffff),
+                                11.0 * lay.scale,
+                                true,
+                            );
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
-            }
-            if touched(&meter_reach) {
-                meters::draw_led_ladder(&mut parts, rect(lay.meter), false, level_db, level_db, 16);
-            }
-            let ringed = controls.focused().filter(|&id| touched(&reach[id])).and_then(|id| controls.get(id));
-            if let Some(c) = ringed.filter(|_| keys_active) {
-                let (x, y, w, h) = c.area.bounds();
-                let ring = rect((x, y, w, h)).expanded(4.0 * lay.scale);
-                let color = GlColor(0xff5cc8ff);
-                match c.kind {
-                    ControlKind::Knob => parts.stroke_ellipse(ring, color, 2.0 * lay.scale),
-                    _ => parts.stroke_round(ring, 6.0 * lay.scale, color, 2.0 * lay.scale),
+                if touched(&meter_reach) {
+                    meters::draw_led_ladder(&mut parts, rect(lay.meter), false, level_db, level_db, 16);
                 }
-            }
-            dl.append(parts);
-        }, damage);
+                let ringed = controls.focused().filter(|&id| touched(&reach[id])).and_then(|id| controls.get(id));
+                if let Some(c) = ringed.filter(|_| keys_active) {
+                    let (x, y, w, h) = c.area.bounds();
+                    let ring = rect((x, y, w, h)).expanded(4.0 * lay.scale);
+                    let color = GlColor(0xff5cc8ff);
+                    match c.kind {
+                        ControlKind::Knob => parts.stroke_ellipse(ring, color, 2.0 * lay.scale),
+                        _ => parts.stroke_round(ring, 6.0 * lay.scale, color, 2.0 * lay.scale),
+                    }
+                }
+                dl.append(parts);
+            },
+            damage,
+        );
         self.damage.clear();
         frame
     }
@@ -634,7 +623,11 @@ mod tests {
             let w = got.width;
             let bad: Vec<usize> = (0..got.pixels.len()).filter(|&i| got.pixels[i] != expected[i]).collect();
             let bbox = bad.iter().fold((usize::MAX, usize::MAX, 0, 0), |b, &i| (b.0.min(i % w), b.1.min(i / w), b.2.max(i % w), b.3.max(i / w)));
-            assert!(bad.is_empty(), "{what}: the damaged frame differs from a full repaint in {} pixels, device bbox {bbox:?} at scale {scale} (damage {damage:?})", bad.len());
+            assert!(
+                bad.is_empty(),
+                "{what}: the damaged frame differs from a full repaint in {} pixels, device bbox {bbox:?} at scale {scale} (damage {damage:?})",
+                bad.len()
+            );
         }
     }
 

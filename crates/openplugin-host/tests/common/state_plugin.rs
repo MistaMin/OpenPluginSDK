@@ -7,21 +7,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use openplugin_core::{Category, ParamInfo, Plugin, PluginInfo, Unit};
 use openplugin_host::shell::{self, ShellInstance, STATE_OK, STATE_TOO_SMALL};
 
-pub static PARAMS: [ParamInfo; 2] = [
-    ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db),
-    ParamInfo::new("tone", "Tone", 0.0, 1.0, 0.5, Unit::None),
-];
+pub static PARAMS: [ParamInfo; 2] = [ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db), ParamInfo::new("tone", "Tone", 0.0, 1.0, 0.5, Unit::None)];
 
-pub static INFO: PluginInfo = PluginInfo::new(
-    "com.example.shell-state",
-    "Shell State",
-    "Test",
-    "0.1.0",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://example.com")
-.with_email("a@b.c");
+pub static INFO: PluginInfo = PluginInfo::new("com.example.shell-state", "Shell State", "Test", "0.1.0", Category::Utility, &PARAMS)
+    .with_url("https://example.com")
+    .with_email("a@b.c");
 
 /// While true, `save_state` spins (a slow save), up to a safety limit.
 pub static HOLD_SAVE: AtomicBool = AtomicBool::new(false);

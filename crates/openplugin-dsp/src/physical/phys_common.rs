@@ -144,11 +144,7 @@ impl LoopFilter {
         let w1 = 2.0 * PI * spec.f1 / spec.fs;
         let m = if spec.stiffness > 1e-9 { spec.sections.min(MAX_DISPERSION_SECTIONS) } else { 0 };
         let s = spec.s.clamp(0.0, 1.0);
-        let a_d = if m > 0 {
-            fit_dispersion(spec.stiffness, m, spec.f1, spec.fs, s)
-        } else {
-            0.0
-        };
+        let a_d = if m > 0 { fit_dispersion(spec.stiffness, m, spec.f1, spec.fs, s) } else { 0.0 };
         let tau_disp = m as f64 * allpass_tau(a_d, w1);
         let r = spec.loop_delay - loss_tau(s, w1) - if m > 0 { tau_disp } else { 0.0 };
         let n = if spec.tuned {
@@ -186,11 +182,7 @@ impl LoopFilter {
         let l = (1.0 - self.s) * v + self.s * self.lx1;
         self.lx1 = if v.abs() < FLUSH { 0.0 } else { v };
         let out = self.sign * self.rho * l;
-        if out.abs() < FLUSH {
-            0.0
-        } else {
-            out
-        }
+        if out.abs() < FLUSH { 0.0 } else { out }
     }
 
     /// Phase delay in samples of the filter chain at `w`.

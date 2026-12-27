@@ -12,14 +12,7 @@ use openplugin_targets::ClapAdapter;
 const FRAMES: u32 = 512;
 const NOTES: usize = 150;
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.test.overflow",
-    "Event Overflow",
-    "OpenGrid",
-    "0.0.1",
-    Category::Utility,
-    &[],
-)
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.overflow", "Event Overflow", "OpenGrid", "0.0.1", Category::Utility, &[])
     .with_url("https://github.com/MistaMin/OpenPluginSDK")
     .with_email("contact@mistamin.com")
     .with_instrument(true);
@@ -110,11 +103,7 @@ fn note_events() -> Vec<Slot> {
 
 fn midi_events() -> Vec<Slot> {
     let midi = |time: u32, status: u8, n: usize| {
-        Slot::from(&clap_event_midi {
-            header: header::<clap_event_midi>(time, EVENT_MIDI),
-            port_index: 0,
-            data: [status | (n / 100) as u8, (n % 100) as u8, 100],
-        })
+        Slot::from(&clap_event_midi { header: header::<clap_event_midi>(time, EVENT_MIDI), port_index: 0, data: [status | (n / 100) as u8, (n % 100) as u8, 100] })
     };
     let ons = (0..NOTES).map(|n| midi(n as u32, 0x90, n));
     let offs = (0..NOTES).map(|n| midi((NOTES + n) as u32, 0x80, n));
@@ -130,13 +119,7 @@ fn play(slots: Vec<Slot>) -> Seen {
     let mut left = vec![0.0f32; FRAMES as usize];
     let mut right = vec![0.0f32; FRAMES as usize];
     let mut channels = [left.as_mut_ptr(), right.as_mut_ptr()];
-    let mut output = clap_audio_buffer {
-        data32: channels.as_mut_ptr(),
-        data64: std::ptr::null_mut(),
-        channel_count: 2,
-        latency: 0,
-        constant_mask: 0,
-    };
+    let mut output = clap_audio_buffer { data32: channels.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: 2, latency: 0, constant_mask: 0 };
     let process = clap_process {
         steady_time: 0,
         frames_count: FRAMES,

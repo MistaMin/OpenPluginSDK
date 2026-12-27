@@ -24,19 +24,9 @@ use openplugin_port::{ScanOptions, scan};
 // ---------- the port ----------
 
 /// The port's table: the same two parameters as the old plugin, in the other order.
-static PORT_PARAMS: [ParamInfo; 2] = [
-    ParamInfo::new("warm", "Warm", 0.0, 1.0, 0.0, Unit::Toggle),
-    ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db),
-];
+static PORT_PARAMS: [ParamInfo; 2] = [ParamInfo::new("warm", "Warm", 0.0, 1.0, 0.0, Unit::Toggle), ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db)];
 
-static PORT_INFO: PluginInfo = PluginInfo::new(
-    "com.example.ported-gain",
-    "Ported Gain",
-    "Example",
-    "1.0.0",
-    Category::Utility,
-    &PORT_PARAMS,
-);
+static PORT_INFO: PluginInfo = PluginInfo::new("com.example.ported-gain", "Ported Gain", "Example", "1.0.0", Category::Utility, &PORT_PARAMS);
 
 const OWN_MAGIC: &[u8; 4] = b"PGv1";
 

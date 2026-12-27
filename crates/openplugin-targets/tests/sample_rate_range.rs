@@ -4,21 +4,12 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use openplugin_core::{
-    Category, ParamInfo, Plugin, PluginInfo, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE,
-};
+use openplugin_core::{Category, ParamInfo, Plugin, PluginInfo, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 use openplugin_targets::{lv2, ClapAdapter};
 
 static PARAMS: [ParamInfo; 0] = [];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.test.sample-rate",
-    "Sample Rate Probe",
-    "OpenGrid",
-    "0.0.1",
-    Category::Utility,
-    &PARAMS,
-);
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.sample-rate", "Sample Rate Probe", "OpenGrid", "0.0.1", Category::Utility, &PARAMS);
 
 struct RateProbe {
     prepared: Arc<AtomicU32>,
@@ -73,11 +64,7 @@ fn clap_activate_accepts_the_shared_range_and_rejects_just_outside_it() {
     for rate in [MIN_SAMPLE_RATE, 1_001.0, 1_234.567_8, 44_100.0, 48_000.0, MAX_SAMPLE_RATE] {
         shared.store(0, Ordering::Relaxed);
         assert!(adapter.activate(f64::from(rate), 1, 64), "{rate} Hz should activate");
-        assert_eq!(
-            f32::from_bits(shared.load(Ordering::Relaxed)),
-            rate,
-            "the plugin must be prepared at the host rate, not a substitute"
-        );
+        assert_eq!(f32::from_bits(shared.load(Ordering::Relaxed)), rate, "the plugin must be prepared at the host rate, not a substitute");
     }
 
     for rate in [
@@ -143,11 +130,7 @@ fn lv2_instantiates_at_the_shared_range_without_a_substitute_rate() {
         LV2_PREPARED.store(0, Ordering::Relaxed);
         let raw = (descriptor.instantiate)(descriptor, f64::from(rate), std::ptr::null(), std::ptr::null());
         assert!(!raw.is_null(), "{rate} Hz should instantiate");
-        assert_eq!(
-            f32::from_bits(LV2_PREPARED.load(Ordering::Relaxed)),
-            rate,
-            "the plugin must be prepared at the host rate, not a substitute"
-        );
+        assert_eq!(f32::from_bits(LV2_PREPARED.load(Ordering::Relaxed)), rate, "the plugin must be prepared at the host rate, not a substitute");
         (descriptor.cleanup)(raw);
     }
 
@@ -155,22 +138,10 @@ fn lv2_instantiates_at_the_shared_range_without_a_substitute_rate() {
     LV2_PREPARED.store(0, Ordering::Relaxed);
     let raw = (descriptor.instantiate)(descriptor, 0.0, std::ptr::null(), std::ptr::null());
     assert!(!raw.is_null(), "an unknown rate should instantiate");
-    assert_eq!(
-        f32::from_bits(LV2_PREPARED.load(Ordering::Relaxed)),
-        48_000.0,
-        "an unknown rate uses the 48 kHz default"
-    );
+    assert_eq!(f32::from_bits(LV2_PREPARED.load(Ordering::Relaxed)), 48_000.0, "an unknown rate uses the 48 kHz default");
     (descriptor.cleanup)(raw);
 
-    for rate in [
-        f64::from(MIN_SAMPLE_RATE) - 1.0,
-        f64::from(MAX_SAMPLE_RATE) + 1.0,
-        -1.0,
-        f64::NAN,
-        f64::INFINITY,
-        f64::MAX,
-        f64::NEG_INFINITY,
-    ] {
+    for rate in [f64::from(MIN_SAMPLE_RATE) - 1.0, f64::from(MAX_SAMPLE_RATE) + 1.0, -1.0, f64::NAN, f64::INFINITY, f64::MAX, f64::NEG_INFINITY] {
         LV2_PREPARED.store(0, Ordering::Relaxed);
         let raw = (descriptor.instantiate)(descriptor, rate, std::ptr::null(), std::ptr::null());
         assert!(raw.is_null(), "{rate} Hz should fail instantiation");

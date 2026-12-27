@@ -116,11 +116,7 @@ fn old_values_drop_on_the_worker_not_the_audio_thread() {
     let total = Arc::new(AtomicUsize::new(0));
     let make = {
         let (a, o, t) = (audio.clone(), on_audio.clone(), total.clone());
-        move || Tracked {
-            audio: a.clone(),
-            on_audio: o.clone(),
-            total: t.clone(),
-        }
+        move || Tracked { audio: a.clone(), on_audio: o.clone(), total: t.clone() }
     };
     let (mut loader, mut slot) = loader(make(), 4);
     let swaps = 50;
@@ -198,10 +194,13 @@ fn an_offline_wait_makes_every_result_live() {
     assert!(slot.wait_offline(Duration::ZERO), "nothing was submitted");
     for n in 1..=3 {
         let start = Instant::now();
-        while loader.submit(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            n
-        }).is_err() {
+        while loader
+            .submit(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                n
+            })
+            .is_err()
+        {
             assert!(start.elapsed() < WAIT);
             slot.poll();
             std::thread::yield_now();

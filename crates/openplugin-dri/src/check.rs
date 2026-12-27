@@ -44,15 +44,10 @@ pub fn check_gui<P: Plugin + Default>(make: EditorFactory) -> GuiReport {
     let heard = Rc::clone(&gestures);
     let Some(editor) = make(EditorHost::new(move |g| heard.borrow_mut().push(g))) else {
         let mut findings = record::stop().notes;
-        findings.push(Finding {
-            kind: FindingKind::NoEditor,
-            text: "The editor function returned None. End it with Panel::new(&INFO).open(host).".into(),
-            at: None,
-        });
+        findings.push(Finding { kind: FindingKind::NoEditor, text: "The editor function returned None. End it with Panel::new(&INFO).open(host).".into(), at: None });
         return GuiReport { findings, png: None };
     };
-    let mut bench =
-        Bench { editor, params: info.params, gestures, findings: Vec::new(), hidden: Vec::new(), when: "" };
+    let mut bench = Bench { editor, params: info.params, gestures, findings: Vec::new(), hidden: Vec::new(), when: "" };
     bench.editor.bind(plugin.editor_state());
     bench.set_all(|p| p.default);
     bench.editor.meters_changed(&levels);
@@ -301,7 +296,11 @@ impl Bench {
             };
             let text = format!(
                 "Parameter \"{}\" has {names} names but its range is {} to {}, so {wrong}. Give it the range {} to {}.",
-                param.id, param.min, param.max, param.min, param.min + (names - 1) as f32
+                param.id,
+                param.min,
+                param.max,
+                param.min,
+                param.min + (names - 1) as f32
             );
             self.add(FindingKind::BadChoices, text, None);
         }
@@ -348,10 +347,7 @@ impl Bench {
         if part == whole || (part.width, part.height) != (whole.width, whole.height) {
             return;
         }
-        let wrong: Vec<(usize, usize)> = (0..part.pixels.len())
-            .filter(|&i| part.pixels[i] != whole.pixels[i])
-            .map(|i| (i % part.width, i / part.width))
-            .collect();
+        let wrong: Vec<(usize, usize)> = (0..part.pixels.len()).filter(|&i| part.pixels[i] != whole.pixels[i]).map(|i| (i % part.width, i / part.width)).collect();
         let (x0, x1) = (wrong.iter().map(|p| p.0).min().unwrap_or(0), wrong.iter().map(|p| p.0).max().unwrap_or(0));
         let (y0, y1) = (wrong[0].1, wrong[wrong.len() - 1].1);
         let text = format!(
@@ -421,10 +417,7 @@ impl Bench {
                 }
             }
             if node.enabled && (r.w < 23.99 || r.h < 23.99) {
-                let text = format!(
-                    "The control for \"{name}\" is {:.0} x {:.0} points. Make its Area at least 24 x 24.",
-                    r.w, r.h
-                );
+                let text = format!("The control for \"{name}\" is {:.0} x {:.0} points. Make its Area at least 24 x 24.", r.w, r.h);
                 self.add(FindingKind::SmallTarget, text, Some(*r));
             }
         }
@@ -523,10 +516,7 @@ impl Bench {
                 None
             };
             if let Some((way, needs, has)) = cut {
-                let text = format!(
-                    "\"{name}\" is cut off: it needs {:.0} points{way} and has {has:.0}. Use a shorter name, or give it more room.",
-                    needs.ceil()
-                );
+                let text = format!("\"{name}\" is cut off: it needs {:.0} points{way} and has {has:.0}. Use a shorter name, or give it more room.", needs.ceil());
                 self.add(FindingKind::TextCut, text, Some(place));
             }
             if word.size < 9.99 {
@@ -548,19 +538,13 @@ impl Bench {
             if !word.missing.is_empty() {
                 let list: Vec<String> = word.missing.iter().map(|&c| format!("{c} (U+{:04X})", c as u32)).collect();
                 let what = if list.len() == 1 { "a character" } else { "characters" };
-                let text = format!(
-                    "\"{name}\" has {what} that its font does not have: {}. Write it another way, or use a font that has it.",
-                    list.join(", ")
-                );
+                let text = format!("\"{name}\" has {what} that its font does not have: {}. Write it another way, or use a font that has it.", list.join(", "));
                 self.add(FindingKind::NoGlyph, text, Some(place));
             }
             for (other, _) in &texts[i + 1..] {
                 let both = common(&seen, &other.seen);
                 if both.w > 1.0 && both.h > 1.0 {
-                    let text = format!(
-                        "The texts \"{name}\" and \"{}\" overlap at x {:.0}, y {:.0}. Move one, or shorten it.",
-                        other.text, both.x, both.y
-                    );
+                    let text = format!("The texts \"{name}\" and \"{}\" overlap at x {:.0}, y {:.0}. Move one, or shorten it.", other.text, both.x, both.y);
                     self.add(FindingKind::TextOverlap, text, Some(both));
                 }
             }
@@ -693,19 +677,10 @@ mod tests {
 
     const GAIN: ParamInfo = ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db);
     const MIX: ParamInfo = ParamInfo::new("mix", "Mix", 0.0, 100.0, 50.0, Unit::Percent);
-    static PARAMS: [ParamInfo; 3] = [
-        GAIN,
-        MIX,
-        ParamInfo::new("mode", "Mode", 0.0, 2.0, 0.0, Unit::Choice).with_choices(&["A", "B", "C"]),
-    ];
-    static WRONG: [ParamInfo; 3] = [
-        GAIN,
-        MIX,
-        ParamInfo::new("mode", "Mode", 0.0, 1.0, 0.0, Unit::Choice).with_choices(&["A", "B", "C"]),
-    ];
+    static PARAMS: [ParamInfo; 3] = [GAIN, MIX, ParamInfo::new("mode", "Mode", 0.0, 2.0, 0.0, Unit::Choice).with_choices(&["A", "B", "C"])];
+    static WRONG: [ParamInfo; 3] = [GAIN, MIX, ParamInfo::new("mode", "Mode", 0.0, 1.0, 0.0, Unit::Choice).with_choices(&["A", "B", "C"])];
     static INFO: PluginInfo = PluginInfo::new("test.check.toy", "Toy", "Test", "1", Category::Utility, &PARAMS);
-    static WRONG_INFO: PluginInfo =
-        PluginInfo::new("test.check.wrong", "Toy", "Test", "1", Category::Utility, &WRONG);
+    static WRONG_INFO: PluginInfo = PluginInfo::new("test.check.wrong", "Toy", "Test", "1", Category::Utility, &WRONG);
 
     struct Toy<const KIND: u8> {
         values: [f32; 3],
@@ -785,9 +760,12 @@ mod tests {
             _ => Area::rect(96.0, 40.0, 72.0, 92.0),
         };
         let keys = if FAULT == SMALL { 20.0 } else { 24.0 };
-        let mut controls = ControlSet::new(host)
-            .with(Control::knob(Area::rect(16.0, 40.0, 72.0, 92.0), 0, &PARAMS[0]))
-            .with(Control::key_bank(Area::rect(176.0, 12.0, 108.0, keys), 2, &PARAMS[2], false));
+        let mut controls = ControlSet::new(host).with(Control::knob(Area::rect(16.0, 40.0, 72.0, 92.0), 0, &PARAMS[0])).with(Control::key_bank(
+            Area::rect(176.0, 12.0, 108.0, keys),
+            2,
+            &PARAMS[2],
+            false,
+        ));
         match FAULT {
             MISSING => {}
             HIDDEN => record::hidden("mix"),

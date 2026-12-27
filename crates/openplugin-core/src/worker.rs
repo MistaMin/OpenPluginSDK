@@ -233,13 +233,7 @@ pub fn loader<T: Send + 'static>(initial: T, capacity: usize) -> (Loader<T>, Slo
     let (ready_tx, ready_rx) = spsc::channel::<T>(capacity);
     let (retired_tx, retired_rx) = spsc::channel::<T>(capacity);
     let counters = Arc::new(Counters::default());
-    let core: Box<dyn Task> = Box::new(Core {
-        jobs: job_rx,
-        ready: ready_tx,
-        retired: retired_rx,
-        waiting: None,
-        counters: counters.clone(),
-    });
+    let core: Box<dyn Task> = Box::new(Core { jobs: job_rx, ready: ready_tx, retired: retired_rx, waiting: None, counters: counters.clone() });
     let hosted = match ambient() {
         Some(executor) => executor.spawn(core),
         None => Err(core),
@@ -257,20 +251,8 @@ pub fn loader<T: Send + 'static>(initial: T, capacity: usize) -> (Loader<T>, Slo
         }
     };
     (
-        Loader {
-            jobs: job_tx,
-            counters: counters.clone(),
-            backend,
-        },
-        Slot {
-            current: initial,
-            ready: ready_rx,
-            retired: retired_tx,
-            stalled: None,
-            waker,
-            counters,
-            applied: 0,
-        },
+        Loader { jobs: job_tx, counters: counters.clone(), backend },
+        Slot { current: initial, ready: ready_rx, retired: retired_tx, stalled: None, waker, counters, applied: 0 },
     )
 }
 
@@ -363,10 +345,7 @@ impl<T: Send + 'static> Loader<T> {
     /// Jobs submitted and not yet finished running (queued or running).
     pub fn pending(&self) -> usize {
         let finished = self.counters.finished.load(Ordering::Acquire);
-        self.counters
-            .submitted
-            .load(Ordering::Acquire)
-            .saturating_sub(finished)
+        self.counters.submitted.load(Ordering::Acquire).saturating_sub(finished)
     }
 
     /// Jobs that panicked. Their results were discarded.

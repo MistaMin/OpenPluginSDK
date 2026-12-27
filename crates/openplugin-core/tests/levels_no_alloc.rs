@@ -45,11 +45,7 @@ fn calls(f: impl FnOnce()) -> usize {
 
 #[test]
 fn levels_and_push_allocate_nothing() {
-    assert_eq!(
-        calls(|| drop(black_box(Box::new(1u64)))),
-        2,
-        "the counter sees an allocation and a free"
-    );
+    assert_eq!(calls(|| drop(black_box(Box::new(1u64)))), 2, "the counter sees an allocation and a free");
     let (mut left, mut right) = ([0.5f32; 512], [f32::NAN; 512]);
     let io: [&mut [f32]; 2] = [&mut left, &mut right];
     let mut levels = Levels::default();

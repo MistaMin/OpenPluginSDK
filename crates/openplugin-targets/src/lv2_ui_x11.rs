@@ -327,9 +327,7 @@ unsafe extern "C" fn extension_data(uri: *const c_char) -> *const c_void {
 
 fn published() -> &'static [Lv2UiDescriptor; 2] {
     static DESCRIPTORS: OnceLock<[Lv2UiDescriptor; 2]> = OnceLock::new();
-    DESCRIPTORS.get_or_init(|| {
-        ui_uris().each_ref().map(|uri| Lv2UiDescriptor { uri: uri.as_ptr(), instantiate, cleanup, port_event, extension_data })
-    })
+    DESCRIPTORS.get_or_init(|| ui_uris().each_ref().map(|uri| Lv2UiDescriptor { uri: uri.as_ptr(), instantiate, cleanup, port_event, extension_data }))
 }
 
 /// `lv2ui_descriptor`. Once [`set_editor`] ran, index 0 is the editor and index 1 the same editor

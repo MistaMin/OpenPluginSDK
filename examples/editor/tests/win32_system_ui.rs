@@ -72,7 +72,12 @@ mod win {
             self.ask = true;
         }
         fn take_file_dialog(&mut self) -> Option<FileDialog> {
-            std::mem::take(&mut self.ask).then(|| FileDialog { tag: 7, title: "Choose an audio file".into(), extensions: vec!["wav".into(), "aiff".into()], multiple: false })
+            std::mem::take(&mut self.ask).then(|| FileDialog {
+                tag: 7,
+                title: "Choose an audio file".into(),
+                extensions: vec!["wav".into(), "aiff".into()],
+                multiple: false,
+            })
         }
         fn file_dialog_done(&mut self, tag: u32, paths: Option<Vec<PathBuf>>) {
             assert_eq!(tag, 7);
@@ -228,7 +233,8 @@ mod win {
                     std::thread::sleep(Duration::from_millis(1500));
                     match testing::capture_window(window(dialog)) {
                         Some(b) => {
-                            r.lines.push(format!("open dialog {:?}: {} x {} pixels, {} colours", testing::text(window(dialog)), b.width, b.height, colours(&b)));
+                            r.lines
+                                .push(format!("open dialog {:?}: {} x {} pixels, {} colours", testing::text(window(dialog)), b.width, b.height, colours(&b)));
                             save("sysui_open_dialog.bmp", &b);
                         }
                         None => r.failures.push("the open dialog could not be captured".into()),

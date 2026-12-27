@@ -68,7 +68,17 @@ pub(super) fn place(at: (i32, i32), size: (u32, u32), screen: (i32, i32)) -> (i3
 
 /// Send `width` x `height` pixels to a window. False when the connection is lost.
 #[allow(clippy::too_many_arguments)]
-fn put_image(conn: &RustConnection, format: &PixelFormat, gc: u32, max_request: usize, buf: &mut Vec<u8>, window: Window, pixels: &[u32], width: usize, height: usize) -> bool {
+fn put_image(
+    conn: &RustConnection,
+    format: &PixelFormat,
+    gc: u32,
+    max_request: usize,
+    buf: &mut Vec<u8>,
+    window: Window,
+    pixels: &[u32],
+    width: usize,
+    height: usize,
+) -> bool {
     if width == 0 || height == 0 || pixels.len() < width * height {
         return true;
     }
@@ -94,11 +104,7 @@ fn put_image(conn: &RustConnection, format: &PixelFormat, gc: u32, max_request: 
 impl EditorView {
     /// Points in device pixels, rounded up, at least one.
     pub(super) fn px(&self, points: f32) -> u32 {
-        if points.is_finite() {
-            ((points * self.scale).ceil() as u32).clamp(1, MAX_SIDE)
-        } else {
-            1
-        }
+        if points.is_finite() { ((points * self.scale).ceil() as u32).clamp(1, MAX_SIDE) } else { 1 }
     }
 
     /// An atom by name; zero when the server gives none.
@@ -136,7 +142,9 @@ impl EditorView {
         let parent = if kind.is_some() { self.root } else { self.window };
         let clamp = |v: i32| v.clamp(-32768, 32767) as i16;
         let side = |v: u32| v.clamp(1, MAX_SIDE) as u16;
-        let made = self.conn.create_window(self.format.depth, id, parent, clamp(at.0), clamp(at.1), side(size.0), side(size.1), 0, WindowClass::INPUT_OUTPUT, self.visual, &aux);
+        let made =
+            self.conn
+                .create_window(self.format.depth, id, parent, clamp(at.0), clamp(at.1), side(size.0), side(size.1), 0, WindowClass::INPUT_OUTPUT, self.visual, &aux);
         match made.map(|cookie| cookie.check()) {
             Ok(Ok(())) => {}
             Ok(Err(x11rb::errors::ReplyError::X11Error(_))) => return None,

@@ -67,7 +67,12 @@ fn values(unit: AudioComponentInstance, table: &[(u32, String)]) -> Vec<ParamVal
         .iter()
         .filter_map(|(id, name)| {
             let mut v = 0f32;
-            (unsafe { AudioUnitGetParameter(unit, *id, AU_SCOPE_GLOBAL, 0, &mut v) } == 0).then(|| ParamValue { id: *id, name: name.clone(), plain: f64::from(v), normalized: None })
+            (unsafe { AudioUnitGetParameter(unit, *id, AU_SCOPE_GLOBAL, 0, &mut v) } == 0).then(|| ParamValue {
+                id: *id,
+                name: name.clone(),
+                plain: f64::from(v),
+                normalized: None,
+            })
         })
         .collect()
 }
@@ -90,7 +95,11 @@ fn class_info(unit: AudioComponentInstance) -> Result<Vec<u8>, String> {
         return Err("the ClassInfo dictionary would not serialise".into());
     }
     let len = unsafe { CFDataGetLength(data) }.max(0) as usize;
-    let out = if len > MAX_BLOB { Err("the state is larger than the blob limit".to_string()) } else { Ok(unsafe { std::slice::from_raw_parts(CFDataGetBytePtr(data), len) }.to_vec()) };
+    let out = if len > MAX_BLOB {
+        Err("the state is larger than the blob limit".to_string())
+    } else {
+        Ok(unsafe { std::slice::from_raw_parts(CFDataGetBytePtr(data), len) }.to_vec())
+    };
     unsafe { CFRelease(data) };
     out
 }
@@ -167,13 +176,17 @@ pub fn capture(job: &Job, sink: &mut Sink) -> Result<(), String> {
         }
         let preset = unsafe { *p };
         let name = cf_to_string(preset.preset_name);
-        let st = unsafe { AudioUnitSetProperty(inst, AU_PROP_PRESENT_PRESET, AU_SCOPE_GLOBAL, 0, (&preset as *const AUPreset).cast(), std::mem::size_of::<AUPreset>() as u32) };
+        let st = unsafe {
+            AudioUnitSetProperty(inst, AU_PROP_PRESENT_PRESET, AU_SCOPE_GLOBAL, 0, (&preset as *const AUPreset).cast(), std::mem::size_of::<AUPreset>() as u32)
+        };
         if st != 0 {
             sink.notes.push(format!("preset {name:?} would not load ({st})"));
             continue;
         }
         match class_info(inst) {
-            Ok(b) => sink.add(&name, "factory-preset", Some(format!("factory-preset:{}", preset.preset_number)), vec![("au-classinfo", b)], values(inst, &table), Vec::new())?,
+            Ok(b) => {
+                sink.add(&name, "factory-preset", Some(format!("factory-preset:{}", preset.preset_number)), vec![("au-classinfo", b)], values(inst, &table), Vec::new())?
+            }
             Err(e) => sink.notes.push(format!("preset {name:?}: {e}")),
         }
     }

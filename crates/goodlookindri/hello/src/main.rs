@@ -49,10 +49,15 @@ impl App for Hello {
                 changed
             }
             Event::MouseDown { x, y } => {
-                if let Some(i) = Self::hit(x, y) { self.drag = Some((i, y, self.target[i])); }
+                if let Some(i) = Self::hit(x, y) {
+                    self.drag = Some((i, y, self.target[i]));
+                }
                 true
             }
-            Event::MouseUp { .. } => { self.drag = None; true }
+            Event::MouseUp { .. } => {
+                self.drag = None;
+                true
+            }
             Event::MouseWheel { .. } | Event::Key { .. } => false,
             Event::Tick { dt } => {
                 let mut moving = false;
@@ -91,15 +96,27 @@ fn main() {
             let path = args.get(1).cloned().unwrap_or_else(|| "hello.ppm".into());
             let scale = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1.0);
             let mut app = Hello::new();
-            for _ in 0..120 { app.event(Event::Tick { dt: 1.0 / 60.0 }); }
+            for _ in 0..120 {
+                app.event(Event::Tick { dt: 1.0 / 60.0 });
+            }
             let fb = render_offscreen(&mut app, W, H, scale);
             match std::fs::write(&path, fb.to_ppm()) {
-                Ok(()) => { println!("wrote {} ({}x{})", path, fb.width, fb.height); 0 }
-                Err(e) => { eprintln!("{}: {}", path, e); 1 }
+                Ok(()) => {
+                    println!("wrote {} ({}x{})", path, fb.width, fb.height);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{}: {}", path, e);
+                    1
+                }
             }
         }
         other => {
-            let smoke_ms = if other == Some("--smoke") { Some(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(800)) } else { None };
+            let smoke_ms = if other == Some("--smoke") {
+                Some(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(800))
+            } else {
+                None
+            };
             run(Config { title: "GoodLookin DRI shell".into(), width: W, height: H, smoke_ms }, Box::new(Hello::new()))
         }
     };

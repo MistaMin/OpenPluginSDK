@@ -19,14 +19,7 @@ static PARAMS: [ParamInfo; 4] = [
     ParamInfo::new("listen", "Listen to removed", 0.0, 1.0, 0.0, Unit::Toggle),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "test.denoise",
-    "Test Denoiser",
-    "test",
-    "0",
-    Category::Other,
-    &PARAMS,
-);
+static INFO: PluginInfo = PluginInfo::new("test.denoise", "Test Denoiser", "test", "0", Category::Other, &PARAMS);
 
 struct Denoiser {
     repair: SpectralRepair,
@@ -65,11 +58,7 @@ impl Denoiser {
 
     fn apply(&mut self) {
         let v = self.values;
-        let base = if self.music {
-            RepairParams::music()
-        } else {
-            RepairParams::default()
-        };
+        let base = if self.music { RepairParams::music() } else { RepairParams::default() };
         self.repair.set_params(RepairParams {
             amount_db: v[0],
             over_subtraction: v[1],
@@ -132,8 +121,7 @@ impl Plugin for Denoiser {
         if self.channels == 2 && io.len() >= 2 {
             let (left_slice, right_slice) = io.split_at_mut(1);
             let n = frames.min(left_slice[0].len()).min(right_slice[0].len());
-            self.repair
-                .process_stereo(&mut left_slice[0][..n], &mut right_slice[0][..n]);
+            self.repair.process_stereo(&mut left_slice[0][..n], &mut right_slice[0][..n]);
             return;
         }
         for (ch, buf) in io.iter_mut().enumerate().take(self.channels) {

@@ -45,12 +45,7 @@ pub struct WindowRms {
 impl WindowRms {
     /// A window of `window` samples (at least 1). Allocates.
     pub fn new(window: usize) -> Self {
-        Self {
-            squares: vec![0.0; window.max(1)],
-            index: 0,
-            sum: 0.0,
-            fresh: 0.0,
-        }
+        Self { squares: vec![0.0; window.max(1)], index: 0, sum: 0.0, fresh: 0.0 }
     }
 
     /// Clears the window.

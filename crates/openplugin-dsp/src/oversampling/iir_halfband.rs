@@ -71,16 +71,8 @@ impl IirHalfband {
     /// attenuation `stopband_db` (10 to 130). The stop band starts at
     /// `sample_rate - passband_hz`. Does not allocate, but is for `prepare`,
     /// not for the audio thread.
-    pub fn design(
-        sample_rate: f64,
-        passband_hz: f64,
-        stopband_db: f64,
-    ) -> Result<Self, IirHalfbandError> {
-        if !(sample_rate.is_finite()
-            && passband_hz > 0.0
-            && passband_hz < sample_rate / 2.0
-            && (10.0..=130.0).contains(&stopband_db))
-        {
+    pub fn design(sample_rate: f64, passband_hz: f64, stopband_db: f64) -> Result<Self, IirHalfbandError> {
+        if !(sample_rate.is_finite() && passband_hz > 0.0 && passband_hz < sample_rate / 2.0 && (10.0..=130.0).contains(&stopband_db)) {
             return Err(IirHalfbandError::BadSpec);
         }
         // Closer to Nyquist the series below is not accurate.
@@ -141,10 +133,7 @@ impl IirHalfband {
     /// is twice this).
     pub fn group_delay_base_samples(&self, freq_hz: f64, sample_rate: f64) -> f64 {
         let cos = (TAU * freq_hz / sample_rate).cos();
-        let sections: f64 = self.coeffs[..self.count]
-            .iter()
-            .map(|a| (1.0 - a * a) / (1.0 + 2.0 * a * cos + a * a))
-            .sum();
+        let sections: f64 = self.coeffs[..self.count].iter().map(|a| (1.0 - a * a) / (1.0 + 2.0 * a * cos + a * a)).sum();
         // The two branches average, and the odd one is half a base sample late.
         0.5 * sections + 0.25
     }
@@ -222,14 +211,7 @@ const WAVE_MIN: usize = MAX_COEFFS / 2;
 /// same place in `A0` and `A1` are a pair with one lane each. Pair `j` works `j` samples behind the
 /// first, so in one step no pair waits for another.
 #[inline(never)] // keeps the callers small for short blocks
-fn wave(
-    coeffs: &[f64; MAX_COEFFS],
-    count: usize,
-    state: &mut [[f64; 2]; MAX_COEFFS],
-    n: usize,
-    read: impl FnMut(usize) -> [f64; 2],
-    write: impl FnMut(usize, [f64; 2]),
-) {
+fn wave(coeffs: &[f64; MAX_COEFFS], count: usize, state: &mut [[f64; 2]; MAX_COEFFS], n: usize, read: impl FnMut(usize) -> [f64; 2], write: impl FnMut(usize, [f64; 2])) {
     match count.div_ceil(2) {
         1 => pairs::<1>(coeffs, count, state, n, read, write),
         2 => pairs::<2>(coeffs, count, state, n, read, write),
@@ -455,14 +437,8 @@ mod tests {
         ] {
             assert_eq!(IirHalfband::design(rate, edge, db).unwrap_err(), IirHalfbandError::BadSpec);
         }
-        assert_eq!(
-            IirHalfband::design(48_000.0, 23_999.0, 120.0).unwrap_err(),
-            IirHalfbandError::TooSteep
-        );
-        assert_eq!(
-            IirHalfband::design(48_000.0, 23_999.9, 10.0).unwrap_err(),
-            IirHalfbandError::TooSteep
-        );
+        assert_eq!(IirHalfband::design(48_000.0, 23_999.0, 120.0).unwrap_err(), IirHalfbandError::TooSteep);
+        assert_eq!(IirHalfband::design(48_000.0, 23_999.9, 10.0).unwrap_err(), IirHalfbandError::TooSteep);
     }
 
     #[test]

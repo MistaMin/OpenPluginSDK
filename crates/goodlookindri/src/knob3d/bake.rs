@@ -92,7 +92,23 @@ impl Grid {
             Cell {
                 gx: s.gx,
                 gy: s.gy,
-                b: [sq(m.diff.x), sq(m.diff.y), sq(m.diff.z), sq(m.f0.x), sq(m.f0.y), sq(m.f0.z), q8(m.rough), q8(m.aniso), q8(m.coat), q8(m.sheen), q8(m.trans), bump(s.bx), bump(s.by), q8(s.ao), ((s.curv / (2.0 * CURV)).clamp(-0.5, 0.5) * 254.0 + 127.5) as u8],
+                b: [
+                    sq(m.diff.x),
+                    sq(m.diff.y),
+                    sq(m.diff.z),
+                    sq(m.f0.x),
+                    sq(m.f0.y),
+                    sq(m.f0.z),
+                    q8(m.rough),
+                    q8(m.aniso),
+                    q8(m.coat),
+                    q8(m.sheen),
+                    q8(m.trans),
+                    bump(s.bx),
+                    bump(s.by),
+                    q8(s.ao),
+                    ((s.curv / (2.0 * CURV)).clamp(-0.5, 0.5) * 254.0 + 127.5) as u8,
+                ],
             }
         });
         let fk = (36.0 / r).clamp(0.5, 2.0);
@@ -172,7 +188,15 @@ impl Surface for Grid {
             by: bump(o[12]),
             ao: o[13],
             curv: (o[14] * 255.0 - 127.0) / 254.0 * 2.0 * CURV,
-            mat: Mat { diff: v3(o[0] * o[0], o[1] * o[1], o[2] * o[2]), f0: v3(o[3] * o[3], o[4] * o[4], o[5] * o[5]), rough: o[6], aniso: o[7], coat: o[8], sheen: o[9], trans: o[10] },
+            mat: Mat {
+                diff: v3(o[0] * o[0], o[1] * o[1], o[2] * o[2]),
+                f0: v3(o[3] * o[3], o[4] * o[4], o[5] * o[5]),
+                rough: o[6],
+                aniso: o[7],
+                coat: o[8],
+                sheen: o[9],
+                trans: o[10],
+            },
         }
     }
     fn floor_ao(&self, x: f32, y: f32, _rot: f32) -> f32 {

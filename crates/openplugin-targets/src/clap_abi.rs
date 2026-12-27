@@ -396,29 +396,14 @@ pub struct clap_plugin_audio_ports_config {
 #[repr(C)]
 pub struct clap_plugin_audio_ports_config_info {
     pub current_config: Option<unsafe extern "C" fn(plugin: *const clap_plugin) -> u32>,
-    pub get: Option<
-        unsafe extern "C" fn(
-            plugin: *const clap_plugin,
-            config_id: u32,
-            port_index: u32,
-            is_input: bool,
-            info: *mut clap_audio_port_info,
-        ) -> bool,
-    >,
+    pub get: Option<unsafe extern "C" fn(plugin: *const clap_plugin, config_id: u32, port_index: u32, is_input: bool, info: *mut clap_audio_port_info) -> bool>,
 }
 
 #[repr(C)]
 pub struct clap_plugin_surround {
     pub is_channel_mask_supported: Option<unsafe extern "C" fn(plugin: *const clap_plugin, channel_mask: u64) -> bool>,
-    pub get_channel_map: Option<
-        unsafe extern "C" fn(
-            plugin: *const clap_plugin,
-            is_input: bool,
-            port_index: u32,
-            channel_map: *mut u8,
-            channel_map_capacity: u32,
-        ) -> u32,
-    >,
+    pub get_channel_map:
+        Option<unsafe extern "C" fn(plugin: *const clap_plugin, is_input: bool, port_index: u32, channel_map: *mut u8, channel_map_capacity: u32) -> u32>,
 }
 
 #[repr(C)]
@@ -430,14 +415,7 @@ pub struct clap_ambisonic_config {
 #[repr(C)]
 pub struct clap_plugin_ambisonic {
     pub is_config_supported: Option<unsafe extern "C" fn(plugin: *const clap_plugin, config: *const clap_ambisonic_config) -> bool>,
-    pub get_config: Option<
-        unsafe extern "C" fn(
-            plugin: *const clap_plugin,
-            is_input: bool,
-            port_index: u32,
-            config: *mut clap_ambisonic_config,
-        ) -> bool,
-    >,
+    pub get_config: Option<unsafe extern "C" fn(plugin: *const clap_plugin, is_input: bool, port_index: u32, config: *mut clap_ambisonic_config) -> bool>,
 }
 
 /// Song position at the start of a block, or as a transport event.

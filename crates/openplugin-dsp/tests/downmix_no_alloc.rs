@@ -51,12 +51,7 @@ static A: Counting = Counting;
 
 #[test]
 fn downmix_and_upmix_do_not_allocate() {
-    let mut dm = Downmix::for_layout(
-        SpeakerLayout::Surround714,
-        DownmixTarget::Stereo,
-        MixSettings::default(),
-    )
-    .unwrap();
+    let mut dm = Downmix::for_layout(SpeakerLayout::Surround714, DownmixTarget::Stereo, MixSettings::default()).unwrap();
     let mut up = Upmix::for_layout(SpeakerLayout::Surround714, UpmixSettings::default()).unwrap();
     let surround = vec![vec![0.25f32; 512]; 12];
     let srefs: Vec<&[f32]> = surround.iter().map(|v| v.as_slice()).collect();
@@ -81,16 +76,8 @@ fn downmix_and_upmix_do_not_allocate() {
         dm.process(&srefs, &mut stereo);
         up.process(&sin_refs, &mut wrefs);
         if i % 10 == 0 {
-            dm.set_settings(MixSettings {
-                centre_db: -4.5,
-                lfe_db: 0.0,
-                normalize: Normalize::Peak,
-                ..MixSettings::default()
-            });
-            up.set_settings(UpmixSettings {
-                centre_db: -3.0,
-                ..UpmixSettings::default()
-            });
+            dm.set_settings(MixSettings { centre_db: -4.5, lfe_db: 0.0, normalize: Normalize::Peak, ..MixSettings::default() });
+            up.set_settings(UpmixSettings { centre_db: -3.0, ..UpmixSettings::default() });
         }
     }
     ARMED.with(|a| a.set(false));

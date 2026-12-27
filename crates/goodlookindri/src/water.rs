@@ -7,25 +7,55 @@ use crate::design::{find_style, Item, KnobStyle};
 use crate::scene::{Point, Rect, WaterCmd};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WaterResult { Ok, InvalidBounds, InvalidValue, InvalidColor, UnsupportedStyle }
+pub enum WaterResult {
+    Ok,
+    InvalidBounds,
+    InvalidValue,
+    InvalidColor,
+    UnsupportedStyle,
+}
 
-fn circle(c: Point, r: f32) -> Rect { Rect::new(c.x - r, c.y - r, r * 2.0, r * 2.0) }
+fn circle(c: Point, r: f32) -> Rect {
+    Rect::new(c.x - r, c.y - r, r * 2.0, r * 2.0)
+}
 fn radial(c: Point, r: f32, a: f64) -> Point {
     Point::new(c.x + (a.sin() as f32) * r, c.y - (a.cos() as f32) * r)
 }
 fn valid(b: Rect) -> bool {
-    b.x.is_finite() && b.y.is_finite() && b.w.is_finite() && b.h.is_finite()
-        && b.x.abs() <= 8192.0 && b.y.abs() <= 8192.0 && b.w >= 20.0 && b.h >= 20.0 && b.w <= 4096.0 && b.h <= 4096.0
+    b.x.is_finite()
+        && b.y.is_finite()
+        && b.w.is_finite()
+        && b.h.is_finite()
+        && b.x.abs() <= 8192.0
+        && b.y.abs() <= 8192.0
+        && b.w >= 20.0
+        && b.h >= 20.0
+        && b.w <= 4096.0
+        && b.h <= 4096.0
 }
-fn mix(a: Color, b: Color, t: f64) -> Color { a.mix(b, t as f32) }
+fn mix(a: Color, b: Color, t: f64) -> Color {
+    a.mix(b, t as f32)
+}
 
 pub fn brit_knob(out: &mut Vec<WaterCmd>, bounds: Rect, proportion: f64, item: &Item, enabled: bool) -> WaterResult {
-    if !valid(bounds) { return WaterResult::InvalidBounds; }
-    if !proportion.is_finite() { return WaterResult::InvalidValue; }
-    let Some(st) = find_style(&item.style) else { return WaterResult::UnsupportedStyle; };
-    if st.style != KnobStyle::Brit { return WaterResult::UnsupportedStyle; }
-    let Some(mut base) = Color::from_hex(&item.colour) else { return WaterResult::InvalidColor; };
-    if !enabled { base = Color(0xff697170); }
+    if !valid(bounds) {
+        return WaterResult::InvalidBounds;
+    }
+    if !proportion.is_finite() {
+        return WaterResult::InvalidValue;
+    }
+    let Some(st) = find_style(&item.style) else {
+        return WaterResult::UnsupportedStyle;
+    };
+    if st.style != KnobStyle::Brit {
+        return WaterResult::UnsupportedStyle;
+    }
+    let Some(mut base) = Color::from_hex(&item.colour) else {
+        return WaterResult::InvalidColor;
+    };
+    if !enabled {
+        base = Color(0xff697170);
+    }
     let pi = std::f64::consts::PI;
     let d = bounds.w.min(bounds.h);
     let r = d / 2.0;
@@ -67,7 +97,9 @@ pub fn brit_knob(out: &mut Vec<WaterCmd>, bounds: Rect, proportion: f64, item: &
 }
 
 pub fn panel(out: &mut Vec<WaterCmd>, bounds: Rect, plate: &crate::design::Faceplate) -> WaterResult {
-    if !valid(bounds) { return WaterResult::InvalidBounds; }
+    if !valid(bounds) {
+        return WaterResult::InvalidBounds;
+    }
     out.push(WaterCmd::GradientPanel { rect: bounds, radius: 3.0, top: Color(plate.panel_top), bottom: Color(plate.panel_bottom) });
     out.push(WaterCmd::StrokePanel { rect: bounds, radius: 3.0, color: Color(plate.border), width: 1.0 });
     WaterResult::Ok

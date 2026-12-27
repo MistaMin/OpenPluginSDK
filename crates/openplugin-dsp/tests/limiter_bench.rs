@@ -33,11 +33,7 @@ impl LimiterBench {
 
 impl Plugin for LimiterBench {
     fn info(&self) -> &'static PluginInfo {
-        if self.true_peak {
-            &LIMITER_INFO
-        } else {
-            &SAMPLE_INFO
-        }
+        if self.true_peak { &LIMITER_INFO } else { &SAMPLE_INFO }
     }
     fn prepare(&mut self, sample_rate: f32, _max_block: usize, channels: usize) {
         self.limiter = Limiter::prepare(sample_rate, channels, 1.5, 80.0);

@@ -114,14 +114,7 @@ fn perf(filter: Option<&str>) {
     println!("build: {}", if cfg!(debug_assertions) { "DEBUG (numbers are meaningless)" } else { "release" });
     println!("{:<13} {:<42} {:>10} {:>10} {:>10}", "group", "case", "us/block", "ns/frame", "p99 us");
     for r in &rows {
-        println!(
-            "{:<13} {:<42} {:>10.3} {:>10.3} {:>10.3}",
-            r.group,
-            r.label,
-            r.us,
-            r.us * 1000.0 / BLOCK as f64,
-            r.p99_us
-        );
+        println!("{:<13} {:<42} {:>10.3} {:>10.3} {:>10.3}", r.group, r.label, r.us, r.us * 1000.0 / BLOCK as f64, r.p99_us);
     }
 }
 

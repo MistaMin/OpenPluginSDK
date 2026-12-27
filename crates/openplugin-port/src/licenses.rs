@@ -18,28 +18,11 @@ use serde::Deserialize;
 /// ```
 /// assert!(openplugin_port::licenses::ALLOWED.contains(&"MIT"));
 /// ```
-pub const ALLOWED: [&str; 10] = [
-    "MIT",
-    "Apache-2.0",
-    "BSD-2-Clause",
-    "BSD-3-Clause",
-    "ISC",
-    "Zlib",
-    "Unicode-3.0",
-    "Unlicense",
-    "CC0-1.0",
-    "0BSD",
-];
+pub const ALLOWED: [&str; 10] = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0", "Unlicense", "CC0-1.0", "0BSD"];
 
 /// Where plugins run. Without this list cargo also names crates for UEFI or the web, which no
 /// plugin contains.
-const PLATFORMS: [&str; 5] = [
-    "aarch64-apple-darwin",
-    "x86_64-apple-darwin",
-    "x86_64-pc-windows-msvc",
-    "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu",
-];
+const PLATFORMS: [&str; 5] = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
 
 /// What a release needs that is not a crate, so [`collect`] cannot see it.
 ///
@@ -221,8 +204,7 @@ fn files_of(package: &Package) -> Vec<(String, String)> {
     let ours = package.source.as_ref().is_none_or(|s| s.starts_with("git+"));
     let above = if ours { own.ancestors().position(|d| d.join(".git").exists()).unwrap_or(0) } else { 0 };
     for dir in own.ancestors().take(above + 1) {
-        let mut names: Vec<String> =
-            std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+        let mut names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
         names.sort();
         for name in names {
             let upper = name.to_ascii_uppercase();
@@ -359,12 +341,15 @@ mod tests {
 
     #[test]
     fn only_normal_dependencies_and_each_text_once() {
-        let f = Folder::new("once", &[
-            ("registry/a/LICENSE", "The text.\r\nIts end.\r\n"),
-            ("registry/b/LICENCE.md", "The text.\nIts end."),
-            ("registry/b/NOTICE", "A notice."),
-            ("registry/tests/LICENSE", "Not in the program."),
-        ]);
+        let f = Folder::new(
+            "once",
+            &[
+                ("registry/a/LICENSE", "The text.\r\nIts end.\r\n"),
+                ("registry/b/LICENCE.md", "The text.\nIts end."),
+                ("registry/b/NOTICE", "A notice."),
+                ("registry/tests/LICENSE", "Not in the program."),
+            ],
+        );
         let text = texts(
             &f.metadata(&[
                 ("b", "registry/b", Some("Apache-2.0"), None),
@@ -383,14 +368,17 @@ mod tests {
 
     #[test]
     fn faults_name_the_crate() {
-        let f = Folder::new("faults", &[
-            // The text above the registry's crates is not theirs.
-            ("registry/LICENSE", "Somebody else's."),
-            ("registry/copyleft/COPYING", "The GPL."),
-            ("registry/file-only/LEGAL.txt", "Own words."),
-            ("registry/silent/LICENSE", "A text."),
-            ("registry/notice/NOTICE", "Only a notice."),
-        ]);
+        let f = Folder::new(
+            "faults",
+            &[
+                // The text above the registry's crates is not theirs.
+                ("registry/LICENSE", "Somebody else's."),
+                ("registry/copyleft/COPYING", "The GPL."),
+                ("registry/file-only/LEGAL.txt", "Own words."),
+                ("registry/silent/LICENSE", "A text."),
+                ("registry/notice/NOTICE", "Only a notice."),
+            ],
+        );
         let metadata = f.metadata(&[
             ("copyleft", "registry/copyleft", Some("GPL-3.0"), None),
             ("file-only", "registry/file-only", None, None),
@@ -419,15 +407,18 @@ mod tests {
 
     #[test]
     fn a_crate_from_a_path_takes_the_nearest_text_above_it() {
-        let f = Folder::new("path", &[
-            ("LICENSE", "Outside of the checkout."),
-            ("repo/.git/HEAD", ""),
-            ("repo/LICENSE", "Of the checkout."),
-            ("repo/crates/ui/LICENSE", "Of the user interface."),
-            ("repo/crates/ui/shell/NOTICE", "Of the shell."),
-            ("bare/.git/HEAD", ""),
-            ("bare/crate/Cargo.toml", ""),
-        ]);
+        let f = Folder::new(
+            "path",
+            &[
+                ("LICENSE", "Outside of the checkout."),
+                ("repo/.git/HEAD", ""),
+                ("repo/LICENSE", "Of the checkout."),
+                ("repo/crates/ui/LICENSE", "Of the user interface."),
+                ("repo/crates/ui/shell/NOTICE", "Of the shell."),
+                ("bare/.git/HEAD", ""),
+                ("bare/crate/Cargo.toml", ""),
+            ],
+        );
         let text = |folder| texts(&f.metadata(&[("x", folder, Some("MIT"), None)]), &[]);
         let shell = text("repo/crates/ui/shell").unwrap();
         assert!(shell.contains("Of the shell.") && shell.contains("Of the user interface.") && !shell.contains("Of the checkout."), "{shell}");

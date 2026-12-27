@@ -35,10 +35,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 fn check_output(format: &str, layout: &str, channel: usize, code: u8, samples: &[f32]) {
     for (n, &v) in samples.iter().enumerate() {
         if v >= MISMATCH - 1.0 {
-            panic!(
-                "{format} {layout}: host channel {channel} (code {code}) sample {n}: the plugin expected a different input tag, got {}",
-                v - MISMATCH
-            );
+            panic!("{format} {layout}: host channel {channel} (code {code}) sample {n}: the plugin expected a different input tag, got {}", v - MISMATCH);
         }
         assert_eq!(v, out_tag(code), "{format} {layout}: host channel {channel} (code {code}) sample {n} holds the output tag of another role");
     }
@@ -124,20 +121,9 @@ impl Clap {
         let mut outputs = vec![vec![7.0f32; FRAMES]; input.len()];
         let mut in_ptrs: Vec<*mut f32> = inputs.iter_mut().map(|c| c.as_mut_ptr()).collect();
         let mut out_ptrs: Vec<*mut f32> = outputs.iter_mut().map(|c| c.as_mut_ptr()).collect();
-        let audio_in = clap_audio_buffer {
-            data32: in_ptrs.as_mut_ptr(),
-            data64: std::ptr::null_mut(),
-            channel_count: input.len() as u32,
-            latency: 0,
-            constant_mask: 0,
-        };
-        let mut audio_out = clap_audio_buffer {
-            data32: out_ptrs.as_mut_ptr(),
-            data64: std::ptr::null_mut(),
-            channel_count: input.len() as u32,
-            latency: 0,
-            constant_mask: 0,
-        };
+        let audio_in = clap_audio_buffer { data32: in_ptrs.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: input.len() as u32, latency: 0, constant_mask: 0 };
+        let mut audio_out =
+            clap_audio_buffer { data32: out_ptrs.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: input.len() as u32, latency: 0, constant_mask: 0 };
         unsafe extern "C" fn no_events(_: *const clap_input_events) -> u32 {
             0
         }

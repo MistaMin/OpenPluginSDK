@@ -17,25 +17,16 @@
 
 use std::f64::consts::TAU;
 
-use openplugin_core::{
-    Category, OnePole, ParamInfo, Plugin, PluginInfo, Taper, Unit, MAX_AUDIO_CHANNELS,
-};
+use openplugin_core::{Category, OnePole, ParamInfo, Plugin, PluginInfo, Taper, Unit, MAX_AUDIO_CHANNELS};
 
 static PARAMS: [ParamInfo; 2] = [
     ParamInfo::new("cutoff", "Cutoff", 20.0, 20_000.0, 1_000.0, Unit::Hz).with_taper(Taper::Log),
     ParamInfo::new("q", "Resonance", 0.1, 20.0, 0.707, Unit::None).with_taper(Taper::Log),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.example.stable-filter",
-    "Stable filter",
-    "OpenGrid",
-    "1.0.0-beta.2",
-    Category::Eq,
-    &PARAMS,
-)
-.with_url("https://github.com/MistaMin/OpenPluginSDK")
-.with_email("contact@mistamin.com");
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.example.stable-filter", "Stable filter", "OpenGrid", "1.0.0-beta.2", Category::Eq, &PARAMS)
+    .with_url("https://github.com/MistaMin/OpenPluginSDK")
+    .with_email("contact@mistamin.com");
 
 /// Samples between coefficient updates.
 const CONTROL: usize = 32;

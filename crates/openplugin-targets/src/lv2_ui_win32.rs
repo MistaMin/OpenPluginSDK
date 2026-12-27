@@ -111,8 +111,7 @@ fn host_for(link: Link) -> EditorHost {
 
 fn ui_uri() -> &'static CStr {
     static URI: OnceLock<CString> = OnceLock::new();
-    URI.get_or_init(|| CString::new(format!("{}#ui", uri().to_string_lossy())).unwrap_or_default())
-        .as_c_str()
+    URI.get_or_init(|| CString::new(format!("{}#ui", uri().to_string_lossy())).unwrap_or_default()).as_c_str()
 }
 
 unsafe extern "C" fn instantiate(

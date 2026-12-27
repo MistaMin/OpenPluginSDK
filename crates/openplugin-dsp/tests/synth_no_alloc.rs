@@ -9,9 +9,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openplugin_dsp::{
-    Adsr, BandlimitedOsc, BlWave, BlepOrder, Curve, Gate, GlideMode, PinkNoise, Quality,
-    RetriggerMode, SincKernel, SincPlayer, StealPolicy, VoiceAllocator, VoiceMode, WavetableOsc,
-    WavetableSet, WhiteNoise,
+    Adsr, BandlimitedOsc, BlWave, BlepOrder, Curve, Gate, GlideMode, PinkNoise, Quality, RetriggerMode, SincKernel, SincPlayer, StealPolicy, VoiceAllocator, VoiceMode,
+    WavetableOsc, WavetableSet, WhiteNoise,
 };
 
 thread_local! {
@@ -87,10 +86,7 @@ fn synthesis_blocks_do_not_allocate() {
     let sample: Vec<f32> = (0..4096).map(|i| (i as f32 * 0.05).sin()).collect();
     let mut out = vec![0.0f32; 512];
     let mut env_out = vec![0.0f32; 512];
-    let mut osc: Vec<BandlimitedOsc> = [BlWave::Saw, BlWave::Square, BlWave::Pulse, BlWave::Triangle]
-        .into_iter()
-        .map(BandlimitedOsc::new)
-        .collect();
+    let mut osc: Vec<BandlimitedOsc> = [BlWave::Saw, BlWave::Square, BlWave::Pulse, BlWave::Triangle].into_iter().map(BandlimitedOsc::new).collect();
     let mut wt = WavetableOsc::new();
     let mut env = Adsr::new(48_000.0);
     let mut white = WhiteNoise::new(1);

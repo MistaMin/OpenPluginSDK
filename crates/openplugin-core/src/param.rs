@@ -215,14 +215,7 @@ impl ParamInfo {
     /// assert_eq!(PARAMS[0].format(1500.0), "1.50 kHz");
     /// assert_eq!(PARAMS[1].parse("b"), Some(1.0));
     /// ```
-    pub const fn new(
-        id: &'static str,
-        name: &'static str,
-        min: f32,
-        max: f32,
-        default: f32,
-        unit: Unit,
-    ) -> Self {
+    pub const fn new(id: &'static str, name: &'static str, min: f32, max: f32, default: f32, unit: Unit) -> Self {
         Self {
             id,
             name,
@@ -406,9 +399,7 @@ impl ParamInfo {
             return 0.0;
         }
         match self.taper {
-            Taper::Log if self.min > 0.0 => {
-                ((v / self.min).ln() / (self.max / self.min).ln()).clamp(0.0, 1.0)
-            }
+            Taper::Log if self.min > 0.0 => ((v / self.min).ln() / (self.max / self.min).ln()).clamp(0.0, 1.0),
             Taper::Skew(s) if s.get() > 0.0 && s.get().is_finite() => {
                 let p = ((v - self.min) / span).clamp(0.0, 1.0);
                 if p > 0.0 { (p.ln() * s.get()).exp().clamp(0.0, 1.0) } else { 0.0 }
@@ -484,16 +475,7 @@ impl ParamInfo {
             ("hz", Unit::Hz) => number,
             ("ms", Unit::Seconds) => number / 1000.0,
             ("s" | "sec", Unit::Ms) => number * 1000.0,
-            ("", _)
-            | ("hz", _)
-            | ("khz", _)
-            | ("ms", _)
-            | ("s" | "sec", _)
-            | ("db", _)
-            | ("%", _)
-            | (":1", _)
-            | ("st", _)
-            | ("ct", _) => number,
+            ("", _) | ("hz", _) | ("khz", _) | ("ms", _) | ("s" | "sec", _) | ("db", _) | ("%", _) | (":1", _) | ("st", _) | ("ct", _) => number,
             _ => return None,
         };
         Some(self.clamp(value))
@@ -506,11 +488,7 @@ impl ParamInfo {
             return (own.format)(v);
         }
         match self.unit {
-            Unit::Choice => self
-                .choices
-                .get(v as usize)
-                .map(|s| (*s).to_string())
-                .unwrap_or_else(|| format!("{v}")),
+            Unit::Choice => self.choices.get(v as usize).map(|s| (*s).to_string()).unwrap_or_else(|| format!("{v}")),
             Unit::Toggle => (if v >= 0.5 { "On" } else { "Off" }).to_string(),
             Unit::Db => {
                 if v <= -95.9 {

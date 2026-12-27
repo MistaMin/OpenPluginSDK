@@ -195,7 +195,16 @@ pub fn parse_binary(data: &[u8], limits: &Limits) -> Result<Value> {
     if ref_size < 8 && count > (1u64 << (8 * ref_size)) {
         return Err(ForeignError::new(ErrorKind::Invalid, trailer + 7, "reference size too small for the object count"));
     }
-    let mut b = Bin { data: &data[..table as usize], table: table as usize, off_size, ref_size, count: count as usize, nodes: 0, bytes: 0, limits: *limits };
+    let mut b = Bin {
+        data: &data[..table as usize],
+        table: table as usize,
+        off_size,
+        ref_size,
+        count: count as usize,
+        nodes: 0,
+        bytes: 0,
+        limits: *limits,
+    };
     b.object(top as usize, 0, data)
 }
 
@@ -421,7 +430,13 @@ fn xml_value(e: &Element, depth: usize, b: &mut Budget) -> Result<Value> {
         "date" => parse_date(e.text().trim()).map(Value::Date).ok_or_else(|| bad("bad <date>")),
         _ => Err(bad("unknown property list element")),
     }
-    .and_then(|v| if b.bytes > b.limits.max_total { Err(ForeignError::new(ErrorKind::TooLarge, 0, "strings and data larger than the limit")) } else { Ok(v) })
+    .and_then(|v| {
+        if b.bytes > b.limits.max_total {
+            Err(ForeignError::new(ErrorKind::TooLarge, 0, "strings and data larger than the limit"))
+        } else {
+            Ok(v)
+        }
+    })
 }
 
 fn parse_int(t: &str) -> Option<i128> {

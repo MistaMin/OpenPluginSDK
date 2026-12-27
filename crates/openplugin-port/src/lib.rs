@@ -95,17 +95,27 @@ pub fn scan(path: &Path, opts: &ScanOptions) -> Result<Vec<Manifest>, String> {
     }
     let format = match &opts.format {
         Some(f) => f.clone(),
-        None => bundle::format_of(&path).ok_or("cannot tell the format from the extension: use .clap, .vst3, .component or .aaxplugin, or pass --format")?.to_string(),
+        None => bundle::format_of(&path)
+            .ok_or("cannot tell the format from the extension: use .clap, .vst3, .component or .aaxplugin, or pass --format")?
+            .to_string(),
     };
     if !["clap", "vst3", "au", "aax"].contains(&format.as_str()) {
         return Err(format!("unknown format {format}: use clap, vst3, au or aax"));
     }
     // AAX is read from files only; the other formats load code, so they run in a child.
-    let result = if format == "aax" { aax::probe(&path)? } else { probe::run_child(&opts.helper, &format, &path, opts.timeout, &opts.env)? };
+    let result = if format == "aax" {
+        aax::probe(&path)?
+    } else {
+        probe::run_child(&opts.helper, &format, &path, opts.timeout, &opts.env)?
+    };
 
     let bundle_plist = bundle::info_plist(&path);
     let bundle_id = bundle_plist.as_ref().and_then(|p| bundle::plist_str(p, "CFBundleIdentifier").map(str::to_string));
-    let module_info = if format == "vst3" { bundle::read_plist_json(&path.join("Contents").join("Resources").join("moduleinfo.json")) } else { None };
+    let module_info = if format == "vst3" {
+        bundle::read_plist_json(&path.join("Contents").join("Resources").join("moduleinfo.json"))
+    } else {
+        None
+    };
 
     let count = result.plugins.len() as u32;
     let mut out = Vec::new();
@@ -120,9 +130,10 @@ pub fn scan(path: &Path, opts: &ScanOptions) -> Result<Vec<Manifest>, String> {
         }
         if let (Some(v), Some(info)) = (plugin.ids.vst3.as_mut(), module_info.as_ref()) {
             v.module_info = true;
-            let class = info.get("Classes").and_then(|c| c.as_array()).and_then(|list| {
-                list.iter().find(|c| c.get("CID").and_then(|x| x.as_str()).is_some_and(|cid| cid.eq_ignore_ascii_case(&v.class_id)))
-            });
+            let class = info
+                .get("Classes")
+                .and_then(|c| c.as_array())
+                .and_then(|list| list.iter().find(|c| c.get("CID").and_then(|x| x.as_str()).is_some_and(|cid| cid.eq_ignore_ascii_case(&v.class_id))));
             match class {
                 Some(c) => v.module_info_class = Some(c.clone()),
                 None => plugin.warnings.push("moduleinfo.json has no class with this class id".into()),

@@ -168,25 +168,13 @@ pub fn check_ola_windows(analysis: &[f32], synthesis: &[f32], hop: usize) -> Ola
         total += sum;
     }
     let mean = total / hop as f64;
-    let ripple = if mean.abs() > 0.0 {
-        (max - min) / mean.abs()
-    } else {
-        f64::INFINITY
-    };
-    OlaReport {
-        gain: mean,
-        ripple,
-        ripple_db: 20.0 * ripple.log10(),
-    }
+    let ripple = if mean.abs() > 0.0 { (max - min) / mean.abs() } else { f64::INFINITY };
+    OlaReport { gain: mean, ripple, ripple_db: 20.0 * ripple.log10() }
 }
 
 /// [`check_ola_windows`] for named windows (periodic form).
 pub fn check_ola(frame: usize, hop: usize, analysis: WindowKind, synthesis: WindowKind) -> OlaReport {
-    check_ola_windows(
-        &analysis.to_vec(frame, true),
-        &synthesis.to_vec(frame, true),
-        hop,
-    )
+    check_ola_windows(&analysis.to_vec(frame, true), &synthesis.to_vec(frame, true), hop)
 }
 
 /// STFT settings.
@@ -214,12 +202,7 @@ pub struct StftConfig {
 impl StftConfig {
     /// Hann analysis, rectangular synthesis, 75 % overlap: exact COLA.
     pub fn hann(frame: usize) -> Self {
-        Self {
-            frame,
-            hop: frame / 4,
-            analysis: WindowKind::Hann,
-            synthesis: WindowKind::Rectangular,
-        }
+        Self { frame, hop: frame / 4, analysis: WindowKind::Hann, synthesis: WindowKind::Rectangular }
     }
 }
 
@@ -284,9 +267,7 @@ impl Stft {
         let mut planner = FftPlanner::<f32>::new();
         let forward = planner.plan_fft_forward(n);
         let inverse = planner.plan_fft_inverse(n);
-        let scratch_len = forward
-            .get_inplace_scratch_len()
-            .max(inverse.get_inplace_scratch_len());
+        let scratch_len = forward.get_inplace_scratch_len().max(inverse.get_inplace_scratch_len());
         let ch_count = channels.max(1);
         Ok(Self {
             n,
@@ -295,22 +276,11 @@ impl Stft {
             inverse,
             scratch: vec![Complex::default(); scratch_len],
             buf: vec![Complex::default(); n],
-            buf2: if ch_count >= 2 {
-                vec![Complex::default(); n]
-            } else {
-                Vec::new()
-            },
+            buf2: if ch_count >= 2 { vec![Complex::default(); n] } else { Vec::new() },
             analysis,
             synthesis,
             report,
-            channels: (0..ch_count)
-                .map(|_| Channel {
-                    input: vec![0.0; n],
-                    acc: vec![0.0; n],
-                    pos: 0,
-                    since: 0,
-                })
-                .collect(),
+            channels: (0..ch_count).map(|_| Channel { input: vec![0.0; n], acc: vec![0.0; n], pos: 0, since: 0 }).collect(),
         })
     }
 
@@ -355,38 +325,20 @@ impl Stft {
     }
 
     /// Process `input` into `output` (same length) for one channel.
-    pub fn process<P: SpectralProcessor>(
-        &mut self,
-        channel: usize,
-        input: &[f32],
-        output: &mut [f32],
-        processor: &mut P,
-    ) {
+    pub fn process<P: SpectralProcessor>(&mut self, channel: usize, input: &[f32], output: &mut [f32], processor: &mut P) {
         for (x, y) in input.iter().zip(output.iter_mut()) {
             *y = self.tick(channel, *x, processor);
         }
     }
 
     /// Process a buffer in place for one channel.
-    pub fn process_in_place<P: SpectralProcessor>(
-        &mut self,
-        channel: usize,
-        buffer: &mut [f32],
-        processor: &mut P,
-    ) {
+    pub fn process_in_place<P: SpectralProcessor>(&mut self, channel: usize, buffer: &mut [f32], processor: &mut P) {
         for s in buffer.iter_mut() {
             *s = self.tick(channel, *s, processor);
         }
     }
 
-    fn analyze_channel(
-        c: &Channel,
-        n: usize,
-        analysis: &[f32],
-        buf: &mut [Complex<f32>],
-        forward: &dyn Fft<f32>,
-        scratch: &mut [Complex<f32>],
-    ) {
+    fn analyze_channel(c: &Channel, n: usize, analysis: &[f32], buf: &mut [Complex<f32>], forward: &dyn Fft<f32>, scratch: &mut [Complex<f32>]) {
         // Oldest sample of the frame is at `c.pos`.
         let start = c.pos;
         for k in 0..n {
@@ -396,14 +348,7 @@ impl Stft {
         forward.process_with_scratch(buf, scratch);
     }
 
-    fn synthesize_channel(
-        c: &mut Channel,
-        n: usize,
-        synthesis: &[f32],
-        buf: &mut [Complex<f32>],
-        inverse: &dyn Fft<f32>,
-        scratch: &mut [Complex<f32>],
-    ) {
+    fn synthesize_channel(c: &mut Channel, n: usize, synthesis: &[f32], buf: &mut [Complex<f32>], inverse: &dyn Fft<f32>, scratch: &mut [Complex<f32>]) {
         buf[0].im = 0.0;
         buf[n / 2].im = 0.0;
         for k in 1..n / 2 {
@@ -435,12 +380,7 @@ impl Stft {
     ///   channel's overlap-add gain is off for less than one frame, and from
     ///   then on the two hop together. [`Stft::reset`] before switching
     ///   avoids it.
-    pub fn process_stereo<P: StereoSpectralProcessor>(
-        &mut self,
-        left: &mut [f32],
-        right: &mut [f32],
-        processor: &mut P,
-    ) {
+    pub fn process_stereo<P: StereoSpectralProcessor>(&mut self, left: &mut [f32], right: &mut [f32], processor: &mut P) {
         if self.channels.len() < 2 || self.buf2.is_empty() {
             left.fill(0.0);
             right.fill(0.0);

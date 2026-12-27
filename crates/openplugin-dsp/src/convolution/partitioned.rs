@@ -267,11 +267,7 @@ impl ConvolverConfig {
     /// Non-uniform partitioning with [`DEFAULT_STAGES`] for impulses of up to
     /// `max_len` taps (per impulse).
     pub fn new(layout: Layout, max_len: usize) -> Self {
-        Self {
-            layout,
-            stages: DEFAULT_STAGES.to_vec(),
-            max_len,
-        }
+        Self { layout, stages: DEFAULT_STAGES.to_vec(), max_len }
     }
 
     /// Uniform partitioning: a direct head of `block` taps, then partitions of
@@ -288,9 +284,7 @@ impl ConvolverConfig {
     pub fn with_stages(mut self, stages: &[usize]) -> Result<Self, ConvolveError> {
         let ok = !stages.is_empty()
             && stages.len() <= MAX_STAGES
-            && stages
-                .iter()
-                .all(|s| s.is_power_of_two() && (MIN_STAGE..=MAX_STAGE).contains(s))
+            && stages.iter().all(|s| s.is_power_of_two() && (MIN_STAGE..=MAX_STAGE).contains(s))
             && stages.windows(2).all(|w| w[0] < w[1]);
         if !ok {
             return Err(ConvolveError::BadStages);
@@ -326,9 +320,7 @@ impl ConvolverConfig {
 
     /// Stage indices that carry at least one partition at `max_len`.
     fn active(&self) -> Vec<usize> {
-        (0..self.stages.len())
-            .filter(|&s| self.parts(s, self.max_len) > 0)
-            .collect()
+        (0..self.stages.len()).filter(|&s| self.parts(s, self.max_len) > 0).collect()
     }
 
     /// Allocate a convolver for this configuration. Prepare-time only.
@@ -347,17 +339,11 @@ impl ConvolverConfig {
         }
         let expected = self.layout.filters();
         if filters.len() != expected {
-            return Err(ConvolveError::WrongFilterCount {
-                expected,
-                got: filters.len(),
-            });
+            return Err(ConvolveError::WrongFilterCount { expected, got: filters.len() });
         }
         for f in filters {
             if f.len() > self.max_len {
-                return Err(ConvolveError::TooLong {
-                    len: f.len(),
-                    max: self.max_len,
-                });
+                return Err(ConvolveError::TooLong { len: f.len(), max: self.max_len });
             }
             if f.iter().any(|v| !v.is_finite()) {
                 return Err(ConvolveError::NotFinite);
@@ -404,17 +390,8 @@ impl ConvolverConfig {
             }
             stages.push(IrStage { routes });
         }
-        let finite = stages
-            .iter()
-            .flat_map(|s: &IrStage| &s.routes)
-            .flat_map(|r| &r.data)
-            .all(|z| z.is_finite());
-        Ok(ConvolutionIr {
-            config: self.clone(),
-            head,
-            stages,
-            finite,
-        })
+        let finite = stages.iter().flat_map(|s: &IrStage| &s.routes).flat_map(|r| &r.data).all(|z| z.is_finite());
+        Ok(ConvolutionIr { config: self.clone(), head, stages, finite })
     }
 }
 
@@ -452,9 +429,7 @@ impl ConvolutionIr {
 
 impl std::fmt::Debug for ConvolutionIr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ConvolutionIr")
-            .field("config", &self.config)
-            .finish()
+        f.debug_struct("ConvolutionIr").field("config", &self.config).finish()
     }
 }
 
@@ -507,9 +482,7 @@ pub struct LongConvolver {
 
 impl std::fmt::Debug for LongConvolver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LongConvolver")
-            .field("config", &self.config)
-            .finish()
+        f.debug_struct("LongConvolver").field("config", &self.config).finish()
     }
 }
 
@@ -562,16 +535,8 @@ impl Stage {
     /// partition, which for seconds of impulse is a large burst.
     fn advance(&mut self, ir: &IrStage, routes: &[(usize, usize)], t: usize) {
         let bins = self.n + 1;
-        let total: usize = ir
-            .routes
-            .iter()
-            .map(|r| r.parts.min(self.p_max).saturating_sub(1))
-            .sum();
-        let target = if t >= self.n {
-            usize::MAX
-        } else {
-            total * t / self.n
-        };
+        let total: usize = ir.routes.iter().map(|r| r.parts.min(self.p_max).saturating_sub(1)).sum();
+        let target = if t >= self.n { usize::MAX } else { total * t / self.n };
         while self.done < target {
             let (r, p) = self.cursor;
             let Some(&(input, output)) = routes.get(r) else {
@@ -584,17 +549,9 @@ impl Stage {
             }
             // The newest spectrum is X[j-1] at `head`, so X[j-p] is p-1 older.
             let at = self.head + p - 1;
-            let slot = if at >= self.p_max {
-                at - self.p_max
-            } else {
-                at
-            };
+            let slot = if at >= self.p_max { at - self.p_max } else { at };
             if !self.zero {
-                mac(
-                    &mut self.acc[output],
-                    &self.fdl[input][slot * bins..(slot + 1) * bins],
-                    &route.data[p * bins..(p + 1) * bins],
-                );
+                mac(&mut self.acc[output], &self.fdl[input][slot * bins..(slot + 1) * bins], &route.data[p * bins..(p + 1) * bins]);
             }
             self.cursor = (r, p + 1);
             self.done += 1;
@@ -604,23 +561,11 @@ impl Stage {
     /// One block of the stage is complete: transform it, push it into the
     /// delay line, add the term for the newest block (`p = 0`) and compute the
     /// next output block (Gardner 1995).
-    fn update(
-        &mut self,
-        ir: &IrStage,
-        routes: &[(usize, usize)],
-        rec: &[Vec<f32>],
-        start: usize,
-        work: &mut [C],
-        scratch: &mut [C],
-    ) {
+    fn update(&mut self, ir: &IrStage, routes: &[(usize, usize)], rec: &[Vec<f32>], start: usize, work: &mut [C], scratch: &mut [C]) {
         let n = self.n;
         let bins = n + 1;
         self.advance(ir, routes, n);
-        self.head = if self.head == 0 {
-            self.p_max - 1
-        } else {
-            self.head - 1
-        };
+        self.head = if self.head == 0 { self.p_max - 1 } else { self.head - 1 };
         let work = &mut work[..2 * n];
         for (input, r) in rec.iter().enumerate() {
             for (w, s) in work[..n].iter_mut().zip(&r[start..start + n]) {
@@ -636,11 +581,7 @@ impl Stage {
             for (r, &(input, output)) in routes.iter().enumerate() {
                 let route = &ir.routes[r];
                 if output == o && route.parts > 0 {
-                    mac(
-                        &mut self.acc[o],
-                        &self.fdl[input][self.head * bins..(self.head + 1) * bins],
-                        &route.data[..bins],
-                    );
+                    mac(&mut self.acc[o], &self.fdl[input][self.head * bins..(self.head + 1) * bins], &route.data[..bins]);
                     any = true;
                 }
             }
@@ -685,18 +626,14 @@ impl LongConvolver {
             let p_max = config.parts(index, config.max_len);
             let fwd = planner.plan_fft_forward(2 * n);
             let inv = planner.plan_fft_inverse(2 * n);
-            scratch_len = scratch_len
-                .max(fwd.get_inplace_scratch_len())
-                .max(inv.get_inplace_scratch_len());
+            scratch_len = scratch_len.max(fwd.get_inplace_scratch_len()).max(inv.get_inplace_scratch_len());
             n_last = n;
             stages.push(Stage {
                 n,
                 p_max,
                 fwd,
                 inv,
-                fdl: (0..channels)
-                    .map(|_| vec![C::default(); p_max * (n + 1)])
-                    .collect(),
+                fdl: (0..channels).map(|_| vec![C::default(); p_max * (n + 1)]).collect(),
                 head: 0,
                 out: (0..channels).map(|_| vec![0.0; n]).collect(),
                 tail: (0..channels).map(|_| vec![0.0; n]).collect(),
@@ -870,14 +807,7 @@ impl LongConvolver {
                     stage.advance(ir_stage, routes, t);
                 } else {
                     let start = (self.phase + self.n_last - stage.n) % self.n_last;
-                    stage.update(
-                        ir_stage,
-                        routes,
-                        &self.rec,
-                        start,
-                        &mut self.work,
-                        &mut self.scratch,
-                    );
+                    stage.update(ir_stage, routes, &self.rec, start, &mut self.work, &mut self.scratch);
                 }
             }
         }
@@ -917,9 +847,7 @@ mod tests {
     }
 
     fn make_ir(config: &ConvolverConfig, seed: u32) -> ConvolutionIr {
-        let taps: Vec<Vec<f32>> = (0..config.layout().filters())
-            .map(|k| noise(config.max_len() - 7 * k, seed + k as u32))
-            .collect();
+        let taps: Vec<Vec<f32>> = (0..config.layout().filters()).map(|k| noise(config.max_len() - 7 * k, seed + k as u32)).collect();
         let refs: Vec<&[f32]> = taps.iter().map(|t| t.as_slice()).collect();
         config.build_ir(&refs).unwrap()
     }
@@ -950,8 +878,7 @@ mod tests {
     fn is_quiet(c: &LongConvolver) -> bool {
         c.rec.iter().chain(&c.hist).all(|v| v.iter().all(|x| *x == 0.0))
             && c.stages.iter().all(|s| {
-                s.fdl.iter().chain(&s.acc).all(|v| v.iter().all(|z| z.re == 0.0 && z.im == 0.0))
-                    && s.out.iter().chain(&s.tail).all(|v| v.iter().all(|x| *x == 0.0))
+                s.fdl.iter().chain(&s.acc).all(|v| v.iter().all(|z| z.re == 0.0 && z.im == 0.0)) && s.out.iter().chain(&s.tail).all(|v| v.iter().all(|x| *x == 0.0))
             })
     }
 
@@ -1009,9 +936,21 @@ mod tests {
         for config in configs() {
             let l = config.build().unwrap().quiet_limit;
             let steps = [
-                Signal(600), Silence(l + 37), Signal(900), Silence(2 * l + 5), Signal(1), Silence(l - 1),
-                Signal(300), Silence(l), Signal(50), Silence(l + 1), Silence(40), Reset, Silence(l / 2),
-                Signal(70), Silence(l + 3),
+                Signal(600),
+                Silence(l + 37),
+                Signal(900),
+                Silence(2 * l + 5),
+                Signal(1),
+                Silence(l - 1),
+                Signal(300),
+                Silence(l),
+                Signal(50),
+                Silence(l + 1),
+                Silence(40),
+                Reset,
+                Silence(l / 2),
+                Signal(70),
+                Silence(l + 3),
             ];
             check(&config, &steps, &mixed);
             assert!(check(&config, &steps, &[17, 64, 100, 513, 1000, 4096]) > 0);

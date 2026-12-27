@@ -71,11 +71,7 @@ pub(crate) fn magnitude(b: [f64; 3], a: [f64; 2], rate: f64, freq: f32) -> f64 {
     let w = 2.0 * PI * f64::from(freq) / rate;
     let s = (0.5 * w).sin().powi(2);
     let (p0, p1, p2) = (1.0 - s, s, 4.0 * s * (1.0 - s));
-    let pw = |c: [f64; 3]| {
-        (c[0] + c[1] + c[2]).powi(2) * p0
-            + (c[0] - c[1] + c[2]).powi(2) * p1
-            - 4.0 * c[0] * c[2] * p2
-    };
+    let pw = |c: [f64; 3]| (c[0] + c[1] + c[2]).powi(2) * p0 + (c[0] - c[1] + c[2]).powi(2) * p1 - 4.0 * c[0] * c[2] * p2;
     (pw(b) / pw([1.0, a[0], a[1]])).max(0.0).sqrt()
 }
 
@@ -96,10 +92,7 @@ impl Biquad {
     /// A pass-through filter (`b0 = 1`) with cleared state, until
     /// [`configure`](Self::configure) is called.
     pub fn new() -> Self {
-        Self {
-            b0: 1.0,
-            ..Default::default()
-        }
+        Self { b0: 1.0, ..Default::default() }
     }
 
     /// Clears the filter state and keeps the coefficients.
@@ -111,14 +104,7 @@ impl Biquad {
     }
 
     /// Computes coefficients based on RBJ formulas.
-    pub fn configure(
-        &mut self,
-        filter_type: FilterType,
-        sample_rate: f32,
-        freq: f32,
-        q: f32,
-        gain_db: f32,
-    ) {
+    pub fn configure(&mut self, filter_type: FilterType, sample_rate: f32, freq: f32, q: f32, gain_db: f32) {
         // A NaN or infinite parameter keeps the previous coefficients.
         if !(sample_rate.is_finite() && freq.is_finite() && q.is_finite() && gain_db.is_finite()) {
             return;
@@ -250,9 +236,7 @@ impl Biquad {
     #[inline]
     pub fn process_sample(&mut self, x: f32) -> f32 {
         let x = if x.is_finite() { f64::from(x) } else { 0.0 };
-        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2
-            - self.a1 * self.y1
-            - self.a2 * self.y2;
+        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2 - self.a1 * self.y1 - self.a2 * self.y2;
         if !(y as f32).is_finite() {
             self.reset();
             return 0.0;
@@ -287,12 +271,7 @@ impl Biquad {
     ///
     /// Processes `left_buf.len().min(right_buf.len())` frames.
     #[inline(always)]
-    pub fn process_cascade_stereo<const N: usize>(
-        left: [&mut Biquad; N],
-        right: [&mut Biquad; N],
-        left_buf: &mut [f32],
-        right_buf: &mut [f32],
-    ) {
+    pub fn process_cascade_stereo<const N: usize>(left: [&mut Biquad; N], right: [&mut Biquad; N], left_buf: &mut [f32], right_buf: &mut [f32]) {
         cascade_stereo(left, right, left_buf, right_buf);
     }
 }
@@ -382,12 +361,7 @@ mod v2 {
         #[inline(always)]
         pub fn and(self, o: Self) -> Self {
             // SAFETY: NEON is part of the aarch64 baseline; bitwise AND of the lane bits.
-            unsafe {
-                V2(vreinterpretq_f64_u64(vandq_u64(
-                    vreinterpretq_u64_f64(self.0),
-                    vreinterpretq_u64_f64(o.0),
-                )))
-            }
+            unsafe { V2(vreinterpretq_f64_u64(vandq_u64(vreinterpretq_u64_f64(self.0), vreinterpretq_u64_f64(o.0)))) }
         }
         #[inline(always)]
         pub fn all(self) -> bool {
@@ -556,10 +530,7 @@ mod v2 {
         }
         #[inline(always)]
         pub fn and(self, o: Self) -> Self {
-            V2([
-                f64::from_bits(self.0[0].to_bits() & o.0[0].to_bits()),
-                f64::from_bits(self.0[1].to_bits() & o.0[1].to_bits()),
-            ])
+            V2([f64::from_bits(self.0[0].to_bits() & o.0[0].to_bits()), f64::from_bits(self.0[1].to_bits() & o.0[1].to_bits())])
         }
         #[inline(always)]
         pub fn all(self) -> bool {
@@ -661,9 +632,7 @@ fn fast_sample_old(b: &mut Biquad, x: f32) -> f32 {
         let xf = f64::from(x);
         let ax = xf.abs();
         if (1e-30..=MAX_F32_F64).contains(&ax) {
-            let y = b.b0 * xf + b.b1 * b.x1 + b.b2 * b.x2
-                - b.a1 * b.y1
-                - b.a2 * b.y2;
+            let y = b.b0 * xf + b.b1 * b.x1 + b.b2 * b.x2 - b.a1 * b.y1 - b.a2 * b.y2;
             let ay = y.abs();
             if (1e-30..=MAX_F32_F64).contains(&ay) {
                 b.x2 = b.x1;
@@ -689,17 +658,15 @@ fn fast_sample<const N: usize>(b: &mut Biquad, x: f32) -> f32 {
     let direct = N == 1 || N == 2 || N == 8;
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     let direct = true;
-    if direct {
-        fast_sample_direct(b, x)
-    } else {
-        fast_sample_once(b, x)
-    }
+    if direct { fast_sample_direct(b, x) } else { fast_sample_once(b, x) }
 }
 
 #[inline(always)]
 fn plain_mono<const N: usize>(mut bands: [&mut Biquad; N], buf: &mut [f32]) {
     if N == 1 {
-        for s in buf { *s = fast_sample::<N>(bands[0], *s); }
+        for s in buf {
+            *s = fast_sample::<N>(bands[0], *s);
+        }
     } else if N == 2 {
         for s in buf {
             let y = fast_sample::<N>(bands[0], *s);
@@ -726,13 +693,17 @@ fn plain_mono<const N: usize>(mut bands: [&mut Biquad; N], buf: &mut [f32]) {
     } else if N == 3 && cfg!(target_arch = "x86_64") && buf.len() == 1 {
         for s in buf {
             let mut v = *s;
-            for b in &mut bands { v = fast_sample_once(b, v); }
+            for b in &mut bands {
+                v = fast_sample_once(b, v);
+            }
             *s = v;
         }
     } else {
         for s in buf {
             let mut v = *s;
-            for b in &mut bands { v = fast_sample::<N>(b, v); }
+            for b in &mut bands {
+                v = fast_sample::<N>(b, v);
+            }
             *s = v;
         }
     }
@@ -742,39 +713,85 @@ fn plain_mono<const N: usize>(mut bands: [&mut Biquad; N], buf: &mut [f32]) {
 fn plain_stereo<const N: usize>(mut left: [&mut Biquad; N], mut right: [&mut Biquad; N], left_buf: &mut [f32], right_buf: &mut [f32]) {
     let n = left_buf.len().min(right_buf.len());
     if N == 1 {
-        for s in &mut left_buf[..n] { *s = fast_sample::<N>(left[0], *s); }
-        for s in &mut right_buf[..n] { *s = fast_sample::<N>(right[0], *s); }
-    } else if N == 2 {
-        for s in &mut left_buf[..n] { let y = fast_sample::<N>(left[0], *s); *s = fast_sample::<N>(left[1], y); }
-        for s in &mut right_buf[..n] { let y = fast_sample::<N>(right[0], *s); *s = fast_sample::<N>(right[1], y); }
-    } else if N == 4 {
         for s in &mut left_buf[..n] {
-            let y = fast_sample::<N>(left[0], *s); let y = fast_sample::<N>(left[1], y);
-            let y = fast_sample::<N>(left[2], y); *s = fast_sample::<N>(left[3], y);
+            *s = fast_sample::<N>(left[0], *s);
         }
         for s in &mut right_buf[..n] {
-            let y = fast_sample::<N>(right[0], *s); let y = fast_sample::<N>(right[1], y);
-            let y = fast_sample::<N>(right[2], y); *s = fast_sample::<N>(right[3], y);
+            *s = fast_sample::<N>(right[0], *s);
+        }
+    } else if N == 2 {
+        for s in &mut left_buf[..n] {
+            let y = fast_sample::<N>(left[0], *s);
+            *s = fast_sample::<N>(left[1], y);
+        }
+        for s in &mut right_buf[..n] {
+            let y = fast_sample::<N>(right[0], *s);
+            *s = fast_sample::<N>(right[1], y);
+        }
+    } else if N == 4 {
+        for s in &mut left_buf[..n] {
+            let y = fast_sample::<N>(left[0], *s);
+            let y = fast_sample::<N>(left[1], y);
+            let y = fast_sample::<N>(left[2], y);
+            *s = fast_sample::<N>(left[3], y);
+        }
+        for s in &mut right_buf[..n] {
+            let y = fast_sample::<N>(right[0], *s);
+            let y = fast_sample::<N>(right[1], y);
+            let y = fast_sample::<N>(right[2], y);
+            *s = fast_sample::<N>(right[3], y);
         }
     } else if N == 8 {
         for s in &mut left_buf[..n] {
-            let y = fast_sample::<N>(left[0], *s); let y = fast_sample::<N>(left[1], y);
-            let y = fast_sample::<N>(left[2], y); let y = fast_sample::<N>(left[3], y);
-            let y = fast_sample::<N>(left[4], y); let y = fast_sample::<N>(left[5], y);
-            let y = fast_sample::<N>(left[6], y); *s = fast_sample::<N>(left[7], y);
+            let y = fast_sample::<N>(left[0], *s);
+            let y = fast_sample::<N>(left[1], y);
+            let y = fast_sample::<N>(left[2], y);
+            let y = fast_sample::<N>(left[3], y);
+            let y = fast_sample::<N>(left[4], y);
+            let y = fast_sample::<N>(left[5], y);
+            let y = fast_sample::<N>(left[6], y);
+            *s = fast_sample::<N>(left[7], y);
         }
         for s in &mut right_buf[..n] {
-            let y = fast_sample::<N>(right[0], *s); let y = fast_sample::<N>(right[1], y);
-            let y = fast_sample::<N>(right[2], y); let y = fast_sample::<N>(right[3], y);
-            let y = fast_sample::<N>(right[4], y); let y = fast_sample::<N>(right[5], y);
-            let y = fast_sample::<N>(right[6], y); *s = fast_sample::<N>(right[7], y);
+            let y = fast_sample::<N>(right[0], *s);
+            let y = fast_sample::<N>(right[1], y);
+            let y = fast_sample::<N>(right[2], y);
+            let y = fast_sample::<N>(right[3], y);
+            let y = fast_sample::<N>(right[4], y);
+            let y = fast_sample::<N>(right[5], y);
+            let y = fast_sample::<N>(right[6], y);
+            *s = fast_sample::<N>(right[7], y);
         }
     } else if N == 3 && cfg!(target_arch = "x86_64") && n == 1 {
-        for s in &mut left_buf[..n] { let mut v = *s; for b in &mut left { v = fast_sample_once(b, v); } *s = v; }
-        for s in &mut right_buf[..n] { let mut v = *s; for b in &mut right { v = fast_sample_once(b, v); } *s = v; }
+        for s in &mut left_buf[..n] {
+            let mut v = *s;
+            for b in &mut left {
+                v = fast_sample_once(b, v);
+            }
+            *s = v;
+        }
+        for s in &mut right_buf[..n] {
+            let mut v = *s;
+            for b in &mut right {
+                v = fast_sample_once(b, v);
+            }
+            *s = v;
+        }
     } else {
-        for s in &mut left_buf[..n] { let mut v = *s; for b in &mut left { v = fast_sample::<N>(b, v); } *s = v; }
-        for s in &mut right_buf[..n] { let mut v = *s; for b in &mut right { v = fast_sample::<N>(b, v); } *s = v; }
+        for s in &mut left_buf[..n] {
+            let mut v = *s;
+            for b in &mut left {
+                v = fast_sample::<N>(b, v);
+            }
+            *s = v;
+        }
+        for s in &mut right_buf[..n] {
+            let mut v = *s;
+            for b in &mut right {
+                v = fast_sample::<N>(b, v);
+            }
+            *s = v;
+        }
     }
 }
 
@@ -823,17 +840,10 @@ fn mono_silent<const N: usize>(bands: &[&mut Biquad; N], buf: &[f32]) -> bool {
 }
 
 #[inline(never)]
-fn stereo_silent<const N: usize>(
-    left: &[&mut Biquad; N],
-    right: &[&mut Biquad; N],
-    left_buf: &[f32],
-    right_buf: &[f32],
-) -> bool {
+fn stereo_silent<const N: usize>(left: &[&mut Biquad; N], right: &[&mut Biquad; N], left_buf: &[f32], right_buf: &[f32]) -> bool {
     for k in 0..N {
         let (l, r) = (&*left[k], &*right[k]);
-        if (l.x1.to_bits() | l.x2.to_bits() | l.y1.to_bits() | l.y2.to_bits()
-            | r.x1.to_bits() | r.x2.to_bits() | r.y1.to_bits() | r.y2.to_bits()) != 0
-        {
+        if (l.x1.to_bits() | l.x2.to_bits() | l.y1.to_bits() | l.y2.to_bits() | r.x1.to_bits() | r.x2.to_bits() | r.y1.to_bits() | r.y2.to_bits()) != 0 {
             return false;
         }
     }
@@ -882,12 +892,7 @@ impl<const N: usize> StereoLanes<N> {
             let px2 = self.x2[k];
             let py1 = self.y1[k];
             let py2 = self.y2[k];
-            let y = self.b0[k]
-                .mul(x)
-                .add(self.b1[k].mul(px1))
-                .add(self.b2[k].mul(px2))
-                .sub(self.a1[k].mul(py1))
-                .sub(self.a2[k].mul(py2));
+            let y = self.b0[k].mul(x).add(self.b1[k].mul(px1)).add(self.b2[k].mul(px2)).sub(self.a1[k].mul(py1)).sub(self.a2[k].mul(py2));
             let ay = y.abs();
             let good = ay.ge(tiny).and(ay.le(max));
             let active = ALL || (t >= k && t - k < n);
@@ -927,27 +932,26 @@ impl<const N: usize> StereoLanes<N> {
 }
 
 #[inline(always)]
-fn cascade_stereo<const N: usize>(
-    left: [&mut Biquad; N],
-    right: [&mut Biquad; N],
-    left_buf: &mut [f32],
-    right_buf: &mut [f32],
-) {
-    if N == 0 { return; }
+fn cascade_stereo<const N: usize>(left: [&mut Biquad; N], right: [&mut Biquad; N], left_buf: &mut [f32], right_buf: &mut [f32]) {
+    if N == 0 {
+        return;
+    }
     let n = left_buf.len().min(right_buf.len());
-    if n == 0 { return; }
-    if left_buf[0].to_bits() == 0 && right_buf[0].to_bits() == 0 && stereo_silent(&left, &right, &left_buf[..n], &right_buf[..n]) { return; }
-    if use_plain_stereo::<N>(n) { plain_stereo(left, right, left_buf, right_buf); return; }
+    if n == 0 {
+        return;
+    }
+    if left_buf[0].to_bits() == 0 && right_buf[0].to_bits() == 0 && stereo_silent(&left, &right, &left_buf[..n], &right_buf[..n]) {
+        return;
+    }
+    if use_plain_stereo::<N>(n) {
+        plain_stereo(left, right, left_buf, right_buf);
+        return;
+    }
     cascade_stereo_lanes(left, right, left_buf, right_buf);
 }
 
 #[inline(always)]
-fn drive_stereo_lanes<const N: usize>(
-    lanes: &mut StereoLanes<N>,
-    left_buf: &mut [f32],
-    right_buf: &mut [f32],
-    n: usize,
-) {
+fn drive_stereo_lanes<const N: usize>(lanes: &mut StereoLanes<N>, left_buf: &mut [f32], right_buf: &mut [f32], n: usize) {
     let lead = N - 1;
     if n >= N {
         for t in 0..lead {
@@ -971,11 +975,7 @@ fn drive_stereo_lanes<const N: usize>(
         }
     } else {
         for t in 0..n + lead {
-            let inp = if t < n {
-                V2::pair(clean_input(left_buf[t]), clean_input(right_buf[t]))
-            } else {
-                V2::zero()
-            };
+            let inp = if t < n { V2::pair(clean_input(left_buf[t]), clean_input(right_buf[t])) } else { V2::zero() };
             let out = lanes.step::<false>(inp, t, n);
             if t >= lead {
                 let [ol, or] = V2::f32_lanes(out.to_f32());
@@ -988,12 +988,7 @@ fn drive_stereo_lanes<const N: usize>(
 }
 
 #[inline(never)]
-fn cascade_stereo_lanes<const N: usize>(
-    left: [&mut Biquad; N],
-    right: [&mut Biquad; N],
-    left_buf: &mut [f32],
-    right_buf: &mut [f32],
-) {
+fn cascade_stereo_lanes<const N: usize>(left: [&mut Biquad; N], right: [&mut Biquad; N], left_buf: &mut [f32], right_buf: &mut [f32]) {
     let n = left_buf.len().min(right_buf.len());
     let left_buf = &mut left_buf[..n];
     let right_buf = &mut right_buf[..n];
@@ -1065,9 +1060,7 @@ impl<const N: usize> MonoLanes<N> {
             let px2 = self.x2[k];
             let py1 = self.y1[k];
             let py2 = self.y2[k];
-            let y = self.b0[k] * x + self.b1[k] * px1 + self.b2[k] * px2
-                - self.a1[k] * py1
-                - self.a2[k] * py2;
+            let y = self.b0[k] * x + self.b1[k] * px1 + self.b2[k] * px2 - self.a1[k] * py1 - self.a2[k] * py2;
             let ay = y.abs();
             let ok = mask_true(ay <= MAX_F32_F64);
             // Keeping exact +0.0 out of the flush branch avoids mispredicts on
@@ -1100,11 +1093,20 @@ impl<const N: usize> MonoLanes<N> {
 
 #[inline(always)]
 fn cascade_mono<const N: usize>(bands: [&mut Biquad; N], buf: &mut [f32]) {
-    if N == 0 { return; }
+    if N == 0 {
+        return;
+    }
     let n = buf.len();
-    if n == 0 { return; }
-    if buf[0].to_bits() == 0 && mono_silent(&bands, buf) { return; }
-    if use_plain_mono::<N>(n) { plain_mono(bands, buf); return; }
+    if n == 0 {
+        return;
+    }
+    if buf[0].to_bits() == 0 && mono_silent(&bands, buf) {
+        return;
+    }
+    if use_plain_mono::<N>(n) {
+        plain_mono(bands, buf);
+        return;
+    }
     cascade_mono_lanes(bands, buf);
 }
 
@@ -1369,12 +1371,24 @@ mod tests {
 
             for (blk_i, len) in [0usize, 1, 2, 3, 7, 8, 9, 15, 32, 64, 512, 513].into_iter().enumerate() {
                 if blk_i == 4 {
-                    for b in &mut ref_l { b.reset(); }
-                    for b in &mut ref_r { b.reset(); }
-                    for b in &mut blk_l { b.reset(); }
-                    for b in &mut blk_r { b.reset(); }
-                    for b in &mut ref_m { b.reset(); }
-                    for b in &mut blk_m { b.reset(); }
+                    for b in &mut ref_l {
+                        b.reset();
+                    }
+                    for b in &mut ref_r {
+                        b.reset();
+                    }
+                    for b in &mut blk_l {
+                        b.reset();
+                    }
+                    for b in &mut blk_r {
+                        b.reset();
+                    }
+                    for b in &mut ref_m {
+                        b.reset();
+                    }
+                    for b in &mut blk_m {
+                        b.reset();
+                    }
                 } else if blk_i == 7 || blk_i == 10 {
                     let shift = blk_i as f32;
                     for k in 0..N {
@@ -1397,21 +1411,22 @@ mod tests {
 
                 // Reference: band by band with process_sample.
                 for s in &mut l_ref {
-                    for b in &mut ref_l { *s = b.process_sample(*s); }
+                    for b in &mut ref_l {
+                        *s = b.process_sample(*s);
+                    }
                 }
                 for s in &mut r_ref {
-                    for b in &mut ref_r { *s = b.process_sample(*s); }
+                    for b in &mut ref_r {
+                        *s = b.process_sample(*s);
+                    }
                 }
                 for s in &mut m_ref {
-                    for b in &mut ref_m { *s = b.process_sample(*s); }
+                    for b in &mut ref_m {
+                        *s = b.process_sample(*s);
+                    }
                 }
 
-                Biquad::process_cascade_stereo(
-                    blk_l.each_mut(),
-                    blk_r.each_mut(),
-                    &mut l_blk,
-                    &mut r_blk,
-                );
+                Biquad::process_cascade_stereo(blk_l.each_mut(), blk_r.each_mut(), &mut l_blk, &mut r_blk);
                 Biquad::process_cascade_mono(blk_m.each_mut(), &mut m_blk);
 
                 for i in 0..len {
@@ -1448,8 +1463,16 @@ mod tests {
         let mut r = vec![0.2, 0.4, -0.1];
         let mut l_ref = l[..3].to_vec();
         let mut r_ref = r.clone();
-        for s in &mut l_ref { for b in &mut ref_l { *s = b.process_sample(*s); } }
-        for s in &mut r_ref { for b in &mut ref_r { *s = b.process_sample(*s); } }
+        for s in &mut l_ref {
+            for b in &mut ref_l {
+                *s = b.process_sample(*s);
+            }
+        }
+        for s in &mut r_ref {
+            for b in &mut ref_r {
+                *s = b.process_sample(*s);
+            }
+        }
         Biquad::process_cascade_stereo(blk_l.each_mut(), blk_r.each_mut(), &mut l, &mut r);
         assert_eq!(&l[..3], &l_ref[..]);
         assert_eq!(&l[3..], &[-0.4, 0.5]);
@@ -1469,8 +1492,16 @@ mod tests {
         let mut r_ref = vec![0.1, 0.2, 0.3, -0.1, 0.05];
         let mut l_blk = l_ref.clone();
         let mut r_blk = r_ref.clone();
-        for s in &mut l_ref { for b in &mut ref_l { *s = b.process_sample(*s); } }
-        for s in &mut r_ref { for b in &mut ref_r { *s = b.process_sample(*s); } }
+        for s in &mut l_ref {
+            for b in &mut ref_l {
+                *s = b.process_sample(*s);
+            }
+        }
+        for s in &mut r_ref {
+            for b in &mut ref_r {
+                *s = b.process_sample(*s);
+            }
+        }
         Biquad::process_cascade_stereo(blk_l.each_mut(), blk_r.each_mut(), &mut l_blk, &mut r_blk);
         for i in 0..l_ref.len() {
             assert_eq!(l_blk[i].to_bits(), l_ref[i].to_bits());
@@ -1493,10 +1524,7 @@ mod tests {
         let r: Vec<f32> = (0..len).map(|i| 0.15 * (i as f32 * 0.51).cos()).collect();
         if len >= 8 {
             let mid = len / 2;
-            for (j, v) in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0, 1e-31, f32::from_bits(1), 1e38]
-                .into_iter()
-                .enumerate()
-            {
+            for (j, v) in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0, 1e-31, f32::from_bits(1), 1e38].into_iter().enumerate() {
                 l[(mid + j) % len] = v;
             }
         }
@@ -1506,9 +1534,21 @@ mod tests {
         let mut l_blk = l.clone();
         let mut r_blk = r.clone();
         let mut m_blk = l;
-        for s in &mut l_ref { for b in &mut ref_l { *s = b.process_sample(*s); } }
-        for s in &mut r_ref { for b in &mut ref_r { *s = b.process_sample(*s); } }
-        for s in &mut m_ref { for b in &mut ref_m { *s = b.process_sample(*s); } }
+        for s in &mut l_ref {
+            for b in &mut ref_l {
+                *s = b.process_sample(*s);
+            }
+        }
+        for s in &mut r_ref {
+            for b in &mut ref_r {
+                *s = b.process_sample(*s);
+            }
+        }
+        for s in &mut m_ref {
+            for b in &mut ref_m {
+                *s = b.process_sample(*s);
+            }
+        }
         Biquad::process_cascade_stereo(blk_l.each_mut(), blk_r.each_mut(), &mut l_blk, &mut r_blk);
         Biquad::process_cascade_mono(blk_m.each_mut(), &mut m_blk);
         for i in 0..len {
@@ -1582,24 +1622,38 @@ mod tests {
             let mut blk_r = ref_r.clone();
             let mut blk_m = ref_m.clone();
             let left: Vec<f32> = (0..len).map(|i| 0.2 * ((i as f32) * 0.31).sin()).collect();
-            let mut right: Vec<f32> = (0..len).map(|i| match i % 7 {
-                0 => 0.0,
-                1 => -0.0,
-                2 => 1e-31,
-                3 => f32::NAN,
-                4 => f32::INFINITY,
-                5 => -1e-30,
-                _ => 0.15 * ((i as f32) * 0.43).cos(),
-            }).collect();
+            let mut right: Vec<f32> = (0..len)
+                .map(|i| match i % 7 {
+                    0 => 0.0,
+                    1 => -0.0,
+                    2 => 1e-31,
+                    3 => f32::NAN,
+                    4 => f32::INFINITY,
+                    5 => -1e-30,
+                    _ => 0.15 * ((i as f32) * 0.43).cos(),
+                })
+                .collect();
             let mut left_ref = left.clone();
             let mut right_ref = right.clone();
             let mut left_blk = left.clone();
             let mut right_blk = right.clone();
             let mut mono_ref = left.clone();
             let mut mono_blk = left.clone();
-            for s in &mut left_ref { for b in &mut ref_l { *s = b.process_sample(*s); } }
-            for s in &mut right_ref { for b in &mut ref_r { *s = b.process_sample(*s); } }
-            for s in &mut mono_ref { for b in &mut ref_m { *s = b.process_sample(*s); } }
+            for s in &mut left_ref {
+                for b in &mut ref_l {
+                    *s = b.process_sample(*s);
+                }
+            }
+            for s in &mut right_ref {
+                for b in &mut ref_r {
+                    *s = b.process_sample(*s);
+                }
+            }
+            for s in &mut mono_ref {
+                for b in &mut ref_m {
+                    *s = b.process_sample(*s);
+                }
+            }
             Biquad::process_cascade_stereo(blk_l.each_mut(), blk_r.each_mut(), &mut left_blk, &mut right_blk);
             Biquad::process_cascade_mono(blk_m.each_mut(), &mut mono_blk);
             for i in 0..len {
@@ -1616,7 +1670,9 @@ mod tests {
             let mut ref_l2: [Biquad; 8] = std::array::from_fn(|k| make_band(k, 48_000.0, 0.0));
             let mut ref_r2: [Biquad; 8] = std::array::from_fn(|k| make_band(k + 3, 48_000.0, 0.5));
             for b in ref_l2.iter_mut().chain(ref_r2.iter_mut()) {
-                for i in 0..16 { let _ = b.process_sample(0.25 * ((i as f32) * 0.7).sin()); }
+                for i in 0..16 {
+                    let _ = b.process_sample(0.25 * ((i as f32) * 0.7).sin());
+                }
             }
             let mut blk_l2 = ref_l2.clone();
             let mut blk_r2 = ref_r2.clone();
@@ -1625,8 +1681,16 @@ mod tests {
             let mut right2 = right.clone();
             let mut left_ref2 = left2.clone();
             let mut right_ref2 = right2.clone();
-            for s in &mut left_ref2 { for b in &mut ref_l2 { *s = b.process_sample(*s); } }
-            for s in &mut right_ref2 { for b in &mut ref_r2 { *s = b.process_sample(*s); } }
+            for s in &mut left_ref2 {
+                for b in &mut ref_l2 {
+                    *s = b.process_sample(*s);
+                }
+            }
+            for s in &mut right_ref2 {
+                for b in &mut ref_r2 {
+                    *s = b.process_sample(*s);
+                }
+            }
             Biquad::process_cascade_stereo(blk_l2.each_mut(), blk_r2.each_mut(), &mut left2, &mut right2);
             for i in 0..len {
                 assert_eq!(left2[i].to_bits(), left_ref2[i].to_bits(), "silent R L len={len} i={i}");
@@ -1647,7 +1711,11 @@ mod tests {
             let mut buf = vec![0.0f32; len];
             let mut ref_buf = buf.clone();
             Biquad::process_cascade_mono(bands.each_mut(), &mut buf);
-            for s in &mut ref_buf { for b in &mut ref_bands { *s = b.process_sample(*s); } }
+            for s in &mut ref_buf {
+                for b in &mut ref_bands {
+                    *s = b.process_sample(*s);
+                }
+            }
             for i in 0..len {
                 assert_eq!(buf[i].to_bits(), ref_buf[i].to_bits());
             }
@@ -1661,7 +1729,11 @@ mod tests {
             let mut buf: Vec<f32> = (0..len).map(|i| if i == len / 2 { -0.0 } else { 0.0 }).collect();
             let mut ref_buf = buf.clone();
             Biquad::process_cascade_mono(bands.each_mut(), &mut buf);
-            for s in &mut ref_buf { for b in &mut ref_bands { *s = b.process_sample(*s); } }
+            for s in &mut ref_buf {
+                for b in &mut ref_bands {
+                    *s = b.process_sample(*s);
+                }
+            }
             for i in 0..len {
                 assert_eq!(buf[i].to_bits(), ref_buf[i].to_bits());
             }

@@ -1,10 +1,7 @@
 use openplugin_core::{AutomationLane, AutomationMode};
 
 fn point_at(lane: &AutomationLane, sample: u64) -> Option<f32> {
-    lane.points()
-        .iter()
-        .find(|point| point.0 == sample)
-        .map(|point| point.1)
+    lane.points().iter().find(|point| point.0 == sample).map(|point| point.1)
 }
 
 #[test]

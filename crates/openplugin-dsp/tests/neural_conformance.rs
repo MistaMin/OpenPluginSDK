@@ -3,27 +3,15 @@
 //! conformance kit.
 
 use openplugin_core::worker::{loader, Loader, Slot};
-use openplugin_core::{
-    Category, NotePorts, ParamInfo, Plugin, PluginInfo, Tail, Unit, MAX_AUDIO_CHANNELS,
-};
+use openplugin_core::{Category, NotePorts, ParamInfo, Plugin, PluginInfo, Tail, Unit, MAX_AUDIO_CHANNELS};
 use openplugin_dsp::neural::Model;
 use openplugin_testing::{conformance, Check, Options, Status};
 
 openplugin_testing::install_allocator!();
 
-static PARAMS: [ParamInfo; 2] = [
-    ParamInfo::new("drive", "Drive", 0.0, 1.0, 0.5, Unit::None),
-    ParamInfo::new("level", "Level", 0.0, 1.0, 0.5, Unit::None),
-];
+static PARAMS: [ParamInfo; 2] = [ParamInfo::new("drive", "Drive", 0.0, 1.0, 0.5, Unit::None), ParamInfo::new("level", "Level", 0.0, 1.0, 0.5, Unit::None)];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "test.neural",
-    "Test Neural Amp",
-    "test",
-    "0",
-    Category::Harmonic,
-    &PARAMS,
-);
+static INFO: PluginInfo = PluginInfo::new("test.neural", "Test Neural Amp", "test", "0", Category::Harmonic, &PARAMS);
 
 fn model_text() -> String {
     // Deterministic pseudo-random weights, conditioned on drive.

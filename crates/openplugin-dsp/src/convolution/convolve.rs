@@ -23,10 +23,7 @@ const DIRECT_BELOW: usize = 48;
 
 impl std::fmt::Debug for BlockConvolver {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("BlockConvolver")
-            .field("channels", &self.channels.len())
-            .finish()
+        formatter.debug_struct("BlockConvolver").field("channels", &self.channels.len()).finish()
     }
 }
 
@@ -72,15 +69,8 @@ impl BlockConvolver {
         let mut planner = FftPlanner::<f32>::new();
         let forward = planner.plan_fft_forward(FFT);
         let inverse = planner.plan_fft_inverse(FFT);
-        let scratch_len = forward
-            .get_inplace_scratch_len()
-            .max(inverse.get_inplace_scratch_len());
-        let channels = (0..channels.max(1))
-            .map(|_| Channel {
-                overlap: [0.0; IMPULSE],
-                buffer: vec![Complex::default(); FFT],
-            })
-            .collect();
+        let scratch_len = forward.get_inplace_scratch_len().max(inverse.get_inplace_scratch_len());
+        let channels = (0..channels.max(1)).map(|_| Channel { overlap: [0.0; IMPULSE], buffer: vec![Complex::default(); FFT] }).collect();
         Self {
             forward,
             inverse,
@@ -114,8 +104,7 @@ impl BlockConvolver {
             self.kernel[index].re = *coeff;
         }
         self.taps_rev = fir.iter().take(IMPULSE).rev().copied().collect();
-        self.forward
-            .process_with_scratch(&mut self.kernel, &mut self.scratch);
+        self.forward.process_with_scratch(&mut self.kernel, &mut self.scratch);
     }
 
     /// Filter `samples` in place. Chunks longer than 1024 are split. No extra latency.

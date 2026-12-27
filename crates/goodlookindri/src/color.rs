@@ -9,7 +9,9 @@ pub struct Color(pub u32);
 #[doc(hidden)]
 #[inline(always)]
 pub fn nearest(v: f32) -> u32 {
-    if cfg!(target_arch = "aarch64") { return v.round() as u32; }
+    if cfg!(target_arch = "aarch64") {
+        return v.round() as u32;
+    }
     // SAFETY: `max` and `min` leave 0..=255, also from NaN.
     unsafe { (v + 0.499_999_97).max(0.0).min(255.0).to_int_unchecked::<i32>() as u32 }
 }
@@ -18,16 +20,26 @@ impl Color {
     pub const fn rgba(r: u32, g: u32, b: u32, a: u32) -> Self {
         Self((a << 24) | (r << 16) | (g << 8) | b)
     }
-    pub const fn a(self) -> u8 { (self.0 >> 24) as u8 }
-    pub const fn r(self) -> u8 { (self.0 >> 16) as u8 }
-    pub const fn g(self) -> u8 { (self.0 >> 8) as u8 }
-    pub const fn b(self) -> u8 { self.0 as u8 }
+    pub const fn a(self) -> u8 {
+        (self.0 >> 24) as u8
+    }
+    pub const fn r(self) -> u8 {
+        (self.0 >> 16) as u8
+    }
+    pub const fn g(self) -> u8 {
+        (self.0 >> 8) as u8
+    }
+    pub const fn b(self) -> u8 {
+        self.0 as u8
+    }
 
     pub fn with_alpha(self, alpha: f32) -> Self {
         let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
         Color((self.0 & 0x00ff_ffff) | (a << 24))
     }
-    pub fn alpha_f(self) -> f32 { self.a() as f32 / 255.0 }
+    pub fn alpha_f(self) -> f32 {
+        self.a() as f32 / 255.0
+    }
 
     /// JUCE `Colour::brighter(amount)`: each channel moves toward 255 by `amount`.
     pub fn brighter(self, amount: f32) -> Self {
@@ -96,7 +108,9 @@ impl Color {
     }
     pub fn from_hex(hex: &str) -> Option<Self> {
         let h = hex.strip_prefix('#')?;
-        if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) { return None; }
+        if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
         Some(Color(0xff00_0000 | u32::from_str_radix(h, 16).ok()?))
     }
     pub fn to_hex(self) -> String {
@@ -104,7 +118,9 @@ impl Color {
     }
 }
 
-pub fn parse_hex(hex: &str) -> Option<Color> { Color::from_hex(hex) }
+pub fn parse_hex(hex: &str) -> Option<Color> {
+    Color::from_hex(hex)
+}
 
 #[cfg(test)]
 mod tests {
@@ -113,7 +129,10 @@ mod tests {
     /// Next to every half and every whole number, and across the range.
     #[test]
     fn nearest_is_round() {
-        let near = (0..=510u32).flat_map(|n| { let b = (n as f32 * 0.5).to_bits(); b.saturating_sub(3)..=b + 3 });
+        let near = (0..=510u32).flat_map(|n| {
+            let b = (n as f32 * 0.5).to_bits();
+            b.saturating_sub(3)..=b + 3
+        });
         for v in near.chain((0..255.0f32.to_bits()).step_by(997)).map(f32::from_bits).filter(|v| *v <= 255.0) {
             assert_eq!(nearest(v), v.round() as u32, "{v}");
         }

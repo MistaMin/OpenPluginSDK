@@ -237,29 +237,17 @@ fn tanh_fast(x: f32) -> f32 {
 /// denormal, and non-finite ones, so state never stays NaN.
 #[inline(always)]
 fn flush(x: f32) -> f32 {
-    if x.is_finite() && x.abs() >= 1e-30 {
-        x
-    } else {
-        0.0
-    }
+    if x.is_finite() && x.abs() >= 1e-30 { x } else { 0.0 }
 }
 
 #[inline(always)]
 fn tanh_of(fast: bool, x: f32) -> f32 {
-    if fast {
-        tanh_fast(x)
-    } else {
-        x.tanh()
-    }
+    if fast { tanh_fast(x) } else { x.tanh() }
 }
 
 #[inline(always)]
 fn sigmoid_of(fast: bool, x: f32) -> f32 {
-    if fast {
-        0.5 + 0.5 * tanh_fast(0.5 * x)
-    } else {
-        sigmoid(x)
-    }
+    if fast { 0.5 + 0.5 * tanh_fast(0.5 * x) } else { sigmoid(x) }
 }
 
 /// Dot product with eight independent accumulators (vectorises to SIMD).
@@ -302,9 +290,7 @@ fn dot4(w: &[[f32; 4]], x: &[f32], y: &mut [f32]) {
         }
     }
     for l in 0..4 {
-        y[l] += ((acc[0][l] + acc[4][l]) + (acc[1][l] + acc[5][l]))
-            + ((acc[2][l] + acc[6][l]) + (acc[3][l] + acc[7][l]))
-            + tail[l];
+        y[l] += ((acc[0][l] + acc[4][l]) + (acc[1][l] + acc[5][l])) + ((acc[2][l] + acc[6][l]) + (acc[3][l] + acc[7][l])) + tail[l];
     }
 }
 
@@ -358,9 +344,7 @@ impl Mat {
             let base = c * self.rows + r0;
             // SAFETY: `self.t` has `rows * cols` values and `r1 <= rows`, so
             // `base + k * rows + n <= (c + 8) * rows <= cols * rows` for `k < 8`.
-            let w: [&[f32]; 8] = std::array::from_fn(|k| unsafe {
-                self.t.get_unchecked(base + k * self.rows..base + k * self.rows + n)
-            });
+            let w: [&[f32]; 8] = std::array::from_fn(|k| unsafe { self.t.get_unchecked(base + k * self.rows..base + k * self.rows + n) });
             let xc: [f32; 8] = x[c..c + 8].try_into().unwrap();
             // Clippy 1.85 asks for an iterator over `out`, which compiles to a longer loop.
             #[allow(clippy::needless_range_loop)]
@@ -409,9 +393,7 @@ fn check_data(what: &str, v: &[f32], expected: usize) -> Result<(), ModelError> 
 }
 
 fn mul(a: usize, b: usize) -> Result<usize, ModelError> {
-    a.checked_mul(b)
-        .filter(|&n| n <= MAX_WEIGHTS)
-        .ok_or_else(|| ModelError::Size("too many weights".into()))
+    a.checked_mul(b).filter(|&n| n <= MAX_WEIGHTS).ok_or_else(|| ModelError::Size("too many weights".into()))
 }
 
 /// Fully connected layer, `y = f(W x + b)`.
@@ -436,13 +418,7 @@ pub struct Dense {
 
 impl Dense {
     /// `weights` is `outputs x inputs`, row-major; `bias` has `outputs` values.
-    pub fn new(
-        inputs: usize,
-        outputs: usize,
-        act: Activation,
-        weights: Vec<f32>,
-        bias: Vec<f32>,
-    ) -> Result<Self, ModelError> {
+    pub fn new(inputs: usize, outputs: usize, act: Activation, weights: Vec<f32>, bias: Vec<f32>) -> Result<Self, ModelError> {
         check_size("dense in", inputs)?;
         check_size("dense out", outputs)?;
         check_data("dense weights", &weights, mul(inputs, outputs)?)?;
@@ -502,13 +478,7 @@ pub struct Gru {
 
 impl Gru {
     /// `w_x`: `3h x inputs`, `w_h`: `3h x h`, `b`: `3h`; blocks z, r, n.
-    pub fn new(
-        inputs: usize,
-        hidden: usize,
-        w_x: Vec<f32>,
-        w_h: Vec<f32>,
-        b: Vec<f32>,
-    ) -> Result<Self, ModelError> {
+    pub fn new(inputs: usize, hidden: usize, w_x: Vec<f32>, w_h: Vec<f32>, b: Vec<f32>) -> Result<Self, ModelError> {
         check_size("gru in", inputs)?;
         check_size("gru hidden", hidden)?;
         check_data("gru w_x", &w_x, mul(3 * hidden, inputs)?)?;
@@ -628,13 +598,7 @@ pub struct Lstm {
 
 impl Lstm {
     /// `w_x`: `4h x inputs`, `w_h`: `4h x h`, `b`: `4h`; blocks i, f, g, o.
-    pub fn new(
-        inputs: usize,
-        hidden: usize,
-        w_x: Vec<f32>,
-        w_h: Vec<f32>,
-        b: Vec<f32>,
-    ) -> Result<Self, ModelError> {
+    pub fn new(inputs: usize, hidden: usize, w_x: Vec<f32>, w_h: Vec<f32>, b: Vec<f32>) -> Result<Self, ModelError> {
         check_size("lstm in", inputs)?;
         check_size("lstm hidden", hidden)?;
         check_data("lstm w_x", &w_x, mul(4 * hidden, inputs)?)?;
@@ -673,8 +637,7 @@ impl Lstm {
             let (c, hh) = (&mut self.c[..h], &mut self.h[..h]);
             let (i, f, g, o) = (&i[..h], &f[..h], &g[..h], &o[..h]);
             for k in 0..h {
-                let v = sigmoid_of(true, f[k]) * c[k]
-                    + sigmoid_of(true, i[k]) * tanh_of(true, g[k]);
+                let v = sigmoid_of(true, f[k]) * c[k] + sigmoid_of(true, i[k]) * tanh_of(true, g[k]);
                 c[k] = flush(v);
                 hh[k] = flush(sigmoid_of(true, o[k]) * tanh_of(true, v));
             }
@@ -682,8 +645,7 @@ impl Lstm {
             return;
         }
         for k in 0..h {
-            let c = sigmoid_of(fast, f[k]) * self.c[k]
-                + sigmoid_of(fast, i[k]) * tanh_of(fast, g[k]);
+            let c = sigmoid_of(fast, f[k]) * self.c[k] + sigmoid_of(fast, i[k]) * tanh_of(fast, g[k]);
             self.c[k] = flush(c);
             self.h[k] = flush(sigmoid_of(fast, o[k]) * tanh_of(fast, c));
         }
@@ -700,8 +662,7 @@ impl Lstm {
         let (f, rest) = rest.split_at_mut(h);
         let (g, o) = rest.split_at_mut(h);
         for k in 0..h {
-            let c = sigmoid_of(fast, f[k]) * self.c[k]
-                + sigmoid_of(fast, i[k]) * tanh_of(fast, g[k]);
+            let c = sigmoid_of(fast, f[k]) * self.c[k] + sigmoid_of(fast, i[k]) * tanh_of(fast, g[k]);
             self.c[k] = flush(c);
             self.h[k] = flush(sigmoid_of(fast, o[k]) * tanh_of(fast, c));
         }
@@ -743,24 +704,14 @@ pub struct Conv1d {
 
 impl Conv1d {
     /// `weights`: `outputs x kernel x inputs`, tap 0 (the current sample) first.
-    pub fn new(
-        inputs: usize,
-        outputs: usize,
-        kernel: usize,
-        dilation: usize,
-        act: Activation,
-        weights: Vec<f32>,
-        bias: Vec<f32>,
-    ) -> Result<Self, ModelError> {
+    pub fn new(inputs: usize, outputs: usize, kernel: usize, dilation: usize, act: Activation, weights: Vec<f32>, bias: Vec<f32>) -> Result<Self, ModelError> {
         check_size("conv1d in", inputs)?;
         check_size("conv1d out", outputs)?;
         if kernel == 0 || kernel > MAX_KERNEL {
             return Err(ModelError::Size(format!("conv1d kernel = {kernel} (1..={MAX_KERNEL})")));
         }
         if dilation == 0 || dilation > MAX_DILATION {
-            return Err(ModelError::Size(format!(
-                "conv1d dilation = {dilation} (1..={MAX_DILATION})"
-            )));
+            return Err(ModelError::Size(format!("conv1d dilation = {dilation} (1..={MAX_DILATION})")));
         }
         let taps = mul(kernel, inputs)?;
         check_data("conv1d weights", &weights, mul(taps, outputs)?)?;
@@ -946,19 +897,12 @@ impl Model {
     /// layer's output must match the next layer's input, and the last layer
     /// must output exactly one value. At most [`MAX_LAYERS`] layers and
     /// [`MAX_WEIGHTS`] weights.
-    pub fn new(
-        input_size: usize,
-        sample_rate: f32,
-        residual: bool,
-        layers: Vec<Layer>,
-    ) -> Result<Self, ModelError> {
+    pub fn new(input_size: usize, sample_rate: f32, residual: bool, layers: Vec<Layer>) -> Result<Self, ModelError> {
         if input_size != 1 && input_size != 2 {
             return Err(ModelError::Size(format!("input_size = {input_size} (must be 1 or 2)")));
         }
         if !(1000.0..=768_000.0).contains(&sample_rate) {
-            return Err(ModelError::Field(format!(
-                "sample_rate = {sample_rate} (must be 1000..=768000)"
-            )));
+            return Err(ModelError::Field(format!("sample_rate = {sample_rate} (must be 1000..=768000)")));
         }
         if layers.is_empty() {
             return Err(ModelError::Chain("no layers".into()));
@@ -974,9 +918,7 @@ impl Model {
         for (k, l) in layers.iter().enumerate() {
             let (i, o) = l.sizes();
             if i != width {
-                return Err(ModelError::Chain(format!(
-                    "layer {k} takes {i} values, the previous stage gives {width}"
-                )));
+                return Err(ModelError::Chain(format!("layer {k} takes {i} values, the previous stage gives {width}")));
             }
             width = o;
         }
@@ -984,18 +926,8 @@ impl Model {
             return Err(ModelError::Chain(format!("last layer gives {width} values, need 1")));
         }
         let max = layers.iter().map(|l| l.sizes().1).max().unwrap_or(1).max(input_size);
-        let wide = layers.iter().any(Layer::is_wide)
-            && layers.iter().all(|l| !matches!(l, Layer::Conv1d(c) if c.outputs % 4 != 0));
-        Ok(Self {
-            layers,
-            input_size,
-            sample_rate,
-            residual,
-            fast: false,
-            wide,
-            a: vec![0.0; max],
-            b: vec![0.0; max],
-        })
+        let wide = layers.iter().any(Layer::is_wide) && layers.iter().all(|l| !matches!(l, Layer::Conv1d(c) if c.outputs % 4 != 0));
+        Ok(Self { layers, input_size, sample_rate, residual, fast: false, wide, a: vec![0.0; max], b: vec![0.0; max] })
     }
 
     /// Parse the JSON format in the module docs. Allocates: call it off the
@@ -1010,29 +942,21 @@ impl Model {
         if commas > MAX_WEIGHTS + 16 * MAX_LAYERS {
             return Err(ModelError::Json(format!("{commas} values (limit {MAX_WEIGHTS})")));
         }
-        let v: serde_json::Value =
-            serde_json::from_str(text).map_err(|e| ModelError::Json(e.to_string()))?;
-        let obj =
-            v.as_object().ok_or_else(|| ModelError::Field("top level must be an object".into()))?;
+        let v: serde_json::Value = serde_json::from_str(text).map_err(|e| ModelError::Json(e.to_string()))?;
+        let obj = v.as_object().ok_or_else(|| ModelError::Field("top level must be an object".into()))?;
         allow_keys(obj, &["version", "sample_rate", "input_size", "residual", "layers"], "model")?;
         let version = get_uint(obj, "version", "model")?;
         if version != 1 {
             return Err(ModelError::Field(format!("unsupported version {version} (this reads 1)")));
         }
-        let rate = obj
-            .get("sample_rate")
-            .and_then(|x| x.as_f64())
-            .ok_or_else(|| ModelError::Field("model.sample_rate must be a number".into()))?;
+        let rate = obj.get("sample_rate").and_then(|x| x.as_f64()).ok_or_else(|| ModelError::Field("model.sample_rate must be a number".into()))?;
         let input_size = get_uint(obj, "input_size", "model")?;
         let residual = match obj.get("residual") {
             None => false,
             Some(serde_json::Value::Bool(b)) => *b,
             Some(_) => return Err(ModelError::Field("model.residual must be a boolean".into())),
         };
-        let list = obj
-            .get("layers")
-            .and_then(|x| x.as_array())
-            .ok_or_else(|| ModelError::Field("model.layers must be an array".into()))?;
+        let list = obj.get("layers").and_then(|x| x.as_array()).ok_or_else(|| ModelError::Field("model.layers must be an array".into()))?;
         let mut layers = Vec::with_capacity(list.len().min(64));
         let mut total = 0usize;
         for (k, item) in list.iter().enumerate() {
@@ -1094,11 +1018,7 @@ impl Model {
             std::mem::swap(&mut cur, &mut next);
         }
         let y = cur[0] + if self.residual { x } else { 0.0 };
-        if y.is_finite() {
-            flush(y)
-        } else {
-            0.0
-        }
+        if y.is_finite() { flush(y) } else { 0.0 }
     }
 
     #[inline(always)]
@@ -1115,11 +1035,7 @@ impl Model {
             std::mem::swap(&mut cur, &mut next);
         }
         let y = cur[0] + if self.residual { x } else { 0.0 };
-        if y.is_finite() {
-            flush(y)
-        } else {
-            0.0
-        }
+        if y.is_finite() { flush(y) } else { 0.0 }
     }
 
     #[cold]
@@ -1132,11 +1048,7 @@ impl Model {
     /// input is treated as 0. Allocation-free.
     #[inline]
     pub fn process_sample(&mut self, x: f32, cond: f32) -> f32 {
-        if self.wide {
-            self.process_sample_wide(x, cond)
-        } else {
-            self.process_sample_narrow(x, cond)
-        }
+        if self.wide { self.process_sample_wide(x, cond) } else { self.process_sample_narrow(x, cond) }
     }
 
     #[cold]
@@ -1171,31 +1083,19 @@ fn allow_keys(o: &Obj, keys: &[&str], what: &str) -> Result<(), ModelError> {
 }
 
 fn get_uint(o: &Obj, key: &str, what: &str) -> Result<usize, ModelError> {
-    let n = o
-        .get(key)
-        .and_then(|x| x.as_u64())
-        .ok_or_else(|| ModelError::Field(format!("{what}.{key} must be a non-negative integer")))?;
+    let n = o.get(key).and_then(|x| x.as_u64()).ok_or_else(|| ModelError::Field(format!("{what}.{key} must be a non-negative integer")))?;
     // Clamp far beyond any limit so later arithmetic cannot overflow.
     Ok(n.min(u64::from(u32::MAX)) as usize)
 }
 
 fn get_numbers(o: &Obj, key: &str, what: &str, expected: usize) -> Result<Vec<f32>, ModelError> {
-    let arr = o
-        .get(key)
-        .and_then(|x| x.as_array())
-        .ok_or_else(|| ModelError::Field(format!("{what}.{key} must be an array of numbers")))?;
+    let arr = o.get(key).and_then(|x| x.as_array()).ok_or_else(|| ModelError::Field(format!("{what}.{key} must be an array of numbers")))?;
     if arr.len() != expected {
-        return Err(ModelError::Length {
-            what: format!("{what}.{key}"),
-            expected,
-            found: arr.len(),
-        });
+        return Err(ModelError::Length { what: format!("{what}.{key}"), expected, found: arr.len() });
     }
     let mut out = Vec::with_capacity(arr.len());
     for x in arr {
-        let f = x
-            .as_f64()
-            .ok_or_else(|| ModelError::Field(format!("{what}.{key} holds a non-number")))?;
+        let f = x.as_f64().ok_or_else(|| ModelError::Field(format!("{what}.{key} holds a non-number")))?;
         if !f.is_finite() || f.abs() > f64::from(f32::MAX) {
             return Err(ModelError::NotFinite(format!("{what}.{key}")));
         }
@@ -1207,16 +1107,9 @@ fn get_numbers(o: &Obj, key: &str, what: &str, expected: usize) -> Result<Vec<f3
 fn parse_layer(v: &serde_json::Value, k: usize) -> Result<Layer, ModelError> {
     let what = format!("layers[{k}]");
     let o = v.as_object().ok_or_else(|| ModelError::Field(format!("{what} must be an object")))?;
-    let ty = o
-        .get("type")
-        .and_then(|x| x.as_str())
-        .ok_or_else(|| ModelError::Field(format!("{what}.type must be a string")))?;
+    let ty = o.get("type").and_then(|x| x.as_str()).ok_or_else(|| ModelError::Field(format!("{what}.type must be a string")))?;
     let act = |o: &Obj| -> Result<Activation, ModelError> {
-        Activation::parse(
-            o.get("activation")
-                .and_then(|x| x.as_str())
-                .ok_or_else(|| ModelError::Field(format!("{what}.activation must be a string")))?,
-        )
+        Activation::parse(o.get("activation").and_then(|x| x.as_str()).ok_or_else(|| ModelError::Field(format!("{what}.activation must be a string")))?)
     };
     match ty {
         "dense" => {
@@ -1244,11 +1137,7 @@ fn parse_layer(v: &serde_json::Value, k: usize) -> Result<Layer, ModelError> {
             })
         }
         "conv1d" => {
-            allow_keys(
-                o,
-                &["type", "in", "out", "kernel", "dilation", "activation", "weights", "bias"],
-                &what,
-            )?;
+            allow_keys(o, &["type", "in", "out", "kernel", "dilation", "activation", "weights", "bias"], &what)?;
             let (i, n) = (get_uint(o, "in", &what)?, get_uint(o, "out", &what)?);
             let (kern, dil) = (get_uint(o, "kernel", &what)?, get_uint(o, "dilation", &what)?);
             check_size("conv1d in", i)?;
@@ -1260,9 +1149,7 @@ fn parse_layer(v: &serde_json::Value, k: usize) -> Result<Layer, ModelError> {
             let b = get_numbers(o, "bias", &what, n)?;
             Ok(Layer::Conv1d(Conv1d::new(i, n, kern, dil, act(o)?, w, b)?))
         }
-        other => Err(ModelError::Field(format!(
-            "{what}.type \"{other}\" is not dense, gru, lstm or conv1d"
-        ))),
+        other => Err(ModelError::Field(format!("{what}.type \"{other}\" is not dense, gru, lstm or conv1d"))),
     }
 }
 
@@ -1320,28 +1207,29 @@ mod tests {
     /// The wide path gives the same bits as the plain path, also after reset and a toggle.
     #[test]
     fn wide_path_matches_the_plain_path() {
-        let dense_wide = || vec![
-            Layer::Dense(Dense::new(1, 16, Activation::Relu, vec![0.1; 16], vec![0.01; 16]).unwrap()),
-            Layer::Dense(Dense::new(16, 16, Activation::Identity, vec![0.02; 256], vec![0.0; 16]).unwrap()),
-            Layer::Dense(Dense::new(16, 1, Activation::Identity, vec![0.02; 16], vec![0.0]).unwrap()),
-        ];
-        let gru_wide = || vec![
-            Layer::Gru(Gru::new(1, 16, vec![0.1; 48], vec![0.01; 768], vec![0.01; 48]).unwrap()),
-            Layer::Dense(Dense::new(16, 1, Activation::Identity, vec![0.02; 16], vec![0.0]).unwrap()),
-        ];
-        let lstm_wide = || vec![
-            Layer::Lstm(Lstm::new(1, 8, vec![0.1; 32], vec![0.02; 256], vec![0.01; 32]).unwrap()),
-            Layer::Dense(Dense::new(8, 1, Activation::Identity, vec![0.02; 8], vec![0.0]).unwrap()),
-        ];
+        let dense_wide = || {
+            vec![
+                Layer::Dense(Dense::new(1, 16, Activation::Relu, vec![0.1; 16], vec![0.01; 16]).unwrap()),
+                Layer::Dense(Dense::new(16, 16, Activation::Identity, vec![0.02; 256], vec![0.0; 16]).unwrap()),
+                Layer::Dense(Dense::new(16, 1, Activation::Identity, vec![0.02; 16], vec![0.0]).unwrap()),
+            ]
+        };
+        let gru_wide = || {
+            vec![
+                Layer::Gru(Gru::new(1, 16, vec![0.1; 48], vec![0.01; 768], vec![0.01; 48]).unwrap()),
+                Layer::Dense(Dense::new(16, 1, Activation::Identity, vec![0.02; 16], vec![0.0]).unwrap()),
+            ]
+        };
+        let lstm_wide = || {
+            vec![
+                Layer::Lstm(Lstm::new(1, 8, vec![0.1; 32], vec![0.02; 256], vec![0.01; 32]).unwrap()),
+                Layer::Dense(Dense::new(8, 1, Activation::Identity, vec![0.02; 8], vec![0.0]).unwrap()),
+            ]
+        };
         let conv_wide = || {
-            let mut v = vec![Layer::Conv1d(
-                Conv1d::new(1, 8, 3, 1, Activation::Tanh, vec![0.05; 24], vec![0.0; 8]).unwrap(),
-            )];
+            let mut v = vec![Layer::Conv1d(Conv1d::new(1, 8, 3, 1, Activation::Tanh, vec![0.05; 24], vec![0.0; 8]).unwrap())];
             for k in 1..8 {
-                v.push(Layer::Conv1d(
-                    Conv1d::new(8, 8, 3, 1 << k, Activation::Tanh, vec![0.02; 192], vec![0.0; 8])
-                        .unwrap(),
-                ));
+                v.push(Layer::Conv1d(Conv1d::new(8, 8, 3, 1 << k, Activation::Tanh, vec![0.02; 192], vec![0.0; 8]).unwrap()));
             }
             v.push(Layer::Dense(Dense::new(8, 1, Activation::Identity, vec![0.02; 8], vec![0.0]).unwrap()));
             v

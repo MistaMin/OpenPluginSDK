@@ -29,13 +29,13 @@ use PlateLine::{LeftDelay1, LeftDelay2, LeftDiffuser2, RightDelay1, RightDelay2,
 // 3720 line, node48_54 the 4217 line, node55_59 the 2656 line and node59_63
 // the 3163 line; `+=` is +1, `-=` is -1, every tap times 0.6.
 const TAPS_LEFT: [(PlateLine, usize, f32); 7] = [
-    (RightDelay1, 266, 1.0),     // accumulator  = 0.6 x node48_54[266]
-    (RightDelay1, 2974, 1.0),    // accumulator += 0.6 x node48_54[2974]
+    (RightDelay1, 266, 1.0),      // accumulator  = 0.6 x node48_54[266]
+    (RightDelay1, 2974, 1.0),     // accumulator += 0.6 x node48_54[2974]
     (RightDiffuser2, 1913, -1.0), // accumulator -= 0.6 x node55_59[1913]
-    (RightDelay2, 1996, 1.0),    // accumulator += 0.6 x node59_63[1996]
-    (LeftDelay1, 1990, -1.0),    // accumulator -= 0.6 x node24_30[1990]
-    (LeftDiffuser2, 187, -1.0),  // accumulator -= 0.6 x node31_33[187]
-    (LeftDelay2, 1066, -1.0),    // yL = accumulator - 0.6 x node33_39[1066]
+    (RightDelay2, 1996, 1.0),     // accumulator += 0.6 x node59_63[1996]
+    (LeftDelay1, 1990, -1.0),     // accumulator -= 0.6 x node24_30[1990]
+    (LeftDiffuser2, 187, -1.0),   // accumulator -= 0.6 x node31_33[187]
+    (LeftDelay2, 1066, -1.0),     // yL = accumulator - 0.6 x node33_39[1066]
 ];
 const TAPS_RIGHT: [(PlateLine, usize, f32); 7] = [
     (LeftDelay1, 353, 1.0),      // accumulator  = 0.6 x node24_30[353]
@@ -53,9 +53,7 @@ fn at_rate(n: usize, fs: f64) -> usize {
 }
 
 fn geometry_at(fs: f64) -> PlateGeometry {
-    let taps = |t: &[(PlateLine, usize, f32); 7]| {
-        t.map(|(line, offset, sign)| PlateTap { line, offset: at_rate(offset, fs), sign })
-    };
+    let taps = |t: &[(PlateLine, usize, f32); 7]| t.map(|(line, offset, sign)| PlateTap { line, offset: at_rate(offset, fs), sign });
     PlateGeometry {
         input_diffusers: INPUT_DIFFUSERS.map(|n| at_rate(n, fs)),
         left: LEFT.map(|n| at_rate(n, fs)),
@@ -144,13 +142,7 @@ fn at_other_rates_the_lengths_and_taps_are_scaled_and_rounded() {
 /// reversed sign of figure 1), times 0.6.
 #[test]
 fn the_impulse_response_starts_where_table_2_says() {
-    let direct = BANDWIDTH
-        * INPUT_DIFFUSION_1
-        * INPUT_DIFFUSION_1
-        * INPUT_DIFFUSION_2
-        * INPUT_DIFFUSION_2
-        * -DECAY_DIFFUSION_1
-        * 0.6;
+    let direct = BANDWIDTH * INPUT_DIFFUSION_1 * INPUT_DIFFUSION_1 * INPUT_DIFFUSION_2 * INPUT_DIFFUSION_2 * -DECAY_DIFFUSION_1 * 0.6;
     for fs in [PAPER_RATE, 44_100.0, 48_000.0, 96_000.0, 192_000.0] {
         // The direct path does not pass a modulated tap, so this holds with
         // the modulation running.
@@ -258,9 +250,7 @@ fn decay_time_rises_with_the_decay_coefficient_and_follows_it() {
                 let (got_l, got_r) = (t60(&l, fs), t60(&r, fs));
                 let got = 0.5 * (got_l + got_r);
                 let ratio = got / want;
-                println!(
-                    "plate fs {fs} mod {modulation} decay {decay}: implied {want:.3} s, measured L {got_l:.3} R {got_r:.3} (ratio {ratio:.3})"
-                );
+                println!("plate fs {fs} mod {modulation} decay {decay}: implied {want:.3} s, measured L {got_l:.3} R {got_r:.3} (ratio {ratio:.3})");
                 assert!(got > last, "T60 must rise with decay: {got} after {last}");
                 assert!((0.99..1.13).contains(&ratio), "fs {fs} mod {modulation} decay {decay}: {ratio}");
                 if modulation == 0.0 && decay >= 0.5 {
@@ -302,21 +292,13 @@ fn the_rt60_setting_is_what_is_measured() {
                 let (l, r) = impulse_response(&mut p, n);
                 let got = 0.5 * (t60(&l, fs) + t60(&r, fs));
                 let err = got / f64::from(want) - 1.0;
-                println!(
-                    "plate fs {fs} mod {modulation} rt60 {want}: decay {:.4}, measured {got:.3} s ({:+.1} %)",
-                    p.decay(),
-                    err * 100.0
-                );
+                println!("plate fs {fs} mod {modulation} rt60 {want}: decay {:.4}, measured {got:.3} s ({:+.1} %)", p.decay(), err * 100.0);
                 worst[i] = worst[i].max(err.abs());
                 assert!(err.abs() < [0.06, 0.08][i], "fs {fs} mod {modulation} rt60 {want}: {got}");
             }
         }
     }
-    println!(
-        "worst RT60 error: {:.1} % without modulation, {:.1} % at the default modulation",
-        worst[0] * 100.0,
-        worst[1] * 100.0
-    );
+    println!("worst RT60 error: {:.1} % without modulation, {:.1} % at the default modulation", worst[0] * 100.0, worst[1] * 100.0);
 }
 
 /// Normalised echo density (Abel and Huang, "A simple, robust measure of
@@ -344,10 +326,7 @@ fn echo_density_builds_up() {
         for (name, x) in [("left", &l), ("right", &r)] {
             let at = |ms: f32| echo_density(x, (ms * 0.001 * fs) as usize, half);
             let d = [at(40.0), at(120.0), at(300.0), at(700.0), at(1400.0)];
-            println!(
-                "plate fs {fs} {name} echo density at 40, 120, 300, 700, 1400 ms: {:.2} {:.2} {:.2} {:.2} {:.2}",
-                d[0], d[1], d[2], d[3], d[4]
-            );
+            println!("plate fs {fs} {name} echo density at 40, 120, 300, 700, 1400 ms: {:.2} {:.2} {:.2} {:.2} {:.2}", d[0], d[1], d[2], d[3], d[4]);
             assert!(d[0] < d[1] && d[1] < d[2], "{name}: density must rise: {d:?}");
             assert!(d[0] < 0.6, "{name}: not yet dense at 40 ms: {d:?}");
             assert!(d[3] > 0.85 && d[4] > 0.85, "{name}: Gaussian late: {d:?}");

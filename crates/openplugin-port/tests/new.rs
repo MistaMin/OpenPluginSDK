@@ -111,7 +111,12 @@ fn scan_then_new_gives_a_crate_that_builds_and_nulls_against_the_original() {
     let lib = read("src/lib.rs");
     assert!(lib.contains("pub struct ExampleGainPort"));
     assert!(lib.contains("TODO(porting): no AAX ids in the scan"), "a CLAP scan has no AAX ids: {lib}");
-    assert!(lib.contains("fn supported_layouts(&self) -> &'static [IoConfig] {\n        &[IoConfig { input: SpeakerLayout::Stereo, output: SpeakerLayout::Stereo, sidechain: None }]"), "{lib}");
+    assert!(
+        lib.contains(
+            "fn supported_layouts(&self) -> &'static [IoConfig] {\n        &[IoConfig { input: SpeakerLayout::Stereo, output: SpeakerLayout::Stereo, sidechain: None }]"
+        ),
+        "{lib}"
+    );
     let import = read("src/state_import.rs");
     assert!(import.contains(r#"m.map(ForeignId::Index(0), "gain"); // "Gain""#), "{import}");
     assert!(import.contains(r#"m.map(ForeignId::Index(1), "warm"); // "Warm""#), "{import}");
@@ -127,7 +132,12 @@ fn scan_then_new_gives_a_crate_that_builds_and_nulls_against_the_original() {
     std::fs::copy(root().join("Cargo.lock"), krate.join("Cargo.lock")).unwrap();
     let (ok, text) = cargo_test(&krate, &["--", "--nocapture"]);
     assert!(ok, "{text}");
-    for name in ["own_state_round_trips", "a_refused_state_changes_nothing", "every_parameter_of_the_original_has_a_place", "the_port_nulls_against_the_original"] {
+    for name in [
+        "own_state_round_trips",
+        "a_refused_state_changes_nothing",
+        "every_parameter_of_the_original_has_a_place",
+        "the_port_nulls_against_the_original",
+    ] {
         assert!(text.contains(&format!("{name} ... ok")), "{name} did not run and pass:\n{text}");
     }
     assert!(text.contains("PASS"), "the null report: {text}");
@@ -147,7 +157,8 @@ fn scan_then_new_gives_a_crate_that_builds_and_nulls_against_the_original() {
     assert_eq!(ids(&rescanned), ids(&manifest));
 
     // Negative control: a port that halves the signal fails the same null test.
-    let changed = lib.replace("let _ = (io, frames);", "for ch in io.iter_mut() {\n            for s in &mut ch[..frames] {\n                *s *= 0.5;\n            }\n        }");
+    let changed =
+        lib.replace("let _ = (io, frames);", "for ch in io.iter_mut() {\n            for s in &mut ch[..frames] {\n                *s *= 0.5;\n            }\n        }");
     assert_ne!(changed, lib);
     std::fs::write(krate.join("src/lib.rs"), changed).unwrap();
     let (ok, text) = cargo_test(&krate, &["--test", "null"]);
@@ -250,11 +261,28 @@ fn pinned_vst3_manifest(ids: &ShellIds, dir: &Path) -> Manifest {
     m.plugin.vendor = info.vendor.into();
     m.plugin.version = info.version.into();
     m.plugin.categories = vec!["Fx".into()];
-    m.plugin.ids.vst3 = Some(mf::Vst3Ids { class_id: hex16(&ids.processor), controller_class_id: Some(hex16(&ids.controller)), category: "Audio Module Class".into(), ..Default::default() });
+    m.plugin.ids.vst3 = Some(mf::Vst3Ids {
+        class_id: hex16(&ids.processor),
+        controller_class_id: Some(hex16(&ids.controller)),
+        category: "Audio Module Class".into(),
+        ..Default::default()
+    });
     m.plugin.ids.au = Some(mf::AuIds { component_type: "aufx".into(), subtype: four(ids.au[0]), manufacturer: four(ids.au[1]), factory_function: None, version: None });
-    m.plugin.ids.aax = Some(mf::AaxIds { manufacturer: four(ids.aax[0]), product: four(ids.aax[1]), plugin_ids: vec![four(ids.aax[2]), four(ids.aax[3])], found_in: "page-table".into() });
+    m.plugin.ids.aax = Some(mf::AaxIds {
+        manufacturer: four(ids.aax[0]),
+        product: four(ids.aax[1]),
+        plugin_ids: vec![four(ids.aax[2]), four(ids.aax[3])],
+        found_in: "page-table".into(),
+    });
     for direction in ["input", "output"] {
-        m.plugin.buses.push(mf::Bus { direction: direction.into(), kind: "main".into(), name: "Main".into(), channels: 2, arrangement: Some("0x3".into()), layout: Some("stereo".into()) });
+        m.plugin.buses.push(mf::Bus {
+            direction: direction.into(),
+            kind: "main".into(),
+            name: "Main".into(),
+            channels: 2,
+            arrangement: Some("0x3".into()),
+            layout: Some("stereo".into()),
+        });
     }
     for (p, id) in info.params.iter().zip(&ids.vst3_params) {
         let toggle = p.unit == openplugin_core::Unit::Toggle;
@@ -281,16 +309,36 @@ fn generate_and_build(dir: &Path, manifest: &Manifest, name: &str) -> (PathBuf, 
     let json = dir.join(format!("{name}.manifest.json"));
     std::fs::write(&json, serde_json::to_string_pretty(manifest).unwrap()).unwrap();
     let krate = dir.join(name);
-    let out = Command::new(tool()).arg("new").arg("--from").arg(&json).arg("--out").arg(&krate).arg("--name").arg(name).arg("--sdk").arg(root()).output().unwrap();
+    let out = Command::new(tool())
+        .arg("new")
+        .arg("--from")
+        .arg(&json)
+        .arg("--out")
+        .arg(&krate)
+        .arg("--name")
+        .arg(name)
+        .arg("--sdk")
+        .arg(root())
+        .output()
+        .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
     std::fs::copy(root().join("Cargo.lock"), krate.join("Cargo.lock")).unwrap();
     // The unit tests only: the original of a made-up manifest is not on disk for the null test.
     let (ok, text) = cargo_test(&krate, &["--lib"]);
     assert!(ok, "{text}");
     assert!(text.contains("every_pin_is_usable ... ok"), "{text}");
-    let built = cargo().arg("build").arg("--lib").arg("--manifest-path").arg(krate.join("Cargo.toml")).env("CARGO_TARGET_DIR", target_dir()).status().expect("run cargo");
+    let built = cargo()
+        .arg("build")
+        .arg("--lib")
+        .arg("--manifest-path")
+        .arg(krate.join("Cargo.toml"))
+        .env("CARGO_TARGET_DIR", target_dir())
+        .status()
+        .expect("run cargo");
     assert!(built.success(), "building the port's library failed");
-    let lib = target_dir().join("debug").join(format!("{}{}{}", std::env::consts::DLL_PREFIX, name.replace('-', "_"), std::env::consts::DLL_SUFFIX));
+    let lib = target_dir()
+        .join("debug")
+        .join(format!("{}{}{}", std::env::consts::DLL_PREFIX, name.replace('-', "_"), std::env::consts::DLL_SUFFIX));
     assert!(lib.is_file(), "{} was not built", lib.display());
     (lib, std::fs::read_to_string(krate.join("src/lib.rs")).unwrap() + &std::fs::read_to_string(krate.join("src/params.rs")).unwrap())
 }

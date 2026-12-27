@@ -113,10 +113,7 @@ fn svf_equals_prewarped_analog_prototype() {
                     let expect = ratio(n, d, (PI * f / fsd).tan() / g0);
                     let got = mag(&h, fs, f);
                     let err = (got - expect).abs() / expect.max(1e-3);
-                    assert!(
-                        err < 5e-4,
-                        "{mode:?} fs {fs} q {q} g {g} f {f:.1}: got {got} expect {expect} err {err}"
-                    );
+                    assert!(err < 5e-4, "{mode:?} fs {fs} q {q} g {g} f {f:.1}: got {got} expect {expect} err {err}");
                 }
             }
         }
@@ -429,10 +426,7 @@ fn butterworth_orders_match_prototype() {
                     let lp = 1.0 / (1.0 + w.powi(2 * order as i32)).sqrt();
                     let exp = if kind == ButterworthKind::LowPass { lp } else { (1.0 - lp * lp).sqrt() };
                     let got = mag(&h, fs, f);
-                    assert!(
-                        (got - exp).abs() / exp.max(1e-3) < 2e-3,
-                        "{kind:?} order {order} fs {fs} f {f}: {got} vs {exp}"
-                    );
+                    assert!((got - exp).abs() / exp.max(1e-3) < 2e-3, "{kind:?} order {order} fs {fs} f {f}: {got} vs {exp}");
                 }
                 assert!((db(mag(&h, fs, fc)) + 3.0103).abs() < 0.02, "{kind:?} {order} -3 dB");
             }
@@ -557,11 +551,7 @@ fn modulation_stress_is_bounded() {
         for i in 0..n {
             let t = i as f32 / fs;
             let (f, q, g) = if random_jumps {
-                (
-                    20.0 * 1000.0f32.powf(0.5 * (rng.next() + 1.0)),
-                    0.5 + 19.5 * 0.5 * (rng.next() + 1.0),
-                    18.0 * rng.next(),
-                )
+                (20.0 * 1000.0f32.powf(0.5 * (rng.next() + 1.0)), 0.5 + 19.5 * 0.5 * (rng.next() + 1.0), 18.0 * rng.next())
             } else {
                 (
                     20.0 * 1000.0f32.powf(0.5 + 0.5 * (std::f32::consts::TAU * 37.0 * t).sin()),

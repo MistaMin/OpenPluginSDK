@@ -33,16 +33,9 @@ fn armed(mode: u32) -> bool {
 
 static PARAMS: [ParamInfo; 1] = [ParamInfo::new("level", "Level", 0.0, 1.0, 0.5, Unit::None)];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.example.shell-bomb",
-    "Shell Bomb",
-    "Test",
-    "0.1.0",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://example.com")
-.with_email("a@b.c");
+static INFO: PluginInfo = PluginInfo::new("com.example.shell-bomb", "Shell Bomb", "Test", "0.1.0", Category::Utility, &PARAMS)
+    .with_url("https://example.com")
+    .with_email("a@b.c");
 
 #[derive(Default)]
 struct Bomb {

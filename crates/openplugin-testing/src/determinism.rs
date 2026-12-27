@@ -88,9 +88,7 @@ pub(crate) fn compare(case: &str, expected: &[Vec<f32>], got: &[Vec<f32>], toler
         .min();
     match first {
         None => Ok(()),
-        Some((frame, channel)) => {
-            Err(Mismatch { case: case.to_string(), channel, frame, expected: expected[channel][frame], got: got[channel][frame] })
-        }
+        Some((frame, channel)) => Err(Mismatch { case: case.to_string(), channel, frame, expected: expected[channel][frame], got: got[channel][frame] }),
     }
 }
 

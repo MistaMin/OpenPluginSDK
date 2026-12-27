@@ -67,13 +67,21 @@ fn hash2(x: u32, y: u32, seed: u32) -> u32 {
     hash_u(x.wrapping_mul(0x9e37_79b1) ^ hash_u(y.wrapping_add(seed.wrapping_mul(0x85eb_ca77))))
 }
 /// 0..1
-fn unit(h: u32) -> f32 { (h >> 8) as f32 / 16_777_216.0 }
+fn unit(h: u32) -> f32 {
+    (h >> 8) as f32 / 16_777_216.0
+}
 /// -1..1
-fn snorm(h: u32) -> f32 { unit(h) * 2.0 - 1.0 }
+fn snorm(h: u32) -> f32 {
+    unit(h) * 2.0 - 1.0
+}
 /// Triangular -1..1 noise (sum of two uniforms), softer than white noise.
-fn tri(x: u32, y: u32, seed: u32) -> f32 { unit(hash2(x, y, seed)) + unit(hash2(x, y, seed ^ 0x5bd1_e995)) - 1.0 }
+fn tri(x: u32, y: u32, seed: u32) -> f32 {
+    unit(hash2(x, y, seed)) + unit(hash2(x, y, seed ^ 0x5bd1_e995)) - 1.0
+}
 /// Stable seed from a position, so the same plate always gets the same streaks.
-fn pos_seed(x: f32, y: f32) -> u32 { hash_u((x * 8.0).round() as i32 as u32 ^ hash_u((y * 8.0).round() as i32 as u32).wrapping_add(0x27d4_eb2f)) }
+fn pos_seed(x: f32, y: f32) -> u32 {
+    hash_u((x * 8.0).round() as i32 as u32 ^ hash_u((y * 8.0).round() as i32 as u32).wrapping_add(0x27d4_eb2f))
+}
 
 /// Value noise, -1..1, periodic every `period` lattice cells.
 fn value_noise(x: f32, y: f32, period: i64, seed: u32) -> f32 {
@@ -91,7 +99,11 @@ fn value_noise(x: f32, y: f32, period: i64, seed: u32) -> f32 {
 /// Signed texel: positive lightens (white at that alpha), negative darkens (black).
 fn signed_px(v: f32) -> u32 {
     let a = (v.clamp(-1.0, 1.0).abs() * 255.0).round() as u32;
-    if v >= 0.0 { (a << 24) | (a << 16) | (a << 8) | a } else { a << 24 }
+    if v >= 0.0 {
+        (a << 24) | (a << 16) | (a << 8) | a
+    } else {
+        a << 24
+    }
 }
 
 /// Box blur of a periodic signal, normalised to unit standard deviation.
@@ -110,7 +122,13 @@ fn blur_wrap_norm(src: &[f32], len: usize) -> Vec<f32> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Tex { Grain = 0, Brushed = 1, Speckle = 2, Hammer = 3, Wood = 4 }
+enum Tex {
+    Grain = 0,
+    Brushed = 1,
+    Speckle = 2,
+    Hammer = 3,
+    Wood = 4,
+}
 
 static DEVICE_SCALE: AtomicU32 = AtomicU32::new(0x4000_0000); // 2.0
 
@@ -122,9 +140,13 @@ pub fn set_device_scale(scale: f32) {
     DEVICE_SCALE.store(s.to_bits(), Ordering::Relaxed);
 }
 /// The scale last given to [`set_device_scale`].
-pub fn device_scale() -> f32 { f32::from_bits(DEVICE_SCALE.load(Ordering::Relaxed)) }
+pub fn device_scale() -> f32 {
+    f32::from_bits(DEVICE_SCALE.load(Ordering::Relaxed))
+}
 
-fn texture(t: Tex) -> Arc<Image> { texture_at(t, device_scale()) }
+fn texture(t: Tex) -> Arc<Image> {
+    texture_at(t, device_scale())
+}
 
 fn texture_at(t: Tex, scale: f32) -> Arc<Image> {
     static CACHE: OnceLock<Mutex<HashMap<(Tex, u32), Arc<Image>>>> = OnceLock::new();
@@ -147,10 +169,13 @@ fn build_texture(t: Tex, scale: f32) -> Image {
         Tex::Grain => {
             let (w, h) = (dim(128.0), dim(128.0));
             let (ux, uy) = (256.0 / w as f32, 256.0 / h as f32);
-            let px: Vec<u32> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| {
-                let v = 0.8 * fine * tri(x, y, 11) + 0.35 * value_noise(x as f32 * ux / 4.0, y as f32 * uy / 4.0, 64, 12);
-                signed_px(v * 0.9)
-            }).collect();
+            let px: Vec<u32> = (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let v = 0.8 * fine * tri(x, y, 11) + 0.35 * value_noise(x as f32 * ux / 4.0, y as f32 * uy / 4.0, 64, 12);
+                    signed_px(v * 0.9)
+                })
+                .collect();
             Image::new(w, h, px)
         }
         Tex::Brushed => {
@@ -176,14 +201,23 @@ fn build_texture(t: Tex, scale: f32) -> Image {
             let height = |x: f32, y: f32| value_noise(x / 4.0, y / 4.0, 64, 31) + 0.5 * value_noise(x / 2.0, y / 2.0, 128, 32);
             // The same number of specks per unit of plate at every scale.
             let p = (0.0070 / (k * k)).min(0.03);
-            let px: Vec<u32> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| {
-                let (fx, fy) = (x as f32 * ux, y as f32 * uy);
-                // Lit where the surface falls toward the light: -grad(h) . L.
-                let peel = (height(fx - l.x, fy - l.y) - height(fx + l.x, fy + l.y)) * 0.55;
-                let s = unit(hash2(x, y, 33));
-                let speck = if s > 1.0 - p { 0.85 * fine } else if s < p * 1.15 { -0.9 * fine } else { 0.0 };
-                signed_px(0.6 * peel + speck + 0.18 * fine * tri(x, y, 34))
-            }).collect();
+            let px: Vec<u32> = (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let (fx, fy) = (x as f32 * ux, y as f32 * uy);
+                    // Lit where the surface falls toward the light: -grad(h) . L.
+                    let peel = (height(fx - l.x, fy - l.y) - height(fx + l.x, fy + l.y)) * 0.55;
+                    let s = unit(hash2(x, y, 33));
+                    let speck = if s > 1.0 - p {
+                        0.85 * fine
+                    } else if s < p * 1.15 {
+                        -0.9 * fine
+                    } else {
+                        0.0
+                    };
+                    signed_px(0.6 * peel + speck + 0.18 * fine * tri(x, y, 34))
+                })
+                .collect();
             Image::new(w, h, px)
         }
         Tex::Hammer => {
@@ -204,7 +238,13 @@ fn build_texture(t: Tex, scale: f32) -> Image {
                         for di in -1..=1 {
                             let (fx, fy) = feat(ci + di, cj + dj);
                             let d = ((u - fx).powi(2) + (v - fy).powi(2)).sqrt();
-                            if d < d1 { d2 = d1; d1 = d; best = (u - fx, v - fy); } else if d < d2 { d2 = d; }
+                            if d < d1 {
+                                d2 = d1;
+                                d1 = d;
+                                best = (u - fx, v - fy);
+                            } else if d < d2 {
+                                d2 = d;
+                            }
                         }
                     }
                     // Round cup of radius R around each strike; the wall away from the light faces it.
@@ -251,20 +291,28 @@ fn build_texture(t: Tex, scale: f32) -> Image {
 /// origin snapped to the device grid so the blit is exact. Rows are staggered by a hash of
 /// `seed` unless `stagger` is false (for grain that must line up across rows).
 fn tile_texture_opt(scene: &mut Scene, img: &Arc<Image>, area: Rect, opacity: f32, seed: u32, stagger: bool) {
-    if opacity <= 0.0 || area.w <= 0.0 || area.h <= 0.0 { return; }
+    if opacity <= 0.0 || area.w <= 0.0 || area.h <= 0.0 {
+        return;
+    }
     let s = device_scale();
     let (tw, th) = (img.w as f32 / s, img.h as f32 / s);
     let (ox, oy) = ((area.x * s).floor(), (area.y * s).floor());
     let mut row = 0u32;
     loop {
         let y = (oy + row as f32 * img.h as f32) / s;
-        if y >= area.bottom() { break; }
+        if y >= area.bottom() {
+            break;
+        }
         let off = if stagger { (hash_u(seed ^ row.wrapping_mul(0x9e37_79b9)) % img.w) as f32 } else { 0.0 };
         let mut i = 0u32;
         loop {
             let x = (ox - off + i as f32 * img.w as f32) / s;
-            if x >= area.right() { break; }
-            if x + tw > area.x { scene.image(img, Rect::new(x, y, tw, th), opacity); }
+            if x >= area.right() {
+                break;
+            }
+            if x + tw > area.x {
+                scene.image(img, Rect::new(x, y, tw, th), opacity);
+            }
             i += 1;
         }
         row += 1;
@@ -281,12 +329,20 @@ fn tile_texture(scene: &mut Scene, img: &Arc<Image>, area: Rect, opacity: f32, s
 /// Gradient angle (for [`Paint::Linear`]) that runs from the lit side to the shaded side.
 fn away_angle(rig: &LightRig) -> f32 {
     let d = rig.screen_dir();
-    if d.x == 0.0 && d.y == 0.0 { PI * 0.5 } else { (-d.y).atan2(-d.x) }
+    if d.x == 0.0 && d.y == 0.0 {
+        PI * 0.5
+    } else {
+        (-d.y).atan2(-d.x)
+    }
 }
 
 /// Colour of a surface whose on-screen facing is `f` (+1 straight at the light, -1 away).
 fn edge_shade(face: Color, f: f32) -> Color {
-    if f >= 0.0 { face.mix(WHITE, 0.06 + 0.30 * f) } else { face.darker(0.08 + 0.50 * -f) }
+    if f >= 0.0 {
+        face.mix(WHITE, 0.06 + 0.30 * f)
+    } else {
+        face.darker(0.08 + 0.50 * -f)
+    }
 }
 
 fn facing(rig: &LightRig, nx: f32, ny: f32) -> f32 {
@@ -312,8 +368,18 @@ fn chamfer(scene: &mut Scene, r: Rect, radius: f32, b: f32, top: Color, bottom: 
     scene.fill_poly(vec![p(x0, y0), p(x1, y0), p(x1 - b, y0 + b), p(x0 + b, y0 + b)], t.mix(top, 0.25), t);
     scene.fill_poly(vec![p(x0 + b, y1 - b), p(x1 - b, y1 - b), p(x1, y1), p(x0, y1)], bt, bt.darker(0.25));
     // Sides: gradient along the length (light falls off downward).
-    scene.cmds.push(crate::scene::Cmd::FillPoly { pts: vec![p(x0, y0), p(x0 + b, y0 + b), p(x0 + b, y1 - b), p(x0, y1)], top: l.mix(t, 0.35), bottom: l.darker(0.18), diagonal: false });
-    scene.cmds.push(crate::scene::Cmd::FillPoly { pts: vec![p(x1, y0), p(x1, y1), p(x1 - b, y1 - b), p(x1 - b, y0 + b)], top: rt.mix(t, 0.2), bottom: rt.darker(0.2), diagonal: false });
+    scene.cmds.push(crate::scene::Cmd::FillPoly {
+        pts: vec![p(x0, y0), p(x0 + b, y0 + b), p(x0 + b, y1 - b), p(x0, y1)],
+        top: l.mix(t, 0.35),
+        bottom: l.darker(0.18),
+        diagonal: false,
+    });
+    scene.cmds.push(crate::scene::Cmd::FillPoly {
+        pts: vec![p(x1, y0), p(x1, y1), p(x1 - b, y1 - b), p(x1 - b, y0 + b)],
+        top: rt.mix(t, 0.2),
+        bottom: rt.darker(0.2),
+        diagonal: false,
+    });
     scene.pop_clip();
 }
 
@@ -363,51 +429,106 @@ pub fn draw_panel_with(scene: &mut Scene, r: Rect, radius: f32, top: Color, bott
 
 /// The finish texture alone over `r` (clipped to it), lit by the studio rig.
 pub fn draw_finish(scene: &mut Scene, r: Rect, finish: i32) {
-    if finish <= 0 { return; }
+    if finish <= 0 {
+        return;
+    }
     scene.clip_round(r, 2.0);
     finish_layer(scene, r, finish, Color(0xff808080), pos_seed(r.x, r.y), &LightRig::studio());
     scene.pop_clip();
 }
 
-fn is_metal(finish: i32) -> bool { matches!(finish, FINISH_BRUSHED | FINISH_ANODISED | FINISH_HAMMERTONE) }
-fn is_screen(finish: i32) -> bool { matches!(finish, FINISH_SCANLINES | FINISH_GRID | FINISH_NEON_EDGE | FINISH_HORIZON) }
+fn is_metal(finish: i32) -> bool {
+    matches!(finish, FINISH_BRUSHED | FINISH_ANODISED | FINISH_HAMMERTONE)
+}
+fn is_screen(finish: i32) -> bool {
+    matches!(finish, FINISH_SCANLINES | FINISH_GRID | FINISH_NEON_EDGE | FINISH_HORIZON)
+}
 
 /// Broad sheen, top-to-bottom falloff and vignette on top of the finish (inside the face clip).
 fn plate_light(scene: &mut Scene, face: Rect, fr: f32, finish: i32, seed: u32, rig: &LightRig) {
     let d = rig.screen_dir();
     let c = face.center();
     let shape = Shape::Round(face, fr);
-    let sheen = if is_screen(finish) { 0.05 } else if finish == FINISH_SATIN_BLACK { 0.16 } else if is_metal(finish) { 0.13 } else { 0.10 };
+    let sheen = if is_screen(finish) {
+        0.05
+    } else if finish == FINISH_SATIN_BLACK {
+        0.16
+    } else if is_metal(finish) {
+        0.13
+    } else {
+        0.10
+    };
     // Key sheen: a wide soft pool on the lit side.
     let focus = Point::new(c.x + d.x * face.w * 0.30, c.y + d.y * face.h * 0.45);
     let (rx, ry) = (face.w * 0.85, face.h * 1.15);
-    scene.fill_shape(shape, Paint::Radial {
-        stops: Stops::new(&[(0.0, WHITE.with_alpha(sheen)), (0.45, WHITE.with_alpha(sheen * 0.35)), (1.0, WHITE.with_alpha(0.0))]),
-        center: focus, rx, ry, focus,
-    }, 0.0, Blend::Screen);
+    scene.fill_shape(
+        shape,
+        Paint::Radial {
+            stops: Stops::new(&[(0.0, WHITE.with_alpha(sheen)), (0.45, WHITE.with_alpha(sheen * 0.35)), (1.0, WHITE.with_alpha(0.0))]),
+            center: focus,
+            rx,
+            ry,
+            focus,
+        },
+        0.0,
+        Blend::Screen,
+    );
     if matches!(finish, FINISH_BRUSHED | FINISH_ANODISED) {
         // Anisotropic bands: brushed along x, so the highlight smears into vertical bands.
         let j = |k: u32| (unit(hash_u(seed.wrapping_add(k))) - 0.5) * 0.12;
         let k = if finish == FINISH_BRUSHED { 1.0 } else { 0.55 };
         let hi = |a: f32| WHITE.with_alpha(a * k);
-        scene.fill_shape(shape, Paint::Linear { stops: Stops::new(&[
-            (0.0, hi(0.0)), (0.18 + j(1), hi(0.10)), (0.34 + j(2), hi(0.0)), (0.58 + j(3), hi(0.16)), (0.78 + j(4), hi(0.02)), (1.0, hi(0.07)),
-        ]), angle: 0.04 }, 0.0, Blend::Screen);
+        scene.fill_shape(
+            shape,
+            Paint::Linear {
+                stops: Stops::new(&[(0.0, hi(0.0)), (0.18 + j(1), hi(0.10)), (0.34 + j(2), hi(0.0)), (0.58 + j(3), hi(0.16)), (0.78 + j(4), hi(0.02)), (1.0, hi(0.07))]),
+                angle: 0.04,
+            },
+            0.0,
+            Blend::Screen,
+        );
         let lo = |a: f32| BLACK.with_alpha(a * k);
-        scene.fill_shape(shape, Paint::Linear { stops: Stops::new(&[
-            (0.0, lo(0.10)), (0.12, lo(0.0)), (0.42 + j(5), lo(0.07)), (0.62, lo(0.0)), (0.88 + j(6), lo(0.08)), (1.0, lo(0.13)),
-        ]), angle: 0.04 }, 0.0, Blend::Over);
+        scene.fill_shape(
+            shape,
+            Paint::Linear {
+                stops: Stops::new(&[(0.0, lo(0.10)), (0.12, lo(0.0)), (0.42 + j(5), lo(0.07)), (0.62, lo(0.0)), (0.88 + j(6), lo(0.08)), (1.0, lo(0.13))]),
+                angle: 0.04,
+            },
+            0.0,
+            Blend::Over,
+        );
     }
     if finish == FINISH_SATIN_BLACK {
         // Satin: a second, very wide and soft highlight along the top.
-        scene.fill_shape(shape, Paint::Linear { stops: Stops::new(&[(0.0, WHITE.with_alpha(0.07)), (0.3, WHITE.with_alpha(0.02)), (0.6, WHITE.with_alpha(0.0))]), angle: PI * 0.5 }, 0.0, Blend::Screen);
+        scene.fill_shape(
+            shape,
+            Paint::Linear { stops: Stops::new(&[(0.0, WHITE.with_alpha(0.07)), (0.3, WHITE.with_alpha(0.02)), (0.6, WHITE.with_alpha(0.0))]), angle: PI * 0.5 },
+            0.0,
+            Blend::Screen,
+        );
     }
     // Falloff away from the light, then a vignette toward the corners.
-    scene.fill_shape(shape, Paint::Linear { stops: Stops::new(&[(0.0, BLACK.with_alpha(0.0)), (0.5, BLACK.with_alpha(0.05)), (1.0, BLACK.with_alpha(0.17))]), angle: away_angle(rig) }, 0.0, Blend::Over);
-    scene.fill_shape(shape, Paint::Radial {
-        stops: Stops::new(&[(0.0, BLACK.with_alpha(0.0)), (0.72, BLACK.with_alpha(0.0)), (1.0, BLACK.with_alpha(0.13))]),
-        center: c, rx: face.w * 0.56, ry: face.h * 0.62, focus: c,
-    }, 0.0, Blend::Over);
+    scene.fill_shape(
+        shape,
+        Paint::Linear {
+            stops: Stops::new(&[(0.0, BLACK.with_alpha(0.0)), (0.5, BLACK.with_alpha(0.05)), (1.0, BLACK.with_alpha(0.17))]),
+            angle: away_angle(rig),
+        },
+        0.0,
+        Blend::Over,
+    );
+    scene.fill_shape(
+        shape,
+        Paint::Radial {
+            stops: Stops::new(&[(0.0, BLACK.with_alpha(0.0)), (0.72, BLACK.with_alpha(0.0)), (1.0, BLACK.with_alpha(0.13))]),
+            center: c,
+            rx: face.w * 0.56,
+            ry: face.h * 0.62,
+            focus: c,
+        },
+        0.0,
+        Blend::Over,
+    );
 }
 
 fn brushed_streaks(scene: &mut Scene, r: Rect, seed: u32, strength: f32) {
@@ -461,10 +582,18 @@ fn finish_layer(scene: &mut Scene, face: Rect, finish: i32, base: Color, seed: u
             let shape = Shape::Round(face, 0.0);
             let (hue, sat, _) = base.to_hsv();
             let tint = Color::from_hsv(hue, (sat * 0.9).min(0.85), 1.0);
-            scene.fill_shape(shape, Paint::Radial {
-                stops: Stops::new(&[(0.0, tint.with_alpha(0.20)), (0.5, tint.with_alpha(0.08)), (1.0, tint.with_alpha(0.0))]),
-                center: Point::new(c.x, y0 + h * 0.46), rx: w * 0.62, ry: h * 0.70, focus: Point::new(c.x, y0 + h * 0.46),
-            }, 0.0, Blend::Screen);
+            scene.fill_shape(
+                shape,
+                Paint::Radial {
+                    stops: Stops::new(&[(0.0, tint.with_alpha(0.20)), (0.5, tint.with_alpha(0.08)), (1.0, tint.with_alpha(0.0))]),
+                    center: Point::new(c.x, y0 + h * 0.46),
+                    rx: w * 0.62,
+                    ry: h * 0.70,
+                    focus: Point::new(c.x, y0 + h * 0.46),
+                },
+                0.0,
+                Blend::Screen,
+            );
             tile_texture(scene, &texture(Tex::Grain), face, 0.05, seed);
             let s = device_scale();
             let pitch = (3.0 * s).round().max(2.0);
@@ -478,7 +607,12 @@ fn finish_layer(scene: &mut Scene, face: Rect, finish: i32, base: Color, seed: u
             }
             // The row being drawn, with a short afterglow above it.
             let beam = y0 + h * (0.30 + 0.4 * unit(hash_u(seed ^ 0x51ed)));
-            scene.fill_shape(Shape::Round(Rect::new(x0, beam - 9.0, w, 9.0), 0.0), Paint::Linear { stops: Stops::new(&[(0.0, tint.with_alpha(0.0)), (0.7, tint.with_alpha(0.02)), (1.0, tint.with_alpha(0.08))]), angle: PI * 0.5 }, 0.0, Blend::Add);
+            scene.fill_shape(
+                Shape::Round(Rect::new(x0, beam - 9.0, w, 9.0), 0.0),
+                Paint::Linear { stops: Stops::new(&[(0.0, tint.with_alpha(0.0)), (0.7, tint.with_alpha(0.02)), (1.0, tint.with_alpha(0.08))]), angle: PI * 0.5 },
+                0.0,
+                Blend::Add,
+            );
             scene.glow_round(Rect::new(x0 - 4.0, beam - 2.2, w + 8.0, 3.2), 1.6, tint.with_alpha(0.11), 1.5, Blend::Add);
             // Glass: a curved reflection from the upper left and the tube darkening at its edges.
             scene.fill_rect(Rect::new(x0, y0, w, h * 0.45), Color(0x14ffffff), Color(0x00ffffff), true);
@@ -495,7 +629,9 @@ fn finish_layer(scene: &mut Scene, face: Rect, finish: i32, base: Color, seed: u
                 while x < x1 {
                     scene.cmds.push(crate::scene::Cmd::FillPoly {
                         pts: vec![Point::new(x, y_band + bh), Point::new(x + 6.0, y_band + bh), Point::new(x + 12.0, y_band), Point::new(x + 6.0, y_band)],
-                        top: Color(0xfff0d438), bottom: Color(0xffcfae14), diagonal: false,
+                        top: Color(0xfff0d438),
+                        bottom: Color(0xffcfae14),
+                        diagonal: false,
                     });
                     x += 12.0;
                 }
@@ -516,19 +652,37 @@ fn finish_layer(scene: &mut Scene, face: Rect, finish: i32, base: Color, seed: u
             let tube = face.reduced(inset, inset);
             let tr = inset.min(3.5);
             let tw = (inset * 0.42).clamp(1.1, 1.8);
-            scene.fill_shape(Shape::Round(face, 0.0), Paint::Linear { stops: Stops::new(&[(0.0, WHITE.with_alpha(0.07)), (0.22, WHITE.with_alpha(0.015)), (0.48, WHITE.with_alpha(0.05)), (0.56, WHITE.with_alpha(0.0)), (1.0, WHITE.with_alpha(0.0))]), angle: away_angle(rig) }, 0.0, Blend::Screen);
+            scene.fill_shape(
+                Shape::Round(face, 0.0),
+                Paint::Linear {
+                    stops: Stops::new(&[
+                        (0.0, WHITE.with_alpha(0.07)),
+                        (0.22, WHITE.with_alpha(0.015)),
+                        (0.48, WHITE.with_alpha(0.05)),
+                        (0.56, WHITE.with_alpha(0.0)),
+                        (1.0, WHITE.with_alpha(0.0)),
+                    ]),
+                    angle: away_angle(rig),
+                },
+                0.0,
+                Blend::Screen,
+            );
             // Spill on the plate, falling off away from the tube.
             for k in 1..=11 {
                 let d = k as f32 * 0.95;
                 let a = 0.115 * (-(k as f32) / 3.4).exp();
                 scene.stroke_round(tube.reduced(d, d), (tr - d).max(0.5), cyan.with_alpha(a), 1.3);
-                if d < inset + 1.0 { scene.stroke_round(tube.expanded(d), tr + d, cyan.with_alpha(a), 1.3); }
+                if d < inset + 1.0 {
+                    scene.stroke_round(tube.expanded(d), tr + d, cyan.with_alpha(a), 1.3);
+                }
             }
             // Bloom, one feathered band per side.
             let f = (inset * 1.9).clamp(4.0, 9.0);
             for band in [
-                Rect::new(tube.x, tube.y - 0.5, tube.w, 1.0), Rect::new(tube.x, tube.bottom() - 0.5, tube.w, 1.0),
-                Rect::new(tube.x - 0.5, tube.y, 1.0, tube.h), Rect::new(tube.right() - 0.5, tube.y, 1.0, tube.h),
+                Rect::new(tube.x, tube.y - 0.5, tube.w, 1.0),
+                Rect::new(tube.x, tube.bottom() - 0.5, tube.w, 1.0),
+                Rect::new(tube.x - 0.5, tube.y, 1.0, tube.h),
+                Rect::new(tube.right() - 0.5, tube.y, 1.0, tube.h),
             ] {
                 scene.glow_round(band.expanded(f), f, cyan.with_alpha(0.20), f, Blend::Add);
             }
@@ -612,11 +766,18 @@ pub fn draw_brushed_panel(scene: &mut Scene, r: Rect, top: Color, bottom: Color,
     // full-width rules: ease them and carry the brushing with fine grain and short streaks.
     let narrow = (r.w.min(r.h) / 120.0).clamp(0.35, 1.0);
     tile_texture(scene, &texture(Tex::Brushed), r, if light_base { 0.2 } else { 0.14 } * narrow, hash_u(seed));
-    if narrow < 1.0 { tile_texture(scene, &texture(Tex::Grain), r, 0.09 * (1.0 - narrow) + 0.03, hash_u(seed ^ 0x77)); }
+    if narrow < 1.0 {
+        tile_texture(scene, &texture(Tex::Grain), r, 0.09 * (1.0 - narrow) + 0.03, hash_u(seed ^ 0x77));
+    }
     brushed_streaks(scene, r, hash_u(seed ^ 0xabcd), if light_base { 1.0 } else { 0.9 } * (0.5 + 0.5 * narrow));
     let shape = Shape::Round(r, 0.0);
     scene.fill_shape(shape, Paint::Linear { stops: Stops::new(&[(0.0, WHITE.with_alpha(0.10)), (0.2, WHITE.with_alpha(0.0))]), angle: PI * 0.5 }, 0.0, Blend::Screen);
-    scene.fill_shape(shape, Paint::Linear { stops: Stops::new(&[(0.0, WHITE.with_alpha(0.0)), (0.4, WHITE.with_alpha(0.07)), (0.7, WHITE.with_alpha(0.0))]), angle: 0.0 }, 0.0, Blend::Screen);
+    scene.fill_shape(
+        shape,
+        Paint::Linear { stops: Stops::new(&[(0.0, WHITE.with_alpha(0.0)), (0.4, WHITE.with_alpha(0.07)), (0.7, WHITE.with_alpha(0.0))]), angle: 0.0 },
+        0.0,
+        Blend::Screen,
+    );
     scene.fill_rect(Rect::new(r.x, r.y, r.w, 1.2), Color(0x40ffffff), Color(0x00ffffff), true);
     scene.fill_rect(Rect::new(r.x, r.bottom() - 1.4, r.w, 1.4), Color(0x00000000), Color(0x90000000), true);
     scene.pop_clip();
@@ -627,10 +788,16 @@ pub fn draw_brushed_panel(scene: &mut Scene, r: Rect, top: Color, bottom: Color,
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScrewHead { Slot, Cross, Hex }
+pub enum ScrewHead {
+    Slot,
+    Cross,
+    Hex,
+}
 
 /// A screw head radius that suits a plate: about 3.5% of its shorter side, 2.5..7 units.
-pub fn screw_radius_for(plate: Rect) -> f32 { (plate.w.min(plate.h) * 0.035).clamp(2.5, 7.0) }
+pub fn screw_radius_for(plate: Rect) -> f32 {
+    (plate.w.min(plate.h) * 0.035).clamp(2.5, 7.0)
+}
 
 /// Slotted screw, head radius 4.25 (the original size), studio light.
 pub fn draw_screw(scene: &mut Scene, x: f32, y: f32) {
@@ -645,7 +812,12 @@ pub fn draw_screw_head(scene: &mut Scene, c: Point, radius: f32, head: ScrewHead
 pub fn draw_corner_screws(scene: &mut Scene, plate: Rect, head: ScrewHead) {
     let rad = screw_radius_for(plate);
     let inset = rad * 2.6;
-    for (x, y) in [(plate.x + inset, plate.y + inset), (plate.right() - inset, plate.y + inset), (plate.x + inset, plate.bottom() - inset), (plate.right() - inset, plate.bottom() - inset)] {
+    for (x, y) in [
+        (plate.x + inset, plate.y + inset),
+        (plate.right() - inset, plate.y + inset),
+        (plate.x + inset, plate.bottom() - inset),
+        (plate.right() - inset, plate.bottom() - inset),
+    ] {
         draw_screw_head(scene, Point::new(x, y), rad, head);
     }
 }
@@ -661,7 +833,9 @@ fn rotated_rect(c: Point, half_len: f32, half_w: f32, ang: f32) -> Vec<Point> {
     ]
 }
 
-fn shift(pts: &[Point], d: Point) -> Vec<Point> { pts.iter().map(|p| p.add(d)).collect() }
+fn shift(pts: &[Point], d: Point) -> Vec<Point> {
+    pts.iter().map(|p| p.add(d)).collect()
+}
 
 /// Domed screw head in a countersink. Rotation comes from a hash of the position, so a plate's
 /// screws are not all aligned but always draw the same.
@@ -674,7 +848,12 @@ pub fn draw_screw_with(scene: &mut Scene, c: Point, radius: f32, head: ScrewHead
     // Countersink: the cone's wall toward the light is in shade, the far wall catches light.
     let cs = Scene::ellipse_at(c, r * 1.24);
     scene.fill_ellipse_linear(cs, Stops::new(&[(0.0, BLACK.with_alpha(0.55)), (0.55, BLACK.with_alpha(0.25)), (1.0, BLACK.with_alpha(0.05))]), ang);
-    scene.fill_shape(Shape::Ellipse(cs), Paint::Linear { stops: Stops::new(&[(0.0, WHITE.with_alpha(0.0)), (0.6, WHITE.with_alpha(0.0)), (1.0, WHITE.with_alpha(0.35))]), angle: ang }, 0.0, Blend::Screen);
+    scene.fill_shape(
+        Shape::Ellipse(cs),
+        Paint::Linear { stops: Stops::new(&[(0.0, WHITE.with_alpha(0.0)), (0.6, WHITE.with_alpha(0.0)), (1.0, WHITE.with_alpha(0.35))]), angle: ang },
+        0.0,
+        Blend::Screen,
+    );
     scene.inner_shadow(Shape::Ellipse(cs), rig.shadow_offset(r * 0.18), r * 0.12 + 0.3, Color(0xb0000000));
 
     // Head shadow onto the cone, then the dome.
@@ -682,9 +861,17 @@ pub fn draw_screw_with(scene: &mut Scene, c: Point, radius: f32, head: ScrewHead
     let so = rig.shadow_offset(r * 0.25);
     scene.shadow_ellipse(hr.translated(so.x, so.y), rig.shadow_sigma(r * 0.25) + 0.25, Color(0xcc000000));
     let focus = Point::new(c.x + d.x * r * 0.42, c.y + d.y * r * 0.42);
-    scene.fill_ellipse_radial(hr, Stops::new(&[
-        (0.0, Color(0xfff4f5f4)), (0.22, Color(0xffd3d7d8)), (0.55, Color(0xff989fa3)), (0.85, Color(0xff586065)), (1.0, Color(0xff30363a)),
-    ]), focus);
+    scene.fill_ellipse_radial(
+        hr,
+        Stops::new(&[
+            (0.0, Color(0xfff4f5f4)),
+            (0.22, Color(0xffd3d7d8)),
+            (0.55, Color(0xff989fa3)),
+            (0.85, Color(0xff586065)),
+            (1.0, Color(0xff30363a)),
+        ]),
+        focus,
+    );
 
     scene.clip_round(hr, r);
     let lit = Point::new(-d.x * r * 0.09, -d.y * r * 0.09);
@@ -698,13 +885,19 @@ pub fn draw_screw_with(scene: &mut Scene, c: Point, radius: f32, head: ScrewHead
         ScrewHead::Cross => {
             recess(scene, rotated_rect(c, r * 0.62, r * 0.13, rot));
             recess(scene, rotated_rect(c, r * 0.62, r * 0.13, rot + PI * 0.5));
-            scene.fill_ellipse_radial(Scene::ellipse_at(c, r * 0.22), Stops::two(Color(0xff0d1012), Color(0xff2a3034)), Point::new(c.x + d.x * r * 0.1, c.y + d.y * r * 0.1));
+            scene.fill_ellipse_radial(
+                Scene::ellipse_at(c, r * 0.22),
+                Stops::two(Color(0xff0d1012), Color(0xff2a3034)),
+                Point::new(c.x + d.x * r * 0.1, c.y + d.y * r * 0.1),
+            );
         }
         ScrewHead::Hex => {
-            let hex: Vec<Point> = (0..6).map(|k| {
-                let a = rot + k as f32 * PI / 3.0;
-                Point::new(c.x + a.cos() * r * 0.46, c.y + a.sin() * r * 0.46)
-            }).collect();
+            let hex: Vec<Point> = (0..6)
+                .map(|k| {
+                    let a = rot + k as f32 * PI / 3.0;
+                    Point::new(c.x + a.cos() * r * 0.46, c.y + a.sin() * r * 0.46)
+                })
+                .collect();
             recess(scene, hex);
         }
     }
@@ -735,16 +928,23 @@ pub fn draw_key(scene: &mut Scene, r: Rect, base: Color, down: bool) {
     let lo = base.darker(if down { 0.45 } else { 0.25 });
     scene.fill_round_linear(face, 2.0, Stops::new(&[(0.0, hi), (0.45, base.mix(hi, 0.3)), (1.0, lo)]), away_angle(&rig));
     let rim = face.reduced(1.0, 1.0);
-    scene.fill_shape(Shape::Round(Rect::new(rim.x, rim.y, rim.w, rim.h * 0.42), 1.5), Paint::Linear {
-        stops: Stops::two(WHITE.with_alpha(if down { 0.08 } else { 0.24 }), WHITE.with_alpha(0.0)), angle: PI * 0.5,
-    }, 0.0, Blend::Screen);
+    scene.fill_shape(
+        Shape::Round(Rect::new(rim.x, rim.y, rim.w, rim.h * 0.42), 1.5),
+        Paint::Linear { stops: Stops::two(WHITE.with_alpha(if down { 0.08 } else { 0.24 }), WHITE.with_alpha(0.0)), angle: PI * 0.5 },
+        0.0,
+        Blend::Screen,
+    );
     scene.fill_rect(Rect::new(face.x + 2.0, face.bottom() - 1.4, face.w - 4.0, 1.2), Color(0x00000000), Color(0x60000000), true);
     scene.stroke_round(face, 2.0, Color(0x55000000), 0.8);
 }
 
 pub fn use_dark_marks(marks: &str, backdrop: Color) -> bool {
-    if marks == "dark" { return true; }
-    if marks == "light" { return false; }
+    if marks == "dark" {
+        return true;
+    }
+    if marks == "light" {
+        return false;
+    }
     backdrop.a() > 0 && backdrop.perceived_brightness() > 0.55
 }
 
@@ -772,16 +972,44 @@ pub fn draw_rack_ear_with(scene: &mut Scene, r: Rect, left_side: bool, top: Colo
     // Bend: the inner edge curls back toward the chassis.
     let fw = (r.w * 0.16).clamp(2.0, 5.0);
     let lit = facing(rig, if left_side { 1.0 } else { -1.0 }, 0.0) > 0.0;
-    let (band, ang) = if left_side { (Rect::new(face.right() - fw, face.y, fw, face.h), 0.0) } else { (Rect::new(face.x, face.y, fw, face.h), PI) };
+    let (band, ang) = if left_side {
+        (Rect::new(face.right() - fw, face.y, fw, face.h), 0.0)
+    } else {
+        (Rect::new(face.x, face.y, fw, face.h), PI)
+    };
     let catch = if lit { 0.24 } else { 0.10 };
-    scene.fill_shape(Shape::Round(band, 0.0), Paint::Linear { stops: Stops::new(&[(0.0, WHITE.with_alpha(0.0)), (0.45, WHITE.with_alpha(catch)), (0.7, WHITE.with_alpha(catch * 0.4)), (1.0, WHITE.with_alpha(0.0))]), angle: ang }, 0.0, Blend::Screen);
-    scene.fill_shape(Shape::Round(band, 0.0), Paint::Linear { stops: Stops::new(&[(0.0, BLACK.with_alpha(0.0)), (0.6, BLACK.with_alpha(0.0)), (1.0, BLACK.with_alpha(if lit { 0.45 } else { 0.7 }))]), angle: ang }, 0.0, Blend::Over);
+    scene.fill_shape(
+        Shape::Round(band, 0.0),
+        Paint::Linear {
+            stops: Stops::new(&[(0.0, WHITE.with_alpha(0.0)), (0.45, WHITE.with_alpha(catch)), (0.7, WHITE.with_alpha(catch * 0.4)), (1.0, WHITE.with_alpha(0.0))]),
+            angle: ang,
+        },
+        0.0,
+        Blend::Screen,
+    );
+    scene.fill_shape(
+        Shape::Round(band, 0.0),
+        Paint::Linear {
+            stops: Stops::new(&[(0.0, BLACK.with_alpha(0.0)), (0.6, BLACK.with_alpha(0.0)), (1.0, BLACK.with_alpha(if lit { 0.45 } else { 0.7 }))]),
+            angle: ang,
+        },
+        0.0,
+        Blend::Over,
+    );
 
     // Slots.
-    let body = if left_side { Rect::new(face.x, face.y, face.w - fw, face.h) } else { Rect::new(face.x + fw, face.y, face.w - fw, face.h) };
+    let body = if left_side {
+        Rect::new(face.x, face.y, face.w - fw, face.h)
+    } else {
+        Rect::new(face.x + fw, face.y, face.w - fw, face.h)
+    };
     let sw = (body.w * 0.6).clamp(4.0, 22.0);
     let sh = (sw * 0.55).max(3.0);
-    let ys: Vec<f32> = if body.h > sh * 5.0 { vec![body.y + body.h * 0.17, body.bottom() - body.h * 0.17] } else { vec![body.center().y] };
+    let ys: Vec<f32> = if body.h > sh * 5.0 {
+        vec![body.y + body.h * 0.17, body.bottom() - body.h * 0.17]
+    } else {
+        vec![body.center().y]
+    };
     for cy in ys {
         let slot = Rect::new(body.center().x - sw * 0.5, cy - sh * 0.5, sw, sh);
         rack_slot(scene, slot, rig);
@@ -795,7 +1023,12 @@ fn rack_slot(scene: &mut Scene, slot: Rect, rig: &LightRig) {
     let lip = slot.expanded(e);
     // Pressed lip: the rim toward the light dips into shade, the far rim catches the key.
     scene.fill_round_linear(lip, k + e, Stops::new(&[(0.0, BLACK.with_alpha(0.55)), (0.45, BLACK.with_alpha(0.2)), (0.7, BLACK.with_alpha(0.0))]), ang);
-    scene.fill_shape(Shape::Round(lip, k + e), Paint::Linear { stops: Stops::new(&[(0.0, WHITE.with_alpha(0.0)), (0.5, WHITE.with_alpha(0.0)), (1.0, WHITE.with_alpha(0.55))]), angle: ang }, 0.0, Blend::Screen);
+    scene.fill_shape(
+        Shape::Round(lip, k + e),
+        Paint::Linear { stops: Stops::new(&[(0.0, WHITE.with_alpha(0.0)), (0.5, WHITE.with_alpha(0.0)), (1.0, WHITE.with_alpha(0.55))]), angle: ang },
+        0.0,
+        Blend::Screen,
+    );
     // Through the hole: the rack rail, further back, lit from above and in the ear's shade.
     scene.fill_round_linear(slot, k, Stops::new(&[(0.0, Color(0xff1a1b1e)), (0.6, Color(0xff3a3d42)), (1.0, Color(0xff2a2c30))]), PI * 0.5);
     scene.inner_shadow(Shape::Round(slot, k), rig.shadow_offset(slot.h * 0.5), slot.h * 0.2 + 0.4, Color(0xff000000));
@@ -819,9 +1052,12 @@ pub fn draw_led_key(scene: &mut Scene, r: Rect, led: Color, lit: bool, down: boo
         scene.glow_ellipse(cap.reduced(cap.w * 0.08, cap.h * 0.12), led.brighter(0.7).with_alpha(0.55), cap.h * 0.35, Blend::Screen);
     }
     let sheen = cap.reduced(1.5, 1.5);
-    scene.fill_shape(Shape::Round(Rect::new(sheen.x, sheen.y, sheen.w, cap.h * 0.4), 1.5), Paint::Linear {
-        stops: Stops::two(WHITE.with_alpha(if lit { 0.4 } else { 0.16 }), WHITE.with_alpha(0.0)), angle: PI * 0.5,
-    }, 0.0, Blend::Screen);
+    scene.fill_shape(
+        Shape::Round(Rect::new(sheen.x, sheen.y, sheen.w, cap.h * 0.4), 1.5),
+        Paint::Linear { stops: Stops::two(WHITE.with_alpha(if lit { 0.4 } else { 0.16 }), WHITE.with_alpha(0.0)), angle: PI * 0.5 },
+        0.0,
+        Blend::Screen,
+    );
     scene.stroke_round(cap, 2.0, Color(0x66000000), 0.8);
 }
 
@@ -841,7 +1077,11 @@ pub enum Legend {
 }
 
 fn silk_ink(c: Color) -> Color {
-    let c = if c.perceived_brightness() > 0.85 { c.mix(Color(0xfff1ede2).with_alpha(c.alpha_f()), 0.65) } else { c };
+    let c = if c.perceived_brightness() > 0.85 {
+        c.mix(Color(0xfff1ede2).with_alpha(c.alpha_f()), 0.65)
+    } else {
+        c
+    };
     c.with_alpha(c.alpha_f() * 0.94)
 }
 
@@ -853,7 +1093,13 @@ fn engrave_offsets(size: f32) -> (Point, Point) {
     let s = device_scale();
     let px = ((size * 0.045 * s).round()).max(1.0);
     let (mut ox, mut oy) = ((d.x * px).round(), (d.y * px).round());
-    if ox == 0.0 && oy == 0.0 { if d.x.abs() > d.y.abs() { ox = d.x.signum(); } else { oy = if d.y == 0.0 { -1.0 } else { d.y.signum() }; } }
+    if ox == 0.0 && oy == 0.0 {
+        if d.x.abs() > d.y.abs() {
+            ox = d.x.signum();
+        } else {
+            oy = if d.y == 0.0 { -1.0 } else { d.y.signum() };
+        }
+    }
     (Point::new(ox / s, oy / s), Point::new(-ox / s, -oy / s))
 }
 
@@ -866,7 +1112,13 @@ fn engrave_alphas(plate_lum: f32) -> (f32, f32) {
 
 /// Plate luminance guessed from the fill when the caller does not say: a pale fill is cut into
 /// something darker, a dark fill into something paler.
-fn guess_plate_lum(fill: Color) -> f32 { if fill.perceived_brightness() > 0.6 { 0.38 } else { 0.72 } }
+fn guess_plate_lum(fill: Color) -> f32 {
+    if fill.perceived_brightness() > 0.6 {
+        0.38
+    } else {
+        0.72
+    }
+}
 
 fn engraved_text(scene: &mut Scene, fill: Color, plate_lum: f32, at: Point, text: &str, size: f32, center: bool) {
     let (dark, light) = engrave_offsets(size);
@@ -881,7 +1133,9 @@ fn engraved_text(scene: &mut Scene, fill: Color, plate_lum: f32, at: Point, text
         ad = (ad + 0.12 + 0.25 * low).min(1.0);
         al = (al + 0.12 + 0.30 * low).min(1.0);
         fill = fill.darker(0.10 + 0.22 * low);
-        if low > 0.0 { scene.text(at.add(dark.mul(2.0)), text, BLACK.with_alpha(0.30 * low), size, center); }
+        if low > 0.0 {
+            scene.text(at.add(dark.mul(2.0)), text, BLACK.with_alpha(0.30 * low), size, center);
+        }
     }
     scene.text(at.add(light), text, WHITE.with_alpha(al), size, center);
     scene.text(at.add(dark), text, BLACK.with_alpha(ad), size, center);
@@ -968,7 +1222,10 @@ pub fn draw_legend_line(scene: &mut Scene, ink: Color, x0: f32, x1: f32, y: f32,
 
 /// Mark style for [`ScaleRing`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScaleMarks { Ticks, Dots }
+pub enum ScaleMarks {
+    Ticks,
+    Dots,
+}
 
 /// A printed knob scale. Angles are measured from straight up, clockwise; the scale runs from
 /// `-sweep` to `+sweep`.
@@ -992,9 +1249,16 @@ pub struct ScaleRing<'a> {
 impl<'a> ScaleRing<'a> {
     pub fn new(center: Point, radius: f32, n_major: usize, minor_per_major: usize, labels: &'a [&'a str]) -> Self {
         Self {
-            center, radius, sweep: 0.8 * PI, n_major, minor_per_major, labels,
-            legend: Legend::Silk(Color(0xffefebe0)), marks: ScaleMarks::Ticks,
-            font_size: (radius * 0.3).clamp(7.0, 13.0), tick: (radius * 0.16).clamp(2.5, 7.0),
+            center,
+            radius,
+            sweep: 0.8 * PI,
+            n_major,
+            minor_per_major,
+            labels,
+            legend: Legend::Silk(Color(0xffefebe0)),
+            marks: ScaleMarks::Ticks,
+            font_size: (radius * 0.3).clamp(7.0, 13.0),
+            tick: (radius * 0.16).clamp(2.5, 7.0),
         }
     }
     /// Screen position at `angle` (from up, clockwise) and distance `dist` from the centre.
@@ -1029,10 +1293,18 @@ pub fn draw_scale_ring_with(scene: &mut Scene, s: &ScaleRing) {
         }
     }
     let m = s.labels.len();
-    if m == 0 { return; }
+    if m == 0 {
+        return;
+    }
     let dist = s.radius + s.tick + s.font_size * 0.85;
     for (k, label) in s.labels.iter().enumerate() {
-        let t = if m == n { k as f32 / (n - 1) as f32 } else if m == 1 { 0.5 } else { k as f32 / (m - 1) as f32 };
+        let t = if m == n {
+            k as f32 / (n - 1) as f32
+        } else if m == 1 {
+            0.5
+        } else {
+            k as f32 / (m - 1) as f32
+        };
         let a = angle(t);
         // Labels sit a little further out toward the sides, where text is widest.
         let p = s.at(a, dist + a.sin().abs() * s.font_size * 0.28 * label.chars().count().min(4) as f32);
@@ -1070,7 +1342,10 @@ mod tests {
         assert_eq!(a.cmds.len(), b.cmds.len());
         for (x, y) in a.cmds.iter().zip(b.cmds.iter()) {
             match (x, y) {
-                (crate::scene::Cmd::Image { img: i, dest: d, .. }, crate::scene::Cmd::Image { img: j, dest: e, .. }) => { assert_eq!(i, j); assert_eq!(d, e); }
+                (crate::scene::Cmd::Image { img: i, dest: d, .. }, crate::scene::Cmd::Image { img: j, dest: e, .. }) => {
+                    assert_eq!(i, j);
+                    assert_eq!(d, e);
+                }
                 _ => assert_eq!(x, y),
             }
         }

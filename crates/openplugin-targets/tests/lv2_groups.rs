@@ -13,22 +13,14 @@ static PARAMS: [ParamInfo; 5] = [
     ParamInfo::new("broken", "Broken", 0.0, 1.0, 0.0, Unit::None).with_group("Filter//Envelope"),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "urn:openplugin:test-grouped",
-    "Test Grouped",
-    "Test",
-    "0.1.0",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://example.com")
-.with_email("a@b.c");
+static INFO: PluginInfo = PluginInfo::new("urn:openplugin:test-grouped", "Test Grouped", "Test", "0.1.0", Category::Utility, &PARAMS)
+    .with_url("https://example.com")
+    .with_email("a@b.c");
 
 static PLAIN_PARAMS: [ParamInfo; 1] = [ParamInfo::new("level", "Level", 0.0, 1.0, 0.5, Unit::None)];
-static PLAIN_INFO: PluginInfo =
-    PluginInfo::new("urn:openplugin:test-plain", "Test Plain", "Test", "0.1.0", Category::Utility, &PLAIN_PARAMS)
-        .with_url("https://example.com")
-        .with_email("a@b.c");
+static PLAIN_INFO: PluginInfo = PluginInfo::new("urn:openplugin:test-plain", "Test Plain", "Test", "0.1.0", Category::Utility, &PLAIN_PARAMS)
+    .with_url("https://example.com")
+    .with_email("a@b.c");
 
 struct Grouped(&'static PluginInfo);
 
@@ -136,9 +128,7 @@ fn lilv_reads_each_ports_group_when_installed() {
             last.1 = group.trim().to_string();
         }
     }
-    let group_of = |symbol: &str| {
-        seen.iter().find(|(s, _)| s == symbol).map(|(_, g)| g.clone()).unwrap_or_else(|| panic!("no port {symbol} in\n{text}"))
-    };
+    let group_of = |symbol: &str| seen.iter().find(|(s, _)| s == symbol).map(|(_, g)| g.clone()).unwrap_or_else(|| panic!("no port {symbol} in\n{text}"));
     assert_eq!(group_of("level"), "");
     assert_eq!(group_of("cutoff"), "urn:openplugin:test-grouped#group_Filter");
     assert_eq!(group_of("attack"), "urn:openplugin:test-grouped#group_Filter_Envelope");

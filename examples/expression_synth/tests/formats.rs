@@ -74,10 +74,7 @@ unsafe extern "C" fn events_get(list: *const clap_input_events, index: u32) -> *
 
 impl Events {
     fn new(slots: Vec<Slot>) -> Box<Self> {
-        let mut events = Box::new(Self {
-            slots,
-            list: clap_input_events { ctx: std::ptr::null_mut(), size: Some(events_size), get: Some(events_get) },
-        });
+        let mut events = Box::new(Self { slots, list: clap_input_events { ctx: std::ptr::null_mut(), size: Some(events_size), get: Some(events_get) } });
         events.list.ctx = (&mut events.slots) as *mut Vec<Slot> as *mut c_void;
         events
     }
@@ -88,14 +85,7 @@ fn header(type_: u16, size: usize) -> clap_event_header {
 }
 
 fn note(type_: u16, id: i32, channel: i16, key: i16) -> Slot {
-    Slot::of(&clap_event_note {
-        header: header(type_, std::mem::size_of::<clap_event_note>()),
-        note_id: id,
-        port_index: 0,
-        channel,
-        key,
-        velocity: 0.8,
-    })
+    Slot::of(&clap_event_note { header: header(type_, std::mem::size_of::<clap_event_note>()), note_id: id, port_index: 0, channel, key, velocity: 0.8 })
 }
 
 fn expression(expression_id: i32, id: i32, channel: i16, key: i16, value: f64) -> Slot {
@@ -165,13 +155,7 @@ impl Clap {
 
     /// The same, with the host's output event list.
     fn block_out(&mut self, events: &Events, out: *const clap_output_events) -> i32 {
-        let mut output = clap_audio_buffer {
-            data32: self.ptrs.as_mut_ptr(),
-            data64: std::ptr::null_mut(),
-            channel_count: 2,
-            latency: 0,
-            constant_mask: 0,
-        };
+        let mut output = clap_audio_buffer { data32: self.ptrs.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: 2, latency: 0, constant_mask: 0 };
         let process = clap_process {
             steady_time: 0,
             frames_count: FRAMES as u32,
@@ -249,22 +233,14 @@ fn clap_note_expressions_change_only_the_voice_with_that_note_id() {
     let other = by_id(&start, 2);
     assert!(close(other.pitch, 64.0) && close(other.pressure, 0.0) && close(other.brightness, 0.0));
 
-    let voices = clap.play(vec![
-        expression(TUNING, 1, -1, -1, 2.0),
-        expression(PRESSURE, 1, -1, -1, 0.75),
-        expression(BRIGHTNESS, 1, -1, -1, 0.5),
-    ]);
+    let voices = clap.play(vec![expression(TUNING, 1, -1, -1, 2.0), expression(PRESSURE, 1, -1, -1, 0.75), expression(BRIGHTNESS, 1, -1, -1, 0.5)]);
     let one = by_id(&voices, 1);
     assert!(close(one.pitch, 62.0) && close(one.pressure, 0.75) && close(one.brightness, 0.5), "{one:?}");
     assert_eq!(sound(&by_id(&voices, 2)), sound(&other), "the other voice is untouched");
 
     // Negative control: the same expressions for a note id no voice has.
     let before: Vec<_> = voices.iter().map(sound).collect();
-    let after = clap.play(vec![
-        expression(TUNING, 99, -1, -1, -12.0),
-        expression(PRESSURE, 99, -1, -1, 1.0),
-        expression(BRIGHTNESS, 99, -1, -1, 1.0),
-    ]);
+    let after = clap.play(vec![expression(TUNING, 99, -1, -1, -12.0), expression(PRESSURE, 99, -1, -1, 1.0), expression(BRIGHTNESS, 99, -1, -1, 1.0)]);
     assert_eq!(after.iter().map(sound).collect::<Vec<_>>(), before);
 
     // No note id: the key decides (the CLAP wildcard rule).
@@ -307,11 +283,7 @@ fn clap_polyphonic_modulation_reaches_one_voice_and_the_flags_say_so() {
     let params = clap.ext::<clap_plugin_params>(c"clap.params");
     let mut info: clap_param_info = unsafe { std::mem::zeroed() };
     assert!(unsafe { (*params).get_info.unwrap()(clap.plugin, TONE as u32, &mut info) });
-    let poly = PARAM_IS_MODULATABLE
-        | PARAM_IS_MODULATABLE_PER_NOTE_ID
-        | PARAM_IS_MODULATABLE_PER_KEY
-        | PARAM_IS_MODULATABLE_PER_CHANNEL
-        | PARAM_IS_MODULATABLE_PER_PORT;
+    let poly = PARAM_IS_MODULATABLE | PARAM_IS_MODULATABLE_PER_NOTE_ID | PARAM_IS_MODULATABLE_PER_KEY | PARAM_IS_MODULATABLE_PER_CHANNEL | PARAM_IS_MODULATABLE_PER_PORT;
     assert_eq!(info.flags & poly, poly);
     assert!(unsafe { (*params).get_info.unwrap()(clap.plugin, 0, &mut info) });
     assert_eq!(info.flags & poly, 0, "gain does not offer modulation");
@@ -360,14 +332,7 @@ fn clap_mpe_over_midi_bends_presses_and_brightens_one_channel() {
 }
 
 fn note_at(type_: u16, id: i32, port: i16, channel: i16, key: i16) -> Slot {
-    Slot::of(&clap_event_note {
-        header: header(type_, std::mem::size_of::<clap_event_note>()),
-        note_id: id,
-        port_index: port,
-        channel,
-        key,
-        velocity: 0.8,
-    })
+    Slot::of(&clap_event_note { header: header(type_, std::mem::size_of::<clap_event_note>()), note_id: id, port_index: port, channel, key, velocity: 0.8 })
 }
 
 /// Blocks with no events until `done` holds for the recorded output, or `limit` blocks.
@@ -584,14 +549,7 @@ fn lv2_mpe_reaches_one_voice() {
     let other = view.find(2, 67).unwrap();
     // RPN 0 on a member channel: a ±12 range for every member; then bend,
     // press and brighten channel 2's note.
-    lv2.sequence(&[
-        [0xB3, 101, 0],
-        [0xB3, 100, 0],
-        [0xB3, 6, 12],
-        [0xE1, 0x7F, 0x7F],
-        [0xD1, 64, 0],
-        [0xB1, 74, 127],
-    ]);
+    lv2.sequence(&[[0xB3, 101, 0], [0xB3, 100, 0], [0xB3, 6, 12], [0xE1, 0x7F, 0x7F], [0xD1, 64, 0], [0xB1, 74, 127]]);
     lv2.run();
     let one = view.find(1, 60).unwrap();
     assert!(close(one.pitch, 72.0), "{one:?}");

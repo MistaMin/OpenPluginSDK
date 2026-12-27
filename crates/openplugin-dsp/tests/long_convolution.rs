@@ -37,16 +37,11 @@ fn direct(h: &[f32], x: &[f32]) -> Vec<f64> {
 }
 
 fn worst(got: &[f32], want: &[f64]) -> f32 {
-    got.iter()
-        .zip(want)
-        .map(|(g, w)| (*g as f64 - w).abs() as f32)
-        .fold(0.0, f32::max)
+    got.iter().zip(want).map(|(g, w)| (*g as f64 - w).abs() as f32).fold(0.0, f32::max)
 }
 
 fn blocks<'a>(len: usize, block: usize) -> impl Iterator<Item = (usize, usize)> + 'a {
-    (0..len)
-        .step_by(block)
-        .map(move |s| (s, (s + block).min(len)))
+    (0..len).step_by(block).map(move |s| (s, (s + block).min(len)))
 }
 
 const IR_LENS: [usize; 8] = [1, 40, 64, 65, 600, 4096, 5000, 17000];
@@ -57,9 +52,7 @@ fn configs(layout: Layout, max: usize) -> Vec<ConvolverConfig> {
     vec![
         ConvolverConfig::new(layout, max),
         ConvolverConfig::uniform(layout, 64, max).unwrap(),
-        ConvolverConfig::new(layout, max)
-            .with_stages(&[32, 256])
-            .unwrap(),
+        ConvolverConfig::new(layout, max).with_stages(&[32, 256]).unwrap(),
     ]
 }
 
@@ -81,11 +74,7 @@ fn mono_matches_direct_convolution() {
                 }
                 let e = worst(&y, &want);
                 max_error = max_error.max(e);
-                assert!(
-                    e < TOL,
-                    "len {len} block {block} stages {:?}: error {e}",
-                    config.stages()
-                );
+                assert!(e < TOL, "len {len} block {block} stages {:?}: error {e}", config.stages());
             }
         }
     }
@@ -122,10 +111,7 @@ fn stereo_channels_are_independent() {
             for (a, b) in blocks(l.len(), block) {
                 conv.process_stereo(&ir, &mut l[a..b], &mut r[a..b]);
             }
-            assert!(
-                worst(&l, &wl) < TOL && worst(&r, &wr) < TOL,
-                "len {len} block {block}"
-            );
+            assert!(worst(&l, &wl) < TOL && worst(&r, &wr) < TOL, "len {len} block {block}");
         }
     }
 }
@@ -140,9 +126,7 @@ fn true_stereo_matrix() {
         let lr = ir(&mut rng, len * 3 / 4 + 1);
         let rl = ir(&mut rng, len / 2 + 1);
         let rr = ir(&mut rng, len);
-        let sum = |a: Vec<f64>, b: Vec<f64>| -> Vec<f64> {
-            a.iter().zip(&b).map(|(p, q)| p + q).collect()
-        };
+        let sum = |a: Vec<f64>, b: Vec<f64>| -> Vec<f64> { a.iter().zip(&b).map(|(p, q)| p + q).collect() };
         // XY: input X to output Y.
         let want_l = sum(direct(&ll, &xl), direct(&rl, &xr));
         let want_r = sum(direct(&lr, &xl), direct(&rr, &xr));
@@ -187,10 +171,7 @@ fn shorter_impulse_swap_and_reset() {
     let x = rng.vec(14_000, 1.0);
     let (long, short) = (ir(&mut rng, 5000), ir(&mut rng, 100));
     let config = ConvolverConfig::new(Layout::Mono, 5000);
-    let (a, b) = (
-        config.build_ir(&[&long]).unwrap(),
-        config.build_ir(&[&short]).unwrap(),
-    );
+    let (a, b) = (config.build_ir(&[&long]).unwrap(), config.build_ir(&[&short]).unwrap());
     // Swapping the impulse at a block boundary keeps the input history: the
     // result from then on is the new impulse applied to the whole past input.
     let mut conv = config.build().unwrap();
@@ -206,10 +187,7 @@ fn shorter_impulse_swap_and_reset() {
     conv.reset();
     let mut z = x.clone();
     conv.process_mono(&a, &mut z);
-    assert!(
-        worst(&z, &direct(&long, &x)) < TOL,
-        "reset restores a clean start"
-    );
+    assert!(worst(&z, &direct(&long, &x)) < TOL, "reset restores a clean start");
 }
 
 #[test]
@@ -220,16 +198,8 @@ fn wrong_use_is_refused_not_panicking() {
     assert!(mono.build_ir(&[&[0.0; 5], &[0.0; 5]]).is_err());
     assert!(mono.build_ir(&[&[f32::NAN]]).is_err());
     assert!(ConvolverConfig::new(Layout::Mono, 0).build().is_err());
-    assert!(
-        ConvolverConfig::new(Layout::Mono, 9)
-            .with_stages(&[100])
-            .is_err()
-    );
-    assert!(
-        ConvolverConfig::new(Layout::Mono, 9)
-            .with_stages(&[64, 64])
-            .is_err()
-    );
+    assert!(ConvolverConfig::new(Layout::Mono, 9).with_stages(&[100]).is_err());
+    assert!(ConvolverConfig::new(Layout::Mono, 9).with_stages(&[64, 64]).is_err());
     let ir = other.build_ir(&[&[1.0]]).unwrap();
     let mut conv = mono.build().unwrap();
     let mut buf = [0.5f32; 8];
@@ -252,10 +222,7 @@ fn nan_input_does_not_poison_the_tail() {
     for _ in 0..40 {
         let mut z = vec![0.0f32; 512];
         conv.process_mono(&ir, &mut z);
-        assert!(
-            z.iter()
-                .all(|v| v.is_finite() && (*v == 0.0 || v.abs() >= 1.0e-30))
-        );
+        assert!(z.iter().all(|v| v.is_finite() && (*v == 0.0 || v.abs() >= 1.0e-30)));
     }
 }
 
@@ -271,9 +238,7 @@ fn impulse_prepared_off_thread_and_swapped_in() {
 
     let (hl, hr) = (ir(&mut rng, 30_000), ir(&mut rng, 20_000));
     let (jl, jr, cfg) = (hl.clone(), hr.clone(), config.clone());
-    loader
-        .submit(move || cfg.build_ir(&[&jl, &jr]).unwrap())
-        .unwrap();
+    loader.submit(move || cfg.build_ir(&[&jl, &jr]).unwrap()).unwrap();
 
     // Play silence until the impulse arrives, then an input whose reference
     // starts at the swap block.
@@ -283,10 +248,7 @@ fn impulse_prepared_off_thread_and_swapped_in() {
         swapped = slot.poll();
         let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
         conv.process_stereo(slot.get(), &mut l, &mut r);
-        assert!(
-            start.elapsed() < Duration::from_secs(30),
-            "impulse never arrived"
-        );
+        assert!(start.elapsed() < Duration::from_secs(30), "impulse never arrived");
         std::thread::sleep(Duration::from_micros(200));
     }
     conv.reset();

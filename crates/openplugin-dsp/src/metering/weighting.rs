@@ -52,12 +52,7 @@ struct Section {
 fn analogue_power(low_poles: &[f64], hz: f64) -> f64 {
     let square = hz * hz;
     let high = F4 * F4 / (square + F4 * F4);
-    low_poles
-        .iter()
-        .map(|f| square / (square + f * f))
-        .product::<f64>()
-        * high
-        * high
+    low_poles.iter().map(|f| square / (square + f * f)).product::<f64>() * high * high
 }
 
 /// A or C weighting of one channel. Put it in front of a level meter.
@@ -100,25 +95,12 @@ impl WeightingFilter {
         let warp = |hz: f64| (PI * hz.min(0.49 * sample_rate) / sample_rate).tan();
         let mut sections = [Section::default(); 6];
         let high_pass = low_poles.iter().map(|&f| (warp(f), false));
-        for (section, (k, low_pass)) in sections
-            .iter_mut()
-            .zip(high_pass.chain([(warp(F4), true); 2]))
-        {
+        for (section, (k, low_pass)) in sections.iter_mut().zip(high_pass.chain([(warp(F4), true); 2])) {
             let g = 1.0 / (1.0 + k);
             let (b0, b1) = if low_pass { (k * g, k * g) } else { (g, -g) };
-            *section = Section {
-                b0,
-                b1,
-                a1: (k - 1.0) * g,
-                z: 0.0,
-            };
+            *section = Section { b0, b1, a1: (k - 1.0) * g, z: 0.0 };
         }
-        let mut filter = Self {
-            sections,
-            count: low_poles.len() + 2,
-            gain: 1.0,
-            sample_rate,
-        };
+        let mut filter = Self { sections, count: low_poles.len() + 2, gain: 1.0, sample_rate };
         // 0 dB at 1 kHz. A rate too low for that point is set to the curve at a
         // quarter of the rate.
         let hz = (0.25 * sample_rate).min(1_000.0);
@@ -133,12 +115,7 @@ impl WeightingFilter {
         let (sin, cos) = (PI * hz / self.sample_rate).sin_cos();
         let at = |b0: f64, b1: f64| (b0 + b1).powi(2) * cos * cos + (b0 - b1).powi(2) * sin * sin;
         let sections = &self.sections[..self.count];
-        sections
-            .iter()
-            .map(|s| at(s.b0, s.b1) / at(1.0, s.a1))
-            .product::<f64>()
-            * self.gain
-            * self.gain
+        sections.iter().map(|s| at(s.b0, s.b1) / at(1.0, s.a1)).product::<f64>() * self.gain * self.gain
     }
 
     /// Gain of the digital filter at `hz`, in dB: what the audio goes through,
@@ -182,16 +159,8 @@ mod tests {
 
     /// IEC 61672-1, from its pole frequencies.
     const HZ: [f32; 7] = [31.5, 100.0, 1_000.0, 4_000.0, 8_000.0, 10_000.0, 16_000.0];
-    const CURVES: [(Weighting, [f32; 7]); 2] = [
-        (
-            Weighting::A,
-            [-39.52, -19.14, 0.0, 0.96, -1.15, -2.49, -6.71],
-        ),
-        (
-            Weighting::C,
-            [-3.03, -0.30, 0.0, -0.83, -3.05, -4.41, -8.63],
-        ),
-    ];
+    const CURVES: [(Weighting, [f32; 7]); 2] =
+        [(Weighting::A, [-39.52, -19.14, 0.0, 0.96, -1.15, -2.49, -6.71]), (Weighting::C, [-3.03, -0.30, 0.0, -0.83, -3.05, -4.41, -8.63])];
     /// Digital minus analogue at the same frequencies: the table in the docs.
     const ERRORS: [(f32, [f32; 7]); 4] = [
         (44_100.0, [0.0, 0.0, 0.0, 0.35, 0.85, 0.73, -4.16]),
@@ -208,10 +177,7 @@ mod tests {
                 assert!(filter.response_db(1_000.0).abs() < 1e-4);
                 for ((hz, target), error) in HZ.into_iter().zip(curve).zip(errors) {
                     let got = filter.response_db(hz);
-                    assert!(
-                        (got - target - error).abs() < 0.05,
-                        "{kind:?} at {rate}, {hz} Hz: {got} dB, wanted {target} {error:+}"
-                    );
+                    assert!((got - target - error).abs() < 0.05, "{kind:?} at {rate}, {hz} Hz: {got} dB, wanted {target} {error:+}");
                 }
             }
         }
@@ -228,18 +194,14 @@ mod tests {
                     // One second to settle, one second (whole cycles) to measure.
                     let mut power = 0.0f64;
                     for n in 0..2 * rate as usize {
-                        let y =
-                            filter.next((2.0 * PI * hz * n as f64 / f64::from(rate)).sin() as f32);
+                        let y = filter.next((2.0 * PI * hz * n as f64 / f64::from(rate)).sin() as f32);
                         if n >= rate as usize {
                             power += f64::from(y).powi(2);
                         }
                     }
                     let got = 10.0 * (2.0 * power / f64::from(rate)).log10() as f32;
                     let want = filter.response_db(hz as f32);
-                    assert!(
-                        (got - want).abs() < 0.001,
-                        "{kind:?} at {rate}, {hz} Hz: measured {got} dB, {want} dB"
-                    );
+                    assert!((got - want).abs() < 0.001, "{kind:?} at {rate}, {hz} Hz: measured {got} dB, {want} dB");
                 }
             }
         }
@@ -250,29 +212,17 @@ mod tests {
         for rate in [0.0, 1_000.0, 2_000.0, 8_000.0, 768_000.0, f32::NAN] {
             for (kind, _) in CURVES {
                 let mut filter = WeightingFilter::new(rate, kind);
-                assert!(
-                    [0.0, 100.0, 24_000.0, f32::NAN]
-                        .iter()
-                        .all(|&hz| filter.response_db(hz).is_finite())
-                );
+                assert!([0.0, 100.0, 24_000.0, f32::NAN].iter().all(|&hz| filter.response_db(hz).is_finite()));
                 assert_eq!(filter.next(f32::NAN), 0.0);
                 assert_eq!(filter.next(f32::INFINITY), 0.0);
                 for n in 0..10_000 {
-                    assert!(
-                        filter
-                            .next(if n % 20 < 10 { f32::MAX } else { f32::MIN })
-                            .is_finite()
-                    );
+                    assert!(filter.next(if n % 20 < 10 { f32::MAX } else { f32::MIN }).is_finite());
                 }
                 filter.reset();
                 filter.process(&mut [0.5; 64]);
                 let mut silence = vec![0.0; filter.sample_rate as usize];
                 filter.process(&mut silence);
-                assert_eq!(
-                    filter.next(0.0),
-                    0.0,
-                    "{kind:?} at {rate}: silence ends at exactly 0"
-                );
+                assert_eq!(filter.next(0.0), 0.0, "{kind:?} at {rate}: silence ends at exactly 0");
             }
         }
     }
@@ -281,10 +231,6 @@ mod tests {
     #[test]
     fn a_rate_below_the_reference_tone_keeps_the_level() {
         let filter = WeightingFilter::new(1_000.0, Weighting::A);
-        assert!(
-            (filter.response_db(250.0) - -8.67).abs() < 0.02,
-            "{}",
-            filter.response_db(250.0)
-        );
+        assert!((filter.response_db(250.0) - -8.67).abs() < 0.02, "{}", filter.response_db(250.0));
     }
 }

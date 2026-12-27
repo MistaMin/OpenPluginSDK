@@ -139,13 +139,7 @@ impl Events {
         let events = values
             .iter()
             .map(|&(param_id, value)| clap_event_param_value {
-                header: clap_event_header {
-                    size: std::mem::size_of::<clap_event_param_value>() as u32,
-                    time: 0,
-                    space_id: 0,
-                    type_: EVENT_PARAM_VALUE,
-                    flags: 0,
-                },
+                header: clap_event_header { size: std::mem::size_of::<clap_event_param_value>() as u32, time: 0, space_id: 0, type_: EVENT_PARAM_VALUE, flags: 0 },
                 param_id,
                 cookie: std::ptr::null_mut(),
                 note_id: -1,
@@ -155,10 +149,7 @@ impl Events {
                 value,
             })
             .collect();
-        let mut boxed = Box::new(Self {
-            events,
-            list: clap_input_events { ctx: std::ptr::null_mut(), size: Some(events_size), get: Some(events_get) },
-        });
+        let mut boxed = Box::new(Self { events, list: clap_input_events { ctx: std::ptr::null_mut(), size: Some(events_size), get: Some(events_get) } });
         boxed.list.ctx = &boxed.events as *const Vec<clap_event_param_value> as *mut c_void;
         boxed
     }

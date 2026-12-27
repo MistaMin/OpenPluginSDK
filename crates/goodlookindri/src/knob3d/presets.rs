@@ -4,8 +4,9 @@ use super::model::{Angular, KnobModel, Material, Part, Plan, Pointer, Segment, S
 use Shape::{Dome, Fillet, Flat, Line};
 
 /// Codes accepted by [`preset`].
-pub const PRESETS: [&str; 15] =
-    ["satin", "bakelite", "spun", "gloss", "strip", "collet", "chicken", "wing", "ivory", "chrome", "phenolic", "wood", "brass", "dome", "dual"];
+pub const PRESETS: [&str; 15] = [
+    "satin", "bakelite", "spun", "gloss", "strip", "collet", "chicken", "wing", "ivory", "chrome", "phenolic", "wood", "brass", "dome", "dual",
+];
 
 /// Look up a built-in model by code, see [`PRESETS`].
 pub fn preset(code: &str) -> Option<KnobModel> {
@@ -165,16 +166,12 @@ fn chicken() -> KnobModel {
         ],
         Plan::Bar { tip: 1.0, tail: 0.0, tip_width: 0.055, tail_width: 0.50, rounding: 0.08 },
     );
-    KnobModel::new(vec![
-        seg(Flat, 0.0, 0.60, 0.26, 0.26, black),
-        seg(Line, 0.60, 0.64, 0.26, 0.22, black),
-        seg(Line, 0.64, 0.68, 0.22, 0.03, black),
-    ])
-    .with_under(vec![seg(Flat, 0.0, 0.43, 0.96, 0.96, black), seg(Line, 0.43, 0.50, 0.96, 0.86, black), seg(Line, 0.50, 0.53, 0.86, 0.22, black)])
-    .with_angular(Angular::knurl(38, 0.03, 0.60))
-    .with_part(beak)
-    .with_edge(0.016)
-    .with_pointer(Pointer::line(0.0, 0.975, 0.05, white()))
+    KnobModel::new(vec![seg(Flat, 0.0, 0.60, 0.26, 0.26, black), seg(Line, 0.60, 0.64, 0.26, 0.22, black), seg(Line, 0.64, 0.68, 0.22, 0.03, black)])
+        .with_under(vec![seg(Flat, 0.0, 0.43, 0.96, 0.96, black), seg(Line, 0.43, 0.50, 0.96, 0.86, black), seg(Line, 0.50, 0.53, 0.86, 0.22, black)])
+        .with_angular(Angular::knurl(38, 0.03, 0.60))
+        .with_part(beak)
+        .with_edge(0.016)
+        .with_pointer(Pointer::line(0.0, 0.975, 0.05, white()))
 }
 
 /// Die-cast winged pointer knob: round body with a large recessed accent insert, a long
@@ -187,11 +184,8 @@ fn wing() -> KnobModel {
         vec![seg(Flat, 0.0, 0.93, 0.88, 0.88, cast), seg(Line, 0.93, 0.975, 0.88, 0.78, cast), seg(Line, 0.975, 1.0, 0.78, 0.05, cast)],
         Plan::Bar { tip: 1.0, tail: -0.43, tip_width: 0.11, tail_width: 0.27, rounding: 0.06 },
     );
-    let lugs = Part::new(
-        vec![seg(Flat, 0.0, 0.58, 0.56, 0.56, cast), seg(Line, 0.58, 0.63, 0.56, 0.48, cast), seg(Line, 0.63, 0.66, 0.48, 0.05, cast)],
-        Plan::Round,
-    )
-    .with_angular(Angular::teeth(4, 0.24, 0.20, 0.25));
+    let lugs = Part::new(vec![seg(Flat, 0.0, 0.58, 0.56, 0.56, cast), seg(Line, 0.58, 0.63, 0.56, 0.48, cast), seg(Line, 0.63, 0.66, 0.48, 0.05, cast)], Plan::Round)
+        .with_angular(Angular::teeth(4, 0.24, 0.20, 0.25));
     KnobModel::new(vec![
         seg(Flat, 0.0, 0.47, 0.78, 0.78, cast),
         seg(Line, 0.47, 0.50, 0.78, 0.75, cast),

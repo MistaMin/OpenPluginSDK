@@ -38,13 +38,7 @@ impl<P: Plugin> Rig<P> {
         let max_block = max_block.max(1);
         let layout = plugin.supported_layouts().first().copied().unwrap_or(IoConfig::STEREO);
         let buffers = |channels: usize| vec![vec![0.0f32; max_block]; channels];
-        let mut rig = Self {
-            plugin,
-            max_block,
-            io: buffers(layout.main_channels().max(1)),
-            side: buffers(layout.sidechain_channels()),
-            layout,
-        };
+        let mut rig = Self { plugin, max_block, io: buffers(layout.main_channels().max(1)), side: buffers(layout.sidechain_channels()), layout };
         rig.plugin.set_layout(layout);
         rig.plugin.set_offline(false);
         rig.prepare(sample_rate);

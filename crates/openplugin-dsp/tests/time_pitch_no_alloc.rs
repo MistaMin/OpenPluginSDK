@@ -9,9 +9,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use openplugin_dsp::{
-    DelayPitchShifter, MpmDetector, PitchDetector, PitchShifter, TimeStretch, VocoderConfig, YinDetector,
-};
+use openplugin_dsp::{DelayPitchShifter, MpmDetector, PitchDetector, PitchShifter, TimeStretch, VocoderConfig, YinDetector};
 
 thread_local! {
     // Armed per thread: the test harness's own threads (output capture, the

@@ -98,15 +98,7 @@ impl WpeConfig {
         };
         let frame = 1usize << (rate * (4096.0 / 48_000.0)).log2().round() as u32;
         let floor = if floor.is_finite() { floor.clamp(0.3, 0.7) } else { 0.5 };
-        Self {
-            frame,
-            hop: frame / 4,
-            delay: 2,
-            taps: 10,
-            iterations: 3,
-            min_gain: floor as f64,
-            loading: 1e-6,
-        }
+        Self { frame, hop: frame / 4, delay: 2, taps: 10, iterations: 3, min_gain: floor as f64, loading: 1e-6 }
     }
 }
 
@@ -139,21 +131,10 @@ pub fn wpe(channels: &[&[f32]], config: &WpeConfig) -> Result<Vec<Vec<f32>>, Wpe
         return Err(WpeError::Channels);
     }
     let c = config;
-    if !c.min_gain.is_finite()
-        || !c.loading.is_finite()
-        || c.delay == 0
-        || c.taps == 0
-        || c.iterations == 0
-        || c.loading < 0.0
-    {
+    if !c.min_gain.is_finite() || !c.loading.is_finite() || c.delay == 0 || c.taps == 0 || c.iterations == 0 || c.loading < 0.0 {
         return Err(WpeError::Config);
     }
-    let stft_config = StftConfig {
-        frame: c.frame,
-        hop: c.hop,
-        analysis: WindowKind::Hann,
-        synthesis: WindowKind::Hann,
-    };
+    let stft_config = StftConfig { frame: c.frame, hop: c.hop, analysis: WindowKind::Hann, synthesis: WindowKind::Hann };
     let mut stft = Stft::new(d, stft_config).map_err(|_| WpeError::Config)?;
     let bins = stft.bins();
     let latency = stft.latency();
@@ -294,11 +275,7 @@ fn fill_stack(y: &[C64], t: usize, d: usize, delay: usize, taps: usize, stack: &
     for j in 0..taps {
         let src = t as isize - delay as isize - j as isize;
         for ch in 0..d {
-            stack[j * d + ch] = if src >= 0 {
-                y[src as usize * d + ch]
-            } else {
-                C64::default()
-            };
+            stack[j * d + ch] = if src >= 0 { y[src as usize * d + ch] } else { C64::default() };
         }
     }
     true
@@ -368,9 +345,7 @@ mod tests {
         let mut s = seed;
         (0..len)
             .map(|_| {
-                s = s
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                 ((s >> 33) as f32 / (1u64 << 31) as f32) - 0.5
             })
             .collect()
@@ -378,12 +353,7 @@ mod tests {
 
     #[test]
     fn cholesky_solves_a_hermitian_system() {
-        let a = [
-            C64::new(4.0, 0.0),
-            C64::new(1.0, 1.0),
-            C64::new(1.0, -1.0),
-            C64::new(3.0, 0.0),
-        ];
+        let a = [C64::new(4.0, 0.0), C64::new(1.0, 1.0), C64::new(1.0, -1.0), C64::new(3.0, 0.0)];
         let g = [C64::new(1.0, 2.0), C64::new(-0.5, 0.25)];
         let mut p = [a[0] * g[0] + a[1] * g[1], a[2] * g[0] + a[3] * g[1]];
         let mut r = a;
@@ -404,23 +374,11 @@ mod tests {
     fn refuses_bad_input() {
         let a = [0.0f32; 10];
         let b = [0.0f32; 11];
-        assert_eq!(
-            wpe(&[], &WpeConfig::default()).err(),
-            Some(WpeError::Channels)
-        );
-        assert_eq!(
-            wpe(&[&a, &b], &WpeConfig::default()).err(),
-            Some(WpeError::Channels)
-        );
-        let bad = WpeConfig {
-            taps: 0,
-            ..WpeConfig::default()
-        };
+        assert_eq!(wpe(&[], &WpeConfig::default()).err(), Some(WpeError::Channels));
+        assert_eq!(wpe(&[&a, &b], &WpeConfig::default()).err(), Some(WpeError::Channels));
+        let bad = WpeConfig { taps: 0, ..WpeConfig::default() };
         assert_eq!(wpe(&[&a], &bad).err(), Some(WpeError::Config));
-        let bad = WpeConfig {
-            frame: 1000,
-            ..WpeConfig::default()
-        };
+        let bad = WpeConfig { frame: 1000, ..WpeConfig::default() };
         assert_eq!(wpe(&[&a], &bad).err(), Some(WpeError::Config));
     }
 
@@ -441,23 +399,13 @@ mod tests {
         let rate = 16_000.0f32;
         let len = 32_000;
         let gap = |n: usize| (n / 3_200) % 3 != 0;
-        let dry: Vec<f32> = noise(len, 1)
-            .iter()
-            .enumerate()
-            .map(|(n, v)| if gap(n) { 0.0 } else { *v })
-            .collect();
+        let dry: Vec<f32> = noise(len, 1).iter().enumerate().map(|(n, v)| if gap(n) { 0.0 } else { *v }).collect();
         let wet: Vec<Vec<f32>> = (0..2)
             .map(|ch| {
                 let tail: Vec<f32> = noise(8_000, 2 + ch)
                     .iter()
                     .enumerate()
-                    .map(|(n, v)| {
-                        if n < 80 {
-                            0.0
-                        } else {
-                            0.2 * v * (-27.6 * n as f32 / rate).exp()
-                        }
-                    })
+                    .map(|(n, v)| if n < 80 { 0.0 } else { 0.2 * v * (-27.6 * n as f32 / rate).exp() })
                     .collect();
                 let mut w = dry.clone();
                 for (n, d) in dry.iter().enumerate().filter(|(_, d)| **d != 0.0) {
@@ -471,21 +419,8 @@ mod tests {
             })
             .collect();
         // Energy in the gaps, after the first 50 ms of each (the prediction delay keeps those).
-        let gap_energy = |sig: &[f32]| -> f64 {
-            sig.iter()
-                .enumerate()
-                .filter(|(n, _)| gap(*n) && gap(n.saturating_sub(800)))
-                .map(|(_, v)| (*v as f64).powi(2))
-                .sum()
-        };
-        let config = WpeConfig {
-            frame: 512,
-            hop: 128,
-            delay: 2,
-            taps: 20,
-            min_gain: 0.0,
-            ..WpeConfig::default()
-        };
+        let gap_energy = |sig: &[f32]| -> f64 { sig.iter().enumerate().filter(|(n, _)| gap(*n) && gap(n.saturating_sub(800))).map(|(_, v)| (*v as f64).powi(2)).sum() };
+        let config = WpeConfig { frame: 512, hop: 128, delay: 2, taps: 20, min_gain: 0.0, ..WpeConfig::default() };
         let out = wpe(&[&wet[0], &wet[1]], &config).unwrap();
         let before = gap_energy(&wet[0]) + gap_energy(&wet[1]);
         let after = gap_energy(&out[0]) + gap_energy(&out[1]);

@@ -132,9 +132,7 @@ impl Pcg32 {
     #[inline]
     fn next_u32(&mut self) -> u32 {
         let old = self.state;
-        self.state = old
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(self.inc);
+        self.state = old.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(self.inc);
         let xorshifted = (((old >> 18) ^ old) >> 27) as u32;
         let rot = (old >> 59) as u32;
         xorshifted.rotate_right(rot)
@@ -190,13 +188,7 @@ impl Dither {
     /// samples. `seed` makes the noise reproducible; channels get unrelated
     /// streams from it.
     pub fn new(channels: usize, sample_rate: f32, bits: u32, seed: u64) -> Self {
-        let channels = (0..channels.clamp(1, 64))
-            .map(|c| Channel {
-                rng: Pcg32::new(seed, c),
-                err: [0.0; MAX_ORDER],
-                zeros: 0,
-            })
-            .collect();
+        let channels = (0..channels.clamp(1, 64)).map(|c| Channel { rng: Pcg32::new(seed, c), err: [0.0; MAX_ORDER], zeros: 0 }).collect();
         let mut d = Self {
             channels,
             bits: bits.clamp(8, 24),
@@ -273,18 +265,16 @@ impl Dither {
                 self.coefs[0] = -1.0;
                 self.order = 1;
             }
-            NoiseShaping::Perceptual => {
-                match design_weighted(f64::from(self.sample_rate), PERCEPTUAL_ORDER) {
-                    Some(a) => {
-                        self.coefs = a;
-                        self.order = PERCEPTUAL_ORDER;
-                    }
-                    None => {
-                        self.coefs[0] = -1.0;
-                        self.order = 1;
-                    }
+            NoiseShaping::Perceptual => match design_weighted(f64::from(self.sample_rate), PERCEPTUAL_ORDER) {
+                Some(a) => {
+                    self.coefs = a;
+                    self.order = PERCEPTUAL_ORDER;
                 }
-            }
+                None => {
+                    self.coefs[0] = -1.0;
+                    self.order = 1;
+                }
+            },
         }
     }
 
@@ -467,26 +457,14 @@ mod tests {
         let x = noise_input(400_000, 3);
         for bits in [8u32, 12, 16] {
             let delta = 2f64.powi(1 - bits as i32);
-            for (kind, factor) in [
-                (DitherKind::None, 1.0 / 12.0),
-                (DitherKind::Rpdf, 1.0 / 6.0),
-                (DitherKind::Tpdf, 1.0 / 4.0),
-            ] {
+            for (kind, factor) in [(DitherKind::None, 1.0 / 12.0), (DitherKind::Rpdf, 1.0 / 6.0), (DitherKind::Tpdf, 1.0 / 4.0)] {
                 let mut d = Dither::new(1, FS, bits, 42);
                 d.set_kind(kind);
                 let mut y = x.clone();
                 d.process(0, &mut y);
-                let p: f64 = x
-                    .iter()
-                    .zip(&y)
-                    .map(|(a, b)| (f64::from(*b) - f64::from(*a)).powi(2))
-                    .sum::<f64>()
-                    / x.len() as f64;
+                let p: f64 = x.iter().zip(&y).map(|(a, b)| (f64::from(*b) - f64::from(*a)).powi(2)).sum::<f64>() / x.len() as f64;
                 let want = factor * delta * delta;
-                assert!(
-                    (p / want - 1.0).abs() < 0.03,
-                    "bits {bits} {kind:?}: {p:e} vs {want:e}"
-                );
+                assert!((p / want - 1.0).abs() < 0.03, "bits {bits} {kind:?}: {p:e} vs {want:e}");
             }
         }
     }
@@ -637,9 +615,7 @@ mod tests {
         let fund = 97usize;
         let bits = 12;
         let lsb = 2f64.powi(1 - bits);
-        let x: Vec<f32> = (0..n)
-            .map(|i| (1.5 * lsb * (std::f64::consts::TAU * fund as f64 * i as f64 / n as f64).sin()) as f32)
-            .collect();
+        let x: Vec<f32> = (0..n).map(|i| (1.5 * lsb * (std::f64::consts::TAU * fund as f64 * i as f64 / n as f64).sin()) as f32).collect();
         let harmonics = |kind| {
             let mut d = Dither::new(1, FS, bits as u32, 77);
             d.set_kind(kind);
@@ -738,7 +714,12 @@ mod tests {
             let at = |hz: f64| db(h(hz / fs));
             eprintln!(
                 "perceptual @{rate}: |A|^2 dB: 100Hz {:.1} 1k {:.1} 3.5k {:.1} 8k {:.1} 15k {:.1} 20k {:.1}; gain {:.2}",
-                at(100.0), at(1000.0), at(3500.0), at(8000.0), at(15000.0), at(20000.0),
+                at(100.0),
+                at(1000.0),
+                at(3500.0),
+                at(8000.0),
+                at(15000.0),
+                at(20000.0),
                 a.iter().map(|c| c * c).sum::<f64>() + 1.0
             );
             // Dip near 3-4 kHz relative to white, lift at the top.

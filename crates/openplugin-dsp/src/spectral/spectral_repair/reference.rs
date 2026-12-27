@@ -456,12 +456,7 @@ impl Core {
             release_ms: f(p.release_ms, 0.0, 2000.0, d.release_ms),
             freq_smooth_bins: p.freq_smooth_bins.min(MAX_SMOOTH_BINS),
             noise_source: p.noise_source,
-            track_window_ms: f(
-                p.track_window_ms,
-                TRACK_WINDOW_MIN_MS,
-                TRACK_WINDOW_MAX_MS,
-                d.track_window_ms,
-            ),
+            track_window_ms: f(p.track_window_ms, TRACK_WINDOW_MIN_MS, TRACK_WINDOW_MAX_MS, d.track_window_ms),
             track_limit_db: f(p.track_limit_db, 0.0, MAX_AMOUNT_DB, d.track_limit_db),
             stereo_link: p.stereo_link,
             transient_preserve: p.transient_preserve,
@@ -473,11 +468,7 @@ impl Core {
             xi_min_db: f(p.xi_min_db, -50.0, -5.0, d.xi_min_db),
         };
         let coef = |ms: f32| {
-            if ms <= 0.0 {
-                0.0
-            } else {
-                (-(self.hop as f32) / (self.sample_rate * ms * 1e-3)).exp()
-            }
+            if ms <= 0.0 { 0.0 } else { (-(self.hop as f32) / (self.sample_rate * ms * 1e-3)).exp() }
         };
         self.att = coef(q.attack_ms);
         self.rel = coef(q.release_ms);
@@ -490,11 +481,8 @@ impl Core {
         // The default is the very constant used before the floor was a parameter.
         self.xi_min = if q.xi_min_db == -25.0 { XI_MIN } else { 10f32.powf(q.xi_min_db / 10.0) };
         self.thr = 10f32.powf(q.threshold_db / 10.0);
-        self.hold_frames = ((q.transient_hold_ms * 1e-3 * self.sample_rate) / self.hop.max(1) as f32)
-            .round()
-            .clamp(0.0, 1000.0) as u16;
-        let domain_changed =
-            (q.stereo_link == StereoLink::MidSide) != (d.stereo_link == StereoLink::MidSide);
+        self.hold_frames = ((q.transient_hold_ms * 1e-3 * self.sample_rate) / self.hop.max(1) as f32).round().clamp(0.0, 1000.0) as u16;
+        let domain_changed = (q.stereo_link == StereoLink::MidSide) != (d.stereo_link == StereoLink::MidSide);
         if q.noise_source != d.noise_source || q.track_window_ms != d.track_window_ms || domain_changed {
             for c in &mut self.ch {
                 c.reset_tracker();
@@ -530,13 +518,7 @@ impl Core {
 
     fn bypass_frame(&mut self, channel: usize, bins: &[Complex<f32>]) {
         let s = &mut self.ch[channel];
-        for (((g, c), p), x) in s
-            .gain
-            .iter_mut()
-            .zip(s.prev_clean.iter_mut())
-            .zip(s.prev_pw.iter_mut())
-            .zip(bins)
-        {
+        for (((g, c), p), x) in s.gain.iter_mut().zip(s.prev_clean.iter_mut()).zip(s.prev_pw.iter_mut()).zip(bins) {
             let pw = x.re * x.re + x.im * x.im;
             *g = 1.0;
             *c = pw;
@@ -579,20 +561,14 @@ impl Core {
         let use_mask = p.masking_strength > 0.0 && p.mode == RepairMode::Reduce;
         // No music feature on: the decision-directed state and the tracker's
         // weight are the ones from before those features, bit for bit.
-        let legacy = !(p.soft_knee
-            || p.masking_strength > 0.0
-            || p.two_step_snr
-            || p.transient_preserve);
+        let legacy = !(p.soft_knee || p.masking_strength > 0.0 || p.two_step_snr || p.transient_preserve);
         let track_alpha = if legacy { p.dd_alpha } else { TRACK_DD_ALPHA };
         let s = &mut self.ch[channel];
         let fresh = tracked && !s.track_ready;
         let smooth_coef = self.track_smoothing;
 
         // One ring of completed sub-block means over the long minimum window.
-        let sub_len = ((p.track_window_ms * 1e-3 * self.sample_rate / self.hop as f32).round()
-            as usize
-            / TRACK_SLOTS)
-            .max(1);
+        let sub_len = ((p.track_window_ms * 1e-3 * self.sample_rate / self.hop as f32).round() as usize / TRACK_SLOTS).max(1);
         if tracked {
             if fresh {
                 s.min_hist.fill(f32::INFINITY);
@@ -633,16 +609,7 @@ impl Core {
             let n = if tracked {
                 if fresh {
                     // Start from the profile if there is one, else from this frame.
-                    let init = if s.profile_frames > 0 {
-                        if use_ms {
-                            s.profile_ms[k]
-                        } else {
-                            s.profile[k]
-                        }
-                    } else {
-                        pw
-                    }
-                    .max(TINY);
+                    let init = if s.profile_frames > 0 { if use_ms { s.profile_ms[k] } else { s.profile[k] } } else { pw }.max(TINY);
                     s.track[k] = init;
                     s.track_smooth[k] = init;
                     init
@@ -739,27 +706,17 @@ impl Core {
         for k in 0..nb {
             let pw = self.pw_buf[k];
             let n = self.n_buf[k];
-            let g_mask = if use_mask {
-                (mask_t[self.bin_band[k]] / n).sqrt().clamp(g_floor, 1.0)
-            } else {
-                g_floor
-            };
+            let g_mask = if use_mask { (mask_t[self.bin_band[k]] / n).sqrt().clamp(g_floor, 1.0) } else { g_floor };
             let g = if p.mode == RepairMode::Gate {
-                if pw >= n * thr {
-                    1.0
-                } else {
-                    g_floor
-                }
+                if pw >= n * thr { 1.0 } else { g_floor }
             } else if pw <= TINY {
                 1.0
             } else {
                 // Both criteria need a frame onset (never set with the feature
                 // off): in stationary noise a single bin jumps like this by
                 // chance about once in a hundred frames.
-                let bin_transient = is_onset
-                    && ((pw > 2.0 * s.prev_pw[k] && pw > 2.0 * n)
-                        || (pw > p.transient_sensitivity * p.transient_sensitivity * s.prev_pw[k]
-                            && pw > 4.0 * n));
+                let bin_transient =
+                    is_onset && ((pw > 2.0 * s.prev_pw[k] && pw > 2.0 * n) || (pw > p.transient_sensitivity * p.transient_sensitivity * s.prev_pw[k] && pw > 4.0 * n));
                 if bin_transient {
                     // At least the onset frame itself, so a zero hold time
                     // still gets the instant attack.
@@ -797,11 +754,7 @@ impl Core {
                     // The rule's gain before the floor is what `prev_clean` takes.
                     g
                 } else {
-                    let g = if p.soft_knee {
-                        (g * g + g_floor * g_floor).sqrt()
-                    } else {
-                        g
-                    };
+                    let g = if p.soft_knee { (g * g + g_floor * g_floor).sqrt() } else { g };
                     g.clamp(g_floor, 1.0).max(g_mask).min(1.0)
                 }
             };
@@ -891,8 +844,7 @@ impl StereoSpectralProcessor for Core {
         }
         if self.learning {
             // Learn both L/R and M/S noise statistics from L/R spectra before any encoding.
-            let warm_both =
-                self.ch[0].warm >= self.warm_frames && self.ch[1].warm >= self.warm_frames;
+            let warm_both = self.ch[0].warm >= self.warm_frames && self.ch[1].warm >= self.warm_frames;
             if warm_both {
                 for k in 0..nb {
                     let m_re = 0.5 * (left[k].re + right[k].re);
@@ -970,20 +922,13 @@ fn i0e(x: f32) -> f32 {
     if x < 3.75 {
         let t = x / 3.75;
         let y = t * t;
-        let p = 1.0
-            + y * (3.515_622_9
-                + y * (3.089_942_4
-                    + y * (1.206_749_2 + y * (0.265_973_2 + y * (0.036_076_8 + y * 0.004_581_3)))));
+        let p = 1.0 + y * (3.515_622_9 + y * (3.089_942_4 + y * (1.206_749_2 + y * (0.265_973_2 + y * (0.036_076_8 + y * 0.004_581_3)))));
         p * (-x).exp()
     } else {
         let t = 3.75 / x;
         let p = 0.398_942_28
             + t * (0.013_285_92
-                + t * (0.002_253_19
-                    + t * (-0.001_575_65
-                        + t * (0.009_162_81
-                            + t * (-0.020_577_06
-                                + t * (0.026_355_37 + t * (-0.016_476_33 + t * 0.003_923_77)))))));
+                + t * (0.002_253_19 + t * (-0.001_575_65 + t * (0.009_162_81 + t * (-0.020_577_06 + t * (0.026_355_37 + t * (-0.016_476_33 + t * 0.003_923_77)))))));
         p / x.sqrt()
     }
 }
@@ -993,20 +938,13 @@ fn i1e(x: f32) -> f32 {
     if x < 3.75 {
         let t = x / 3.75;
         let y = t * t;
-        let p = 0.5
-            + y * (0.878_905_94
-                + y * (0.514_988_69
-                    + y * (0.150_849_34 + y * (0.026_587_33 + y * (0.003_015_32 + y * 0.000_324_11)))));
+        let p = 0.5 + y * (0.878_905_94 + y * (0.514_988_69 + y * (0.150_849_34 + y * (0.026_587_33 + y * (0.003_015_32 + y * 0.000_324_11)))));
         x * p * (-x).exp()
     } else {
         let t = 3.75 / x;
         let p = 0.398_942_28
             + t * (-0.039_880_24
-                + t * (-0.003_620_18
-                    + t * (0.001_638_01
-                        + t * (-0.010_315_55
-                            + t * (0.022_829_67
-                                + t * (-0.028_953_12 + t * (0.017_876_54 + t * -0.004_200_59)))))));
+                + t * (-0.003_620_18 + t * (0.001_638_01 + t * (-0.010_315_55 + t * (0.022_829_67 + t * (-0.028_953_12 + t * (0.017_876_54 + t * -0.004_200_59)))))));
         p / x.sqrt()
     }
 }
@@ -1016,11 +954,7 @@ fn i1e(x: f32) -> f32 {
 /// the likelihood-ratio form of Cohen and Berdugo 2001.
 fn speech_presence(xi: f32, gamma: f32) -> f32 {
     let denom = 1.0 + (1.0 + xi) * (-gamma * xi / (1.0 + xi)).exp();
-    if denom.is_finite() && denom > 0.0 {
-        1.0 / denom
-    } else {
-        1.0
-    }
+    if denom.is_finite() && denom > 0.0 { 1.0 / denom } else { 1.0 }
 }
 
 /// Exponential integral `E1(v) = ∫_v^∞ e^(-t)/t dt`, `v > 0`
@@ -1220,12 +1154,7 @@ impl SpectralRepair {
     /// The STFT configuration used for `frame` and `hop`. A plain [`Stft`] built
     /// from it with [`crate::Identity`] is the reference for the identity path.
     pub fn stft_config(frame: usize, hop: usize) -> StftConfig {
-        StftConfig {
-            frame,
-            hop,
-            analysis: WindowKind::SqrtHann,
-            synthesis: WindowKind::SqrtHann,
-        }
+        StftConfig { frame, hop, analysis: WindowKind::SqrtHann, synthesis: WindowKind::SqrtHann }
     }
 
     /// The parameters in use (after clamping).
@@ -1337,11 +1266,7 @@ impl SpectralRepair {
 
     /// The learned mean power per bin of `channel` (windowed-DFT units).
     pub fn profile(&self, channel: usize) -> Option<&[f32]> {
-        self.core
-            .ch
-            .get(channel)
-            .filter(|c| c.profile_frames > 0)
-            .map(|c| &c.profile[..])
+        self.core.ch.get(channel).filter(|c| c.profile_frames > 0).map(|c| &c.profile[..])
     }
 
     /// Forget every profile.
@@ -1384,9 +1309,7 @@ impl SpectralRepair {
     /// last channel and the checksum. Allocates; not for the audio thread.
     pub fn save_profile(&self) -> Vec<u8> {
         let pair = self.core.ch.len() >= 2;
-        let mut out = Vec::with_capacity(
-            24 + self.core.ch.len() * (4 + 4 * self.core.bins) + if pair { 8 * self.core.bins } else { 0 },
-        );
+        let mut out = Vec::with_capacity(24 + self.core.ch.len() * (4 + 4 * self.core.bins) + if pair { 8 * self.core.bins } else { 0 });
         out.extend_from_slice(&MAGIC);
         let version = if pair { VERSION_MS } else { VERSION };
         for v in [version, self.frame as u32, self.hop as u32, self.core.ch.len() as u32] {
@@ -1432,10 +1355,7 @@ impl SpectralRepair {
             return Err(ProfileError::UnsupportedVersion(version));
         }
         let has_ms = version == VERSION_MS;
-        if u32_at(8) as usize != self.frame
-            || u32_at(12) as usize != self.hop
-            || u32_at(16) as usize != channels
-        {
+        if u32_at(8) as usize != self.frame || u32_at(12) as usize != self.hop || u32_at(16) as usize != channels {
             return Err(ProfileError::Mismatch);
         }
         // Mid and side belong to a pair of channels.
@@ -1564,29 +1484,23 @@ impl SpectralRepair {
             f(out, &s.track_smooth);
             f(out, &s.min_hist);
             f(out, &s.sub_sum);
-            out.extend([
-                s.sub_count as u64,
-                s.finalized as u64,
-                s.track_ready as u64,
-                s.min_phase as u64,
-                s.min_slot as u64,
-            ]);
+            out.extend([s.sub_count as u64, s.finalized as u64, s.track_ready as u64, s.min_phase as u64, s.min_slot as u64]);
         }
         f(out, &c.raw);
         f(out, &c.sm);
         f(out, &[c.att, c.rel, c.g_min, c.g_floor, c.xi_min, c.track_smoothing, c.thr, c.sample_rate]);
-        out.extend([
-            c.learning as u64,
-            c.bins as u64,
-            c.warm_frames as u64,
-            c.hold_frames as u64,
-            c.hop as u64,
-        ]);
+        out.extend([c.learning as u64, c.bins as u64, c.warm_frames as u64, c.hold_frames as u64, c.hop as u64]);
         self.stft.state_words(out);
     }
 }
 
 /// The reference's exponential integral and gains, for the kernel tests.
-pub(super) fn reference_e1(v: f64) -> f64 { e1(v) }
-pub(super) fn reference_lsa_gain(xi: f32, gamma: f32) -> f32 { lsa_gain(xi, gamma) }
-pub(super) fn reference_om_lsa_gain(xi: f32, gamma: f32, presence: f32, floor: f32) -> f32 { om_lsa_gain(xi, gamma, presence, floor) }
+pub(super) fn reference_e1(v: f64) -> f64 {
+    e1(v)
+}
+pub(super) fn reference_lsa_gain(xi: f32, gamma: f32) -> f32 {
+    lsa_gain(xi, gamma)
+}
+pub(super) fn reference_om_lsa_gain(xi: f32, gamma: f32, presence: f32, floor: f32) -> f32 {
+    om_lsa_gain(xi, gamma, presence, floor)
+}

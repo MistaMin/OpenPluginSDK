@@ -12,21 +12,11 @@ use openplugin_core::foreign_state::ForeignStateKind;
 use openplugin_core::{Category, ParamInfo, Plugin, PluginInfo, Unit};
 use openplugin_host::shell;
 
-static PARAMS: [ParamInfo; 2] = [
-    ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db),
-    ParamInfo::new("tone", "Tone", 0.0, 1.0, 0.5, Unit::None),
-];
+static PARAMS: [ParamInfo; 2] = [ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db), ParamInfo::new("tone", "Tone", 0.0, 1.0, 0.5, Unit::None)];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.example.replacement",
-    "Replacement",
-    "Test",
-    "2.0.0",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://example.com")
-.with_email("a@b.c");
+static INFO: PluginInfo = PluginInfo::new("com.example.replacement", "Replacement", "Test", "2.0.0", Category::Utility, &PARAMS)
+    .with_url("https://example.com")
+    .with_email("a@b.c");
 
 /// Reads the old plugin's VST3 component state (two little-endian f32: gain, tone) and an AAX
 /// chunk (the word "boom" makes it panic, to check the shell contains a plugin's panic).

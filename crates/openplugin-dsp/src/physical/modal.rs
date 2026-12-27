@@ -271,11 +271,7 @@ impl ModalBank {
     fn gain_of(&self, i: usize) -> f64 {
         let w = 2.0 * PI * self.freq[i] / self.fs;
         let s = w.sin();
-        if s.abs() < 1e-12 {
-            0.0
-        } else {
-            self.b[i] / s
-        }
+        if s.abs() < 1e-12 { 0.0 } else { self.b[i] / s }
     }
 
     /// The most modes the bank holds (the `capacity` given to `new`, at least 1).
@@ -307,12 +303,7 @@ impl ModalBank {
     fn recompute(&mut self, i: usize, freq: f64, t60: f64, gain: f64) {
         self.freq[i] = freq;
         self.t60[i] = t60;
-        let ok = freq.is_finite()
-            && freq > 0.0
-            && freq < 0.49 * self.fs
-            && t60.is_finite()
-            && t60 > 0.0
-            && gain.is_finite();
+        let ok = freq.is_finite() && freq > 0.0 && freq < 0.49 * self.fs && t60.is_finite() && t60 > 0.0 && gain.is_finite();
         if !ok {
             self.a1[i] = 0.0;
             self.a2[i] = 0.0;
@@ -540,12 +531,7 @@ impl ModalBank {
     // while keeping mode sum order exact.
     #[inline]
     #[allow(clippy::needless_range_loop)]
-    fn run_modes<const M: usize, const FIRST: bool>(
-        &mut self,
-        at: usize,
-        x: &[f64],
-        acc: &mut [[f64; 4]],
-    ) {
+    fn run_modes<const M: usize, const FIRST: bool>(&mut self, at: usize, x: &[f64], acc: &mut [[f64; 4]]) {
         let get = |v: &[f64]| -> [f64; M] { v[at..at + M].try_into().unwrap() };
         let (a1, a2, b) = (get(&self.a1), get(&self.a2), get(&self.b));
         let (mut s1, mut s2) = (get(&self.y1), get(&self.y2));
@@ -630,14 +616,7 @@ impl Exciter {
     /// An idle exciter for `sample_rate` (Hz, clamped to the SDK range) producing
     /// `kind`. Does not allocate.
     pub fn new(sample_rate: f32, kind: Strike) -> Self {
-        Self {
-            fs: f64::from(effective_rate(sample_rate)),
-            kind,
-            len: 0,
-            n: 0,
-            amp: 0.0,
-            rng: WhiteNoise::new(0xE1C17E),
-        }
+        Self { fs: f64::from(effective_rate(sample_rate)), kind, len: 0, n: 0, amp: 0.0, rng: WhiteNoise::new(0xE1C17E) }
     }
 
     /// Changes the sample rate in Hz; takes effect at the next trigger.
@@ -769,10 +748,7 @@ mod tests {
         for modes in [0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 15, 16, 17, 28, 37, 64] {
             for block in [1, 2, 3, 4, 5, 7, 8, 37, 63, 64, 65, 255, 256, 257, 512] {
                 let mut ref_b = ModalBank::new(48_000.0, 64);
-                ref_b.load_preset(
-                    ModalPreset::Plate { aspect: 1.3 },
-                    &PresetSettings { f1: 220.0, t60: 0.8, modes, ..PresetSettings::default() },
-                );
+                ref_b.load_preset(ModalPreset::Plate { aspect: 1.3 }, &PresetSettings { f1: 220.0, t60: 0.8, modes, ..PresetSettings::default() });
                 ref_b.set_len(modes);
                 if modes > 1 {
                     ref_b.set_mode(1, f32::NAN, 1.0, 1.0);

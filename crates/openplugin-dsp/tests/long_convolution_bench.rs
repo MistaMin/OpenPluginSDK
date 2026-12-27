@@ -61,33 +61,16 @@ fn run(label: &str, config: &ConvolverConfig, rate: f32, len: usize, block: usiz
 fn cost_per_block() {
     for (rate, secs) in [(48_000.0f32, 3usize), (192_000.0, 10)] {
         let len = rate as usize * secs;
-        println!(
-            "--- {secs} s impulse at {} kHz ({len} taps) ---",
-            rate / 1000.0
-        );
+        println!("--- {secs} s impulse at {} kHz ({len} taps) ---", rate / 1000.0);
         for layout in [Layout::Mono, Layout::TrueStereo] {
             let nonuniform = ConvolverConfig::new(layout, len);
-            let lower = ConvolverConfig::new(layout, len)
-                .with_stages(&[64, 512, 2048])
-                .unwrap();
+            let lower = ConvolverConfig::new(layout, len).with_stages(&[64, 512, 2048]).unwrap();
             let uniform = ConvolverConfig::uniform(layout, 64, len).unwrap();
             for block in [64usize, 512] {
-                run(
-                    &format!("{layout:?} 64/512/4096"),
-                    &nonuniform,
-                    rate,
-                    len,
-                    block,
-                );
+                run(&format!("{layout:?} 64/512/4096"), &nonuniform, rate, len, block);
                 run(&format!("{layout:?} 64/512/2048"), &lower, rate, len, block);
                 if rate < 100_000.0 {
-                    run(
-                        &format!("{layout:?} uniform 64"),
-                        &uniform,
-                        rate,
-                        len,
-                        block,
-                    );
+                    run(&format!("{layout:?} uniform 64"), &uniform, rate, len, block);
                 }
             }
         }

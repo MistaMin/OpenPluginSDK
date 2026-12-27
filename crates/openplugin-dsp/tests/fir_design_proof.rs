@@ -11,16 +11,12 @@ fn grid(lo: f64, hi: f64, n: usize) -> impl Iterator<Item = f64> {
 
 /// Max |dB| deviation from 0 over `[lo, hi]` Hz.
 fn ripple_db(h: &[f32], lo: f64, hi: f64, fs: f64) -> f64 {
-    grid(lo, hi, 600)
-        .map(|f| fir_magnitude_db(h, f / fs).abs())
-        .fold(0.0, f64::max)
+    grid(lo, hi, 600).map(|f| fir_magnitude_db(h, f / fs).abs()).fold(0.0, f64::max)
 }
 
 /// Highest level in dB over `[lo, hi]` Hz.
 fn peak_db(h: &[f32], lo: f64, hi: f64, fs: f64) -> f64 {
-    grid(lo, hi, 1200)
-        .map(|f| fir_magnitude_db(h, f / fs))
-        .fold(f64::MIN, f64::max)
+    grid(lo, hi, 1200).map(|f| fir_magnitude_db(h, f / fs)).fold(f64::MIN, f64::max)
 }
 
 #[test]
@@ -99,10 +95,7 @@ fn every_window_designs_a_low_pass() {
 #[test]
 fn least_squares_fit_beats_windowed_in_rms() {
     let n = 101;
-    let bands = [
-        LsBand::flat(0.0, 5000.0, 1.0, 1.0),
-        LsBand::flat(7000.0, 24_000.0, 0.0, 1.0),
-    ];
+    let bands = [LsBand::flat(0.0, 5000.0, 1.0, 1.0), LsBand::flat(7000.0, 24_000.0, 0.0, 1.0)];
     let fit = design_least_squares(n, FS, &ls_grid(&bands, FS, n)).unwrap();
     let kaiser = design_kaiser(FirKind::LowPass { cutoff_hz: 6000.0 }, FS, 50.0, 2000.0).unwrap();
     // Evaluate both on one grid with the same measure (amplitude error in the two bands).
@@ -112,11 +105,7 @@ fn least_squares_fit_beats_windowed_in_rms() {
         let mut c = 0;
         for (lo, hi, g) in [(0.0, 5000.0, 1.0), (7000.0, 24_000.0, 0.0)] {
             for f in grid(lo, hi, 800) {
-                let a: f64 = h
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &v)| v as f64 * (2.0 * std::f64::consts::PI * f / FS * (i as f64 - m)).cos())
-                    .sum();
+                let a: f64 = h.iter().enumerate().map(|(i, &v)| v as f64 * (2.0 * std::f64::consts::PI * f / FS * (i as f64 - m)).cos()).sum();
                 s += (a - g).powi(2);
                 c += 1;
             }
@@ -124,10 +113,7 @@ fn least_squares_fit_beats_windowed_in_rms() {
         (s / c as f64).sqrt()
     };
     let (e_ls, e_k) = (err(&fit.taps), err(&kaiser[..]));
-    println!(
-        "LS N=101: rms {:.3e} (solver {:.3e}), cond~{:.2e}; same-measure Kaiser {} taps rms {:.3e}",
-        e_ls, fit.rms_error, fit.condition_estimate, kaiser.len(), e_k
-    );
+    println!("LS N=101: rms {:.3e} (solver {:.3e}), cond~{:.2e}; same-measure Kaiser {} taps rms {:.3e}", e_ls, fit.rms_error, fit.condition_estimate, kaiser.len(), e_k);
     assert!((e_ls - fit.rms_error).abs() < 0.2 * fit.rms_error + 1e-6);
     assert!(e_ls < 0.01);
     // Symmetric, linear phase.
@@ -135,10 +121,7 @@ fn least_squares_fit_beats_windowed_in_rms() {
         assert_eq!(fit.taps[i], fit.taps[n - 1 - i]);
     }
     // Weighting the stopband x100 trades passband accuracy for rejection.
-    let heavy = [
-        LsBand::flat(0.0, 5000.0, 1.0, 1.0),
-        LsBand::flat(7000.0, 24_000.0, 0.0, 100.0),
-    ];
+    let heavy = [LsBand::flat(0.0, 5000.0, 1.0, 1.0), LsBand::flat(7000.0, 24_000.0, 0.0, 100.0)];
     let fit2 = design_least_squares(n, FS, &ls_grid(&heavy, FS, n)).unwrap();
     assert!(peak_db(&fit2.taps, 7000.0, 24_000.0, FS) < peak_db(&fit.taps, 7000.0, 24_000.0, FS));
 }
@@ -146,18 +129,12 @@ fn least_squares_fit_beats_windowed_in_rms() {
 #[test]
 fn least_squares_even_length_and_ill_conditioning() {
     let n = 64;
-    let bands = [
-        LsBand::flat(0.0, 4000.0, 1.0, 1.0),
-        LsBand::flat(8000.0, 24_000.0, 0.0, 1.0),
-    ];
+    let bands = [LsBand::flat(0.0, 4000.0, 1.0, 1.0), LsBand::flat(8000.0, 24_000.0, 0.0, 1.0)];
     let fit = design_least_squares(n, FS, &ls_grid(&bands, FS, n)).unwrap();
     assert!(fit.rms_error < 0.02);
     assert!(fir_group_delay(&fit.taps, 0.05) - 31.5 < 1e-6);
     // A long filter with a very narrow gap: the system degrades, and says so.
-    let tight = [
-        LsBand::flat(0.0, 5000.0, 1.0, 1.0),
-        LsBand::flat(15_000.0, 24_000.0, 0.0, 1.0),
-    ];
+    let tight = [LsBand::flat(0.0, 5000.0, 1.0, 1.0), LsBand::flat(15_000.0, 24_000.0, 0.0, 1.0)];
     match design_least_squares(801, FS, &ls_grid(&tight, FS, 801)) {
         Ok(f) => {
             println!("wide gap N=801: cond estimate {:.2e}", f.condition_estimate);
@@ -170,14 +147,7 @@ fn least_squares_even_length_and_ill_conditioning() {
     }
 }
 
-const CURVE: [EqPoint; 6] = [
-    (30.0, 0.0),
-    (200.0, 0.0),
-    (1000.0, 12.0),
-    (3000.0, 0.0),
-    (8000.0, -9.0),
-    (16_000.0, -9.0),
-];
+const CURVE: [EqPoint; 6] = [(30.0, 0.0), (200.0, 0.0), (1000.0, 12.0), (3000.0, 0.0), (8000.0, -9.0), (16_000.0, -9.0)];
 
 fn target_db(f: f64) -> f64 {
     let m = sample_curve(&CURVE, FS, 65_536).unwrap();
@@ -251,10 +221,7 @@ fn mixed_phase_sits_between() {
         println!("mixed phase amount {amount}: group delay @400 Hz {gd:.1} samples");
         assert!(gd > prev);
         prev = gd;
-        let worst = [300.0, 1000.0, 5000.0, 12_000.0]
-            .iter()
-            .map(|&f| (fir_magnitude_db(&h, f / FS) - target_db(f)).abs())
-            .fold(0.0, f64::max);
+        let worst = [300.0, 1000.0, 5000.0, 12_000.0].iter().map(|&f| (fir_magnitude_db(&h, f / FS) - target_db(f)).abs()).fold(0.0, f64::max);
         assert!(worst < 0.1, "amount {amount}: {worst}");
     }
     assert!((prev - 512.0).abs() < 0.01);
@@ -277,13 +244,7 @@ fn minimum_phase_from_linear_halves_the_order() {
 #[test]
 fn bad_input_is_an_error_not_a_panic() {
     assert_eq!(linear_phase_eq(&[], FS, 101, WindowKind::Hann), Err(FirError::BadCurve));
-    assert_eq!(
-        linear_phase_eq(&[(1000.0, 0.0), (500.0, 0.0)], FS, 101, WindowKind::Hann),
-        Err(FirError::BadCurve)
-    );
-    assert_eq!(
-        minimum_phase_eq(&[(1000.0, f64::NAN)], FS, 101),
-        Err(FirError::BadCurve)
-    );
+    assert_eq!(linear_phase_eq(&[(1000.0, 0.0), (500.0, 0.0)], FS, 101, WindowKind::Hann), Err(FirError::BadCurve));
+    assert_eq!(minimum_phase_eq(&[(1000.0, f64::NAN)], FS, 101), Err(FirError::BadCurve));
     assert_eq!(linear_phase_eq(&CURVE, FS, 2, WindowKind::Hann), Err(FirError::TooShort));
 }

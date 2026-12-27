@@ -187,9 +187,7 @@ impl Kernels {
             Isa::Sse2 => Some(sse2::table()),
             #[cfg(target_arch = "x86_64")]
             Isa::AvxFma => {
-                if std::arch::is_x86_feature_detected!("avx")
-                    && std::arch::is_x86_feature_detected!("fma")
-                {
+                if std::arch::is_x86_feature_detected!("avx") && std::arch::is_x86_feature_detected!("fma") {
                     Some(avx::table())
                 } else {
                     None
@@ -202,10 +200,7 @@ impl Kernels {
 
     /// Every path this build and CPU can run, scalar first.
     pub fn available() -> Vec<Kernels> {
-        [Isa::Scalar, Isa::Neon, Isa::Sse2, Isa::AvxFma]
-            .into_iter()
-            .filter_map(Kernels::for_isa)
-            .collect()
+        [Isa::Scalar, Isa::Neon, Isa::Sse2, Isa::AvxFma].into_iter().filter_map(Kernels::for_isa).collect()
     }
 
     /// Which instruction set this table uses.
@@ -258,15 +253,7 @@ impl Kernels {
     }
 
     /// The same on split data. All six slices have the same length.
-    pub fn cmac_split(
-        &self,
-        acc_re: &mut [f32],
-        acc_im: &mut [f32],
-        x_re: &[f32],
-        x_im: &[f32],
-        h_re: &[f32],
-        h_im: &[f32],
-    ) {
+    pub fn cmac_split(&self, acc_re: &mut [f32], acc_im: &mut [f32], x_re: &[f32], x_im: &[f32], h_re: &[f32], h_im: &[f32]) {
         let n = acc_re.len();
         assert!(acc_im.len() == n && x_re.len() == n && x_im.len() == n);
         assert!(h_re.len() == n && h_im.len() == n);
@@ -356,11 +343,7 @@ impl BiquadBank4 {
 
     /// The same on a chosen path (for tests and benchmarks).
     pub fn with_kernels(sections: &[[f32; 5]], kernels: Kernels) -> Self {
-        Self {
-            kernels,
-            coeffs: sections.to_vec(),
-            state: vec![0.0; sections.len() * 8],
-        }
+        Self { kernels, coeffs: sections.to_vec(), state: vec![0.0; sections.len() * 8] }
     }
 
     /// Number of sections.
@@ -448,25 +431,14 @@ pub mod scalar {
 
     /// Interleaved complex multiply-accumulate.
     pub fn cmac_interleaved(acc: &mut [f32], x: &[f32], h: &[f32]) {
-        for ((a, x), h) in acc
-            .chunks_exact_mut(2)
-            .zip(x.chunks_exact(2))
-            .zip(h.chunks_exact(2))
-        {
+        for ((a, x), h) in acc.chunks_exact_mut(2).zip(x.chunks_exact(2)).zip(h.chunks_exact(2)) {
             a[0] += x[0] * h[0] - x[1] * h[1];
             a[1] += x[0] * h[1] + x[1] * h[0];
         }
     }
 
     /// Split complex multiply-accumulate.
-    pub fn cmac_split(
-        acc_re: &mut [f32],
-        acc_im: &mut [f32],
-        x_re: &[f32],
-        x_im: &[f32],
-        h_re: &[f32],
-        h_im: &[f32],
-    ) {
+    pub fn cmac_split(acc_re: &mut [f32], acc_im: &mut [f32], x_re: &[f32], x_im: &[f32], h_re: &[f32], h_im: &[f32]) {
         for i in 0..acc_re.len() {
             acc_re[i] += x_re[i] * h_re[i] - x_im[i] * h_im[i];
             acc_im[i] += x_re[i] * h_im[i] + x_im[i] * h_re[i];
@@ -632,13 +604,7 @@ mod generic {
     }
 
     #[inline(always)]
-    pub(super) unsafe fn crossfade<V: Vf>(
-        dst: &mut [f32],
-        a: &[f32],
-        b: &[f32],
-        g0: f32,
-        step: f32,
-    ) {
+    pub(super) unsafe fn crossfade<V: Vf>(dst: &mut [f32], a: &[f32], b: &[f32], g0: f32, step: f32) {
         let n = dst.len();
         let (d, pa, pb) = (dst.as_mut_ptr(), a.as_ptr(), b.as_ptr());
         let mut i = 0;
@@ -649,10 +615,7 @@ mod generic {
             while i + V::LANES <= n {
                 let idx = V::add(V::splat(i as f32), iota);
                 let g = V::add(vg0, V::mul(vstep, idx));
-                let y = V::add(
-                    V::mul(V::load(pa.add(i)), V::sub(one, g)),
-                    V::mul(V::load(pb.add(i)), g),
-                );
+                let y = V::add(V::mul(V::load(pa.add(i)), V::sub(one, g)), V::mul(V::load(pb.add(i)), g));
                 V::store(d.add(i), y);
                 i += V::LANES;
             }
@@ -693,14 +656,7 @@ mod generic {
     }
 
     #[inline(always)]
-    pub(super) unsafe fn cmac_split<V: Vf>(
-        acc_re: &mut [f32],
-        acc_im: &mut [f32],
-        x_re: &[f32],
-        x_im: &[f32],
-        h_re: &[f32],
-        h_im: &[f32],
-    ) {
+    pub(super) unsafe fn cmac_split<V: Vf>(acc_re: &mut [f32], acc_im: &mut [f32], x_re: &[f32], x_im: &[f32], h_re: &[f32], h_im: &[f32]) {
         let n = acc_re.len();
         let (pr, pi) = (acc_re.as_mut_ptr(), acc_im.as_mut_ptr());
         let (xr, xi, hr, hi) = (x_re.as_ptr(), x_im.as_ptr(), h_re.as_ptr(), h_im.as_ptr());
@@ -717,14 +673,7 @@ mod generic {
                 i += V::LANES;
             }
         }
-        scalar::cmac_split(
-            &mut acc_re[i..],
-            &mut acc_im[i..],
-            &x_re[i..],
-            &x_im[i..],
-            &h_re[i..],
-            &h_im[i..],
-        );
+        scalar::cmac_split(&mut acc_re[i..], &mut acc_im[i..], &x_re[i..], &x_im[i..], &h_re[i..], &h_im[i..]);
     }
 
     /// `R` vectors of outputs at a time, from output `i` on; returns the first output left over.
@@ -854,11 +803,7 @@ mod generic {
     }
 
     #[inline(always)]
-    unsafe fn biquad4_regs<V: Vf, const S: usize>(
-        coeffs: &[[f32; 5]],
-        z: &mut [f32],
-        io: &mut [f32],
-    ) {
+    unsafe fn biquad4_regs<V: Vf, const S: usize>(coeffs: &[[f32; 5]], z: &mut [f32], io: &mut [f32]) {
         let (pz, p) = (z.as_mut_ptr(), io.as_mut_ptr());
         let frames = io.len() / 4;
         // SAFETY: z has 8 * S floats (checked by the caller); frame f touches
@@ -898,13 +843,7 @@ mod generic {
             unsafe {
                 let mut x = V::load(p.add(4 * f));
                 for (s, c) in coeffs.iter().enumerate() {
-                    let k = [
-                        V::splat(c[0]),
-                        V::splat(c[1]),
-                        V::splat(c[2]),
-                        V::splat(c[3]),
-                        V::splat(c[4]),
-                    ];
+                    let k = [V::splat(c[0]), V::splat(c[1]), V::splat(c[2]), V::splat(c[3]), V::splat(c[4])];
                     let (mut z1, mut z2) = (V::load(pz.add(8 * s)), V::load(pz.add(8 * s + 4)));
                     x = step(&k, &mut z1, &mut z2, x);
                     V::store(pz.add(8 * s), z1);
@@ -1130,10 +1069,7 @@ mod x86_vec {
         unsafe fn load2(p: *const f32) -> (Self, Self) {
             unsafe {
                 let (v0, v1) = (_mm_loadu_ps(p), _mm_loadu_ps(p.add(4)));
-                (
-                    S(_mm_shuffle_ps::<0x88>(v0, v1)),
-                    S(_mm_shuffle_ps::<0xDD>(v0, v1)),
-                )
+                (S(_mm_shuffle_ps::<0x88>(v0, v1)), S(_mm_shuffle_ps::<0xDD>(v0, v1)))
             }
         }
         #[inline(always)]
@@ -1200,10 +1136,7 @@ mod x86_vec {
                 let (v0, v1) = (_mm256_loadu_ps(p), _mm256_loadu_ps(p.add(8)));
                 // Within each 128-bit lane: [v0.0 v0.2 v1.0 v1.2]. Pairs end up
                 // in the order the unpacks in `store2` undo.
-                (
-                    A(_mm256_shuffle_ps::<0x88>(v0, v1)),
-                    A(_mm256_shuffle_ps::<0xDD>(v0, v1)),
-                )
+                (A(_mm256_shuffle_ps::<0x88>(v0, v1)), A(_mm256_shuffle_ps::<0xDD>(v0, v1)))
             }
         }
         #[inline(always)]
@@ -1366,8 +1299,7 @@ mod tests {
                     // split
                     let (xr, xi): (Vec<f32>, Vec<f32>) = x.chunks(2).map(|c| (c[0], c[1])).unzip();
                     let (hr, hi): (Vec<f32>, Vec<f32>) = h.chunks(2).map(|c| (c[0], c[1])).unzip();
-                    let (mut ar, mut ai): (Vec<f32>, Vec<f32>) =
-                        a0[off..off + 2 * n].chunks(2).map(|c| (c[0], c[1])).unzip();
+                    let (mut ar, mut ai): (Vec<f32>, Vec<f32>) = a0[off..off + 2 * n].chunks(2).map(|c| (c[0], c[1])).unzip();
                     let (mut wr, mut wi) = (ar.clone(), ai.clone());
                     scalar::cmac_split(&mut wr, &mut wi, &xr, &xi, &hr, &hi);
                     k.cmac_split(&mut ar, &mut ai, &xr, &xi, &hr, &hi);
@@ -1392,9 +1324,7 @@ mod tests {
         let k = Kernels::detect();
         let mut r = Rng(7);
         let n = 37;
-        let mk = |r: &mut Rng| -> Vec<Complex<f32>> {
-            (0..n).map(|_| Complex::new(r.next(), r.next())).collect()
-        };
+        let mk = |r: &mut Rng| -> Vec<Complex<f32>> { (0..n).map(|_| Complex::new(r.next(), r.next())).collect() };
         let (x, h, mut acc) = (mk(&mut r), mk(&mut r), mk(&mut r));
         let mut want = acc.clone();
         for ((a, x), h) in want.iter_mut().zip(&x).zip(&h) {
@@ -1421,11 +1351,7 @@ mod tests {
                     let got = k.dot(a, b);
                     let scale: f32 = a.iter().zip(b).map(|(x, y)| (x * y).abs()).sum();
                     if k.isa().fused() {
-                        assert!(
-                            close(want, got, scale, n.max(1) as f32 * f32::EPSILON),
-                            "{:?} n={n}: {want} vs {got}",
-                            k.isa()
-                        );
+                        assert!(close(want, got, scale, n.max(1) as f32 * f32::EPSILON), "{:?} n={n}: {want} vs {got}", k.isa());
                     } else {
                         assert!(same(want, got), "{:?} n={n}: {want} vs {got}", k.isa());
                     }
@@ -1442,12 +1368,7 @@ mod tests {
                     scalar::matvec(&mut want, &w[1..], &x, b);
                     k.matvec(&mut got, &w[1..], &x, b);
                     for i in 0..rows {
-                        let scale: f32 = w[1 + i * cols..1 + (i + 1) * cols]
-                            .iter()
-                            .zip(&x)
-                            .map(|(p, q)| (p * q).abs())
-                            .sum::<f32>()
-                            + 1.0;
+                        let scale: f32 = w[1 + i * cols..1 + (i + 1) * cols].iter().zip(&x).map(|(p, q)| (p * q).abs()).sum::<f32>() + 1.0;
                         if k.isa().fused() {
                             assert!(close(want[i], got[i], scale, cols as f32 * f32::EPSILON));
                         } else {
@@ -1541,13 +1462,7 @@ mod tests {
             scalar::fir(&mut ow, &a, &b[..41]);
             k.fir(&mut og, &a, &b[..41]);
             for i in 0..60 {
-                assert!(
-                    ow[i].is_nan() == og[i].is_nan()
-                        && (ow[i].is_nan() || ow[i] == og[i] || (ow[i] - og[i]).abs() < 1e-4),
-                    "fir {i}: {} {}",
-                    ow[i],
-                    og[i]
-                );
+                assert!(ow[i].is_nan() == og[i].is_nan() && (ow[i].is_nan() || ow[i] == og[i] || (ow[i] - og[i]).abs() < 1e-4), "fir {i}: {} {}", ow[i], og[i]);
             }
             let mut wa = vec![0.0; n];
             let mut ga = vec![0.0; n];
@@ -1596,21 +1511,14 @@ mod tests {
 
     fn sections() -> Vec<[f32; 5]> {
         // A few stable sections (poles inside the unit circle).
-        vec![
-            [0.2, 0.4, 0.2, -0.5, 0.2],
-            [0.9, -1.2, 0.5, -0.3, 0.1],
-            [1.0, 0.1, 0.0, -0.2, 0.05],
-        ]
+        vec![[0.2, 0.4, 0.2, -0.5, 0.2], [0.9, -1.2, 0.5, -0.3, 0.1], [1.0, 0.1, 0.0, -0.2, 0.05]]
     }
 
     #[test]
     fn biquad_bank_is_bit_exact_and_matches_biquad() {
         let mut r = Rng(1);
         for k in Kernels::available() {
-            for (nsec, &frames) in [1usize, 2, 3, 4, 5, 8]
-                .iter()
-                .zip([1usize, 3, 7, 1023, 64, 9].iter())
-            {
+            for (nsec, &frames) in [1usize, 2, 3, 4, 5, 8].iter().zip([1usize, 3, 7, 1023, 64, 9].iter()) {
                 let secs = sections_n(*nsec);
                 let io = r.vec(frames * 4);
                 let mut want = io.clone();
@@ -1622,21 +1530,12 @@ mod tests {
                 check_exact(&want, &got, "biquad4");
 
                 // planar entry point, in two calls (state carries over)
-                let mut planar: Vec<Vec<f32>> = (0..4)
-                    .map(|c| (0..frames).map(|i| io[4 * i + c]).collect())
-                    .collect();
+                let mut planar: Vec<Vec<f32>> = (0..4).map(|c| (0..frames).map(|i| io[4 * i + c]).collect()).collect();
                 let mut bank = BiquadBank4::with_kernels(&secs, k);
                 let split = frames / 2;
                 for (lo, hi) in [(0, split), (split, frames)] {
-                    let [p0, p1, p2, p3] = &mut planar[..] else {
-                        unreachable!()
-                    };
-                    bank.process([
-                        &mut p0[lo..hi],
-                        &mut p1[lo..hi],
-                        &mut p2[lo..hi],
-                        &mut p3[lo..hi],
-                    ]);
+                    let [p0, p1, p2, p3] = &mut planar[..] else { unreachable!() };
+                    bank.process([&mut p0[lo..hi], &mut p1[lo..hi], &mut p2[lo..hi], &mut p3[lo..hi]]);
                 }
                 for i in 0..frames {
                     for c in 0..4 {
@@ -1760,10 +1659,7 @@ mod tests {
                     scalar::crossfade(&mut w, &a, &b, 0.2, 0.001);
                     generic::crossfade::<E8>(&mut g, &a, &b, 0.2, 0.001);
                     check_exact(&w, &g, "e8 crossfade");
-                    assert!(
-                        same(scalar::dot(&a, &b), generic::dot::<E8>(&a, &b)),
-                        "e8 dot {n}"
-                    );
+                    assert!(same(scalar::dot(&a, &b), generic::dot::<E8>(&a, &b)), "e8 dot {n}");
                     let (x, h, acc) = (r.vec(2 * n), r.vec(2 * n), r.vec(2 * n));
                     let (mut w, mut g) = (acc.clone(), acc.clone());
                     scalar::cmac_interleaved(&mut w, &x, &h);
@@ -1841,43 +1737,18 @@ mod tests {
         }
         bench!("gain 1024", |k| k.gain(&mut d, black_box(&a), 0.5));
         bench!("mix_add 1024", |k| k.mix_add(&mut d, black_box(&a), 0.5));
-        bench!("crossfade 1024", |k| k.crossfade(
-            &mut d,
-            black_box(&a),
-            &b,
-            0.0,
-            1e-3
-        ));
-        bench!("cmac interleaved 1024 bins", |k| k.cmac_interleaved(
-            &mut acc,
-            black_box(&x2),
-            &h2
-        ));
-        bench!("fir 64 taps x 1024", |k| k.fir(
-            &mut out,
-            black_box(&xs),
-            &taps
-        ));
+        bench!("crossfade 1024", |k| k.crossfade(&mut d, black_box(&a), &b, 0.0, 1e-3));
+        bench!("cmac interleaved 1024 bins", |k| k.cmac_interleaved(&mut acc, black_box(&x2), &h2));
+        bench!("fir 64 taps x 1024", |k| k.fir(&mut out, black_box(&xs), &taps));
         bench!("dot 1024", |k| {
             black_box(k.dot(black_box(&a), &c));
         });
-        bench!("matvec 64x64", |k| k.matvec(
-            &mut y,
-            black_box(&w),
-            &xv,
-            None
-        ));
-        let mut banks: Vec<BiquadBank4> = paths
-            .iter()
-            .map(|k| BiquadBank4::with_kernels(&secs, *k))
-            .collect();
+        bench!("matvec 64x64", |k| k.matvec(&mut y, black_box(&w), &xv, None));
+        let mut banks: Vec<BiquadBank4> = paths.iter().map(|k| BiquadBank4::with_kernels(&secs, *k)).collect();
         {
             let mut v = Vec::new();
             for (k, bank) in paths.iter().zip(banks.iter_mut()) {
-                v.push((
-                    k.isa(),
-                    time(Box::new(|| bank.process_interleaved(black_box(&mut io4)))),
-                ));
+                v.push((k.isa(), time(Box::new(|| bank.process_interleaved(black_box(&mut io4))))));
             }
             rows.push(("biquad x3, 4 ch x 1024 frames".to_string(), v));
         }
@@ -1885,10 +1756,7 @@ mod tests {
         println!("\nkernel timings, ns per call (best of 5), speed-up over scalar");
         for (name, v) in &rows {
             let base = v[0].1;
-            let cols: Vec<String> = v
-                .iter()
-                .map(|(isa, t)| format!("{} {:.0} ns ({:.2}x)", isa.name(), t, base / t))
-                .collect();
+            let cols: Vec<String> = v.iter().map(|(isa, t)| format!("{} {:.0} ns ({:.2}x)", isa.name(), t, base / t)).collect();
             println!("{name:34} {}", cols.join("   "));
         }
     }

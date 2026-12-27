@@ -29,15 +29,7 @@ impl Panel {
     /// A complete page already: one section per [`ParamInfo::group`](openplugin_core::ParamInfo::group),
     /// dark theme, no meters.
     pub fn new(info: &'static PluginInfo) -> Self {
-        Self {
-            info,
-            theme: Theme::dark(),
-            sections: Vec::new(),
-            hidden: Vec::new(),
-            left: Vec::new(),
-            right: Vec::new(),
-            graphs: Vec::new(),
-        }
+        Self { info, theme: Theme::dark(), sections: Vec::new(), hidden: Vec::new(), left: Vec::new(), right: Vec::new(), graphs: Vec::new() }
     }
 
     /// Another look: one of the [`Theme`] constructors, in your colour if you like.
@@ -49,10 +41,7 @@ impl Panel {
     /// A titled card with these parameters, in this order. The first section you add holds the
     /// main controls.
     pub fn section(mut self, title: &str, ids: &[&str]) -> Self {
-        self.sections.push((
-            title.to_string(),
-            ids.iter().map(|id| id.to_string()).collect(),
-        ));
+        self.sections.push((title.to_string(), ids.iter().map(|id| id.to_string()).collect()));
         self
     }
 
@@ -142,18 +131,12 @@ enum GraphKind {
 impl Graph {
     /// Output dB against input dB, -60 to 0, with a live dot at the input level.
     pub fn transfer(f: impl Fn(&Values, f32) -> f32 + 'static) -> Self {
-        Self {
-            kind: GraphKind::Transfer,
-            curve: Box::new(f),
-        }
+        Self { kind: GraphKind::Transfer, curve: Box::new(f) }
     }
 
     /// Gain in dB against frequency in Hz, 20 Hz to 20 kHz, -18 to +18 dB.
     pub fn response(f: impl Fn(&Values, f32) -> f32 + 'static) -> Self {
-        Self {
-            kind: GraphKind::Response,
-            curve: Box::new(f),
-        }
+        Self { kind: GraphKind::Response, curve: Box::new(f) }
     }
 }
 

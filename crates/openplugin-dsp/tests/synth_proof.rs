@@ -9,10 +9,7 @@
 //! with no window leakage.
 #![allow(deprecated)] // the naive `Oscillator` is the aliasing baseline
 
-use openplugin_dsp::{
-    BandlimitedOsc, BlWave, BlepOrder, Oscillator, PinkNoise, Quality, SincKernel, Wave, WavetableOsc,
-    WavetableSet,
-};
+use openplugin_dsp::{BandlimitedOsc, BlWave, BlepOrder, Oscillator, PinkNoise, Quality, SincKernel, Wave, WavetableOsc, WavetableSet};
 use rustfft::num_complex::Complex;
 use rustfft::FftPlanner;
 
@@ -175,16 +172,13 @@ fn aliasing_of_hard_sync() {
 fn psd_slope(x: &[f32], sr: f64, lo: f64, hi: f64) -> (f64, f64) {
     let seg = 1usize << 17;
     let hop = seg / 2;
-    let win: Vec<f64> = (0..seg)
-        .map(|i| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / seg as f64).cos())
-        .collect();
+    let win: Vec<f64> = (0..seg).map(|i| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / seg as f64).cos()).collect();
     let fft = FftPlanner::<f64>::new().plan_fft_forward(seg);
     let mut psd = vec![0.0f64; seg / 2];
     let mut count = 0.0;
     let mut start = 0;
     while start + seg <= x.len() {
-        let mut buf: Vec<Complex<f64>> =
-            (0..seg).map(|i| Complex::new(f64::from(x[start + i]) * win[i], 0.0)).collect();
+        let mut buf: Vec<Complex<f64>> = (0..seg).map(|i| Complex::new(f64::from(x[start + i]) * win[i], 0.0)).collect();
         fft.process(&mut buf);
         for (p, c) in psd.iter_mut().zip(&buf) {
             *p += c.norm_sqr();
@@ -207,8 +201,7 @@ fn psd_slope(x: &[f32], sr: f64, lo: f64, hi: f64) -> (f64, f64) {
     let n = pts.len() as f64;
     let (sx, sy) = pts.iter().fold((0.0, 0.0), |(a, b), p| (a + p.0, b + p.1));
     let (mx, my) = (sx / n, sy / n);
-    let slope = pts.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum::<f64>()
-        / pts.iter().map(|p| (p.0 - mx) * (p.0 - mx)).sum::<f64>();
+    let slope = pts.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum::<f64>() / pts.iter().map(|p| (p.0 - mx) * (p.0 - mx)).sum::<f64>();
     let worst = pts.iter().map(|p| (p.1 - (my + slope * (p.0 - mx))).abs()).fold(0.0, f64::max);
     (slope, worst)
 }
@@ -241,9 +234,7 @@ fn resampler_removes_what_would_fold_and_keeps_what_does_not() {
     // A 0.10 tone lands at 0.17 -> must stay at unit level.
     for q in [Quality::Low, Quality::Medium, Quality::High, Quality::Best] {
         let k = SincKernel::new(q);
-        let tone = |f: f64, len: usize| -> Vec<f32> {
-            (0..len).map(|i| (2.0 * std::f64::consts::PI * f * i as f64).sin() as f32).collect()
-        };
+        let tone = |f: f64, len: usize| -> Vec<f32> { (0..len).map(|i| (2.0 * std::f64::consts::PI * f * i as f64).sin() as f32).collect() };
         let rms = |v: &[f32]| (v.iter().map(|x| f64::from(*x) * f64::from(*x)).sum::<f64>() / v.len() as f64).sqrt();
         let mut out = vec![0.0f32; 4000];
         let input = tone(0.10, 20_000);

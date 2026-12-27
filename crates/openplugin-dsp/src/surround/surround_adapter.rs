@@ -127,9 +127,8 @@
 use std::sync::Mutex;
 
 use openplugin_core::{
-    AaxIds, BusMeters, ChannelsMut, EditorState, Expression, ExpressionSet, HostNotifier, IoConfig, MeterFrame,
-    MpeZones, NoteRef, NotePorts, Plugin, PluginInfo, SpeakerLayout, Tail, TrackInfo, Transport,
-    VoiceInfo, MAX_AUDIO_CHANNELS,
+    AaxIds, BusMeters, ChannelsMut, EditorState, Expression, ExpressionSet, HostNotifier, IoConfig, MeterFrame, MpeZones, NoteRef, NotePorts, Plugin, PluginInfo,
+    SpeakerLayout, Tail, TrackInfo, Transport, VoiceInfo, MAX_AUDIO_CHANNELS,
 };
 
 use crate::downmix::{roles_of, Downmix, DownmixTarget, MixSettings};
@@ -198,11 +197,7 @@ pub const DEFAULT_SURROUND_LAYOUTS: [SpeakerLayout; 5] = [
 /// Default frames between detector exchanges.
 pub const DEFAULT_LINK_INTERVAL: usize = 32;
 
-const MONO: IoConfig = IoConfig {
-    input: SpeakerLayout::Mono,
-    output: SpeakerLayout::Mono,
-    sidechain: None,
-};
+const MONO: IoConfig = IoConfig { input: SpeakerLayout::Mono, output: SpeakerLayout::Mono, sidechain: None };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -638,12 +633,7 @@ impl<P: Plugin, F: Fn() -> P + Send + 'static> Plugin for SurroundAdapter<P, F> 
         }
     }
 
-    fn process_buses_f64(
-        &mut self,
-        io: &mut [&mut [f64]],
-        sidechain: Option<&[&[f64]]>,
-        frames: usize,
-    ) {
+    fn process_buses_f64(&mut self, io: &mut [&mut [f64]], sidechain: Option<&[&[f64]]>, frames: usize) {
         match self.mode {
             Mode::Native => self.engines[0].plugin.process_buses_f64(io, sidechain, frames),
             _ => {

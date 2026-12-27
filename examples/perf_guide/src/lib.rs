@@ -41,16 +41,9 @@ impl Kernel for Box<dyn Kernel> {
     }
 }
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.example.perf-guide",
-    "Perf guide kernel",
-    "OpenGrid",
-    "1.0.0-beta.2",
-    Category::Utility,
-    &[],
-)
-.with_url("https://github.com/MistaMin/OpenPluginSDK")
-.with_email("contact@mistamin.com");
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.example.perf-guide", "Perf guide kernel", "OpenGrid", "1.0.0-beta.2", Category::Utility, &[])
+    .with_url("https://github.com/MistaMin/OpenPluginSDK")
+    .with_email("contact@mistamin.com");
 
 /// Wraps a [`Kernel`] as a parameterless [`Plugin`], so the bench harness and the conformance kit
 /// accept it.

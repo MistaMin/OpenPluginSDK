@@ -66,13 +66,7 @@ fn measure<R>(f: impl FnOnce() -> R) -> (R, usize, usize) {
 const FS: f64 = 48_000.0;
 
 fn direct(h: &[f32], x: &[f32]) -> Vec<f32> {
-    (0..x.len())
-        .map(|n| {
-            (0..h.len().min(n + 1))
-                .map(|k| h[k] as f64 * x[n - k] as f64)
-                .sum::<f64>() as f32
-        })
-        .collect()
+    (0..x.len()).map(|n| (0..h.len().min(n + 1)).map(|k| h[k] as f64 * x[n - k] as f64).sum::<f64>() as f32).collect()
 }
 
 #[test]
@@ -86,9 +80,7 @@ fn designed_taps_swap_into_a_running_convolver_without_allocation() {
     unit[0] = 1.0;
     let (mut loader, mut slot) = loader(config.build_ir(&[&unit]).unwrap(), 4);
 
-    let input: Vec<f32> = (0..16_384)
-        .map(|i| ((i as f32 * 0.37).sin() + (i as f32 * 1.9).cos()) * 0.3)
-        .collect();
+    let input: Vec<f32> = (0..16_384).map(|i| ((i as f32 * 0.37).sin() + (i as f32 * 1.9).cos()) * 0.3).collect();
 
     // The UI asks for a minimum-phase EQ; the worker designs it and transforms it.
     let cfg = config.clone();
@@ -134,11 +126,7 @@ fn designed_taps_swap_into_a_running_convolver_without_allocation() {
 
     // The convolver output equals direct convolution with the designed taps.
     let want = direct(&expected, &input);
-    let worst = out
-        .iter()
-        .zip(&want)
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f32::max);
+    let worst = out.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     println!("max |convolver - direct| = {worst:.2e}");
     assert!(worst < 1e-3);
 }

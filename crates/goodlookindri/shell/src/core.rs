@@ -8,18 +8,43 @@ use std::time::Instant;
 
 /// Keys the shell reports. Letters and digits are not sent yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Key { Tab, Enter, Space, Up, Down, Escape }
+pub enum Key {
+    Tab,
+    Enter,
+    Space,
+    Up,
+    Down,
+    Escape,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
-    MouseMove { x: f32, y: f32 },
-    MouseDown { x: f32, y: f32 },
-    MouseUp { x: f32, y: f32 },
+    MouseMove {
+        x: f32,
+        y: f32,
+    },
+    MouseDown {
+        x: f32,
+        y: f32,
+    },
+    MouseUp {
+        x: f32,
+        y: f32,
+    },
     /// Wheel or trackpad scroll at a point. `dy` is in lines: positive scrolls content up.
-    MouseWheel { x: f32, y: f32, dy: f32 },
-    Key { key: Key, shift: bool },
+    MouseWheel {
+        x: f32,
+        y: f32,
+        dy: f32,
+    },
+    Key {
+        key: Key,
+        shift: bool,
+    },
     /// Sent about every 16 ms. `dt` is seconds since the last tick.
-    Tick { dt: f32 },
+    Tick {
+        dt: f32,
+    },
 }
 
 pub trait App {
@@ -69,7 +94,9 @@ impl Core {
         }
     }
 
-    pub fn event(&mut self, e: Event) -> bool { self.app.event(e) }
+    pub fn event(&mut self, e: Event) -> bool {
+        self.app.event(e)
+    }
 
     pub fn tick(&mut self) -> bool {
         let now = Instant::now();
@@ -91,11 +118,15 @@ impl Core {
     /// `Some(exit code)` once the smoke time has passed and a frame was drawn.
     pub fn smoke_result(&self) -> Option<i32> {
         let ms = self.cfg.smoke_ms?;
-        if self.frames == 0 || self.started.elapsed().as_millis() < ms as u128 { return None; }
+        if self.frames == 0 || self.started.elapsed().as_millis() < ms as u128 {
+            return None;
+        }
         let mut seen = HashSet::new();
         for p in &self.fb.pixels {
             seen.insert(*p);
-            if seen.len() >= 64 { break; }
+            if seen.len() >= 64 {
+                break;
+            }
         }
         let ok = seen.len() >= 32;
         println!("smoke {} frames={} size={}x{} colours>={}", if ok { "ok" } else { "FAILED: blank frame" }, self.frames, self.fb.width, self.fb.height, seen.len());

@@ -426,7 +426,11 @@ unsafe extern "system" fn at_get_string(this: *mut c_void, id: *const u8, out: *
     }
 }
 unsafe extern "system" fn at_set_binary(this: *mut c_void, id: *const u8, data: *const c_void, bytes: u32) -> TResult {
-    let v = if data.is_null() { Vec::new() } else { unsafe { std::slice::from_raw_parts(data.cast::<u8>(), bytes as usize) }.to_vec() };
+    let v = if data.is_null() {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(data.cast::<u8>(), bytes as usize) }.to_vec()
+    };
     attr_set(this, id, Attr::Bin(v))
 }
 unsafe extern "system" fn at_get_binary(this: *mut c_void, id: *const u8, data: *mut *const c_void, bytes: *mut u32) -> TResult {

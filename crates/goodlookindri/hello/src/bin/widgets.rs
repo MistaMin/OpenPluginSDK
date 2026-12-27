@@ -132,7 +132,11 @@ fn main() {
             }
         }
         other => {
-            let smoke_ms = if other == Some("--smoke") { Some(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(800)) } else { None };
+            let smoke_ms = if other == Some("--smoke") {
+                Some(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(800))
+            } else {
+                None
+            };
             run(Config { title: "GoodLookin DRI widgets".into(), width: W, height: H, smoke_ms }, Box::new(Demo::new()))
         }
     };

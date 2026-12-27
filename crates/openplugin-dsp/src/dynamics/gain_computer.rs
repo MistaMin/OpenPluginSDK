@@ -66,15 +66,7 @@ pub struct GainComputer {
 
 impl Default for GainComputer {
     fn default() -> Self {
-        Self {
-            mode: DynamicsMode::Compressor,
-            threshold_db: -18.0,
-            ratio: 4.0,
-            knee_db: 6.0,
-            range_db: 120.0,
-            hysteresis_db: 0.0,
-            open: false,
-        }
+        Self { mode: DynamicsMode::Compressor, threshold_db: -18.0, ratio: 4.0, knee_db: 6.0, range_db: 120.0, hysteresis_db: 0.0, open: false }
     }
 }
 
@@ -90,14 +82,7 @@ struct CurveParams {
 }
 
 impl CurveParams {
-    fn from_fields(
-        mode: DynamicsMode,
-        threshold_db: f32,
-        knee_db: f32,
-        ratio: f32,
-        range_db: f32,
-        hysteresis_db: f32,
-    ) -> Self {
+    fn from_fields(mode: DynamicsMode, threshold_db: f32, knee_db: f32, ratio: f32, range_db: f32, hysteresis_db: f32) -> Self {
         let knee_w = knee_db.max(0.0);
         let r = if ratio.is_nan() { 1.0 } else { ratio.max(1.0) };
         Self {
@@ -105,7 +90,13 @@ impl CurveParams {
             threshold_db,
             knee_w,
             slope: if mode == DynamicsMode::Compressor { 1.0 / r - 1.0 } else { 0.0 }, // -1 for r = infinity
-            exp_ratio: if mode == DynamicsMode::Compressor { 1.0 } else if mode == DynamicsMode::Gate || !r.is_finite() { 1.0e6 } else { r },
+            exp_ratio: if mode == DynamicsMode::Compressor {
+                1.0
+            } else if mode == DynamicsMode::Gate || !r.is_finite() {
+                1.0e6
+            } else {
+                r
+            },
             range: range_db.max(0.0),
             hysteresis: hysteresis_db.max(0.0),
         }
@@ -386,14 +377,7 @@ impl Dynamics {
             gain_smoother: Ballistics::new(fs),
             computer: GainComputer::default(),
             gain_db: 0.0,
-            curve: CurveParams::from_fields(
-                params.mode,
-                params.threshold_db,
-                params.knee_db,
-                params.ratio,
-                params.range_db,
-                params.hysteresis_db,
-            ),
+            curve: CurveParams::from_fields(params.mode, params.threshold_db, params.knee_db, params.ratio, params.range_db, params.hysteresis_db),
             curve_valid: false,
             makeup_amp: 1.0,
             makeup_amp_valid: false,
@@ -414,7 +398,6 @@ impl Dynamics {
     pub fn params(&self) -> &DynamicsParams {
         &self.params
     }
-
 
     /// Apply settings. Changing `domain`, `smoothing` or `mode` resets the state.
     pub fn set_params(&mut self, p: DynamicsParams) {
@@ -473,23 +456,13 @@ impl Dynamics {
     }
 
     #[inline(always)]
-    fn gain<const GAIN: bool>(
-        &mut self,
-        detector: f32,
-        is_comp: bool,
-        curve: CurveParams,
-        makeup_db: f32,
-    ) -> f32 {
+    fn gain<const GAIN: bool>(&mut self, detector: f32, is_comp: bool, curve: CurveParams, makeup_db: f32) -> f32 {
         let g = if GAIN {
             let level = self.follower.detect_cached(detector);
             let g = self.computer.gain_db_with(level, curve);
             // Feed "more attenuation" (compressor) or "more open" (gate) upward.
             let s = self.gain_smoother.step(if is_comp { -g } else { g });
-            if is_comp {
-                -s
-            } else {
-                s
-            }
+            if is_comp { -s } else { s }
         } else {
             let level = self.follower.process_cached(detector);
             self.computer.gain_db_with(level, curve)
@@ -503,14 +476,7 @@ impl Dynamics {
     fn ensure_curve(&mut self) {
         if !self.curve_valid {
             let p = self.params;
-            self.curve = CurveParams::from_fields(
-                p.mode,
-                p.threshold_db,
-                p.knee_db,
-                p.ratio,
-                p.range_db,
-                p.hysteresis_db,
-            );
+            self.curve = CurveParams::from_fields(p.mode, p.threshold_db, p.knee_db, p.ratio, p.range_db, p.hysteresis_db);
             self.curve_valid = true;
         }
     }
@@ -561,11 +527,7 @@ impl Dynamics {
                 let g = self.computer.gain_db(level);
                 // Feed "more attenuation" (compressor) or "more open" (gate) upward.
                 let s = self.gain_smoother.step(if is_comp { -g } else { g });
-                if is_comp {
-                    -s
-                } else {
-                    s
-                }
+                if is_comp { -s } else { s }
             }
         };
         let g = if g.is_finite() { g.min(0.0) } else { 0.0 };
@@ -610,12 +572,7 @@ impl Dynamics {
     /// filtered signal; the audio is untouched. For a de-esser or dynamic EQ,
     /// band-pass the key here. If the filter delays the signal, delay the audio
     /// to match or accept the offset.
-    pub fn process_filtered<F: FnMut(usize, f32) -> f32>(
-        &mut self,
-        channels: &mut [&mut [f32]],
-        key: Option<&[&[f32]]>,
-        mut filter: F,
-    ) {
+    pub fn process_filtered<F: FnMut(usize, f32) -> f32>(&mut self, channels: &mut [&mut [f32]], key: Option<&[&[f32]]>, mut filter: F) {
         let n_ch = channels.len();
         if n_ch == 0 {
             return;
@@ -633,29 +590,15 @@ impl Dynamics {
         }
         let is_comp = self.params.mode == DynamicsMode::Compressor;
         match (self.params.smoothing, self.params.link) {
-            (Smoothing::Level, Link::Max) => {
-                self.process_frames::<F, false, false>(channels, key, &mut filter, frames, is_comp)
-            }
-            (Smoothing::Level, Link::Average) => {
-                self.process_frames::<F, false, true>(channels, key, &mut filter, frames, is_comp)
-            }
-            (Smoothing::Gain, Link::Max) => {
-                self.process_frames::<F, true, false>(channels, key, &mut filter, frames, is_comp)
-            }
-            (Smoothing::Gain, Link::Average) => {
-                self.process_frames::<F, true, true>(channels, key, &mut filter, frames, is_comp)
-            }
+            (Smoothing::Level, Link::Max) => self.process_frames::<F, false, false>(channels, key, &mut filter, frames, is_comp),
+            (Smoothing::Level, Link::Average) => self.process_frames::<F, false, true>(channels, key, &mut filter, frames, is_comp),
+            (Smoothing::Gain, Link::Max) => self.process_frames::<F, true, false>(channels, key, &mut filter, frames, is_comp),
+            (Smoothing::Gain, Link::Average) => self.process_frames::<F, true, true>(channels, key, &mut filter, frames, is_comp),
         }
     }
 
     #[inline(always)]
-    fn process_short<F: FnMut(usize, f32) -> f32>(
-        &mut self,
-        channels: &mut [&mut [f32]],
-        key: Option<&[&[f32]]>,
-        filter: &mut F,
-        frames: usize,
-    ) {
+    fn process_short<F: FnMut(usize, f32) -> f32>(&mut self, channels: &mut [&mut [f32]], key: Option<&[&[f32]]>, filter: &mut F, frames: usize) {
         let n_ch = channels.len();
         for i in 0..frames {
             let mut max = 0.0f32;
@@ -857,13 +800,7 @@ mod tests {
                                     assert_eq!(cached.computer().is_open(), plain.computer().is_open(), "{what}");
                                     match round {
                                         0 => {
-                                            let q = DynamicsParams {
-                                                makeup_db: 0.0,
-                                                threshold_db: -6.0,
-                                                ratio: 12.0,
-                                                knee_db: 0.0,
-                                                ..p
-                                            };
+                                            let q = DynamicsParams { makeup_db: 0.0, threshold_db: -6.0, ratio: 12.0, knee_db: 0.0, ..p };
                                             cached.set_params(q);
                                             plain.set_params(q);
                                         }

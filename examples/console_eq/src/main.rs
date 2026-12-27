@@ -9,16 +9,9 @@ static PARAMS: [ParamInfo; 4] = [
     ParamInfo::new("high_freq", "High Freq", 1500.0, 16000.0, 8000.0, Unit::Hz).with_taper(Taper::Log),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.example.console_eq",
-    "Console EQ 70",
-    "OpenGrid",
-    "1.0.0-beta.2",
-    Category::Eq,
-    &PARAMS,
-)
-.with_url("https://github.com/MistaMin/OpenPluginSDK")
-.with_email("contact@mistamin.com");
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.example.console_eq", "Console EQ 70", "OpenGrid", "1.0.0-beta.2", Category::Eq, &PARAMS)
+    .with_url("https://github.com/MistaMin/OpenPluginSDK")
+    .with_email("contact@mistamin.com");
 
 pub struct ConsoleEqPlugin {
     low_shelf: [Biquad; 2],
@@ -137,28 +130,17 @@ impl Plugin for ConsoleEqPlugin {
         match io {
             [] => {}
             [ch0] => {
-                Biquad::process_cascade_mono(
-                    [&mut self.low_shelf[0], &mut self.high_shelf[0]],
-                    &mut ch0[..frames],
-                );
+                Biquad::process_cascade_mono([&mut self.low_shelf[0], &mut self.high_shelf[0]], &mut ch0[..frames]);
             }
             [ch0, ch1] => {
                 let [l0, l1] = &mut self.low_shelf;
                 let [h0, h1] = &mut self.high_shelf;
-                Biquad::process_cascade_stereo(
-                    [l0, h0],
-                    [l1, h1],
-                    &mut ch0[..frames],
-                    &mut ch1[..frames],
-                );
+                Biquad::process_cascade_stereo([l0, h0], [l1, h1], &mut ch0[..frames], &mut ch1[..frames]);
             }
             _ => {
                 for (ch, channel_vec) in io.iter_mut().enumerate() {
                     let ch_idx = ch.min(1);
-                    Biquad::process_cascade_mono(
-                        [&mut self.low_shelf[ch_idx], &mut self.high_shelf[ch_idx]],
-                        &mut channel_vec[..frames],
-                    );
+                    Biquad::process_cascade_mono([&mut self.low_shelf[ch_idx], &mut self.high_shelf[ch_idx]], &mut channel_vec[..frames]);
                 }
             }
         }

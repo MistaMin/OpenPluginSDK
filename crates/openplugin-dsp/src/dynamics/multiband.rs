@@ -89,14 +89,7 @@ impl MultibandCompressor {
         let channels = channels.max(1);
         let bands = bands.clamp(2, MAX_BANDS);
         let fs = effective_rate(sample_rate);
-        let mk = || Band {
-            dynamics: Dynamics::new(fs),
-            bypass: false,
-            solo: false,
-            trim_db: 0.0,
-            trim_amp: db_to_amp(0.0),
-            gain: 1.0,
-        };
+        let mk = || Band { dynamics: Dynamics::new(fs), bypass: false, solo: false, trim_db: 0.0, trim_amp: db_to_amp(0.0), gain: 1.0 };
         Self {
             channels,
             bands,

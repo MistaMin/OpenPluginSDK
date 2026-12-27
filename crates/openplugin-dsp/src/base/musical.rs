@@ -40,27 +40,15 @@ pub fn samples_from_ticks(sample_rate: f32, bpm: f32, ppqn: f32, ticks: f32) -> 
 }
 
 fn rate(sample_rate: f32) -> Option<()> {
-    if sample_rate.is_finite() && sample_rate > 0.0 {
-        Some(())
-    } else {
-        None
-    }
+    if sample_rate.is_finite() && sample_rate > 0.0 { Some(()) } else { None }
 }
 
 fn tempo(bpm: f32) -> Option<()> {
-    if bpm.is_finite() && bpm > 0.0 {
-        Some(())
-    } else {
-        None
-    }
+    if bpm.is_finite() && bpm > 0.0 { Some(()) } else { None }
 }
 
 fn finite(value: f32) -> Option<()> {
-    if value.is_finite() {
-        Some(())
-    } else {
-        None
-    }
+    if value.is_finite() { Some(()) } else { None }
 }
 
 #[cfg(test)]

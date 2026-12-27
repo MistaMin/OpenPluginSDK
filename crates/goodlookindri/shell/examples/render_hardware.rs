@@ -44,7 +44,21 @@ fn main() {
         let r = Rect::new(16.0 + (i % 6) as f32 * 208.0, 16.0 + (i / 6) as f32 * 136.0, 196.0, 124.0);
         draw_panel(&mut sc, r, Color(*t), Color(*b), *f);
         let ink = if Color(*t).perceived_brightness() > 0.55 { Color(0xff1b1f21) } else { Color(0xffffffff) };
-        legend_text(&mut sc, Legend::Silk(ink), Point::new(r.x + if *f == FINISH_NEON_EDGE { 18.0 } else { 12.0 }, r.y + match *f { FINISH_HAZARD => 22.0, FINISH_NEON_EDGE => 20.0, _ => 14.0 }), name, 12.0, false);
+        legend_text(
+            &mut sc,
+            Legend::Silk(ink),
+            Point::new(
+                r.x + if *f == FINISH_NEON_EDGE { 18.0 } else { 12.0 },
+                r.y + match *f {
+                    FINISH_HAZARD => 22.0,
+                    FINISH_NEON_EDGE => 20.0,
+                    _ => 14.0,
+                },
+            ),
+            name,
+            12.0,
+            false,
+        );
     }
 
     // Row 2: a rack unit, silver brushed with ears, screws, scale rings and legends.
@@ -54,7 +68,14 @@ fn main() {
     draw_rack_ear_with(&mut sc, Rect::new(unit.right() - 2.0, unit.y, 42.0, unit.h), false, Color(0xffd8dbdd), Color(0xffb9bec1), &rig);
     draw_corner_screws(&mut sc, unit, ScrewHead::Cross);
     let ink = Color(0xff202426);
-    for (k, (labels, minors)) in [(&["-20", "-10", "0", "+10", "+20"][..], 4usize), (&["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"][..], 1), (&["FAST", "SLOW"][..], 0)].iter().enumerate() {
+    for (k, (labels, minors)) in [
+        (&["-20", "-10", "0", "+10", "+20"][..], 4usize),
+        (&["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"][..], 1),
+        (&["FAST", "SLOW"][..], 0),
+    ]
+    .iter()
+    .enumerate()
+    {
         let c = Point::new(unit.x + 130.0 + k as f32 * 200.0, unit.y + 110.0);
         let code = ["Knl", "Rck", "Tl"][k];
         let (rc, rr) = knob_frame(code, c, 30.0);
@@ -63,7 +84,9 @@ fn main() {
         let n = if labels.len() == 2 { 7 } else { labels.len() };
         let mut ring = ScaleRing::new(rc, rr, n, *minors, labels);
         ring.legend = Legend::Silk(ink);
-        if k == 2 { ring.marks = ScaleMarks::Dots; }
+        if k == 2 {
+            ring.marks = ScaleMarks::Dots;
+        }
         draw_scale_ring_with(&mut sc, &ring);
         legend_text(&mut sc, Legend::Silk(ink), Point::new(c.x, c.y + 72.0), ["INPUT", "RATIO", "ATTACK"][k], 11.0, true);
     }
@@ -114,7 +137,15 @@ fn main() {
     let (yel, grey) = (Rect::new(strip.x + 840.0, strip.y + 14.0, 180.0, 92.0), Rect::new(strip.x + 1030.0, strip.y + 14.0, 150.0, 92.0));
     legend_text_on(&mut sc, Legend::Engraved(Color(0xff2a2410)), Color(0xffd9b91a), yel.center(), "CAUTION", 16.0, true);
     legend_text_on(&mut sc, Legend::Engraved(Color(0xff2b2f33)), Color(0xffa7abae), Point::new(grey.center().x, grey.center().y - 12.0), "THRESHOLD", 12.0, true);
-    legend_text_on(&mut sc, Legend::Engraved(Color(0xffa7abae).darker(0.25)), Color(0xffa7abae), Point::new(grey.center().x, grey.center().y + 14.0), "UNFILLED", 12.0, true);
+    legend_text_on(
+        &mut sc,
+        Legend::Engraved(Color(0xffa7abae).darker(0.25)),
+        Color(0xffa7abae),
+        Point::new(grey.center().x, grey.center().y + 14.0),
+        "UNFILLED",
+        12.0,
+        true,
+    );
 
     eprintln!("{} commands", sc.cmds.len());
     let mut fb = Framebuffer::new((1280.0 * scale) as usize, (720.0 * scale) as usize);

@@ -88,11 +88,7 @@ fn measured<T>(shape: &str, body: impl FnOnce() -> T) -> T {
     ARMED.store(false, Ordering::SeqCst);
     let allocations = ALLOCATIONS.load(Ordering::SeqCst);
     let frees = FREES.load(Ordering::SeqCst);
-    assert_eq!(
-        (allocations, frees),
-        (0, 0),
-        "{shape}: {allocations} allocations and {frees} frees in the armed block"
-    );
+    assert_eq!((allocations, frees), (0, 0), "{shape}: {allocations} allocations and {frees} frees in the armed block");
     value
 }
 
@@ -108,10 +104,7 @@ fn assert_allocator_counts() {
     drop(probe);
     let freed = FREES.load(Ordering::SeqCst);
     ARMED.store(false, Ordering::SeqCst);
-    assert!(
-        allocated >= 1,
-        "the counting allocator missed an allocation"
-    );
+    assert!(allocated >= 1, "the counting allocator missed an allocation");
     assert!(freed >= 1, "the counting allocator missed a free");
 }
 
@@ -119,21 +112,11 @@ fn db_to_linear(db: f32) -> f32 {
     10f32.powf(db / 20.0)
 }
 
-static PARAMS: [ParamInfo; 2] = [
-    ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db),
-    ParamInfo::new("on", "On", 0.0, 1.0, 1.0, Unit::Toggle),
-];
+static PARAMS: [ParamInfo; 2] = [ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db), ParamInfo::new("on", "On", 0.0, 1.0, 1.0, Unit::Toggle)];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.example.shell-no-alloc",
-    "Shell No Alloc",
-    "Test",
-    "0.1.0",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://example.com")
-.with_email("a@b.c");
+static INFO: PluginInfo = PluginInfo::new("com.example.shell-no-alloc", "Shell No Alloc", "Test", "0.1.0", Category::Utility, &PARAMS)
+    .with_url("https://example.com")
+    .with_email("a@b.c");
 
 /// Gain in dB plus an on/off toggle. Neither `prepare`, `reset`, `set_param`
 /// nor `process` allocates.
@@ -145,11 +128,7 @@ struct GainToggle {
 
 impl Default for GainToggle {
     fn default() -> Self {
-        Self {
-            gain_db: 0.0,
-            linear: 1.0,
-            on: true,
-        }
+        Self { gain_db: 0.0, linear: 1.0, on: true }
     }
 }
 
@@ -297,11 +276,7 @@ fn events_do_not_allocate() {
             }
         }
     }
-    let transport = shell::OpTransport {
-        flags: shell::TRANSPORT_PLAYING | shell::TRANSPORT_HAS_TEMPO,
-        tempo: 120.0,
-        ..shell::OpTransport::default()
-    };
+    let transport = shell::OpTransport { flags: shell::TRANSPORT_PLAYING | shell::TRANSPORT_HAS_TEMPO, tempo: 120.0, ..shell::OpTransport::default() };
     let args = shell::OpProcess {
         struct_size: std::mem::size_of::<shell::OpProcess>() as u32,
         frames: 512,
@@ -354,110 +329,45 @@ fn shell_audio_and_parameter_setters_do_not_allocate() {
 
     // Controls reach the engine through the plane; the audio thread applies
     // them inside `process`.
-    let set = measured("set_plain gain +6 dB", || unsafe {
-        shell::set_plain(instance, 0, 6.0)
-    });
+    let set = measured("set_plain gain +6 dB", || unsafe { shell::set_plain(instance, 0, 6.0) });
     assert_eq!(set, 1, "set_plain gain returned {set}");
-    let set = measured("set_plain toggle on", || unsafe {
-        shell::set_plain(instance, 1, 1.0)
-    });
+    let set = measured("set_plain toggle on", || unsafe { shell::set_plain(instance, 1, 1.0) });
     assert_eq!(set, 1, "set_plain toggle returned {set}");
 
     // Stereo, separate input and output buffers.
     let ran = measured("stereo 512 frames, separate buffers", || unsafe {
-        shell::process(
-            instance,
-            in_l.as_ptr(),
-            in_r.as_ptr(),
-            out_l.as_mut_ptr(),
-            out_r.as_mut_ptr(),
-            512,
-        )
+        shell::process(instance, in_l.as_ptr(), in_r.as_ptr(), out_l.as_mut_ptr(), out_r.as_mut_ptr(), 512)
     });
     assert_eq!(ran, 1, "stereo 512 process returned {ran}");
     let loud = db_to_linear(6.0);
-    assert!(
-        (out_l[0] - 0.25 * loud).abs() < 1e-5,
-        "stereo 512 left: {}",
-        out_l[0]
-    );
-    assert!(
-        (out_r[511] - 0.5 * loud).abs() < 1e-5,
-        "stereo 512 right: {}",
-        out_r[511]
-    );
+    assert!((out_l[0] - 0.25 * loud).abs() < 1e-5, "stereo 512 left: {}", out_l[0]);
+    assert!((out_r[511] - 0.5 * loud).abs() < 1e-5, "stereo 512 right: {}", out_r[511]);
 
-    let ran = measured("stereo 1 frame, separate buffers", || unsafe {
-        shell::process(
-            instance,
-            in_l.as_ptr(),
-            in_r.as_ptr(),
-            out_l.as_mut_ptr(),
-            out_r.as_mut_ptr(),
-            1,
-        )
-    });
+    let ran =
+        measured("stereo 1 frame, separate buffers", || unsafe { shell::process(instance, in_l.as_ptr(), in_r.as_ptr(), out_l.as_mut_ptr(), out_r.as_mut_ptr(), 1) });
     assert_eq!(ran, 1, "stereo 1 process returned {ran}");
-    assert!(
-        (out_l[0] - 0.25 * loud).abs() < 1e-5,
-        "stereo 1 left: {}",
-        out_l[0]
-    );
-    assert!(
-        (out_r[0] - 0.5 * loud).abs() < 1e-5,
-        "stereo 1 right: {}",
-        out_r[0]
-    );
+    assert!((out_l[0] - 0.25 * loud).abs() < 1e-5, "stereo 1 left: {}", out_l[0]);
+    assert!((out_r[0] - 0.5 * loud).abs() < 1e-5, "stereo 1 right: {}", out_r[0]);
 
     // Stereo in place: the same buffers are the input and the output. The
     // shell copies through scratch first, so this is defined.
     let ran = measured("stereo 512 frames, in place", || unsafe {
         in_l.fill(0.25);
         in_r.fill(0.5);
-        shell::process(
-            instance,
-            in_l.as_ptr(),
-            in_r.as_ptr(),
-            in_l.as_mut_ptr(),
-            in_r.as_mut_ptr(),
-            512,
-        )
+        shell::process(instance, in_l.as_ptr(), in_r.as_ptr(), in_l.as_mut_ptr(), in_r.as_mut_ptr(), 512)
     });
     assert_eq!(ran, 1, "stereo 512 in place returned {ran}");
-    assert!(
-        (in_l[511] - 0.25 * loud).abs() < 1e-5,
-        "in place left: {}",
-        in_l[511]
-    );
-    assert!(
-        (in_r[511] - 0.5 * loud).abs() < 1e-5,
-        "in place right: {}",
-        in_r[511]
-    );
+    assert!((in_l[511] - 0.25 * loud).abs() < 1e-5, "in place left: {}", in_l[511]);
+    assert!((in_r[511] - 0.5 * loud).abs() < 1e-5, "in place right: {}", in_r[511]);
 
     let ran = measured("stereo 1 frame, in place", || unsafe {
         in_l[0] = 0.25;
         in_r[0] = 0.5;
-        shell::process(
-            instance,
-            in_l.as_ptr(),
-            in_r.as_ptr(),
-            in_l.as_mut_ptr(),
-            in_r.as_mut_ptr(),
-            1,
-        )
+        shell::process(instance, in_l.as_ptr(), in_r.as_ptr(), in_l.as_mut_ptr(), in_r.as_mut_ptr(), 1)
     });
     assert_eq!(ran, 1, "stereo 1 in place returned {ran}");
-    assert!(
-        (in_l[0] - 0.25 * loud).abs() < 1e-5,
-        "in place 1 left: {}",
-        in_l[0]
-    );
-    assert!(
-        (in_r[0] - 0.5 * loud).abs() < 1e-5,
-        "in place 1 right: {}",
-        in_r[0]
-    );
+    assert!((in_l[0] - 0.25 * loud).abs() < 1e-5, "in place 1 left: {}", in_l[0]);
+    assert!((in_r[0] - 0.5 * loud).abs() < 1e-5, "in place 1 right: {}", in_r[0]);
 
     // Mono: both right pointers null. The left path still runs and the right
     // output buffer must not be touched. The in-place blocks above left the
@@ -467,138 +377,51 @@ fn shell_audio_and_parameter_setters_do_not_allocate() {
     out_l[511] = -1.0;
     out_r[511] = -7.0;
     let ran = measured("mono 512 frames, null right pointers", || unsafe {
-        shell::process(
-            instance,
-            in_l.as_ptr(),
-            std::ptr::null(),
-            out_l.as_mut_ptr(),
-            std::ptr::null_mut(),
-            512,
-        )
+        shell::process(instance, in_l.as_ptr(), std::ptr::null(), out_l.as_mut_ptr(), std::ptr::null_mut(), 512)
     });
     assert_eq!(ran, 1, "mono 512 process returned {ran}");
-    assert!(
-        (out_l[0] - 0.25 * loud).abs() < 1e-5,
-        "mono 512 left: {}",
-        out_l[0]
-    );
+    assert!((out_l[0] - 0.25 * loud).abs() < 1e-5, "mono 512 left: {}", out_l[0]);
     assert_eq!(out_r[511], -7.0, "mono 512 wrote the null right output");
 
     out_l[0] = -1.0;
     let ran = measured("mono 1 frame, null right pointers", || unsafe {
-        shell::process(
-            instance,
-            in_l.as_ptr(),
-            std::ptr::null(),
-            out_l.as_mut_ptr(),
-            std::ptr::null_mut(),
-            1,
-        )
+        shell::process(instance, in_l.as_ptr(), std::ptr::null(), out_l.as_mut_ptr(), std::ptr::null_mut(), 1)
     });
     assert_eq!(ran, 1, "mono 1 process returned {ran}");
-    assert!(
-        (out_l[0] - 0.25 * loud).abs() < 1e-5,
-        "mono 1 left: {}",
-        out_l[0]
-    );
+    assert!((out_l[0] - 0.25 * loud).abs() < 1e-5, "mono 1 left: {}", out_l[0]);
     assert_eq!(out_r[511], -7.0, "mono 1 wrote the null right output");
 
     // Mono input with the right output connected: the shell duplicates the
     // left input onto the right output.
-    let ran = measured(
-        "mono input, right output connected, 512 frames",
-        || unsafe {
-            shell::process(
-                instance,
-                in_l.as_ptr(),
-                std::ptr::null(),
-                out_l.as_mut_ptr(),
-                out_r.as_mut_ptr(),
-                512,
-            )
-        },
-    );
+    let ran = measured("mono input, right output connected, 512 frames", || unsafe {
+        shell::process(instance, in_l.as_ptr(), std::ptr::null(), out_l.as_mut_ptr(), out_r.as_mut_ptr(), 512)
+    });
     assert_eq!(ran, 1, "mono-in stereo-out process returned {ran}");
-    assert!(
-        (out_l[511] - 0.25 * loud).abs() < 1e-5,
-        "mono-in left: {}",
-        out_l[511]
-    );
-    assert!(
-        (out_r[511] - 0.25 * loud).abs() < 1e-5,
-        "mono-in right: {}",
-        out_r[511]
-    );
+    assert!((out_l[511] - 0.25 * loud).abs() < 1e-5, "mono-in left: {}", out_l[511]);
+    assert!((out_r[511] - 0.25 * loud).abs() < 1e-5, "mono-in right: {}", out_r[511]);
 
     // Parameter setters with ordinary in-range values. `set_normalized` goes
     // through the parameter taper and the plane, never through the plugin.
-    let set = measured("set_plain gain -6 dB", || unsafe {
-        shell::set_plain(instance, 0, -6.0)
-    });
+    let set = measured("set_plain gain -6 dB", || unsafe { shell::set_plain(instance, 0, -6.0) });
     assert_eq!(set, 1, "set_plain -6 dB returned {set}");
-    let set = measured("set_normalized gain 0.5", || unsafe {
-        shell::set_normalized(instance, 0, 0.5)
-    });
+    let set = measured("set_normalized gain 0.5", || unsafe { shell::set_normalized(instance, 0, 0.5) });
     assert_eq!(set, 1, "set_normalized gain returned {set}");
-    let set = measured("set_plain toggle off", || unsafe {
-        shell::set_plain(instance, 1, 0.0)
-    });
+    let set = measured("set_plain toggle off", || unsafe { shell::set_plain(instance, 1, 0.0) });
     assert_eq!(set, 1, "set_plain toggle off returned {set}");
-    let set = measured("set_normalized toggle 1.0", || unsafe {
-        shell::set_normalized(instance, 1, 1.0)
-    });
+    let set = measured("set_normalized toggle 1.0", || unsafe { shell::set_normalized(instance, 1, 1.0) });
     assert_eq!(set, 1, "set_normalized toggle returned {set}");
 
     // After the setters the engine holds 0 dB and on: one battery of shapes
     // under a single armed section, as the whole realtime path a host drives.
-    let ran = measured(
-        "battery: stereo 512 separate, in place and mono",
-        || unsafe {
-            shell::process(
-                instance,
-                in_l.as_ptr(),
-                in_r.as_ptr(),
-                out_l.as_mut_ptr(),
-                out_r.as_mut_ptr(),
-                512,
-            );
-            shell::process(
-                instance,
-                in_l.as_ptr(),
-                in_r.as_ptr(),
-                in_l.as_mut_ptr(),
-                in_r.as_mut_ptr(),
-                512,
-            );
-            shell::process(
-                instance,
-                in_l.as_ptr(),
-                std::ptr::null(),
-                out_l.as_mut_ptr(),
-                std::ptr::null_mut(),
-                512,
-            );
-            shell::process(
-                instance,
-                in_l.as_ptr(),
-                in_r.as_ptr(),
-                out_l.as_mut_ptr(),
-                out_r.as_mut_ptr(),
-                1,
-            )
-        },
-    );
+    let ran = measured("battery: stereo 512 separate, in place and mono", || unsafe {
+        shell::process(instance, in_l.as_ptr(), in_r.as_ptr(), out_l.as_mut_ptr(), out_r.as_mut_ptr(), 512);
+        shell::process(instance, in_l.as_ptr(), in_r.as_ptr(), in_l.as_mut_ptr(), in_r.as_mut_ptr(), 512);
+        shell::process(instance, in_l.as_ptr(), std::ptr::null(), out_l.as_mut_ptr(), std::ptr::null_mut(), 512);
+        shell::process(instance, in_l.as_ptr(), in_r.as_ptr(), out_l.as_mut_ptr(), out_r.as_mut_ptr(), 1)
+    });
     assert_eq!(ran, 1, "battery returned {ran}");
-    assert!(
-        (out_l[511] - 0.25).abs() < 1e-5,
-        "battery 0 dB left: {}",
-        out_l[511]
-    );
-    assert!(
-        (out_r[0] - 0.5).abs() < 1e-5,
-        "battery 0 dB right: {}",
-        out_r[0]
-    );
+    assert!((out_l[511] - 0.25).abs() < 1e-5, "battery 0 dB left: {}", out_l[511]);
+    assert!((out_r[0] - 0.5).abs() < 1e-5, "battery 0 dB right: {}", out_r[0]);
 
     // `destroy` and its table update run outside the measured section.
     unsafe { shell::destroy(instance) };

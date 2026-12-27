@@ -164,9 +164,8 @@ const AUTO_END: usize = 22;
 const FINE_STEP_HZ: f64 = 0.06;
 
 const DFS_ALL: [f64; 29] = [
-    -1.25, -0.96, -0.72, -0.66, -0.60, -0.54, -0.48, -0.42, -0.36, -0.30, -0.24, -0.18, -0.12,
-    -0.06, 0.00, 0.06, 0.12, 0.18, 0.24, 0.30, 0.36, 0.42, 0.48, 0.54, 0.60, 0.66, 0.72, 0.96,
-    1.25,
+    -1.25, -0.96, -0.72, -0.66, -0.60, -0.54, -0.48, -0.42, -0.36, -0.30, -0.24, -0.18, -0.12, -0.06, 0.00, 0.06, 0.12, 0.18, 0.24, 0.30, 0.36, 0.42, 0.48, 0.54, 0.60,
+    0.66, 0.72, 0.96, 1.25,
 ];
 
 /// Sideband offsets around each harmonic so 2 Hz periodic kick/beat lines
@@ -204,12 +203,7 @@ pub struct DehumParams {
 
 impl Default for DehumParams {
     fn default() -> Self {
-        Self {
-            mains: Mains::Auto,
-            harmonics: 16,
-            width_hz: 1.0,
-            depth_db: 48.0,
-        }
+        Self { mains: Mains::Auto, harmonics: 16, width_hz: 1.0, depth_db: 48.0 }
     }
 }
 
@@ -227,11 +221,7 @@ impl Coeff {
         let w = TAU * freq / sample_rate;
         let alpha = (0.5 * TAU * width / sample_rate).tan();
         let inv = 1.0 / (1.0 + alpha);
-        Self {
-            b0: inv,
-            c: -2.0 * w.cos() * inv,
-            r: (1.0 - alpha) * inv,
-        }
+        Self { b0: inv, c: -2.0 * w.cos() * inv, r: (1.0 - alpha) * inv }
     }
 }
 
@@ -254,23 +244,8 @@ struct Section {
 
 impl Section {
     const IDLE: Self = {
-        let zero = Coeff {
-            b0: 0.0,
-            c: 0.0,
-            r: 0.0,
-        };
-        Self {
-            coeff: zero,
-            target: zero,
-            mix: 0.0,
-            mix_target: 0.0,
-            fundamental: 0.0,
-            ramping: false,
-            x1: 0.0,
-            x2: 0.0,
-            y1: 0.0,
-            y2: 0.0,
-        }
+        let zero = Coeff { b0: 0.0, c: 0.0, r: 0.0 };
+        Self { coeff: zero, target: zero, mix: 0.0, mix_target: 0.0, fundamental: 0.0, ramping: false, x1: 0.0, x2: 0.0, y1: 0.0, y2: 0.0 }
     };
 
     /// Moves the notch, or switches it off with `None`. A notch that was off
@@ -283,15 +258,7 @@ impl Section {
             return true;
         };
         if self.mix == 0.0 {
-            *self = Self {
-                coeff: target,
-                target,
-                mix: 0.0,
-                mix_target: mix,
-                fundamental,
-                ramping: mix != 0.0,
-                ..Self::IDLE
-            };
+            *self = Self { coeff: target, target, mix: 0.0, mix_target: mix, fundamental, ramping: mix != 0.0, ..Self::IDLE };
             return true;
         }
         if (fundamental - self.fundamental).abs() > MAX_GLIDE_HZ {
@@ -322,11 +289,7 @@ impl Section {
             if (self.mix - self.mix_target).abs() < 1e-5 {
                 self.mix = self.mix_target;
             }
-            if self.mix == self.mix_target
-                && (c.b0 - self.target.b0).abs() < 1e-11
-                && (c.c - self.target.c).abs() < 1e-11
-                && (c.r - self.target.r).abs() < 1e-11
-            {
+            if self.mix == self.mix_target && (c.b0 - self.target.b0).abs() < 1e-11 && (c.c - self.target.c).abs() < 1e-11 && (c.r - self.target.r).abs() < 1e-11 {
                 *c = self.target;
                 self.ramping = false;
             }
@@ -442,12 +405,7 @@ impl Lanes {
     /// value that is not finite is not looked for here: it runs on through
     /// every later section into the output, where the caller finds it.
     #[inline(never)]
-    fn run<const GLIDE: u8>(
-        &mut self,
-        sections: &mut [Section],
-        io: &mut [f64],
-        glide: f64,
-    ) -> bool {
+    fn run<const GLIDE: u8>(&mut self, sections: &mut [Section], io: &mut [f64], glide: f64) -> bool {
         let m = sections.len().min(GROUP);
         let len = io.len();
         if m == 0 || len == 0 {
@@ -523,10 +481,7 @@ impl Lanes {
         let x = self.wave[j];
         let (x1, x2) = (self.xs[newest][j], self.xs[older][j]);
         let (y1, y2) = (self.ys[newest][j], self.ys[older][j]);
-        let y = sub2(
-            add2(mul2(b0, add2(x, x2)), mul2(c, sub2(x1, y1))),
-            mul2(r, y2),
-        );
+        let y = sub2(add2(mul2(b0, add2(x, x2)), mul2(c, sub2(x1, y1))), mul2(r, y2));
         let out = add2(x, mul2(mix, sub2(y, x)));
         if GLIDE >= GLIDE_PITCH {
             self.c[j] = c;
@@ -566,33 +521,19 @@ impl Lanes {
     /// so the distances `|v - t|` never grow and a test that fails after the
     /// last sample failed after every sample before it.
     #[inline]
-    fn store<const GLIDE: u8>(
-        &self,
-        s: &mut Section,
-        (j, k): (usize, usize),
-        newest: usize,
-    ) -> bool {
+    fn store<const GLIDE: u8>(&self, s: &mut Section, (j, k): (usize, usize), newest: usize) -> bool {
         let mut regular = true;
         if GLIDE >= GLIDE_PITCH {
-            let now = Coeff {
-                b0: self.b0[j][k],
-                c: self.c[j][k],
-                r: self.r[j][k],
-            };
+            let now = Coeff { b0: self.b0[j][k], c: self.c[j][k], r: self.r[j][k] };
             let mix = self.mix[j][k];
             let t = s.target;
             let same = |a: f64, b: f64| a.to_bits() == b.to_bits();
             regular = if !s.ramping {
                 // A settled lane glides from its target to its target.
-                same(now.b0, s.coeff.b0)
-                    && same(now.c, s.coeff.c)
-                    && same(now.r, s.coeff.r)
-                    && same(mix, s.mix)
+                same(now.b0, s.coeff.b0) && same(now.c, s.coeff.c) && same(now.r, s.coeff.r) && same(mix, s.mix)
             } else if same(s.mix, s.mix_target) {
                 // The mix has arrived; `tick` waits for the coefficients.
-                let waiting = (now.b0 - t.b0).abs() >= 1e-11
-                    || (now.c - t.c).abs() >= 1e-11
-                    || (now.r - t.r).abs() >= 1e-11;
+                let waiting = (now.b0 - t.b0).abs() >= 1e-11 || (now.c - t.c).abs() >= 1e-11 || (now.r - t.r).abs() >= 1e-11;
                 #[cfg(test)]
                 let waiting = waiting || self.fault & exact::FAULT_ARRIVAL != 0;
                 same(mix, s.mix) && waiting
@@ -664,14 +605,7 @@ struct Harm {
 }
 
 impl Harm {
-    const ZERO: Self = Self {
-        p1: Cpx::ZERO,
-        p2: Cpx::ZERO,
-        c1: [Cpx::ZERO; 29],
-        c2: [Cpx::ZERO; 29],
-        bg1: [Cpx::ZERO; 8],
-        bg2: [Cpx::ZERO; 8],
-    };
+    const ZERO: Self = Self { p1: Cpx::ZERO, p2: Cpx::ZERO, c1: [Cpx::ZERO; 29], c2: [Cpx::ZERO; 29], bg1: [Cpx::ZERO; 8], bg2: [Cpx::ZERO; 8] };
 }
 
 /// Quadrature demodulator for harmonics 1..=4 of a nominal mains frequency (50 or
@@ -839,20 +773,12 @@ impl Tone {
         let amp1 = fi.hypot(fq);
         self.mean1 = flush(self.mean1 + self.g_ripple * (amp1 - self.mean1));
         self.dev1 = flush(self.dev1 + self.g_ripple * ((amp1 - self.mean1).abs() - self.dev1));
-        let rip1 = if amp1 > FLOOR && self.mean1 > 0.0 {
-            self.dev1 / self.mean1
-        } else {
-            f64::INFINITY
-        };
+        let rip1 = if amp1 > FLOOR && self.mean1 > 0.0 { self.dev1 / self.mean1 } else { f64::INFINITY };
 
         let dot = self.prev_fast.re * fi + self.prev_fast.im * fq;
         let cross = self.prev_fast.re * fq - self.prev_fast.im * fi;
         self.prev_fast = Cpx { re: fi, im: fq };
-        let inst1 = if dot * dot + cross * cross > 1e-20 {
-            cross.atan2(dot) / (TAU * self.dt)
-        } else {
-            99.0
-        };
+        let inst1 = if dot * dot + cross * cross > 1e-20 { cross.atan2(dot) / (TAU * self.dt) } else { 99.0 };
 
         let mut raw_scores = [0.0_f64; 29];
         let mut cap_scores = [0.0_f64; 29];
@@ -867,9 +793,7 @@ impl Tone {
 
             let zr = 2.0 * harm.p2.re;
             let zi = 2.0 * harm.p2.im;
-            let (tracked, sidebands) = angles
-                .row(self.bank_time, idx, zr, zi)
-                .split_at(DFS_ALL.len());
+            let (tracked, sidebands) = angles.row(self.bank_time, idx, zr, zi).split_at(DFS_ALL.len());
 
             for ((&(sa, ca), e1), e2) in tracked.iter().zip(&mut harm.c1).zip(&mut harm.c2) {
                 let r = zr * ca + zi * sa;
@@ -898,12 +822,7 @@ impl Tone {
                 base_bg
             };
 
-            for ((c, sv_slot), (raw, cap)) in harm
-                .c2
-                .iter()
-                .zip(row.iter_mut())
-                .zip(raw_scores.iter_mut().zip(&mut cap_scores))
-            {
+            for ((c, sv_slot), (raw, cap)) in harm.c2.iter().zip(row.iter_mut()).zip(raw_scores.iter_mut().zip(&mut cap_scores)) {
                 let sv = c.re.hypot(c.im) / bg;
                 *sv_slot = sv;
                 *raw += sv * sv;
@@ -919,14 +838,8 @@ impl Tone {
 
         // Only consider fine tracking if peak across the wider band stays in range.
         let out_of_range = !(FINE_START..FINE_END).contains(&best_all);
-        let m1_best = self.harm[0].c2[best_fine]
-            .re
-            .hypot(self.harm[0].c2[best_fine].im);
-        let fast_clean = !out_of_range
-            && rip1 < 0.02
-            && inst1.abs() <= TRACK_RANGE_HZ + 0.03
-            && amp1 > FLOOR
-            && m1_best > 3.5 * bg1;
+        let m1_best = self.harm[0].c2[best_fine].re.hypot(self.harm[0].c2[best_fine].im);
+        let fast_clean = !out_of_range && rip1 < 0.02 && inst1.abs() <= TRACK_RANGE_HZ + 0.03 && amp1 > FLOOR && m1_best > 3.5 * bg1;
 
         if inst1.abs() <= TRACK_RANGE_HZ + 0.05 && rip1 < 0.15 && amp1 > FLOOR {
             let prev_df = self.df_fast;
@@ -960,8 +873,7 @@ impl Tone {
             self.held_vel = 0.0;
         }
 
-        let auto_in_band = (AUTO_START..AUTO_END).contains(&best_all)
-            && f_bank.abs() <= DETECT_RANGE_HZ + 0.02;
+        let auto_in_band = (AUTO_START..AUTO_END).contains(&best_all) && f_bank.abs() <= DETECT_RANGE_HZ + 0.02;
         let mut comb_cnt = 0_usize;
         for row in &h_snrs {
             if row[best_auto] >= 2.2 {
@@ -972,19 +884,12 @@ impl Tone {
         let snr1 = h_snrs[0][best_auto];
         let pure_1h = snr1 >= 8.0 && rip1 < 0.12 && amp1 > FLOOR;
         let auto_on = auto_in_band && ((comb_cnt >= 2 && tot_snr >= 9.5) || pure_1h);
-        let auto_keep =
-            auto_in_band && (tot_snr >= 7.0 || (snr1 >= 5.0 && rip1 < 0.15 && amp1 > FLOOR));
+        let auto_keep = auto_in_band && (tot_snr >= 7.0 || (snr1 >= 5.0 && rip1 < 0.15 && amp1 > FLOOR));
 
         let out_df = (self.held_df + self.lead_out * self.held_vel).clamp(-TRACK_RANGE_HZ, TRACK_RANGE_HZ);
         let notch_df = (self.held_df + self.lead_notch * self.held_vel).clamp(-TRACK_RANGE_HZ, TRACK_RANGE_HZ);
 
-        ToneReading {
-            freq_hz: self.nominal_hz + out_df,
-            notch_hz: self.nominal_hz + notch_df,
-            snr: tot_snr,
-            auto_on,
-            auto_keep,
-        }
+        ToneReading { freq_hz: self.nominal_hz + out_df, notch_hz: self.nominal_hz + notch_df, snr: tot_snr, auto_on, auto_keep }
     }
 }
 
@@ -1095,20 +1000,8 @@ impl Default for ChannelVote {
     fn default() -> Self {
         Self {
             seen: false,
-            r50: ToneReading {
-                freq_hz: 50.0,
-                notch_hz: 50.0,
-                snr: 0.0,
-                auto_on: false,
-                auto_keep: false,
-            },
-            r60: ToneReading {
-                freq_hz: 60.0,
-                notch_hz: 60.0,
-                snr: 0.0,
-                auto_on: false,
-                auto_keep: false,
-            },
+            r50: ToneReading { freq_hz: 50.0, notch_hz: 50.0, snr: 0.0, auto_on: false, auto_keep: false },
+            r60: ToneReading { freq_hz: 60.0, notch_hz: 60.0, snr: 0.0, auto_on: false, auto_keep: false },
         }
     }
 }
@@ -1126,15 +1019,7 @@ struct SharedTracker {
 
 impl SharedTracker {
     fn new(mode: Mains) -> Self {
-        let mut s = Self {
-            mode,
-            selected: None,
-            on_cnt: [0; 2],
-            off_cnt: 0,
-            block_idx: 0,
-            freq_hz: [50.0, 60.0],
-            notch_hz: [50.0, 60.0],
-        };
+        let mut s = Self { mode, selected: None, on_cnt: [0; 2], off_cnt: 0, block_idx: 0, freq_hz: [50.0, 60.0], notch_hz: [50.0, 60.0] };
         s.configure(mode);
         s
     }
@@ -1219,8 +1104,7 @@ impl SharedTracker {
     }
 
     fn detected(&self) -> Option<Mains> {
-        self.selected
-            .map(|i| if i == 0 { Mains::Hz50 } else { Mains::Hz60 })
+        self.selected.map(|i| if i == 0 { Mains::Hz50 } else { Mains::Hz60 })
     }
 }
 
@@ -1261,10 +1145,7 @@ impl Channel {
     }
 
     fn reset_tones(&mut self) {
-        self.tones = [
-            Tone::new(50.0, self.sample_rate),
-            Tone::new(60.0, self.sample_rate),
-        ];
+        self.tones = [Tone::new(50.0, self.sample_rate), Tone::new(60.0, self.sample_rate)];
         self.vote = ChannelVote::default();
         self.block_idx = 0;
     }
@@ -1335,14 +1216,7 @@ impl Channel {
     /// sample. A control point inside the run (the first after `lead`
     /// samples) had nothing to move when the tracker passed it, so it matters
     /// only after a reset, which takes the notches back to `fundamental`.
-    fn replay(
-        &mut self,
-        dry: &[f64],
-        out: &mut [f32],
-        lead: usize,
-        fundamental: f64,
-        params: DehumParams,
-    ) {
+    fn replay(&mut self, dry: &[f64], out: &mut [f32], lead: usize, fundamental: f64, params: DehumParams) {
         let mut left = lead;
         for (o, d) in out.iter_mut().zip(dry) {
             if left == 0 {
@@ -1444,11 +1318,7 @@ impl Channel {
             let still = still || exact::still(fault, group.iter().all(|s| s.ramping));
             let regular = if still {
                 lanes.run::<GLIDE_NONE>(group, io, glide)
-            } else if group.iter().all(|s| {
-                rests(s.coeff.b0, s.target.b0)
-                    && rests(s.coeff.r, s.target.r)
-                    && rests(s.mix, s.mix_target)
-            }) {
+            } else if group.iter().all(|s| rests(s.coeff.b0, s.target.b0) && rests(s.coeff.r, s.target.r) && rests(s.mix, s.mix_target)) {
                 lanes.run::<GLIDE_PITCH>(group, io, glide)
             } else {
                 lanes.run::<GLIDE_ALL>(group, io, glide)
@@ -1466,15 +1336,7 @@ impl Channel {
     /// one of the cases they leave out is done again with [`Section::tick`],
     /// and a run whose output overflows (which resets every section in the
     /// middle of the run) by the sample path.
-    fn run(
-        &mut self,
-        io: &mut [f64],
-        saved: &mut [Section],
-        out: &mut [f32],
-        lead: usize,
-        fundamental: f64,
-        params: DehumParams,
-    ) {
+    fn run(&mut self, io: &mut [f64], saved: &mut [Section], out: &mut [f32], lead: usize, fundamental: f64, params: DehumParams) {
         let active = self.active_until.min(self.sections.len());
         if active == 0 {
             // No notch: the sample path only rounds the dry sample, and a dry
@@ -1559,11 +1421,7 @@ pub struct Dehum {
 impl Dehum {
     /// Allocates a processor at `sample_rate` for `channels` (at least one).
     pub fn new(sample_rate: f32, channels: usize) -> Self {
-        let sample_rate = if sample_rate.is_finite() && sample_rate >= 1000.0 {
-            f64::from(sample_rate)
-        } else {
-            48_000.0
-        };
+        let sample_rate = if sample_rate.is_finite() && sample_rate >= 1000.0 { f64::from(sample_rate) } else { 48_000.0 };
         let n_ch = channels.max(1);
         let params = DehumParams::default();
         Self {
@@ -1591,8 +1449,7 @@ impl Dehum {
         let params = DehumParams {
             mains: params.mains,
             harmonics: params.harmonics.clamp(1, MAX_HUM_HARMONICS),
-            width_hz: finite(params.width_hz, old.width_hz)
-                .clamp(MIN_HUM_WIDTH_HZ, MAX_HUM_WIDTH_HZ),
+            width_hz: finite(params.width_hz, old.width_hz).clamp(MIN_HUM_WIDTH_HZ, MAX_HUM_WIDTH_HZ),
             depth_db: finite(params.depth_db, old.depth_db).clamp(0.0, MAX_HUM_DEPTH_DB),
         };
         if params == old {
@@ -1633,36 +1490,21 @@ impl Dehum {
     /// The tracked fundamental in hertz, or zero while automatic mode is still
     /// searching. Returns zero for a channel that does not exist.
     pub fn tracked_hz(&self, channel: usize) -> f32 {
-        if channel < self.channels.len() {
-            self.tracker.output_hz().unwrap_or(0.0) as f32
-        } else {
-            0.0
-        }
+        if channel < self.channels.len() { self.tracker.output_hz().unwrap_or(0.0) as f32 } else { 0.0 }
     }
 
     /// The mains setting in force on `channel`: `Some(Hz50)` or `Some(Hz60)`.
     /// In fixed mode this is the setting; in automatic mode it is `None` until
     /// a hum is found.
     pub fn detected_mains(&self, channel: usize) -> Option<Mains> {
-        if channel < self.channels.len() {
-            self.tracker.detected()
-        } else {
-            None
-        }
+        if channel < self.channels.len() { self.tracker.detected() } else { None }
     }
 
     /// Gives one sample of `channel` to its detector tones and a finished
     /// measurement block to the shared tracker. Reads no notch state, and no
     /// notch reads the tracker between two control points.
     #[inline]
-    fn track(
-        tracker: &mut SharedTracker,
-        votes: &mut [ChannelVote],
-        angles: &mut Angles,
-        c: &mut Channel,
-        channel: usize,
-        dry: f64,
-    ) {
+    fn track(tracker: &mut SharedTracker, votes: &mut [ChannelVote], angles: &mut Angles, c: &mut Channel, channel: usize, dry: f64) {
         let (r50, r60) = match tracker.mode {
             Mains::Hz50 => (c.tones[0].tick(dry, angles), None),
             Mains::Hz60 => (None, c.tones[1].tick(dry, angles)),
@@ -1689,14 +1531,7 @@ impl Dehum {
     /// measurement block go through the tones in a loop of their own
     /// ([`Channel::tones_run`]); a sample that ends one goes through `track`,
     /// where the votes and the tracker see it as they always do.
-    fn track_run(
-        tracker: &mut SharedTracker,
-        votes: &mut [ChannelVote],
-        angles: &mut Angles,
-        c: &mut Channel,
-        channel: usize,
-        dry: &[f64],
-    ) {
+    fn track_run(tracker: &mut SharedTracker, votes: &mut [ChannelVote], angles: &mut Angles, c: &mut Channel, channel: usize, dry: &[f64]) {
         let (use50, use60) = match tracker.mode {
             Mains::Hz50 => (true, false),
             Mains::Hz60 => (false, true),
@@ -1845,14 +1680,7 @@ impl Dehum {
                 }
                 c.control_left = CONTROL_INTERVAL;
             }
-            c.run(
-                &mut self.io[..len],
-                &mut self.saved,
-                &mut buffer[done..done + len],
-                lead,
-                fundamental,
-                self.params,
-            );
+            c.run(&mut self.io[..len], &mut self.saved, &mut buffer[done..done + len], lead, fundamental, self.params);
             #[cfg(test)]
             if c.fault & exact::FAULT_BIT != 0 {
                 buffer[done] = f32::from_bits(buffer[done].to_bits() ^ 1);
@@ -1893,21 +1721,12 @@ mod tests {
     #[test]
     fn parameters_are_clamped_and_non_finite_values_keep_the_old_ones() {
         let mut d = Dehum::new(48_000.0, 1);
-        d.set_params(DehumParams {
-            mains: Mains::Hz50,
-            harmonics: 999,
-            width_hz: f32::NAN,
-            depth_db: f32::INFINITY,
-        });
+        d.set_params(DehumParams { mains: Mains::Hz50, harmonics: 999, width_hz: f32::NAN, depth_db: f32::INFINITY });
         let p = d.params();
         assert_eq!(p.harmonics, MAX_HUM_HARMONICS);
         assert_eq!(p.width_hz, 1.0);
         assert_eq!(p.depth_db, 48.0);
-        d.set_params(DehumParams {
-            width_hz: 0.0,
-            depth_db: -1.0,
-            ..p
-        });
+        d.set_params(DehumParams { width_hz: 0.0, depth_db: -1.0, ..p });
         assert_eq!(d.params().width_hz, MIN_HUM_WIDTH_HZ);
         assert_eq!(d.params().depth_db, 0.0);
     }
@@ -1915,10 +1734,7 @@ mod tests {
     #[test]
     fn fixed_mode_finds_the_nominal_frequency() {
         let mut d = Dehum::new(48_000.0, 1);
-        d.set_params(DehumParams {
-            mains: Mains::Hz60,
-            ..DehumParams::default()
-        });
+        d.set_params(DehumParams { mains: Mains::Hz60, ..DehumParams::default() });
         assert_eq!(d.detected_mains(0), Some(Mains::Hz60));
         assert!((d.tracked_hz(0) - 60.0).abs() < 1e-6);
     }
@@ -1926,10 +1742,7 @@ mod tests {
     #[test]
     fn non_finite_input_does_not_poison_the_filter() {
         let mut d = Dehum::new(48_000.0, 1);
-        d.set_params(DehumParams {
-            mains: Mains::Hz50,
-            ..DehumParams::default()
-        });
+        d.set_params(DehumParams { mains: Mains::Hz50, ..DehumParams::default() });
         let mut block = [0.0_f32; 512];
         for (n, sample) in block.iter_mut().enumerate() {
             *sample = (2.0 * std::f32::consts::PI * 50.0 * n as f32 / 48_000.0).sin();

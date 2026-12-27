@@ -32,17 +32,8 @@ struct Shared {
 /// Create a feed carrying `bins` magnitudes and `bins` peaks per frame. Allocates.
 pub fn spectrum_feed(bins: usize) -> (SpectrumWriter, SpectrumReader) {
     let bins = bins.max(1);
-    let shared = Arc::new(Shared {
-        seq: AtomicU64::new(0),
-        words: (0..bins * 2).map(|_| AtomicU32::new(0)).collect(),
-        bins,
-    });
-    (
-        SpectrumWriter {
-            shared: shared.clone(),
-        },
-        SpectrumReader { shared },
-    )
+    let shared = Arc::new(Shared { seq: AtomicU64::new(0), words: (0..bins * 2).map(|_| AtomicU32::new(0)).collect(), bins });
+    (SpectrumWriter { shared: shared.clone() }, SpectrumReader { shared })
 }
 
 /// Audio-side end of the feed. One writer only.
@@ -237,11 +228,7 @@ impl SpectrumAnalyzer {
         let (writer, reader) = spectrum_feed(bins);
         let fft = FftPlanner::<f32>::new().plan_fft_forward(n);
         let scratch_len = fft.get_inplace_scratch_len();
-        let avg_coeff = if config.average_ms > 0.0 {
-            (-hop_s / (config.average_ms * 1e-3)).exp()
-        } else {
-            0.0
-        };
+        let avg_coeff = if config.average_ms > 0.0 { (-hop_s / (config.average_ms * 1e-3)).exp() } else { 0.0 };
         let floor_db = config.floor_db.min(-1.0);
         Ok((
             Self {
@@ -354,14 +341,7 @@ pub fn bin_frequency(k: usize, fft_size: usize, sample_rate: f32) -> f32 {
 /// columns spaced logarithmically between `f_lo` and `f_hi` Hz. A column that
 /// spans several bins shows their maximum; one narrower than a bin
 /// interpolates between neighbours in dB. Allocation free.
-pub fn log_frequency_bins(
-    db: &[f32],
-    sample_rate: f32,
-    fft_size: usize,
-    f_lo: f32,
-    f_hi: f32,
-    out: &mut [f32],
-) {
+pub fn log_frequency_bins(db: &[f32], sample_rate: f32, fft_size: usize, f_lo: f32, f_hi: f32, out: &mut [f32]) {
     let cols = out.len();
     if cols == 0 || db.is_empty() {
         return;
@@ -393,17 +373,11 @@ mod tests {
     use super::*;
 
     fn tone(f: f32, sr: f32, amp: f32, n: usize) -> Vec<f32> {
-        (0..n)
-            .map(|i| amp * (std::f64::consts::TAU * f as f64 * i as f64 / sr as f64).sin() as f32)
-            .collect()
+        (0..n).map(|i| amp * (std::f64::consts::TAU * f as f64 * i as f64 / sr as f64).sin() as f32).collect()
     }
 
     fn peak_bin(db: &[f32]) -> usize {
-        db.iter()
-            .enumerate()
-            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
-            .unwrap()
-            .0
+        db.iter().enumerate().max_by(|a, b| a.1.partial_cmp(b.1).unwrap()).unwrap().0
     }
 
     #[test]

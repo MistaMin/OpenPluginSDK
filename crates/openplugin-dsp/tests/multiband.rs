@@ -6,8 +6,8 @@
 use std::f64::consts::TAU;
 
 use openplugin_dsp::{
-    DeEssDetect, DeEssMode, DeEsser, DynEqKind, DynEqMode, DynamicEqBand, DynamicEqParams, Detection, Domain, DynamicsParams,
-    LrOrder, MultibandCompressor, Topology, TransientShaper, TruePeak, TruePeakClipper,
+    DeEssDetect, DeEssMode, DeEsser, DynEqKind, DynEqMode, DynamicEqBand, DynamicEqParams, Detection, Domain, DynamicsParams, LrOrder, MultibandCompressor, Topology,
+    TransientShaper, TruePeak, TruePeakClipper,
 };
 
 const FS: f32 = 48_000.0;
@@ -265,15 +265,7 @@ fn dynamic_eq_sidechain_and_shelf() {
         }
     }
     // High shelf cuts a loud 8 kHz tone by its range, leaves 200 Hz alone.
-    let sh = DynamicEqParams {
-        kind: DynEqKind::HighShelf,
-        freq_hz: 4000.0,
-        ratio: f32::INFINITY,
-        range_db: -9.0,
-        threshold_db: -30.0,
-        q: 0.707,
-        ..eq_params()
-    };
+    let sh = DynamicEqParams { kind: DynEqKind::HighShelf, freq_hz: 4000.0, ratio: f32::INFINITY, range_db: -9.0, threshold_db: -30.0, q: 0.707, ..eq_params() };
     let hi = eq_gain(sh, 8000.0, 0.3);
     let lo = eq_gain(sh, 200.0, 0.3);
     eprintln!("high shelf: 8 kHz {hi:+.2} dB, 200 Hz {lo:+.2} dB");
@@ -455,10 +447,15 @@ fn clip_signals() -> Vec<(&'static str, Vec<f32>)> {
         ("fs/4 sine 45deg x2", (0..n).map(|i| (2.0 * (TAU * 0.25 * i as f64 + std::f64::consts::FRAC_PI_4).sin()) as f32).collect()),
         ("sine 11k x1.8", sine(11_000.0, 48_000.0, 1.8, n)),
         ("noise x3", (0..n).map(|_| (3.0 * rng.next() * 0.6) as f32).collect()),
-        ("sweep x2", (0..n).map(|i| {
-            let t = i as f64 / n as f64;
-            (2.0 * (TAU * (20.0 * t + 0.5 * 20_000.0 * t * t) * n as f64 / 48_000.0).sin()) as f32
-        }).collect()),
+        (
+            "sweep x2",
+            (0..n)
+                .map(|i| {
+                    let t = i as f64 / n as f64;
+                    (2.0 * (TAU * (20.0 * t + 0.5 * 20_000.0 * t * t) * n as f64 / 48_000.0).sin()) as f32
+                })
+                .collect(),
+        ),
         ("square 3k x1.5", (0..n).map(|i| if (i / 8) % 2 == 0 { 1.5 } else { -1.5 }).collect()),
     ]
 }
@@ -475,7 +472,7 @@ fn clipper_holds_the_true_peak_ceiling() {
                     let mut c = TruePeakClipper::prepare(48_000.0, factor, 1, 512).unwrap();
                     c.set_ceiling_db(ceiling_db);
                     c.set_knee_db(knee);
-                                        let lat = c.latency_samples();
+                    let lat = c.latency_samples();
                     let mut y = input.clone();
                     run_mono(|b| c.process(&mut [b]), &mut y, 300);
                     let y = &y[lat..];

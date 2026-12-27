@@ -8,10 +8,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use openplugin_dsp::{
-    BoreEnd, Exciter, ModalBank, ModalPreset, PluckedString, PresetSettings, Strike, Tuning,
-    WaveguideBore, WaveguideString,
-};
+use openplugin_dsp::{BoreEnd, Exciter, ModalBank, ModalPreset, PluckedString, PresetSettings, Strike, Tuning, WaveguideBore, WaveguideString};
 
 thread_local! {
     // Armed per thread: the test harness's own threads (output capture, the
@@ -116,10 +113,7 @@ fn physical_models_do_not_allocate() {
         acc += out[11];
 
         bank.load_preset(ModalPreset::Membrane, &PresetSettings { f1: hz, ..PresetSettings::default() });
-        bank.load_preset(
-            ModalPreset::Plate { aspect: 1.4 },
-            &PresetSettings { f1: hz, modes: 30, ..PresetSettings::default() },
-        );
+        bank.load_preset(ModalPreset::Plate { aspect: 1.4 }, &PresetSettings { f1: hz, modes: 30, ..PresetSettings::default() });
         bank.set_mode(3, hz * 2.0, 1.0, 0.5);
         ex.trigger(0.9);
         for v in out.iter_mut() {

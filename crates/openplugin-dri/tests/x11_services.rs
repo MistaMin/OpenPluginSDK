@@ -23,8 +23,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    self, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, GrabMode, GrabStatus, ImageFormat, ImageOrder, KeyButMask, MapState, NotifyDetail,
-    NotifyMode, PropMode, WindowClass,
+    self, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, GrabMode, GrabStatus, ImageFormat, ImageOrder, KeyButMask, MapState, NotifyDetail, NotifyMode,
+    PropMode, WindowClass,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -240,7 +240,11 @@ impl Host {
     fn pixel(&self, window: u32, x: u32, y: u32) -> Option<u32> {
         let image = self.conn.get_image(ImageFormat::Z_PIXMAP, window, x as i16, y as i16, 1, 1, !0).ok()?.reply().ok()?;
         let bytes: [u8; 4] = image.data.get(..4)?.try_into().ok()?;
-        let word = if self.conn.setup().image_byte_order == ImageOrder::MSB_FIRST { u32::from_be_bytes(bytes) } else { u32::from_le_bytes(bytes) };
+        let word = if self.conn.setup().image_byte_order == ImageOrder::MSB_FIRST {
+            u32::from_be_bytes(bytes)
+        } else {
+            u32::from_le_bytes(bytes)
+        };
         Some(word & 0x00ff_ffff)
     }
 
@@ -443,7 +447,18 @@ fn until(view: &mut EditorView, what: &str, mut done: impl FnMut(&mut EditorView
 /// A view attached to a host's parent window, with its first frame on screen.
 fn attached(test: &str, slot: u32) -> Option<(Host, EditorView, Rc<RefCell<Shared>>)> {
     let host = Host::new(test, slot)?;
-    let shared = Rc::new(RefCell::new(Shared { calls: Vec::new(), value: "1.5".into(), edit: None, menu: None, tips: Vec::new(), tip_asks: 0, ticks: 0, size: SIZE, file_ask: None, folder_ask: None }));
+    let shared = Rc::new(RefCell::new(Shared {
+        calls: Vec::new(),
+        value: "1.5".into(),
+        edit: None,
+        menu: None,
+        tips: Vec::new(),
+        tip_asks: 0,
+        ticks: 0,
+        size: SIZE,
+        file_ask: None,
+        folder_ask: None,
+    }));
     let editor = Box::new(TestEditor { shared: shared.clone(), pixels: Vec::new() });
     let mut view = EditorView::new(editor, None).unwrap_or_else(|| panic!("{test}: the test connected to the display, but the view did not"));
     assert!(view.attach(host.parent), "attach");
@@ -630,7 +645,15 @@ fn serve_selection(host: &Host, text: &str, utf8: u32) -> usize {
             } else {
                 x11rb::NONE
             };
-            let answer = xproto::SelectionNotifyEvent { response_type: xproto::SELECTION_NOTIFY_EVENT, sequence: 0, time: e.time, requestor: e.requestor, selection: e.selection, target: e.target, property };
+            let answer = xproto::SelectionNotifyEvent {
+                response_type: xproto::SELECTION_NOTIFY_EVENT,
+                sequence: 0,
+                time: e.time,
+                requestor: e.requestor,
+                selection: e.selection,
+                target: e.target,
+                property,
+            };
             host.conn.send_event(false, e.requestor, EventMask::NO_EVENT, answer).unwrap();
             host.conn.flush().unwrap();
             served += 1;
@@ -857,7 +880,14 @@ fn menu_hook_and_choices_without_a_window() {
     assert_eq!(view.choose_menu_item(2, Some("7")), None);
     assert_eq!(view.choose_menu_item(0, None), None);
     assert_eq!(view.choose_menu_item(9, None), None);
-    assert_eq!(taken(&shared), [Call::Action(PARAM, ParamMenuAction::Copy), Call::Action(PARAM, ParamMenuAction::Paste("7".into())), Call::Action(PARAM, ParamMenuAction::Reset)]);
+    assert_eq!(
+        taken(&shared),
+        [
+            Call::Action(PARAM, ParamMenuAction::Copy),
+            Call::Action(PARAM, ParamMenuAction::Paste("7".into())),
+            Call::Action(PARAM, ParamMenuAction::Reset)
+        ]
+    );
     // Without one, copy writes the clipboard.
     assert_eq!(view.choose_menu_item(1, None).as_deref(), Some("1.5"));
     assert_eq!(view.clipboard_text().as_deref(), Some("1.5"));

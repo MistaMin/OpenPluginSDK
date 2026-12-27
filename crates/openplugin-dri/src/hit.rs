@@ -261,7 +261,19 @@ struct Look {
 
 impl Control {
     fn new(kind: ControlKind, area: Area, param: usize, info: &'static ParamInfo) -> Self {
-        Self { area, kind, param, info, value: info.clamp(info.default), hover: false, pressed: false, focused: false, drag_range: 0.0, tip: None, seen: None }
+        Self {
+            area,
+            kind,
+            param,
+            info,
+            value: info.clamp(info.default),
+            hover: false,
+            pressed: false,
+            focused: false,
+            drag_range: 0.0,
+            tip: None,
+            seen: None,
+        }
     }
 
     /// A rotary knob, dragged vertically ([`DEFAULT_DRAG_RANGE`] points for the range).
@@ -1028,9 +1040,7 @@ impl ControlSet {
                 }
                 had
             }
-            Key::Left | Key::Right | Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
-                self.focus.is_some_and(|id| self.step_key(id, key, modifiers.fine()))
-            }
+            Key::Left | Key::Right | Key::Up | Key::Down | Key::PageUp | Key::PageDown => self.focus.is_some_and(|id| self.step_key(id, key, modifiers.fine())),
             Key::Home | Key::End => plain && self.focus.is_some_and(|id| self.jump_key(id, key == Key::End)),
             Key::Return if plain && self.focus.is_some_and(|id| self.begin_text_edit(id)) => true,
             Key::Return | Key::Space => plain && self.focus.is_some_and(|id| self.press_key(id, key)),
@@ -1067,7 +1077,11 @@ impl ControlSet {
         let dir = match c.kind {
             ControlKind::Button => return false,
             ControlKind::KeyBank { vertical: true } => {
-                if matches!(key, Key::Up | Key::Left | Key::PageUp) { -1.0 } else { 1.0 }
+                if matches!(key, Key::Up | Key::Left | Key::PageUp) {
+                    -1.0
+                } else {
+                    1.0
+                }
             }
             _ if up => 1.0,
             _ => -1.0,

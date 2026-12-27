@@ -94,11 +94,7 @@ const MAX_MARGIN_DB: f32 = 1.0;
 /// `i mod cap` for `i < 2 * cap`, without a division (the ring indices of `process`).
 #[inline]
 fn wrap(i: usize, cap: usize) -> usize {
-    if i >= cap {
-        i - cap
-    } else {
-        i
-    }
+    if i >= cap { i - cap } else { i }
 }
 
 /// Lookahead brickwall limiter. See the module docs.

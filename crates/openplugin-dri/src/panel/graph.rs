@@ -65,10 +65,7 @@ impl Graph {
                     across(s, self.y(plot, db as f32), &name, line);
                 }
                 s.clip_round(plot, 4.0);
-                let (a, b) = (
-                    Point::new(plot.x, plot.bottom()),
-                    Point::new(plot.right(), plot.y),
-                );
+                let (a, b) = (Point::new(plot.x, plot.bottom()), Point::new(plot.right(), plot.y));
                 s.line(a, b, strong, 1.0);
                 s.pop_clip();
             }
@@ -123,14 +120,11 @@ impl Graph {
         }
         let input = input.min(0.0);
         let db = (self.curve)(values, input);
-        db.is_finite()
-            .then(|| Point::new(self.x(plot, input), self.y(plot, db)))
+        db.is_finite().then(|| Point::new(self.x(plot, input), self.y(plot, db)))
     }
 
     pub(super) fn dot_box(at: Option<Point>) -> Rect {
-        at.map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |at| {
-            Scene::ellipse_at(at, DOT + 1.0)
-        })
+        at.map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |at| Scene::ellipse_at(at, DOT + 1.0))
     }
 
     pub(super) fn draw_dot(theme: &Theme, s: &mut Scene, at: Option<Point>) {

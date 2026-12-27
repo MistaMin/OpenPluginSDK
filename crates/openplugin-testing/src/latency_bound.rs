@@ -33,7 +33,11 @@ pub fn check_latency_bound<P: Plugin>(make: impl Fn() -> P) -> Result<(), String
     let noise = rig.noise(0x0BE0_5EED, BLOCK * BLOCKS);
     let promised = rig.plugin.max_latency();
     let limit = promised.unwrap_or(rig.plugin.latency());
-    let source = if promised.is_some() { "max_latency()" } else { "latency() after `prepare`, as max_latency() is None" };
+    let source = if promised.is_some() {
+        "max_latency()"
+    } else {
+        "latency() after `prepare`, as max_latency() is None"
+    };
     let check = |latency: usize, when: &str| {
         if latency > limit {
             return Err(format!("latency() is {latency} samples {when}, over the {limit} of {source}"));

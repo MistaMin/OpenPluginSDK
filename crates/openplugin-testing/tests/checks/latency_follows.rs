@@ -3,10 +3,7 @@ use std::f64::consts::TAU;
 use openplugin::prelude::*;
 use openplugin_testing::{check_latency_follows, Options};
 
-static PARAMS: [ParamInfo; 2] = [
-    ParamInfo::new("gain", "Gain", 0.0, 2.0, 1.0, Unit::None),
-    ParamInfo::new("long", "Long", 0.0, 1.0, 0.0, Unit::Toggle),
-];
+static PARAMS: [ParamInfo; 2] = [ParamInfo::new("gain", "Gain", 0.0, 2.0, 1.0, Unit::None), ParamInfo::new("long", "Long", 0.0, 1.0, 0.0, Unit::Toggle)];
 static INFO: PluginInfo = PluginInfo::new("test.follows", "Follows", "test", "0", Category::Dynamics, &PARAMS);
 
 /// Samples of latency without and with "Long".

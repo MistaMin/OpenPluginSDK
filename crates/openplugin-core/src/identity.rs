@@ -184,11 +184,7 @@ impl std::error::Error for PinError {}
 const fn reserved(format: PinFormat, id: u32) -> bool {
     match format {
         PinFormat::Clap => id == CLAP_INVALID_PARAM_ID,
-        PinFormat::Vst3 => {
-            id > VST3_MAX_PARAM_ID
-                || id == VST3_BYPASS_PARAM_ID
-                || (id >= VST3_MIDI_PARAM_BASE && id - VST3_MIDI_PARAM_BASE < VST3_MIDI_PARAM_COUNT)
-        }
+        PinFormat::Vst3 => id > VST3_MAX_PARAM_ID || id == VST3_BYPASS_PARAM_ID || (id >= VST3_MIDI_PARAM_BASE && id - VST3_MIDI_PARAM_BASE < VST3_MIDI_PARAM_COUNT),
         // kAudioUnitParameterID has no reserved value; all ones is avoided as the "no id" of this module.
         PinFormat::Au => id == u32::MAX,
     }
@@ -210,11 +206,7 @@ fn format_pinned(params: &[ParamInfo], format: PinFormat) -> bool {
 /// `0..n`: the derived ids are not checked against the reserved ones (they
 /// were not before pins existed).
 pub fn param_host_ids(params: &[ParamInfo], format: PinFormat) -> Result<Vec<u32>, PinError> {
-    let ids: Vec<u32> = params
-        .iter()
-        .enumerate()
-        .map(|(index, p)| p.pins.numeric(format).unwrap_or(index.min(u32::MAX as usize) as u32))
-        .collect();
+    let ids: Vec<u32> = params.iter().enumerate().map(|(index, p)| p.pins.numeric(format).unwrap_or(index.min(u32::MAX as usize) as u32)).collect();
     if !format_pinned(params, format) {
         return Ok(ids);
     }
@@ -573,20 +565,14 @@ mod tests {
         let params = [p("a").with_host_id(9), p("b")];
         assert_eq!(param_host_ids(&params, PinFormat::Clap), Ok(vec![9, 1]));
         let clash = [p("a").with_host_id(1), p("b")];
-        assert_eq!(
-            param_host_ids(&clash, PinFormat::Clap),
-            Err(PinError::Duplicate { format: PinFormat::Clap, first: 0, second: 1, id: 1 })
-        );
+        assert_eq!(param_host_ids(&clash, PinFormat::Clap), Err(PinError::Duplicate { format: PinFormat::Clap, first: 0, second: 1, id: 1 }));
         assert!(ParamIdMap::new(&clash, PinFormat::Clap).is_identity());
     }
 
     #[test]
     fn reserved_and_duplicate_ids_are_refused_and_fall_back_to_positions() {
         let invalid = [p("a").with_clap_id(CLAP_INVALID_PARAM_ID), p("b")];
-        assert_eq!(
-            param_host_ids(&invalid, PinFormat::Clap),
-            Err(PinError::Reserved { format: PinFormat::Clap, index: 0, id: u32::MAX })
-        );
+        assert_eq!(param_host_ids(&invalid, PinFormat::Clap), Err(PinError::Reserved { format: PinFormat::Clap, index: 0, id: u32::MAX }));
         for id in [VST3_BYPASS_PARAM_ID, VST3_MIDI_PARAM_BASE, VST3_MIDI_PARAM_BASE + VST3_MIDI_PARAM_COUNT - 1, VST3_MAX_PARAM_ID + 1] {
             let params = [p("a").with_vst3_id(id)];
             assert_eq!(param_host_ids(&params, PinFormat::Vst3), Err(PinError::Reserved { format: PinFormat::Vst3, index: 0, id }));

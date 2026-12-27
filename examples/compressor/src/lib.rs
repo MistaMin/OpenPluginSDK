@@ -23,9 +23,7 @@ static PARAMS: [ParamInfo; 12] = [
     ParamInfo::new("input", "Input", -24.0, 24.0, 0.0, Unit::Db),
     ParamInfo::new("output", "Output", -24.0, 24.0, 0.0, Unit::Db),
 ];
-static INFO: PluginInfo =
-    PluginInfo::new("com.example.compressor", "Compressor", "Example", "1.0.0", Category::Dynamics, &PARAMS)
-        .with_editor(true);
+static INFO: PluginInfo = PluginInfo::new("com.example.compressor", "Compressor", "Example", "1.0.0", Category::Dynamics, &PARAMS).with_editor(true);
 
 fn index(id: &str) -> Option<usize> {
     PARAMS.iter().position(|p| p.id == id)
@@ -70,17 +68,27 @@ impl Default for Compressor {
 }
 
 impl Plugin for Compressor {
-    fn info(&self) -> &'static PluginInfo { &INFO }
-    fn note_ports(&self) -> NotePorts { NotePorts { input: false, output: false } }
-    fn state_is_parameters_only(&self) -> bool { true }
-    fn prepare(&mut self, sample_rate: f32, _: usize, _: usize) { self.rate = sample_rate; }
+    fn info(&self) -> &'static PluginInfo {
+        &INFO
+    }
+    fn note_ports(&self) -> NotePorts {
+        NotePorts { input: false, output: false }
+    }
+    fn state_is_parameters_only(&self) -> bool {
+        true
+    }
+    fn prepare(&mut self, sample_rate: f32, _: usize, _: usize) {
+        self.rate = sample_rate;
+    }
     fn reset(&mut self) {
         self.low = [0.0; 2];
         self.power = 0.0;
         self.reduction = 0.0;
         self.levels = Levels::default();
     }
-    fn param(&self, id: &str) -> Option<f32> { index(id).map(|i| self.values[i]) }
+    fn param(&self, id: &str) -> Option<f32> {
+        index(id).map(|i| self.values[i])
+    }
     fn set_param(&mut self, id: &str, value: f32) -> bool {
         let Some(i) = index(id) else { return false };
         self.values[i] = PARAMS[i].clamp(value);
@@ -88,8 +96,7 @@ impl Plugin for Compressor {
     }
 
     fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
-        let [threshold, ratio, knee, attack, release, makeup, detector, sc_hpf, auto_gain, mix, input, output] =
-            self.values;
+        let [threshold, ratio, knee, attack, release, makeup, detector, sc_hpf, auto_gain, mix, input, output] = self.values;
         let rate = self.rate;
         let smooth = |ms: f32| (-1000.0 / (ms * rate)).exp();
         let (attack, release) = (smooth(attack), smooth(release));
@@ -127,7 +134,9 @@ impl Plugin for Compressor {
         self.levels.reduction(most);
     }
 
-    fn meters(&self) -> MeterFrame { self.levels.frame() }
+    fn meters(&self) -> MeterFrame {
+        self.levels.frame()
+    }
 }
 
 // The editor starts here: 14 lines.
@@ -165,8 +174,7 @@ fn one_huge_sample_does_not_stop_the_compressor() {
         plugin.set_param("detector", detector);
         plugin.set_param("input", 24.0);
         for block in 0..250 {
-            let mut left: Vec<f32> =
-                (0..480).map(|n| 0.5 * (std::f32::consts::TAU * n as f32 / 48.0).sin()).collect();
+            let mut left: Vec<f32> = (0..480).map(|n| 0.5 * (std::f32::consts::TAU * n as f32 / 48.0).sin()).collect();
             if block == 49 {
                 left[479] = sample;
             }

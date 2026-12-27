@@ -17,14 +17,22 @@ impl KnobCtx {
     }
 }
 
-fn dir(a: f32) -> Point { Point::new(a.sin(), -a.cos()) }
+fn dir(a: f32) -> Point {
+    Point::new(a.sin(), -a.cos())
+}
 fn at(k: &KnobCtx, angle: f32, radius: f32) -> Point {
     let v = dir(angle);
     Point::new(k.c.x + v.x * radius, k.c.y + v.y * radius)
 }
-fn add(p: Point, o: Point) -> Point { Point::new(p.x + o.x, p.y + o.y) }
-fn mul(p: Point, s: f32) -> Point { Point::new(p.x * s, p.y * s) }
-fn ell(c: Point, radius: f32) -> Rect { Scene::ellipse_at(c, radius) }
+fn add(p: Point, o: Point) -> Point {
+    Point::new(p.x + o.x, p.y + o.y)
+}
+fn mul(p: Point, s: f32) -> Point {
+    Point::new(p.x * s, p.y * s)
+}
+fn ell(c: Point, radius: f32) -> Rect {
+    Scene::ellipse_at(c, radius)
+}
 fn rot(pivot: Point, p: Point, ang: f32) -> Point {
     let (s, co) = ang.sin_cos();
     let dx = p.x - pivot.x;
@@ -34,14 +42,24 @@ fn rot(pivot: Point, p: Point, ang: f32) -> Point {
 fn shift(pts: &[Point], dx: f32, dy: f32) -> Vec<Point> {
     pts.iter().map(|p| Point::new(p.x + dx, p.y + dy)).collect()
 }
-fn white_a(a: f32) -> Color { Color::rgba(255, 255, 255, (a.clamp(0.0, 1.0) * 255.0).round() as u32) }
-fn prop(a: f32) -> f32 { ((a / PI + 0.8) / 1.6).clamp(0.0, 1.0) }
-fn arc_ang(a: f32) -> f32 { a - std::f32::consts::FRAC_PI_2 }
+fn white_a(a: f32) -> Color {
+    Color::rgba(255, 255, 255, (a.clamp(0.0, 1.0) * 255.0).round() as u32)
+}
+fn prop(a: f32) -> f32 {
+    ((a / PI + 0.8) / 1.6).clamp(0.0, 1.0)
+}
+fn arc_ang(a: f32) -> f32 {
+    a - std::f32::consts::FRAC_PI_2
+}
 
 fn mark_colour(k: &KnobCtx, c: Color) -> Color {
     let b = c.perceived_brightness();
-    if k.dark_marks && b > 0.45 { return Color(0xff252a2d).with_alpha(c.alpha_f()); }
-    if !k.dark_marks && b < 0.30 { return Color(0xffe6eaec).with_alpha(c.alpha_f()); }
+    if k.dark_marks && b > 0.45 {
+        return Color(0xff252a2d).with_alpha(c.alpha_f());
+    }
+    if !k.dark_marks && b < 0.30 {
+        return Color(0xffe6eaec).with_alpha(c.alpha_f());
+    }
     c
 }
 fn disc(s: &mut Scene, k: &KnobCtx, radius: f32, top: Color, bottom: Color) {
@@ -128,7 +146,9 @@ fn stroke_wedge(s: &mut Scene, k: &KnobCtx, base_half: f32, tip: f32, tip_half: 
     s.stroke_poly(wedge_pts(k, base_half, tip, tip_half, angle), col, w, true);
 }
 fn arc_stroke(s: &mut Scene, k: &KnobCtx, rad: f32, from: f32, to: f32, w: f32, col: Color) {
-    if to <= from + 0.001 { return; }
+    if to <= from + 0.001 {
+        return;
+    }
     s.stroke_arc(k.c, rad, arc_ang(from), arc_ang(to), col, w);
 }
 fn poly_n(k: &KnobCtx, n: i32, radius: f32, a0: f32) -> Vec<Point> {
@@ -185,10 +205,14 @@ fn wood_knob(s: &mut Scene, k: &KnobCtx, side1: Color, side2: Color, top1: Color
 }
 fn chamfer(c: Point, r: f32, ch: f32) -> Vec<Point> {
     vec![
-        Point::new(c.x - r + ch, c.y - r), Point::new(c.x + r - ch, c.y - r),
-        Point::new(c.x + r, c.y - r + ch), Point::new(c.x + r, c.y + r - ch),
-        Point::new(c.x + r - ch, c.y + r), Point::new(c.x - r + ch, c.y + r),
-        Point::new(c.x - r, c.y + r - ch), Point::new(c.x - r, c.y - r + ch),
+        Point::new(c.x - r + ch, c.y - r),
+        Point::new(c.x + r - ch, c.y - r),
+        Point::new(c.x + r, c.y - r + ch),
+        Point::new(c.x + r, c.y + r - ch),
+        Point::new(c.x + r - ch, c.y + r),
+        Point::new(c.x - r + ch, c.y + r),
+        Point::new(c.x - r, c.y + r - ch),
+        Point::new(c.x - r, c.y - r + ch),
     ]
 }
 fn half_beak(k: &KnobCtx, tip: f32, tip_in: f32, side: f32, base: f32, sign: f32) -> Vec<Point> {
@@ -284,10 +308,14 @@ pub fn draw_a(s: &mut Scene, k: &KnobCtx) {
     let lug_b = at(k, k.a - 1.72, r);
     fill_wedge(s, k, r * 0.92, k.r * 0.97, k.r * 0.20, k.a, Color(0xfff5f7f8), Color(0xff757d82));
     disc(s, k, r, Color(0xfff5f7f8), Color(0xff757d82));
-    for l in [lug_a, lug_b] { s.fill_ellipse(ell(l, r * 0.17), Color(0xfff5f7f8), Color(0xff757d82)); }
+    for l in [lug_a, lug_b] {
+        s.fill_ellipse(ell(l, r * 0.17), Color(0xfff5f7f8), Color(0xff757d82));
+    }
     bevel_rim(s, k, r, Color(0x88ffffff), Color(0x66000000), 1.0);
     stroke_wedge(s, k, r * 0.92, k.r * 0.97, k.r * 0.20, k.a, Color(0xff222527), 0.8);
-    for l in [lug_a, lug_b] { s.stroke_ellipse(ell(l, r * 0.17), Color(0xff222527), 0.7); }
+    for l in [lug_a, lug_b] {
+        s.stroke_ellipse(ell(l, r * 0.17), Color(0xff222527), 0.7);
+    }
     rim(s, k, r * 0.90, Color(0x55000000), 1.2);
     let c = r * 0.86;
     disc(s, k, c, k.accent.brighter(0.18), k.accent.darker(0.35));
@@ -341,14 +369,20 @@ pub fn draw_mtl(s: &mut Scene, k: &KnobCtx) {
     bevel_rim(s, k, r, Color(0x99ffffff), Color(0x77000000), 1.1);
     disc(s, k, t, Color(0xfffafbfb), Color(0xff8c9498));
     anisotropic_sheen(s, k, t, 0.32);
-    for i in 1..=7 { rim(s, k, t * i as f32 / 7.2, Color(0x18000000), 0.55); }
+    for i in 1..=7 {
+        rim(s, k, t * i as f32 / 7.2, Color(0x18000000), 0.55);
+    }
     bevel_rim(s, k, t, Color(0xaaffffff), Color(0x66000000), 1.0);
     gloss(s, k, t, 0.18);
     grub_screw(s, k, add(k.c, Point::new(r * 0.62, r * 0.60)), k.r * 0.048, 0.785, Color(0xff3a3f44));
     line(s, k, t * 0.10, t * 0.98, k.r * 0.065, k.accent.darker(0.35), k.a);
 }
-pub fn draw_wd(s: &mut Scene, k: &KnobCtx) { wood_knob(s, k, Color(0xffa97444), Color(0xff3e2412), Color(0xffc08855), Color(0xff6d4421), Color(0x40301808)); }
-pub fn draw_mpl(s: &mut Scene, k: &KnobCtx) { wood_knob(s, k, Color(0xffe6c590), Color(0xff9a7442), Color(0xfff3dcb0), Color(0xffc29a64), Color(0x387a5428)); }
+pub fn draw_wd(s: &mut Scene, k: &KnobCtx) {
+    wood_knob(s, k, Color(0xffa97444), Color(0xff3e2412), Color(0xffc08855), Color(0xff6d4421), Color(0x40301808));
+}
+pub fn draw_mpl(s: &mut Scene, k: &KnobCtx) {
+    wood_knob(s, k, Color(0xffe6c590), Color(0xff9a7442), Color(0xfff3dcb0), Color(0xffc29a64), Color(0x387a5428));
+}
 pub fn draw_bk(s: &mut Scene, k: &KnobCtx) {
     let r = k.r * 0.88;
     let t = k.r * 0.60;
@@ -476,7 +510,9 @@ pub fn draw_seg(s: &mut Scene, k: &KnobCtx) {
         let t = (-0.8 + 1.6 * f) * PI;
         let lit = f <= p + 0.5 / n as f32;
         let col = if f > 0.88 { Color(0xffe4412c) } else { k.accent };
-        if lit { s.line(at(k, t, k.r * 0.70), at(k, t, k.r * 0.99), col.with_alpha(0.28), w * 1.7); }
+        if lit {
+            s.line(at(k, t, k.r * 0.70), at(k, t, k.r * 0.99), col.with_alpha(0.28), w * 1.7);
+        }
         s.line(at(k, t, k.r * 0.74), at(k, t, k.r * 0.96), if lit { col } else { col.with_alpha(0.13) }, w);
     }
     let r = k.r * 0.60;
@@ -499,7 +535,9 @@ pub fn draw_vfd(s: &mut Scene, k: &KnobCtx) {
         let t = (-0.8 + 1.6 * f) * PI;
         let outer = k.r * (0.40 + 0.46 * f);
         let lit = f <= p + 0.5 / n as f32;
-        if lit { s.line(at(k, t, k.r * 0.22), at(k, t, outer), k.accent.with_alpha(0.25), 3.0); }
+        if lit {
+            s.line(at(k, t, k.r * 0.22), at(k, t, outer), k.accent.with_alpha(0.25), 3.0);
+        }
         s.line(at(k, t, k.r * 0.22), at(k, t, outer), if lit { k.accent.brighter(0.2) } else { k.accent.with_alpha(0.16) }, 1.1);
     }
     rim(s, k, k.r * 0.16, k.accent.with_alpha(0.5), 1.0);
@@ -555,7 +593,12 @@ pub fn draw_lvr(s: &mut Scene, k: &KnobCtx) {
     let mark_c = Point::new(k.c.x, k.c.y - k.r * 0.74);
     let hw = k.r * 0.045;
     let hh = k.r * 0.17;
-    let rect = [Point::new(mark_c.x - hw, mark_c.y - hh), Point::new(mark_c.x + hw, mark_c.y - hh), Point::new(mark_c.x + hw, mark_c.y + hh), Point::new(mark_c.x - hw, mark_c.y + hh)];
+    let rect = [
+        Point::new(mark_c.x - hw, mark_c.y - hh),
+        Point::new(mark_c.x + hw, mark_c.y - hh),
+        Point::new(mark_c.x + hw, mark_c.y + hh),
+        Point::new(mark_c.x - hw, mark_c.y + hh),
+    ];
     s.fill_poly(rect.into_iter().map(|p| rot(k.c, p, k.a)).collect(), k.accent, k.accent);
     disc(s, k, k.r * 0.32, Color(0xff45484c), Color(0xff08090a));
     bevel_rim(s, k, k.r * 0.32, Color(0x66ffffff), Color(0x88000000), 1.0);
@@ -591,7 +634,9 @@ pub fn draw_knl(s: &mut Scene, k: &KnobCtx) {
     grub_screw(s, k, add(k.c, Point::new(r * 0.62, r * 0.60)), k.r * 0.048, 0.785, Color(0xff383d42));
     disc(s, k, c, Color(0xffffffff), Color(0xff8a9296));
     anisotropic_sheen(s, k, c, 0.28);
-    for i in 1..=6 { rim(s, k, c * i as f32 / 6.2, Color(0x18000000), 0.5); }
+    for i in 1..=6 {
+        rim(s, k, c * i as f32 / 6.2, Color(0x18000000), 0.5);
+    }
     bevel_rim(s, k, c, Color(0xaaffffff), Color(0x66000000), 0.9);
     line(s, k, c * 0.08, c * 0.96, k.r * 0.07, k.accent.darker(0.4), k.a);
 }
@@ -768,7 +813,9 @@ pub fn draw_led(s: &mut Scene, k: &KnobCtx) {
         let lit = f <= p + 0.5 / n as f32;
         let pt = at(k, (-0.8 + 1.6 * f) * PI, k.r * 0.86);
         let d = k.r * 0.10;
-        if lit { s.fill_ellipse_solid(ell(pt, d), k.accent.with_alpha(0.3)); }
+        if lit {
+            s.fill_ellipse_solid(ell(pt, d), k.accent.with_alpha(0.3));
+        }
         s.fill_ellipse_solid(ell(pt, d * 0.5), if lit { k.accent.brighter(0.3) } else { k.accent.with_alpha(0.16) });
     }
     let r = k.r * 0.66;
@@ -870,7 +917,9 @@ pub fn draw_ebn(s: &mut Scene, k: &KnobCtx) {
     let c = k.r * 0.86 * 0.80 * 0.46;
     disc(s, k, c, Color(0xfff1d98a), Color(0xff8a6218));
     rim(s, k, c, Color(0xff4a3208), 1.0);
-    for i in 1..=3 { rim(s, k, c * i as f32 / 3.2, Color(0x44000000), 0.5); }
+    for i in 1..=3 {
+        rim(s, k, c * i as f32 / 3.2, Color(0x44000000), 0.5);
+    }
     gloss(s, k, c, 0.25);
 }
 pub fn draw_wnt(s: &mut Scene, k: &KnobCtx) {

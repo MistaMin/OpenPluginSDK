@@ -13,9 +13,7 @@ fn tone(fs: f32, f: f32, partials: &[(f32, f32)], n: usize, phase: f32) -> Vec<f
             let t = i as f64 / f64::from(fs);
             partials
                 .iter()
-                .map(|&(mult, amp)| {
-                    amp * (2.0 * std::f64::consts::PI * f64::from(f * mult) * t + f64::from(phase) * f64::from(mult)).sin() as f32
-                })
+                .map(|&(mult, amp)| amp * (2.0 * std::f64::consts::PI * f64::from(f * mult) * t + f64::from(phase) * f64::from(mult)).sin() as f32)
                 .sum::<f32>()
         })
         .collect()
@@ -99,7 +97,10 @@ fn missing_fundamental_is_found() {
             if f * 6.0 > fs * 0.45 {
                 continue;
             }
-            for (d, w) in [(&mut YinDetector::new(fs, 50.0, 2200.0) as &mut dyn PitchDetector, &mut worst_y), (&mut MpmDetector::new(fs, 50.0, 2200.0), &mut worst_m)] {
+            for (d, w) in [
+                (&mut YinDetector::new(fs, 50.0, 2200.0) as &mut dyn PitchDetector, &mut worst_y),
+                (&mut MpmDetector::new(fs, 50.0, 2200.0), &mut worst_m),
+            ] {
                 let x = tone(fs, f, &h, d.window() + 256, 0.4);
                 let p = d.detect(&x);
                 let e = cents(p.frequency, f).abs();

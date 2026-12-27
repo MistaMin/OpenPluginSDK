@@ -318,10 +318,7 @@ mod mac {
             run_until(
                 || {
                     tips(&rig).iter().zip(want(&lay2)).all(|((r, _), w)| {
-                        (r[0] as f32 - w.0).abs() < 1e-3
-                            && (r[1] as f32 - w.1).abs() < 1e-3
-                            && (r[2] as f32 - w.2).abs() < 1e-3
-                            && (r[3] as f32 - w.3).abs() < 1e-3
+                        (r[0] as f32 - w.0).abs() < 1e-3 && (r[1] as f32 - w.1).abs() < 1e-3 && (r[2] as f32 - w.2).abs() < 1e-3 && (r[3] as f32 - w.3).abs() < 1e-3
                     })
                 },
                 5.0,
@@ -519,15 +516,19 @@ mod mac {
 
     /// Runs the main run loop in short slices until `done` holds or `max` seconds pass.
     /// A loaded machine (a CI runner) can take several ticks to deliver an answer.
-    unsafe fn run_until(mut done: impl FnMut() -> bool, max: f64) { unsafe {
-        let start = std::time::Instant::now();
-        while !done() && start.elapsed().as_secs_f64() < max {
-            run_loop(0.05);
+    unsafe fn run_until(mut done: impl FnMut() -> bool, max: f64) {
+        unsafe {
+            let start = std::time::Instant::now();
+            while !done() && start.elapsed().as_secs_f64() < max {
+                run_loop(0.05);
+            }
         }
-    }}
+    }
 
-    unsafe fn send_types(panel: Id) -> Vec<String> { unsafe {
-        let types = id_of(panel, c"allowedFileTypes");
-        (0..count_of(types)).map(|i| text(array_item(types, i))).collect()
-    }}
+    unsafe fn send_types(panel: Id) -> Vec<String> {
+        unsafe {
+            let types = id_of(panel, c"allowedFileTypes");
+            (0..count_of(types)).map(|i| text(array_item(types, i))).collect()
+        }
+    }
 }

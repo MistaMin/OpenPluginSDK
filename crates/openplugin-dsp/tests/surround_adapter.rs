@@ -5,13 +5,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use openplugin_core::{
-    Category, Expression, ExpressionSet, IoConfig, MpeZones, NoteRef, ParamInfo, Plugin,
-    PluginInfo, SpeakerLayout, Tail, TrackInfo, Unit, VoiceInfo,
-};
-use openplugin_dsp::{
-    Downmix, DownmixTarget, LfeMode, LinkedDetector, MixSettings, SurroundAdapter,
-};
+use openplugin_core::{Category, Expression, ExpressionSet, IoConfig, MpeZones, NoteRef, ParamInfo, Plugin, PluginInfo, SpeakerLayout, Tail, TrackInfo, Unit, VoiceInfo};
+use openplugin_dsp::{Downmix, DownmixTarget, LfeMode, LinkedDetector, MixSettings, SurroundAdapter};
 use openplugin_testing::{alloc, conformance, Check, Options, Status};
 
 openplugin_testing::install_allocator!();
@@ -22,14 +17,7 @@ static PARAMS: [ParamInfo; 3] = [
     ParamInfo::new("ratio", "Ratio", 1.0, 20.0, 4.0, Unit::Ratio),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "test.gain-comp",
-    "Test Gain Comp",
-    "test",
-    "0",
-    Category::Dynamics,
-    &PARAMS,
-);
+static INFO: PluginInfo = PluginInfo::new("test.gain-comp", "Test Gain Comp", "test", "0", Category::Dynamics, &PARAMS);
 
 const MONO: IoConfig = IoConfig { input: SpeakerLayout::Mono, output: SpeakerLayout::Mono, sidechain: None };
 static STEREO_ONLY: &[IoConfig] = &[IoConfig::STEREO];
@@ -200,14 +188,7 @@ where
 
 /// Run the engines by hand: one per pair, one per other non-LFE channel (and
 /// the LFE when processed), the same chunking and detector exchange.
-fn run_by_hand(
-    layout: SpeakerLayout,
-    lfe: LfeMode,
-    mono_engines: bool,
-    link: Option<usize>,
-    params: &[(&str, f32)],
-    input: &[Vec<f32>],
-) -> Vec<Vec<f32>> {
+fn run_by_hand(layout: SpeakerLayout, lfe: LfeMode, mono_engines: bool, link: Option<usize>, params: &[(&str, f32)], input: &[Vec<f32>]) -> Vec<Vec<f32>> {
     let mut engines: Vec<(Vec<usize>, Comp, bool)> = Vec::new();
     let new = |dup: bool| {
         let mut p = Comp::new(mono_engines);
@@ -316,7 +297,13 @@ fn publishes_inner_layouts_then_the_surround_ones() {
     assert_eq!(l.len(), 3);
     assert!(l.contains(&IoConfig { input: SpeakerLayout::Surround714, output: SpeakerLayout::Stereo, sidechain: None }));
     // Same options, same pooled slice.
-    assert!(std::ptr::eq(l, SurroundAdapter::new(comp).surround_layouts(&[SpeakerLayout::Surround51]).fold_layouts(&[SpeakerLayout::Surround714]).supported_layouts()));
+    assert!(std::ptr::eq(
+        l,
+        SurroundAdapter::new(comp)
+            .surround_layouts(&[SpeakerLayout::Surround51])
+            .fold_layouts(&[SpeakerLayout::Surround714])
+            .supported_layouts()
+    ));
     let mut c = SurroundAdapter::new(comp);
     assert!(!c.set_layout(surround(SpeakerLayout::Surround61)));
 }
@@ -526,9 +513,7 @@ fn fold_settings_change_the_downmix() {
     let layout = SpeakerLayout::Surround51;
     let config = IoConfig { input: layout, output: SpeakerLayout::Stereo, sidechain: None };
     let input: Vec<Vec<f32>> = (0..6).map(|c| vec![if c == 2 { 0.01 } else { 0.0 }; 64]).collect();
-    let mut a = SurroundAdapter::new(comp)
-        .fold_layouts(&[layout])
-        .fold_settings(MixSettings { centre_db: 0.0, ..MixSettings::default() });
+    let mut a = SurroundAdapter::new(comp).fold_layouts(&[layout]).fold_settings(MixSettings { centre_db: 0.0, ..MixSettings::default() });
     adapted(&mut a, config, &[("thresh", 0.0)]);
     let mut io = input.clone();
     a.process(&mut openplugin_core::ChannelsMut::new(&mut io), 64);
@@ -541,11 +526,7 @@ fn options() -> Options {
 
 #[test]
 fn adapted_plugin_passes_the_conformance_kit() {
-    let make = || {
-        SurroundAdapter::new(comp)
-            .linked()
-            .fold_layouts(&[SpeakerLayout::Surround51, SpeakerLayout::Surround714])
-    };
+    let make = || SurroundAdapter::new(comp).linked().fold_layouts(&[SpeakerLayout::Surround51, SpeakerLayout::Surround714]);
     let report = conformance(make, options());
     println!("{report}");
     report.assert_pass();

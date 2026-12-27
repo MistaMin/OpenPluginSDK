@@ -14,10 +14,7 @@ static PARAMS: [ParamInfo; 2] = [
     ParamInfo::new("panic", "Panic", 0.0, 1.0, 0.0, Unit::None).with_flags(ParamFlags::MOMENTARY),
 ];
 static INFO: PluginInfo = PluginInfo::new("com.example.settles", "Settles", "Example", "1", Category::Utility, &PARAMS);
-static LAYOUTS: [IoConfig; 2] = [
-    IoConfig::STEREO,
-    IoConfig { input: SpeakerLayout::Mono, output: SpeakerLayout::Mono, sidechain: None },
-];
+static LAYOUTS: [IoConfig; 2] = [IoConfig::STEREO, IoConfig { input: SpeakerLayout::Mono, output: SpeakerLayout::Mono, sidechain: None }];
 
 thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };

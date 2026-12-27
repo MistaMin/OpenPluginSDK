@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use openplugin_core::identity::{param_aax_ids, state_is_keyed};
 use openplugin_core::{
-    sample_rate_supported, AaxIds, AuIds, Category, EditorState, Expression, HostSpace, IoConfig, MeterRelay, NotePorts, ParamFlags,
-    ParamIdMap, ParamInfo, PinFormat, PluginInfo, PortKind, SessionData, SpeakerLayout, Taper, Unit, Vst3Ids,
+    sample_rate_supported, AaxIds, AuIds, Category, EditorState, Expression, HostSpace, IoConfig, MeterRelay, NotePorts, ParamFlags, ParamIdMap, ParamInfo, PinFormat,
+    PluginInfo, PortKind, SessionData, SpeakerLayout, Taper, Unit, Vst3Ids,
 };
 
 use crate::{HostSession, Plugin};
@@ -18,11 +18,9 @@ use crate::{HostSession, Plugin};
 /// Version of the whole `op_shell_*` ABI. Additions raise it; see docs/SHELL.md.
 pub const ABI: u32 = 13;
 pub use crate::block::{
-    OpEvent, OpMidiEvent, OpProcess, OpTransport, EVENT_MIDI, EVENT_NOTE_OFF, EVENT_NOTE_ON,
-    EVENT_NOTE_EXPRESSION, EVENT_NOTE_OFF_ID, EVENT_NOTE_ON_ID, NOTE_ANY,
-    EVENT_PARAM_NORMALIZED, EVENT_PARAM_PLAIN, MAX_EVENTS, MAX_MIDI_OUT, TRANSPORT_HAS_BEATS,
-    TRANSPORT_HAS_SECONDS, TRANSPORT_HAS_SIGNATURE, TRANSPORT_HAS_TEMPO, TRANSPORT_PLAYING,
-    TRANSPORT_RECORDING,
+    OpEvent, OpMidiEvent, OpProcess, OpTransport, EVENT_MIDI, EVENT_NOTE_OFF, EVENT_NOTE_ON, EVENT_NOTE_EXPRESSION, EVENT_NOTE_OFF_ID, EVENT_NOTE_ON_ID, NOTE_ANY,
+    EVENT_PARAM_NORMALIZED, EVENT_PARAM_PLAIN, MAX_EVENTS, MAX_MIDI_OUT, TRANSPORT_HAS_BEATS, TRANSPORT_HAS_SECONDS, TRANSPORT_HAS_SIGNATURE, TRANSPORT_HAS_TEMPO,
+    TRANSPORT_PLAYING, TRANSPORT_RECORDING,
 };
 
 /// [`track_info_from_abi`] flags: the track is a return, a bus, the master.
@@ -150,12 +148,7 @@ fn mix(text: &str, salt: u64) -> [u8; 16] {
 }
 
 fn fourcc(bytes: &[u8]) -> u32 {
-    u32::from_le_bytes([
-        bytes[0] | 0x20,
-        bytes[1] | 0x20,
-        bytes[2] | 0x20,
-        bytes[3] | 0x20,
-    ])
+    u32::from_le_bytes([bytes[0] | 0x20, bytes[1] | 0x20, bytes[2] | 0x20, bytes[3] | 0x20])
 }
 
 fn plugin_info<P: Plugin + Default>() -> &'static PluginInfo {
@@ -354,11 +347,7 @@ pub fn meter_relay(ptr: *const ShellInstance) -> Option<Arc<MeterRelay>> {
 /// # Safety
 /// `ptr` is null or a live [`ShellInstance`].
 pub unsafe fn tail_seconds(ptr: *const ShellInstance) -> f64 {
-    if ptr.is_null() {
-        0.0
-    } else {
-        unsafe { (*ptr).ffi.tail_seconds() }
-    }
+    if ptr.is_null() { 0.0 } else { unsafe { (*ptr).ffi.tail_seconds() } }
 }
 
 /// Blocks of `ptr` passed dry by its gate ([`HostSession::dry_blocks`]); 0 for a pointer that
@@ -392,9 +381,7 @@ pub fn kind<P: Plugin + Default>() -> u32 {
     let info = plugin.info();
     if info.is_instrument || info.category == Category::Instrument {
         KIND_INSTRUMENT
-    } else if plugin_note_ports::<P>().output
-        && plugin_layouts::<P>().iter().all(|l| l.output == SpeakerLayout::Absent)
-    {
+    } else if plugin_note_ports::<P>().output && plugin_layouts::<P>().iter().all(|l| l.output == SpeakerLayout::Absent) {
         KIND_NOTE_EFFECT
     } else {
         KIND_EFFECT
@@ -487,11 +474,7 @@ pub unsafe fn set_layout(ptr: *mut ShellInstance, index: u32) -> u32 {
 /// # Safety
 /// `ptr` is null or a live [`ShellInstance`].
 pub unsafe fn layout_selected(ptr: *mut ShellInstance) -> u32 {
-    if ptr.is_null() {
-        0
-    } else {
-        unsafe { (*ptr).ffi.layout_index() }
-    }
+    if ptr.is_null() { 0 } else { unsafe { (*ptr).ffi.layout_index() } }
 }
 
 /// A [`TrackInfo`](openplugin_core::TrackInfo) from the ABI's arguments: `name` is a
@@ -589,14 +572,7 @@ pub unsafe fn session_data_attach(ptr: *mut ShellInstance, data: *const std::ffi
 /// # Safety
 /// `data` is null or live from [`session_data_new`]; `blob` is readable for `length` bytes;
 /// `out` is null or writable for `capacity` bytes; `needed` is null or writable.
-pub unsafe fn session_data_compose(
-    data: *const std::ffi::c_void,
-    blob: *const u8,
-    length: u32,
-    out: *mut u8,
-    capacity: u32,
-    needed: *mut u32,
-) -> u32 {
+pub unsafe fn session_data_compose(data: *const std::ffi::c_void, blob: *const u8, length: u32, out: *mut u8, capacity: u32, needed: *mut u32) -> u32 {
     if data.is_null() || blob.is_null() || (out.is_null() && capacity > 0) {
         return 0;
     }
@@ -654,9 +630,7 @@ pub unsafe fn process_events(ptr: *mut ShellInstance, args: *const OpProcess) ->
     if ptr.is_null() || args.is_null() {
         return 0;
     }
-    let ran = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe {
-        (*ptr).ffi.process_block(&*args)
-    }));
+    let ran = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe { (*ptr).ffi.process_block(&*args) }));
     if ran.is_err() {
         unsafe { silence_outputs(&*args) };
     }
@@ -687,20 +661,14 @@ pub unsafe fn midi_out(ptr: *mut ShellInstance, out: *mut OpMidiEvent, capacity:
     if ptr.is_null() {
         return 0;
     }
-    let got = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe {
-        (*ptr).ffi.pull_midi_out(out, capacity)
-    }));
+    let got = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe { (*ptr).ffi.pull_midi_out(out, capacity) }));
     got.unwrap_or(0)
 }
 
 /// # Safety
 /// `ptr` is null or a live [`ShellInstance`].
 pub unsafe fn midi_dropped(ptr: *const ShellInstance) -> u32 {
-    if ptr.is_null() {
-        0
-    } else {
-        unsafe { (*ptr).ffi.take_midi_dropped() }
-    }
+    if ptr.is_null() { 0 } else { unsafe { (*ptr).ffi.take_midi_dropped() } }
 }
 
 fn category_name(category: Category) -> &'static str {
@@ -749,10 +717,7 @@ fn flags_of(param: &ParamInfo, steps: u32) -> u32 {
     if param.taper == Taper::Log && param.min > 0.0 {
         flags |= PARAM_LOG;
     }
-    if steps > 1
-        || param.flags.contains(ParamFlags::STEPPED)
-        || matches!(param.unit, Unit::Choice | Unit::Toggle)
-    {
+    if steps > 1 || param.flags.contains(ParamFlags::STEPPED) || matches!(param.unit, Unit::Choice | Unit::Toggle) {
         flags |= PARAM_DISCRETE;
     }
     if param.flags.contains(ParamFlags::AUTOMATABLE) {
@@ -766,7 +731,11 @@ fn fill_desc(param: &ParamInfo, out: &mut OpParamDesc) {
     let normalized = param.normalized_in.contains(HostSpace::SHELLS);
     let steps = if normalized { 0 } else { steps_of(param) };
     let (min, max, default) = param.host_range(HostSpace::SHELLS);
-    let flags = if normalized { flags_of(param, steps) & !(PARAM_LOG | PARAM_DISCRETE) } else { flags_of(param, steps) };
+    let flags = if normalized {
+        flags_of(param, steps) & !(PARAM_LOG | PARAM_DISCRETE)
+    } else {
+        flags_of(param, steps)
+    };
     *out = OpParamDesc {
         min: f64::from(min),
         max: f64::from(max),
@@ -868,11 +837,7 @@ pub fn to_plain<P: Plugin + Default>(index: u32, normalized: f64) -> f64 {
     let Some(param) = plugin_info::<P>().params.get(index as usize) else {
         return f64::NAN;
     };
-    let travel = if normalized.is_finite() {
-        normalized as f32
-    } else {
-        0.0
-    };
+    let travel = if normalized.is_finite() { normalized as f32 } else { 0.0 };
     f64::from(param.to_host(HostSpace::SHELLS, param.from_normalized(travel)))
 }
 
@@ -911,12 +876,10 @@ pub unsafe fn param_format<P: Plugin + Default>(index: u32, plain: f64, buf: *mu
 /// # Safety
 /// `buf` is null or points to `cap` writable bytes.
 unsafe fn param_format_of(info: &PluginInfo, index: u32, plain: f64, buf: *mut u8, cap: usize) -> usize {
-    let text = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        info.params.get(index as usize).map(|param| param.format(display_value(param, plain)))
-    }))
-    .ok()
-    .flatten()
-    .unwrap_or_default();
+    let text = std::panic::catch_unwind(AssertUnwindSafe(|| info.params.get(index as usize).map(|param| param.format(display_value(param, plain)))))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     unsafe { copy_text(&text, buf, cap) }
 }
 
@@ -955,10 +918,7 @@ unsafe fn copy_text(text: &str, buf: *mut u8, cap: usize) -> usize {
 /// # Safety
 /// `buf` is null or points to `cap` writable bytes.
 pub unsafe fn param_group<P: Plugin + Default>(index: u32, buf: *mut u8, cap: usize) -> usize {
-    let group = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        plugin_info::<P>().params.get(index as usize).map_or("", |param| param.host_group())
-    }))
-    .unwrap_or("");
+    let group = std::panic::catch_unwind(AssertUnwindSafe(|| plugin_info::<P>().params.get(index as usize).map_or("", |param| param.host_group()))).unwrap_or("");
     unsafe { copy_text(group, buf, cap) }
 }
 
@@ -990,9 +950,7 @@ unsafe fn param_parse_of(info: &PluginInfo, index: u32, text: *const std::ffi::c
     let Ok(text) = std::str::from_utf8(bytes) else {
         return 0;
     };
-    let parsed = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        info.params.get(index as usize).and_then(|param| param.parse(text))
-    }));
+    let parsed = std::panic::catch_unwind(AssertUnwindSafe(|| info.params.get(index as usize).and_then(|param| param.parse(text))));
     match parsed {
         Ok(Some(value)) if value.is_finite() => {
             let param = &info.params[index as usize];
@@ -1165,11 +1123,7 @@ pub unsafe fn instance_param_parse<P: Plugin + Default>(ptr: *const ShellInstanc
 /// # Safety
 /// `ptr` is null or a live [`ShellInstance`].
 pub unsafe fn max_latency(ptr: *const ShellInstance) -> u32 {
-    if ptr.is_null() {
-        0
-    } else {
-        unsafe { (*ptr).ffi.max_latency() }
-    }
+    if ptr.is_null() { 0 } else { unsafe { (*ptr).ffi.max_latency() } }
 }
 
 /// `op_shell_latency_now`: the latency as of the last block, without counting
@@ -1180,11 +1134,7 @@ pub unsafe fn max_latency(ptr: *const ShellInstance) -> u32 {
 /// # Safety
 /// `ptr` is null or a live [`ShellInstance`].
 pub unsafe fn latency_now(ptr: *const ShellInstance) -> u32 {
-    if ptr.is_null() {
-        0
-    } else {
-        unsafe { (*ptr).ffi.latency_now() }
-    }
+    if ptr.is_null() { 0 } else { unsafe { (*ptr).ffi.latency_now() } }
 }
 
 pub fn create<P: Plugin + Default>(rate: f64, max_block: u32, channels: u32) -> *mut ShellInstance {
@@ -1267,11 +1217,7 @@ pub unsafe fn reset(ptr: *mut ShellInstance) {
 /// # Safety
 /// `ptr` is null or a live [`ShellInstance`].
 pub unsafe fn latency(ptr: *const ShellInstance) -> u32 {
-    if ptr.is_null() {
-        0
-    } else {
-        unsafe { (*ptr).ffi.latency() }
-    }
+    if ptr.is_null() { 0 } else { unsafe { (*ptr).ffi.latency() } }
 }
 
 /// What changed since the last call ([`CHANGE_LATENCY`], [`CHANGE_PARAM_INFO`]);
@@ -1281,11 +1227,7 @@ pub unsafe fn latency(ptr: *const ShellInstance) -> u32 {
 /// # Safety
 /// `ptr` is null or a live [`ShellInstance`].
 pub unsafe fn take_changes(ptr: *const ShellInstance) -> u32 {
-    if ptr.is_null() {
-        0
-    } else {
-        unsafe { (*ptr).ffi.take_changes() }
-    }
+    if ptr.is_null() { 0 } else { unsafe { (*ptr).ffi.take_changes() } }
 }
 
 /// # Safety
@@ -1300,11 +1242,7 @@ pub unsafe fn set_plain(ptr: *mut ShellInstance, index: u32, plain: f32) -> u32 
 /// # Safety
 /// `ptr` is null or a live [`ShellInstance`].
 pub unsafe fn get_plain(ptr: *const ShellInstance, index: u32) -> f32 {
-    if ptr.is_null() {
-        0.0
-    } else {
-        unsafe { (*ptr).ffi.load_host(index as usize) }
-    }
+    if ptr.is_null() { 0.0 } else { unsafe { (*ptr).ffi.load_host(index as usize) } }
 }
 
 /// # Safety
@@ -1319,11 +1257,7 @@ pub unsafe fn set_normalized(ptr: *mut ShellInstance, index: u32, normalized: f3
 /// # Safety
 /// `ptr` is null or a live [`ShellInstance`].
 pub unsafe fn get_normalized(ptr: *const ShellInstance, index: u32) -> f32 {
-    if ptr.is_null() {
-        0.0
-    } else {
-        unsafe { (*ptr).ffi.load_normalized(index as usize) }
-    }
+    if ptr.is_null() { 0.0 } else { unsafe { (*ptr).ffi.load_normalized(index as usize) } }
 }
 
 /// [`save_state`] result: the state was written.
@@ -1415,14 +1349,7 @@ pub unsafe fn load_foreign_state(ptr: *mut ShellInstance, kind: u32, data: *cons
 /// # Safety
 /// Pointers are null or address `frames` floats. An input may alias an output.
 /// A null right pointer is mono. `ptr` is a live [`ShellInstance`].
-pub unsafe fn process(
-    ptr: *mut ShellInstance,
-    in_left: *const f32,
-    in_right: *const f32,
-    out_left: *mut f32,
-    out_right: *mut f32,
-    frames: u32,
-) -> u32 {
+pub unsafe fn process(ptr: *mut ShellInstance, in_left: *const f32, in_right: *const f32, out_left: *mut f32, out_right: *mut f32, frames: u32) -> u32 {
     if ptr.is_null() {
         return 0;
     }
@@ -1430,7 +1357,11 @@ pub unsafe fn process(
         return 0;
     }
     let tracing = trace::on();
-    let input = if tracing { unsafe { trace::peak(in_left, frames).max(trace::peak(in_right, frames)) } } else { 0.0 };
+    let input = if tracing {
+        unsafe { trace::peak(in_left, frames).max(trace::peak(in_right, frames)) }
+    } else {
+        0.0
+    };
     let inputs = [in_left, in_right];
     let outputs = [out_left, out_right];
     let args = OpProcess {
@@ -1488,9 +1419,7 @@ pub mod trace {
 
     /// The file stem for a plugin: `My Plugin` is `my-plugin`.
     pub fn stem(name: &str) -> String {
-        name.chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
-            .collect()
+        name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect()
     }
 
     pub(super) fn created(info: &'static PluginInfo, instance: usize) {
@@ -1561,10 +1490,7 @@ pub mod trace {
             return;
         }
         let Some((path, info)) = LOG.get() else { return };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
         if now.saturating_sub(LAST_WRITE.load(Ordering::Relaxed)) < 250 {
             return;
         }
@@ -1610,14 +1536,7 @@ mod tests {
         ParamInfo::new("warm", "Warm", 0.0, 1.0, 0.0, Unit::Toggle).with_group("Filter//Bad"),
     ];
 
-    static INFO: PluginInfo = PluginInfo::new(
-        "shell-gain-test",
-        "Gain",
-        "Test",
-        "0.0.1",
-        Category::Utility,
-        &PARAMS,
-    );
+    static INFO: PluginInfo = PluginInfo::new("shell-gain-test", "Gain", "Test", "0.0.1", Category::Utility, &PARAMS);
 
     impl Default for Gain {
         fn default() -> Self {
@@ -1758,17 +1677,7 @@ mod tests {
             assert_eq!(set_normalized(instance, 0, to_normalized::<Gain>(0, 6.0) as f32), 1);
             let mut audio = [0.25f32; 32];
             let input = audio;
-            assert_eq!(
-                process(
-                    instance,
-                    audio.as_ptr(),
-                    audio.as_ptr(),
-                    audio.as_mut_ptr(),
-                    audio.as_mut_ptr(),
-                    32
-                ),
-                1
-            );
+            assert_eq!(process(instance, audio.as_ptr(), audio.as_ptr(), audio.as_mut_ptr(), audio.as_mut_ptr(), 32), 1);
             let ratio = audio[0] / input[0];
             let db = 20.0 * ratio.log10();
             assert!((db - 6.0).abs() < 0.02, "{db}");

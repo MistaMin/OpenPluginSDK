@@ -251,9 +251,7 @@ impl Dereverb {
         // At least a whole frame, so the delayed frame does not overlap the present one.
         let delay = ((LATE_DELAY_S / hop_s).round() as usize).max(frame / repair.hop());
         let late = Late {
-            ch: (0..repair.channels())
-                .map(|_| LateChannel { power: vec![0.0; bins], reverb: vec![0.0; delay * bins], at: 0 })
-                .collect(),
+            ch: (0..repair.channels()).map(|_| LateChannel { power: vec![0.0; bins], reverb: vec![0.0; delay * bins], at: 0 }).collect(),
             delay,
             beta: (-hop_s / SMOOTH_S).exp(),
             hop_decay: 0.0,
@@ -375,12 +373,7 @@ pub fn suggest_t60(channels: &[&[f32]], sample_rate: f32) -> Option<f32> {
 /// let out = dereverb_strong(&[&left, &right], 48_000.0, 0.5, t60).unwrap();
 /// assert_eq!(out[0].len(), left.len());
 /// ```
-pub fn dereverb_strong(
-    channels: &[&[f32]],
-    sample_rate: f32,
-    floor: f32,
-    t60_s: f32,
-) -> Result<Vec<Vec<f32>>, WpeError> {
+pub fn dereverb_strong(channels: &[&[f32]], sample_rate: f32, floor: f32, t60_s: f32) -> Result<Vec<Vec<f32>>, WpeError> {
     let mut out = wpe(channels, &WpeConfig::music(sample_rate, floor))?;
     let mut tail = Dereverb::new(sample_rate, out.len()).map_err(|_| WpeError::Config)?;
     tail.set_params(DereverbParams { t60_s, amount: STRONG_AMOUNT, ..DereverbParams::default() });
@@ -399,8 +392,7 @@ mod tests {
     /// The scalar loop the split estimate replaces, for the bit comparison.
     fn plain_estimate(late: &mut Late, channel: usize, bins: &[Complex<f32>], out: &mut [f32]) {
         let (nb, delay) = (out.len(), late.delay);
-        let (hop_decay, rest_decay, beta, amount) =
-            (late.hop_decay, late.rest_decay, late.beta, late.amount);
+        let (hop_decay, rest_decay, beta, amount) = (late.hop_decay, late.rest_decay, late.beta, late.amount);
         let Some(s) = late.ch.get_mut(channel) else { return };
         if bins.len() != nb {
             return;
@@ -420,18 +412,9 @@ mod tests {
         s.at = (s.at + 1) % delay;
     }
 
-    fn make_late(
-        nb: usize,
-        delay: usize,
-        hop_decay: f32,
-        rest_decay: f32,
-        beta: f32,
-        amount: f32,
-    ) -> Late {
+    fn make_late(nb: usize, delay: usize, hop_decay: f32, rest_decay: f32, beta: f32, amount: f32) -> Late {
         Late {
-            ch: (0..2)
-                .map(|_| LateChannel { power: vec![0.0; nb], reverb: vec![0.0; delay * nb], at: 0 })
-                .collect(),
+            ch: (0..2).map(|_| LateChannel { power: vec![0.0; nb], reverb: vec![0.0; delay * nb], at: 0 }).collect(),
             delay,
             beta,
             hop_decay,
@@ -450,12 +433,9 @@ mod tests {
     #[test]
     fn split_estimate_matches_the_plain_loop_bits() {
         for &(nb, delay) in &[(3usize, 2usize), (5, 4), (33, 4), (1025, 12), (7, 3), (4, 1)] {
-            for &(hop_decay, rest_decay, beta, amount) in &[
-                (0.9f32, 0.3f32, 0.5f32, 1.0f32),
-                (0.0, 0.0, 1.0, 0.0),
-                (1.0, 1.0, 0.0, 2.0),
-                (f32::MIN_POSITIVE, 1e-30, 0.999, 0.5),
-            ] {
+            for &(hop_decay, rest_decay, beta, amount) in
+                &[(0.9f32, 0.3f32, 0.5f32, 1.0f32), (0.0, 0.0, 1.0, 0.0), (1.0, 1.0, 0.0, 2.0), (f32::MIN_POSITIVE, 1e-30, 0.999, 0.5)]
+            {
                 let mut a = make_late(nb, delay, hop_decay, rest_decay, beta, amount);
                 let mut b = make_late(nb, delay, hop_decay, rest_decay, beta, amount);
                 let mut seed = 7u32;

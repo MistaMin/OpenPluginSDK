@@ -43,7 +43,11 @@ impl Plugin for Preset {
     fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
         for sample in io.iter_mut().flat_map(|c| &mut c[..frames]) {
             // The instrument adds its voice to its input, as one on a stereo track may.
-            *sample = if self.instrument { *sample + if self.gate { 0.2 * self.gain } else { 0.0 } } else { *sample * self.gain };
+            *sample = if self.instrument {
+                *sample + if self.gate { 0.2 * self.gain } else { 0.0 }
+            } else {
+                *sample * self.gain
+            };
         }
     }
     fn preset_count(&self) -> usize {

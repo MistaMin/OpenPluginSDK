@@ -3,8 +3,7 @@
 //! convergence, state bytes and hostile input.
 
 use openplugin_dsp::{
-    Complex, GainRule, Identity, NoiseSource, PinkNoise, ProfileError, RepairConfig, RepairMode,
-    RepairParams, SpectralRepair, StereoLink, Stft, StftConfig, WhiteNoise,
+    Complex, GainRule, Identity, NoiseSource, PinkNoise, ProfileError, RepairConfig, RepairMode, RepairParams, SpectralRepair, StereoLink, Stft, StftConfig, WhiteNoise,
 };
 
 const SR: f32 = 48_000.0;
@@ -35,19 +34,14 @@ fn pink(n: usize, seed: u64, sigma: f32) -> Vec<f32> {
 }
 
 fn tone(n: usize) -> Vec<f32> {
-    (0..n)
-        .map(|i| 0.3 * (2.0 * std::f64::consts::PI * 1_000.37 * i as f64 / SR as f64).sin() as f32)
-        .collect()
+    (0..n).map(|i| 0.3 * (2.0 * std::f64::consts::PI * 1_000.37 * i as f64 / SR as f64).sin() as f32).collect()
 }
 
 fn harmonic(n: usize) -> Vec<f32> {
     (0..n)
         .map(|i| {
             let t = i as f64 / SR as f64;
-            (1..=8)
-                .map(|k| (2.0 * std::f64::consts::PI * 220.0 * k as f64 * t).sin() / k as f64)
-                .sum::<f64>() as f32
-                * 0.25
+            (1..=8).map(|k| (2.0 * std::f64::consts::PI * 220.0 * k as f64 * t).sin() / k as f64).sum::<f64>() as f32 * 0.25
         })
         .collect()
 }
@@ -125,18 +119,18 @@ fn settings() -> Vec<(&'static str, RepairParams)> {
 #[test]
 fn snr_improvement_table() {
     let n = 192_000;
-    let cases: Vec<(&str, &str, Vec<f32>)> = vec![
-        ("tone+white", "white", tone(n)),
-        ("tone+pink", "pink", tone(n)),
-        ("harmonic+white", "white", harmonic(n)),
-    ];
+    let cases: Vec<(&str, &str, Vec<f32>)> = vec![("tone+white", "white", tone(n)), ("tone+pink", "pink", tone(n)), ("harmonic+white", "white", harmonic(n))];
     for (name, kind, clean) in &cases {
         let mut gains: Vec<(&str, f64)> = Vec::new();
         for (label, p) in settings() {
             let m = measure(kind, clean, p);
             println!(
                 "{name:15} {label:20} in {:6.2} dB  out {:6.2} dB  gain {:+6.2} dB  noise -{:5.1} dB  clean SDR {:6.1} dB",
-                m.snr_in, m.snr_out, m.snr_out - m.snr_in, m.noise_red, m.sdr
+                m.snr_in,
+                m.snr_out,
+                m.snr_out - m.snr_in,
+                m.noise_red,
+                m.sdr
             );
             assert!(m.snr_out - m.snr_in > 3.0, "{name} {label}");
             assert!(m.sdr > 10.0, "{name} {label}: clean distortion");
@@ -192,13 +186,7 @@ fn reduction_and_floor() {
     // A gate set far above the noise closes every bin: the reduction is the
     // amount, not silence.
     for amount in [6.0f32, 12.0, 24.0, 40.0] {
-        let red = reduction(RepairParams {
-            mode: RepairMode::Gate,
-            threshold_db: 25.0,
-            amount_db: amount,
-            freq_smooth_bins: 0,
-            ..RepairParams::default()
-        });
+        let red = reduction(RepairParams { mode: RepairMode::Gate, threshold_db: 25.0, amount_db: amount, freq_smooth_bins: 0, ..RepairParams::default() });
         println!("gate, amount {amount} dB: noise reduced by {red:.2} dB");
         assert!((red - amount as f64).abs() < 0.3, "{red} vs {amount}");
     }
@@ -206,12 +194,7 @@ fn reduction_and_floor() {
     // when allowed more.
     let mut last = 0.0;
     for amount in [3.0f32, 6.0, 12.0, 24.0] {
-        let red = reduction(RepairParams {
-            amount_db: amount,
-            over_subtraction: 3.0,
-            spectral_floor: 0.0,
-            ..RepairParams::default()
-        });
+        let red = reduction(RepairParams { amount_db: amount, over_subtraction: 3.0, spectral_floor: 0.0, ..RepairParams::default() });
         println!("spectral subtraction, amount {amount} dB: noise reduced by {red:.2} dB");
         assert!(red <= amount as f64 + 0.3 && red >= last, "{red} vs {amount}");
         last = red;
@@ -333,10 +316,7 @@ fn profile_converges() {
         let rms = (rel.iter().map(|e| e * e).sum::<f64>() / rel.len() as f64).sqrt();
         let bias = rel.iter().sum::<f64>() / rel.len() as f64;
         let frames = r.profile_frames(0);
-        println!(
-            "{seconds:5} s: {frames:4} frames, rms error {rms:.3} (1/sqrt(frames) = {:.3}), bias {bias:+.4}",
-            1.0 / (frames as f64).sqrt()
-        );
+        println!("{seconds:5} s: {frames:4} frames, rms error {rms:.3} (1/sqrt(frames) = {:.3}), bias {bias:+.4}", 1.0 / (frames as f64).sqrt());
         assert!(rms < last, "error must fall with learn time");
         assert!(rms < 2.0 / (frames as f64).sqrt(), "{rms}");
         assert!(bias.abs() < 0.03);
@@ -464,13 +444,7 @@ fn hostile_input_and_parameters() {
     assert!(!r.set_profile(0, &[f32::NAN; 1025]));
     assert!(!r.set_profile(0, &[1.0; 3]));
     assert!(!r.set_profile(9, &[1.0; 1025]));
-    r.set_params(RepairParams {
-        transient_hold_ms: f32::NAN,
-        transient_sensitivity: 0.2,
-        masking_strength: -3.0,
-        xi_min_db: f32::INFINITY,
-        ..RepairParams::music()
-    });
+    r.set_params(RepairParams { transient_hold_ms: f32::NAN, transient_sensitivity: 0.2, masking_strength: -3.0, xi_min_db: f32::INFINITY, ..RepairParams::music() });
     let pm = r.params();
     assert!(pm.transient_hold_ms.is_finite() && pm.xi_min_db.is_finite());
     assert!(pm.transient_sensitivity >= 1.1 && pm.masking_strength >= 0.0);
@@ -510,11 +484,7 @@ fn mid_side_reduces_uncorrelated_noise_under_a_centre_signal() {
 
     let sl = &sig[16_000..n - FRAME];
     let err_pwr = |buf: &[f32]| -> f64 {
-        let d: Vec<f32> = buf[16_000 + FRAME..n]
-            .iter()
-            .zip(sl)
-            .map(|(y, s)| y - s)
-            .collect();
+        let d: Vec<f32> = buf[16_000 + FRAME..n].iter().zip(sl).map(|(y, s)| y - s).collect();
         power(&d)
     };
     let in_noise_pwr = power(&nl[16_000..n - FRAME]);
@@ -534,10 +504,7 @@ fn transient_preserve_holds_onset_energy() {
     for (i, dst) in clean[burst_at..burst_at + burst_len].iter_mut().enumerate() {
         let env = (-((i as f32) / 240.0)).exp();
         let time = i as f32 / SR;
-        *dst = 0.6
-            * env
-            * ((2.0 * std::f32::consts::PI * 900.0 * time).sin()
-                + (2.0 * std::f32::consts::PI * 2_700.0 * time).sin());
+        *dst = 0.6 * env * ((2.0 * std::f32::consts::PI * 900.0 * time).sin() + (2.0 * std::f32::consts::PI * 2_700.0 * time).sin());
     }
     let noise = white(n, 303, 0.04);
     let mix = add(&clean, &noise);
@@ -572,9 +539,7 @@ fn transient_preserve_holds_onset_energy() {
 #[test]
 fn perceptual_masking_floor_keeps_masked_energy() {
     let n = 48_000;
-    let masker: Vec<f32> = (0..n)
-        .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / SR).sin())
-        .collect();
+    let masker: Vec<f32> = (0..n).map(|i| 0.5 * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / SR).sin()).collect();
     let mix = add(&masker, &white(n, 404, 0.03));
 
     let run_case = |strength: f32| {
@@ -657,10 +622,7 @@ fn two_step_snr_and_xi_min_db_show_effect() {
     let p_xi_hi = run_case(false, -15.0);
     let p_tsnr = run_case(true, -35.0);
     assert!(p_xi_hi > p_xi_lo, "higher xi_min_db should raise noise floor: {p_xi_hi} <= {p_xi_lo}");
-    assert!(
-        p_tsnr < p_xi_lo,
-        "two_step_snr should lower Wiener residual noise bias: {p_tsnr} >= {p_xi_lo}"
-    );
+    assert!(p_tsnr < p_xi_lo, "two_step_snr should lower Wiener residual noise bias: {p_tsnr} >= {p_xi_lo}");
 }
 
 #[test]
@@ -685,11 +647,7 @@ fn music_preset_beats_default_on_stereo_music_fixture() {
     // Sharp percussion bursts every 0.4 s.
     for pos in (lead + 9_600..n - 2_048).step_by(19_200) {
         onsets.push(pos);
-        for (j, (lc, rc)) in cl[pos..pos + 480]
-            .iter_mut()
-            .zip(&mut cr[pos..pos + 480])
-            .enumerate()
-        {
+        for (j, (lc, rc)) in cl[pos..pos + 480].iter_mut().zip(&mut cr[pos..pos + 480]).enumerate() {
             let env = (-((j as f32) / 140.0)).exp();
             let tj = j as f32 / SR;
             let hit = 0.35 * env * (2.0 * std::f32::consts::PI * 2_400.0 * tj).sin();
@@ -727,18 +685,11 @@ fn music_preset_beats_default_on_stereo_music_fixture() {
         let err_r: Vec<f32> = yr[a..b].iter().zip(&cr[lead..b - FRAME]).map(|(y, c)| y - c).collect();
         let err_p = 0.5 * (power(&err_l) + power(&err_r));
         let snr_out = db(sig_p / err_p);
-        let onset_keep: f64 = onsets
-            .iter()
-            .map(|&p0| power(&yl[p0 + FRAME..p0 + FRAME + 240]) / power(&cl[p0..p0 + 240]))
-            .sum::<f64>()
-            / onsets.len() as f64;
+        let onset_keep: f64 = onsets.iter().map(|&p0| power(&yl[p0 + FRAME..p0 + FRAME + 240]) / power(&cl[p0..p0 + 240])).sum::<f64>() / onsets.len() as f64;
         (snr_out, onset_keep)
     };
 
-    let snr_in = db(
-        (power(&cl[lead..n - 2 * FRAME]) + power(&cr[lead..n - 2 * FRAME]))
-            / (power(&nl[lead..n - 2 * FRAME]) + power(&nr[lead..n - 2 * FRAME])),
-    );
+    let snr_in = db((power(&cl[lead..n - 2 * FRAME]) + power(&cr[lead..n - 2 * FRAME])) / (power(&nl[lead..n - 2 * FRAME]) + power(&nr[lead..n - 2 * FRAME])));
     let (snr_def, onset_def) = eval(RepairParams::default());
     let (snr_mus, onset_mus) = eval(RepairParams::music());
     let (snr_trk_base, _) = eval(RepairParams {
@@ -748,15 +699,9 @@ fn music_preset_beats_default_on_stereo_music_fixture() {
         decision_directed: true,
         ..RepairParams::default()
     });
-    let (snr_trk_mus, _) = eval(RepairParams {
-        noise_source: NoiseSource::Tracked,
-        ..RepairParams::music()
-    });
+    let (snr_trk_mus, _) = eval(RepairParams { noise_source: NoiseSource::Tracked, ..RepairParams::music() });
 
-    assert!(
-        snr_mus > snr_def && onset_mus > onset_def,
-        "music preset ({snr_mus:.2} dB, onset {onset_mus:.3}) must beat default ({snr_def:.2} dB, onset {onset_def:.3})"
-    );
+    assert!(snr_mus > snr_def && onset_mus > onset_def, "music preset ({snr_mus:.2} dB, onset {onset_mus:.3}) must beat default ({snr_def:.2} dB, onset {onset_def:.3})");
     assert!(
         snr_trk_mus > snr_in && snr_trk_mus > snr_trk_base,
         "music+Tracked ({snr_trk_mus:.2} dB) must beat input ({snr_in:.2} dB) and bare Tracked ({snr_trk_base:.2} dB)"

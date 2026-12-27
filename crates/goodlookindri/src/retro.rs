@@ -14,17 +14,39 @@ use crate::scene::{Blend, Cmd, Paint, Point, Rect, Scene, Shape, Stops};
 const PI: f32 = std::f32::consts::PI;
 const HALF_PI: f32 = std::f32::consts::FRAC_PI_2;
 
-fn lim(v: f32, lo: f32, hi: f32) -> f32 { v.max(lo).min(hi) }
-fn solid_round(scene: &mut Scene, r: Rect, radius: f32, c: Color) { scene.fill_round(r, radius, c, c, true); }
-fn solid_rect(scene: &mut Scene, r: Rect, c: Color) { scene.fill_rect(r, c, c, true); }
-fn hline(scene: &mut Scene, y: f32, x0: f32, x1: f32, c: Color, w: f32) { scene.line(Point::new(x0, y), Point::new(x1, y), c, w); }
-fn vline(scene: &mut Scene, x: f32, y0: f32, y1: f32, c: Color, w: f32) { scene.line(Point::new(x, y0), Point::new(x, y1), c, w); }
-fn text_c(scene: &mut Scene, r: Rect, text: &str, c: Color, size: f32) { scene.text(r.center(), text, c, size, true); }
-fn box_at(w: f32, h: f32, c: Point) -> Rect { Rect::new(c.x - w * 0.5, c.y - h * 0.5, w, h) }
-fn with_right(r: Rect, right: f32) -> Rect { Rect::new(r.x, r.y, right - r.x, r.h) }
-fn with_top(r: Rect, top: f32) -> Rect { Rect::new(r.x, top, r.w, r.bottom() - top) }
-fn trim_bottom(r: Rect, d: f32) -> Rect { Rect::new(r.x, r.y, r.w, (r.h - d).max(0.0)) }
-fn trim_top(r: Rect, d: f32) -> Rect { Rect::new(r.x, r.y + d, r.w, (r.h - d).max(0.0)) }
+fn lim(v: f32, lo: f32, hi: f32) -> f32 {
+    v.max(lo).min(hi)
+}
+fn solid_round(scene: &mut Scene, r: Rect, radius: f32, c: Color) {
+    scene.fill_round(r, radius, c, c, true);
+}
+fn solid_rect(scene: &mut Scene, r: Rect, c: Color) {
+    scene.fill_rect(r, c, c, true);
+}
+fn hline(scene: &mut Scene, y: f32, x0: f32, x1: f32, c: Color, w: f32) {
+    scene.line(Point::new(x0, y), Point::new(x1, y), c, w);
+}
+fn vline(scene: &mut Scene, x: f32, y0: f32, y1: f32, c: Color, w: f32) {
+    scene.line(Point::new(x, y0), Point::new(x, y1), c, w);
+}
+fn text_c(scene: &mut Scene, r: Rect, text: &str, c: Color, size: f32) {
+    scene.text(r.center(), text, c, size, true);
+}
+fn box_at(w: f32, h: f32, c: Point) -> Rect {
+    Rect::new(c.x - w * 0.5, c.y - h * 0.5, w, h)
+}
+fn with_right(r: Rect, right: f32) -> Rect {
+    Rect::new(r.x, r.y, right - r.x, r.h)
+}
+fn with_top(r: Rect, top: f32) -> Rect {
+    Rect::new(r.x, top, r.w, r.bottom() - top)
+}
+fn trim_bottom(r: Rect, d: f32) -> Rect {
+    Rect::new(r.x, r.y, r.w, (r.h - d).max(0.0))
+}
+fn trim_top(r: Rect, d: f32) -> Rect {
+    Rect::new(r.x, r.y + d, r.w, (r.h - d).max(0.0))
+}
 fn remove_bottom(r: &mut Rect, h: f32) -> Rect {
     let h = h.min(r.h).max(0.0);
     r.h -= h;
@@ -38,17 +60,30 @@ fn remove_left(r: &mut Rect, w: f32) -> Rect {
     out
 }
 
-struct Rot { cx: f32, cy: f32, sin: f32, cos: f32, ang: f32 }
+struct Rot {
+    cx: f32,
+    cy: f32,
+    sin: f32,
+    cos: f32,
+    ang: f32,
+}
 impl Rot {
-    fn around(cx: f32, cy: f32, ang: f32) -> Self { Self { cx, cy, sin: ang.sin(), cos: ang.cos(), ang } }
+    fn around(cx: f32, cy: f32, ang: f32) -> Self {
+        Self { cx, cy, sin: ang.sin(), cos: ang.cos(), ang }
+    }
     fn pt(&self, p: Point) -> Point {
         let x = p.x - self.cx;
         let y = p.y - self.cy;
         Point::new(self.cos * x - self.sin * y + self.cx, self.sin * x + self.cos * y + self.cy)
     }
-    fn vec(&self, p: Point) -> Point { Point::new(self.cos * p.x - self.sin * p.y, self.sin * p.x + self.cos * p.y) }
+    fn vec(&self, p: Point) -> Point {
+        Point::new(self.cos * p.x - self.sin * p.y, self.sin * p.x + self.cos * p.y)
+    }
     fn shape(&self, s: Shape) -> Shape {
-        match s { Shape::Ellipse(r) => Shape::Ellipse(self.rect(r)), Shape::Round(r, k) => Shape::Round(self.rect(r), k) }
+        match s {
+            Shape::Ellipse(r) => Shape::Ellipse(self.rect(r)),
+            Shape::Round(r, k) => Shape::Round(self.rect(r), k),
+        }
     }
     fn paint(&self, p: Paint) -> Paint {
         match p {
@@ -62,7 +97,12 @@ impl Rot {
         }
     }
     fn rect(&self, r: Rect) -> Rect {
-        let p = [self.pt(Point::new(r.x, r.y)), self.pt(Point::new(r.right(), r.y)), self.pt(Point::new(r.x, r.bottom())), self.pt(Point::new(r.right(), r.bottom()))];
+        let p = [
+            self.pt(Point::new(r.x, r.y)),
+            self.pt(Point::new(r.right(), r.y)),
+            self.pt(Point::new(r.x, r.bottom())),
+            self.pt(Point::new(r.right(), r.bottom())),
+        ];
         let minx = p.iter().map(|q| q.x).fold(f32::MAX, f32::min);
         let miny = p.iter().map(|q| q.y).fold(f32::MAX, f32::min);
         let maxx = p.iter().map(|q| q.x).fold(f32::MIN, f32::max);
@@ -81,7 +121,9 @@ fn blit(scene: &mut Scene, tmp: Scene, rot: &Rot) {
             Cmd::Line { a, b, color, width } => Cmd::Line { a: rot.pt(a), b: rot.pt(b), color, width },
             Cmd::FillPoly { pts, top, bottom, diagonal } => Cmd::FillPoly { pts: pts.into_iter().map(|p| rot.pt(p)).collect(), top, bottom, diagonal },
             Cmd::StrokePoly { pts, color, width, closed } => Cmd::StrokePoly { pts: pts.into_iter().map(|p| rot.pt(p)).collect(), color, width, closed },
-            Cmd::StrokeArc { center, radius, from, to, color, width } => Cmd::StrokeArc { center: rot.pt(center), radius, from: from + rot.ang, to: to + rot.ang, color, width },
+            Cmd::StrokeArc { center, radius, from, to, color, width } => {
+                Cmd::StrokeArc { center: rot.pt(center), radius, from: from + rot.ang, to: to + rot.ang, color, width }
+            }
             Cmd::Text { at, text, color, size, center } => Cmd::Text { at: rot.pt(at), text, color, size, center },
             Cmd::ClipRound { rect, radius } => Cmd::ClipRound { rect: rot.rect(rect), radius },
             Cmd::PopClip => Cmd::PopClip,
@@ -95,10 +137,14 @@ fn blit(scene: &mut Scene, tmp: Scene, rot: &Rot) {
 }
 
 pub fn flicker(t: f32, glow: bool) -> f32 {
-    if !glow { return 1.0; }
+    if !glow {
+        return 1.0;
+    }
     0.94 + 0.06 * (t * 31.0).sin() * (t * 7.3).sin()
 }
-pub fn heat(f: f32, lo: Color, hi: Color) -> Color { lo.mix(hi, lim(f, 0.0, 1.0)) }
+pub fn heat(f: f32, lo: Color, hi: Color) -> Color {
+    lo.mix(hi, lim(f, 0.0, 1.0))
+}
 pub fn neon(i: i32) -> Color {
     const C: [u32; 6] = [0xff39f2ff, 0xffff4fd8, 0xff9dff3a, 0xffffb02e, 0xffff3b4a, 0xff7a5cff];
     Color(C[(i.rem_euclid(6)) as usize])
@@ -107,14 +153,23 @@ pub fn neon(i: i32) -> Color {
 pub fn chamfer(r: Rect, ch: f32, top_right_only: bool) -> Vec<Point> {
     if top_right_only {
         vec![
-            Point::new(r.x, r.y), Point::new(r.right() - ch, r.y), Point::new(r.right(), r.y + ch),
-            Point::new(r.right(), r.bottom()), Point::new(r.x + ch, r.bottom()), Point::new(r.x, r.bottom() - ch),
+            Point::new(r.x, r.y),
+            Point::new(r.right() - ch, r.y),
+            Point::new(r.right(), r.y + ch),
+            Point::new(r.right(), r.bottom()),
+            Point::new(r.x + ch, r.bottom()),
+            Point::new(r.x, r.bottom() - ch),
         ]
     } else {
         vec![
-            Point::new(r.x + ch, r.y), Point::new(r.right() - ch, r.y), Point::new(r.right(), r.y + ch),
-            Point::new(r.right(), r.bottom() - ch), Point::new(r.right() - ch, r.bottom()), Point::new(r.x + ch, r.bottom()),
-            Point::new(r.x, r.bottom() - ch), Point::new(r.x, r.y + ch),
+            Point::new(r.x + ch, r.y),
+            Point::new(r.right() - ch, r.y),
+            Point::new(r.right(), r.y + ch),
+            Point::new(r.right(), r.bottom() - ch),
+            Point::new(r.right() - ch, r.bottom()),
+            Point::new(r.x + ch, r.bottom()),
+            Point::new(r.x, r.bottom() - ch),
+            Point::new(r.x, r.y + ch),
         ]
     }
 }
@@ -122,27 +177,44 @@ pub fn chamfer(r: Rect, ch: f32, top_right_only: bool) -> Vec<Point> {
 /// The shared light seen from a frame that [`blit`] will rotate by `turn` afterwards, so
 /// shadows and bevels still agree with the rest of the panel once they are on screen.
 #[derive(Clone, Copy)]
-struct Lt { rig: LightRig, turn: f32 }
+struct Lt {
+    rig: LightRig,
+    turn: f32,
+}
 impl Lt {
-    fn screen() -> Self { Self { rig: LightRig::studio(), turn: 0.0 } }
-    fn turned(turn: f32) -> Self { Self { rig: LightRig::studio(), turn } }
+    fn screen() -> Self {
+        Self { rig: LightRig::studio(), turn: 0.0 }
+    }
+    fn turned(turn: f32) -> Self {
+        Self { rig: LightRig::studio(), turn }
+    }
     fn v(&self, p: Point) -> Point {
         let (s, c) = (-self.turn).sin_cos();
         Point::new(c * p.x - s * p.y, s * p.x + c * p.y)
     }
     /// Shadow displacement of something `height` above the surface.
-    fn offset(&self, height: f32) -> Point { self.v(self.rig.shadow_offset(height)) }
-    fn sigma(&self, height: f32) -> f32 { self.rig.shadow_sigma(height) }
+    fn offset(&self, height: f32) -> Point {
+        self.v(self.rig.shadow_offset(height))
+    }
+    fn sigma(&self, height: f32) -> f32 {
+        self.rig.shadow_sigma(height)
+    }
     /// [`Paint::Linear`] angle whose t = 0 is the side nearest the light.
     fn away(&self) -> f32 {
         let d = self.v(self.rig.screen_dir());
-        if d.x == 0.0 && d.y == 0.0 { HALF_PI } else { (-d.y).atan2(-d.x) }
+        if d.x == 0.0 && d.y == 0.0 {
+            HALF_PI
+        } else {
+            (-d.y).atan2(-d.x)
+        }
     }
 }
 
 /// Additive feathered glow around `r`: full strength on its outline, gone `spread` outside it.
 fn bloom_rect(scene: &mut Scene, r: Rect, radius: f32, c: Color, spread: f32, alpha: f32) {
-    if alpha < 0.004 || r.w <= 0.0 || r.h <= 0.0 { return; }
+    if alpha < 0.004 || r.w <= 0.0 || r.h <= 0.0 {
+        return;
+    }
     scene.glow_round(r.expanded(spread), radius + spread, c.with_alpha(alpha), spread, Blend::Add);
 }
 /// The two bloom layers every lit block shares: a tight core and a wider faint halo.
@@ -158,7 +230,9 @@ fn bloom_block(scene: &mut Scene, r: Rect, radius: f32, c: Color, k: f32) {
 /// Halo along a path of width `w`: feathered discs stamped closer than their radius, which sum
 /// to an even band. A single near axis-aligned segment is one feathered round rect instead.
 fn bloom_path(scene: &mut Scene, pts: &[Point], closed: bool, c: Color, w: f32, spread: f32, alpha: f32) {
-    if pts.len() < 2 || alpha < 0.004 { return; }
+    if pts.len() < 2 || alpha < 0.004 {
+        return;
+    }
     let c = c.with_alpha(1.0);
     if pts.len() == 2 {
         let (a, b) = (pts[0], pts[1]);
@@ -170,8 +244,13 @@ fn bloom_path(scene: &mut Scene, pts: &[Point], closed: bool, c: Color, w: f32, 
     }
     let mut total = 0.0;
     let n = if closed { pts.len() } else { pts.len() - 1 };
-    for i in 0..n { let d = pts[(i + 1) % pts.len()].sub(pts[i]); total += (d.x * d.x + d.y * d.y).sqrt(); }
-    if total <= 0.0 { return; }
+    for i in 0..n {
+        let d = pts[(i + 1) % pts.len()].sub(pts[i]);
+        total += (d.x * d.x + d.y * d.y).sqrt();
+    }
+    if total <= 0.0 {
+        return;
+    }
     let rad = w * 0.5 + spread;
     let step = (spread * 0.5).max(total / 220.0).min(rad);
     let col = c.with_alpha((alpha * step / (2.0 * rad - spread)).min(alpha));
@@ -180,7 +259,9 @@ fn bloom_path(scene: &mut Scene, pts: &[Point], closed: bool, c: Color, w: f32, 
         let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
         let d = b.sub(a);
         let len = (d.x * d.x + d.y * d.y).sqrt();
-        if len <= 0.0 { continue; }
+        if len <= 0.0 {
+            continue;
+        }
         let mut at = carry;
         while at <= len {
             scene.glow_ellipse(box_at(rad * 2.0, rad * 2.0, a.add(d.mul(at / len))), col, spread, Blend::Add);
@@ -191,9 +272,16 @@ fn bloom_path(scene: &mut Scene, pts: &[Point], closed: bool, c: Color, w: f32, 
 }
 fn round_pts(r: Rect, radius: f32) -> Vec<Point> {
     let k = radius.min(r.w * 0.5).min(r.h * 0.5).max(0.0);
-    if k < 0.5 { return rect_pts(r); }
+    if k < 0.5 {
+        return rect_pts(r);
+    }
     let mut out = Vec::with_capacity(20);
-    let corners = [(r.right() - k, r.y + k, -HALF_PI), (r.right() - k, r.bottom() - k, 0.0), (r.x + k, r.bottom() - k, HALF_PI), (r.x + k, r.y + k, PI)];
+    let corners = [
+        (r.right() - k, r.y + k, -HALF_PI),
+        (r.right() - k, r.bottom() - k, 0.0),
+        (r.x + k, r.bottom() - k, HALF_PI),
+        (r.x + k, r.y + k, PI),
+    ];
     for (cx, cy, a0) in corners {
         for j in 0..=4 {
             let a = a0 + HALF_PI * j as f32 / 4.0;
@@ -211,13 +299,17 @@ fn tube_off(c: Color) -> (Color, Color) {
     (c.darker(0.66).mix(Color(0xff3a4046), 0.30), c.mix(Color(0xffffffff), 0.45).with_alpha(0.22))
 }
 /// Alpha of the hot core for a tube carrying light `k`.
-fn core_alpha(k: f32) -> f32 { 0.9 * k.clamp(0.0, 1.0).sqrt() }
+fn core_alpha(k: f32) -> f32 {
+    0.9 * k.clamp(0.0, 1.0).sqrt()
+}
 
 /// Neon tube look for a polyline: additive halo, a soft sleeve, the tube and a hot centre.
 /// `c`'s alpha and `strength` both scale the light. Under 0.2 of full light the tube is drawn
 /// switched off: dark tinted glass with a faint highlight, no core and no bloom.
 pub fn glow_stroke(scene: &mut Scene, pts: &[Point], c: Color, w: f32, strength: f32, glow: bool, closed: bool) {
-    if pts.len() < 2 { return; }
+    if pts.len() < 2 {
+        return;
+    }
     let k = strength * c.alpha_f();
     if k < TUBE_OFF {
         let (body, hi) = tube_off(c);
@@ -239,7 +331,10 @@ pub fn glow_line(scene: &mut Scene, a: Point, b: Point, c: Color, w: f32, streng
     glow_stroke(scene, &[a, b], c, w, strength, glow, false);
 }
 pub fn glow_dot(scene: &mut Scene, c: Point, r: f32, col: Color, glow: bool) {
-    if !glow { scene.fill_ellipse_solid(box_at(r * 2.0, r * 2.0, c), col); return; }
+    if !glow {
+        scene.fill_ellipse_solid(box_at(r * 2.0, r * 2.0, c), col);
+        return;
+    }
     scene.glow_ellipse(box_at(r * 9.0, r * 9.0, c), col.with_alpha(0.30), r * 4.5, Blend::Add);
     scene.glow_ellipse(box_at(r * 4.4, r * 4.4, c), col.with_alpha(0.55), r * 1.6, Blend::Add);
     scene.fill_ellipse_solid(box_at(r * 1.5, r * 1.5, c), col.brighter(0.8));
@@ -254,7 +349,10 @@ pub fn glow_round(scene: &mut Scene, r: Rect, radius: f32, c: Color, w: f32, str
         scene.stroke_round(r, radius, hi, w * 0.3);
         return;
     }
-    if !glow { scene.stroke_round(r, radius, c, w); return; }
+    if !glow {
+        scene.stroke_round(r, radius, c, w);
+        return;
+    }
     bloom_path(scene, &round_pts(r, radius), true, c, w, 3.5 + w * 1.6, 0.20 * k);
     scene.stroke_round(r, radius, c.with_alpha(0.30 * k), w + 2.2);
     scene.stroke_round(r, radius, c, w);
@@ -267,13 +365,18 @@ fn juce_arc(scene: &mut Scene, c: Point, rad: f32, from: f32, to: f32, color: Co
 /// Points along a [`juce_arc`], for [`bloom_path`].
 fn juce_arc_pts(c: Point, rad: f32, from: f32, to: f32) -> Vec<Point> {
     let n = (((to - from).abs() * rad / 4.0).ceil() as usize).clamp(2, 96);
-    (0..=n).map(|i| {
-        let a = from + (to - from) * i as f32 / n as f32 - HALF_PI;
-        Point::new(c.x + a.cos() * rad, c.y + a.sin() * rad)
-    }).collect()
+    (0..=n)
+        .map(|i| {
+            let a = from + (to - from) * i as f32 / n as f32 - HALF_PI;
+            Point::new(c.x + a.cos() * rad, c.y + a.sin() * rad)
+        })
+        .collect()
 }
 fn glow_juce_arc(scene: &mut Scene, c: Point, rad: f32, from: f32, to: f32, color: Color, w: f32, strength: f32, glow: bool) {
-    if !glow { juce_arc(scene, c, rad, from, to, color, w); return; }
+    if !glow {
+        juce_arc(scene, c, rad, from, to, color, w);
+        return;
+    }
     let k = strength * color.alpha_f();
     bloom_path(scene, &juce_arc_pts(c, rad, from, to), false, color, w, 3.0 + w * 0.8, 0.20 * k);
     juce_arc(scene, c, rad, from, to, color.with_alpha(0.28 * k), w + 2.4);
@@ -284,7 +387,9 @@ fn glow_juce_arc(scene: &mut Scene, c: Point, rad: f32, from: f32, to: f32, colo
 /// run itself stamped one device pixel out in four directions at low alpha. The glyphs drawn on
 /// top afterwards stay crisp.
 fn text_bloom(scene: &mut Scene, at: Point, text: &str, c: Color, size: f32, glow: bool) {
-    if !glow || text.trim().is_empty() { return; }
+    if !glow || text.trim().is_empty() {
+        return;
+    }
     let a = c.alpha_f();
     let hue = c.with_alpha(1.0);
     let r = box_at(size * 0.52 * text.chars().count() as f32, size * 0.5, at);
@@ -302,7 +407,9 @@ fn lit_text(scene: &mut Scene, r: Rect, text: &str, c: Color, size: f32, glow: b
 }
 
 pub fn scanlines(scene: &mut Scene, r: Rect, t: f32, alpha: f32, glow: bool) {
-    if !glow { return; }
+    if !glow {
+        return;
+    }
     let ink = Color::rgba(0, 0, 0, 255).with_alpha(alpha);
     let mut y = r.y;
     while y < r.bottom() {
@@ -349,7 +456,11 @@ fn window_glass(scene: &mut Scene, r: Rect, radius: f32) {
     scene.stroke_round(r, radius, Color(0xe6000000), 1.0);
 }
 
-struct Seg { r: Rect, c: Color, on: bool }
+struct Seg {
+    r: Rect,
+    c: Color,
+    on: bool,
+}
 /// Display segments: unlit ones stay as 10% ghosts, lit ones get bloom underneath (in its own
 /// pass, so no segment's halo washes over a neighbour) and a slight top-to-bottom gradient.
 fn segments(scene: &mut Scene, segs: &[Seg], radius: f32, t: f32, glow: bool) {
@@ -380,16 +491,26 @@ pub fn draw_bar_wedge(scene: &mut Scene, r: Rect, level: f32, lit: Color, t: f32
         let h = b.h * (0.14 + 0.86 * f.powf(1.35));
         let w = b.w / n as f32 * 0.60;
         let on = f <= level + 0.5 / n as f32;
-        let c = if f > 0.84 { Color(0xffff3b2a) } else if f > 0.68 { lit.mix(Color(0xffff6a1a), 0.55) } else { lit };
+        let c = if f > 0.84 {
+            Color(0xffff3b2a)
+        } else if f > 0.68 {
+            lit.mix(Color(0xffff6a1a), 0.55)
+        } else {
+            lit
+        };
         segs.push(Seg { r: Rect::new(x, b.bottom() - h, w, h), c, on });
     }
     segments(scene, &segs, 1.0, t, glow);
     // The halos of neighbouring bars meet in the gaps; put the dark back so tall bars stay apart.
     for pair in segs.windows(2) {
         let (a, c) = (&pair[0], &pair[1]);
-        if !(a.on && c.on) { continue; }
+        if !(a.on && c.on) {
+            continue;
+        }
         let gap = Rect::new(a.r.right() + 0.25, c.r.y, (c.r.x - a.r.right() - 0.5).max(0.0), c.r.h);
-        if gap.w > 0.3 { solid_rect(scene, gap, Color(0xff040302).with_alpha(0.62)); }
+        if gap.w > 0.3 {
+            solid_rect(scene, gap, Color(0xff040302).with_alpha(0.62));
+        }
     }
     let mut q = r.reduced(8.0, 2.0);
     let labels = remove_bottom(&mut q, 10.0);
@@ -419,7 +540,9 @@ pub fn draw_mountains(scene: &mut Scene, r: Rect, left: f32, right: f32, lit: Co
             lines.push((Point::new(x, b.bottom()), Point::new(x - dirn * (b.w * 0.02), b.bottom() - h), on, f));
         }
     }
-    for &(base, top, _, _) in lines.iter().filter(|l| !l.2) { scene.line(base, top, lit.with_alpha(0.11), 1.2); }
+    for &(base, top, _, _) in lines.iter().filter(|l| !l.2) {
+        scene.line(base, top, lit.with_alpha(0.11), 1.2);
+    }
     if glow {
         for &(base, top, _, f) in lines.iter().filter(|l| l.2) {
             let k = flicker(t + f, true);
@@ -452,7 +575,9 @@ pub fn draw_lcd_panel(scene: &mut Scene, r: Rect, a: &str, a_label: &str, b: &st
         let lab = remove_bottom(&mut cell, 12.0);
         let k = flicker(t + i as f32, glow);
         scene.fill_round(cell, 4.0, Color(0xff0a0603), Color(0xff040201), true);
-        if glow { bloom_rect(scene, cell.reduced(cell.w * 0.3, cell.h * 0.34), 3.0, lit.with_alpha(1.0), cell.h * 0.42, 0.07 * k); }
+        if glow {
+            bloom_rect(scene, cell.reduced(cell.w * 0.3, cell.h * 0.34), 3.0, lit.with_alpha(1.0), cell.h * 0.42, 0.07 * k);
+        }
         recess_shade(scene, cell, 4.0, 1.6, Lt::screen());
         scene.stroke_round(cell, 4.0, lit.with_alpha(0.26), 1.0);
         meters::draw_seven_segment(scene, cell.reduced(4.0, 3.0), if i == 0 { a } else { b }, lit.with_alpha(k), false);
@@ -475,7 +600,10 @@ pub fn draw_arc_gauge(scene: &mut Scene, r: Rect, level: f32, lit: Color, t: f32
     let lit_to = lim(level, 0.0, 1.0);
     // Annular wedges as polygons: square ends whatever the host does with arc caps.
     let wedge = |f0: f32, f1: f32, r0: f32, r1: f32| -> Vec<Point> {
-        let at = |f: f32, rr: f32| { let a = ang(f); Point::new(c.x + a.sin() * rr, c.y - a.cos() * rr) };
+        let at = |f: f32, rr: f32| {
+            let a = ang(f);
+            Point::new(c.x + a.sin() * rr, c.y - a.cos() * rr)
+        };
         let fm = (f0 + f1) * 0.5;
         vec![at(f0, r1), at(fm, r1), at(f1, r1), at(f1, r0), at(fm, r0), at(f0, r0)]
     };
@@ -534,7 +662,13 @@ pub fn draw_colour_columns(scene: &mut Scene, r: Rect, l: f32, rr: f32, peak_l: 
         text_c(scene, box_at(10.0, row_h, Point::new(r.x + 10.0, row.center().y)), if c == 0 { "L" } else { "R" }, Color(0xff8b9498), 8.0);
         for i in 0..n {
             let f = i as f32 / (n - 1) as f32;
-            let cc = if f > 0.85 { Color(0xffff3b2a) } else if f > 0.62 { Color(0xffffcf2a) } else { Color(0xff35e04a) };
+            let cc = if f > 0.85 {
+                Color(0xffff3b2a)
+            } else if f > 0.62 {
+                Color(0xffffcf2a)
+            } else {
+                Color(0xff35e04a)
+            };
             let on = f <= lv + 0.5 / n as f32 || (pk > 0.0 && (f - pk).abs() < 0.5 / n as f32);
             segs.push(Seg { r: Rect::new(row.x + i as f32 * seg + 1.0, row.y, (seg - 2.0).max(0.6), row.h), c: cc, on });
         }
@@ -552,9 +686,15 @@ pub fn draw_neon_bars(scene: &mut Scene, r: Rect, level: f32, peak: f32, lo: Col
     scene.clip_round(r.reduced(1.5, 1.5), 17.0);
     let grid = lo.with_alpha(0.06);
     let mut x = r.x;
-    while x < r.right() { vline(scene, x.trunc(), r.y, r.bottom(), grid, 1.0); x += 12.0; }
+    while x < r.right() {
+        vline(scene, x.trunc(), r.y, r.bottom(), grid, 1.0);
+        x += 12.0;
+    }
     let mut y = r.y;
-    while y < r.bottom() { hline(scene, y.trunc(), r.x, r.right(), grid, 1.0); y += 12.0; }
+    while y < r.bottom() {
+        hline(scene, y.trunc(), r.x, r.right(), grid, 1.0);
+        y += 12.0;
+    }
     let b = r.reduced(14.0, 12.0);
     let n = 24;
     let mut segs = Vec::with_capacity(n * 2);
@@ -568,7 +708,9 @@ pub fn draw_neon_bars(scene: &mut Scene, r: Rect, level: f32, peak: f32, lo: Col
         let c = heat(f, lo, hi);
         let bar = Rect::new(x, b.bottom() - h, w, h);
         segs.push(Seg { r: bar, c, on: false });
-        if fill > 0.0 { segs.push(Seg { r: with_top(bar, bar.bottom() - h * fill), c, on: true }); }
+        if fill > 0.0 {
+            segs.push(Seg { r: with_top(bar, bar.bottom() - h * fill), c, on: true });
+        }
     }
     segments(scene, &segs, 0.0, t, glow);
     for s in segs.iter().filter(|s| s.on) {
@@ -595,20 +737,33 @@ fn chamfer_glass(scene: &mut Scene, r: Rect, ch: f32, top_right_only: bool) {
         let d = 0.35 + j as f32 * step;
         let fall = (1.0 - j as f32 / n as f32).powf(1.8);
         let path = chamfer(r.reduced(d, d), (ch - d * 0.586).max(0.0), top_right_only);
-        if j < 4 { scene.stroke_poly(path.clone(), black(0.34 * fall), step + 0.25, true); }
+        if j < 4 {
+            scene.stroke_poly(path.clone(), black(0.34 * fall), step + 0.25, true);
+        }
         for i in 0..path.len() {
             let (p, q) = (path[i], path[(i + 1) % path.len()]);
             let e = q.sub(p);
             let len = (e.x * e.x + e.y * e.y).sqrt();
-            if len < 0.5 { continue; }
+            if len < 0.5 {
+                continue;
+            }
             // Outward normal of a clockwise outline.
             let facing = (e.y * toward.x - e.x * toward.y) / len;
-            if facing > 0.05 { scene.line(p, q, black(0.52 * facing * fall), step + 0.35); }
+            if facing > 0.05 {
+                scene.line(p, q, black(0.52 * facing * fall), step + 0.35);
+            }
         }
     }
     let near = if top_right_only { 0.0 } else { ch };
     let yb = r.y + r.h * 0.55;
-    let sheen = vec![Point::new(r.x + near, r.y), Point::new(r.right() - ch, r.y), Point::new(r.right(), r.y + ch), Point::new(r.right(), yb), Point::new(r.x, yb), Point::new(r.x, r.y + near)];
+    let sheen = vec![
+        Point::new(r.x + near, r.y),
+        Point::new(r.right() - ch, r.y),
+        Point::new(r.right(), r.y + ch),
+        Point::new(r.right(), yb),
+        Point::new(r.x, yb),
+        Point::new(r.x, r.y + near),
+    ];
     scene.cmds.push(Cmd::FillPoly { pts: sheen, top: Color(0x16ffffff), bottom: Color(0x00ffffff), diagonal: false });
     // The far walls catch a little of the key.
     let path = chamfer(r.reduced(0.6, 0.6), (ch - 0.35).max(0.0), top_right_only);
@@ -616,9 +771,13 @@ fn chamfer_glass(scene: &mut Scene, r: Rect, ch: f32, top_right_only: bool) {
         let (p, q) = (path[i], path[(i + 1) % path.len()]);
         let e = q.sub(p);
         let len = (e.x * e.x + e.y * e.y).sqrt();
-        if len < 0.5 { continue; }
+        if len < 0.5 {
+            continue;
+        }
         let facing = (e.y * toward.x - e.x * toward.y) / len;
-        if facing < -0.05 { scene.line(p, q, Color(0xffffffff).with_alpha(0.10 * -facing), 0.7); }
+        if facing < -0.05 {
+            scene.line(p, q, Color(0xffffffff).with_alpha(0.10 * -facing), 0.7);
+        }
     }
 }
 
@@ -647,11 +806,7 @@ pub fn draw_hex_ring(scene: &mut Scene, r: Rect, level: f32, lo: Color, hi: Colo
         let a = a0 + (a1 - a0) * i as f32 / 23.0 + HALF_PI;
         let on = i as f32 / 23.0 <= level;
         let col = if on { Color(0xffffffff).with_alpha(0.7) } else { lo.with_alpha(0.3) };
-        scene.line(
-            Point::new(c.x + a.cos() * ring * 0.80, c.y + a.sin() * ring * 0.80),
-            Point::new(c.x + a.cos() * ring * 0.70, c.y + a.sin() * ring * 0.70),
-            col, 1.0,
-        );
+        scene.line(Point::new(c.x + a.cos() * ring * 0.80, c.y + a.sin() * ring * 0.80), Point::new(c.x + a.cos() * ring * 0.70, c.y + a.sin() * ring * 0.70), col, 1.0);
     }
     let digits = box_at(radius * 0.9, radius * 0.46, Point::new(c.x, c.y + radius * 0.05));
     meters::draw_seven_segment(scene, digits, &((level * 100.0) as i32).to_string(), lit.with_alpha(flicker(t, glow)), false);
@@ -672,10 +827,18 @@ pub fn draw_scope(scene: &mut Scene, r: Rect, hist: &[f32], clip: bool, lit: Col
     scene.clip_round(Rect::new(fr.x, fr.y - k, fr.w + k, fr.h + k), k);
     let grid = lit.with_alpha(0.08);
     let mut x = r.x;
-    while x < r.right() { vline(scene, x.trunc(), r.y, r.bottom(), grid, 1.0); x += 14.0; }
+    while x < r.right() {
+        vline(scene, x.trunc(), r.y, r.bottom(), grid, 1.0);
+        x += 14.0;
+    }
     let mut y = r.center().y.trunc();
-    while y > r.y { y -= 14.0; }
-    while y < r.bottom() { hline(scene, y, r.x, r.right(), if (y - r.center().y.trunc()).abs() < 1.0 { lit.with_alpha(0.16) } else { grid }, 1.0); y += 14.0; }
+    while y > r.y {
+        y -= 14.0;
+    }
+    while y < r.bottom() {
+        hline(scene, y, r.x, r.right(), if (y - r.center().y.trunc()).abs() < 1.0 { lit.with_alpha(0.16) } else { grid }, 1.0);
+        y += 14.0;
+    }
     if hist.len() >= 2 {
         let cy = r.center().y;
         let amp = r.h * 0.44;
@@ -704,7 +867,9 @@ pub fn draw_scope(scene: &mut Scene, r: Rect, hist: &[f32], clip: bool, lit: Col
     if clip && (t.rem_euclid(0.8)) < 0.5 {
         let bar = r.translated(0.0, 3.0);
         let band = Rect::new(bar.x, bar.y, bar.w, 14.0);
-        if glow { bloom_rect(scene, band, 0.0, Color(0xffff2a3a), 6.0, 0.25); }
+        if glow {
+            bloom_rect(scene, band, 0.0, Color(0xffff2a3a), 6.0, 0.25);
+        }
         solid_rect(scene, band, Color(0xaaff2a3a));
         lit_text(scene, band, "! ATTENTION  CLIP", Color(0xffffffff), 9.0, glow);
     }
@@ -731,7 +896,12 @@ pub fn draw_chassis(scene: &mut Scene, r: Rect, level: f32, body: Color, lit: Co
     scene.fill_shape(Shape::Round(Rect::new(face.x, face.y, face.w, face.h * 0.4), 7.4), Paint::Linear { stops: sheen, angle: HALF_PI }, 0.0, Blend::Screen);
     scene.stroke_round(r, 9.0, body.darker(0.82).with_alpha(0.9), 0.8);
     let toward = lt.rig.screen_dir();
-    for p in [Point::new(r.x + 7.0, r.y + 7.0), Point::new(r.right() - 7.0, r.y + 7.0), Point::new(r.x + 7.0, r.bottom() - 7.0), Point::new(r.right() - 7.0, r.bottom() - 7.0)] {
+    for p in [
+        Point::new(r.x + 7.0, r.y + 7.0),
+        Point::new(r.right() - 7.0, r.y + 7.0),
+        Point::new(r.x + 7.0, r.bottom() - 7.0),
+        Point::new(r.right() - 7.0, r.bottom() - 7.0),
+    ] {
         let head = box_at(5.0, 5.0, p);
         let so = lt.offset(1.2);
         scene.shadow_ellipse(head.translated(so.x, so.y), 0.8, Color(0x90000000));
@@ -770,7 +940,9 @@ pub fn draw_flat_bars(scene: &mut Scene, r: Rect, l: f32, rr: f32, peak_l: f32, 
     let scale = r.h >= 50.0;
     let pad_y = (r.h * 0.16).clamp(5.0, 9.0);
     let mut b = r.reduced(12.0, pad_y);
-    if scale { b.h = (b.h - 10.0).max(0.0); }
+    if scale {
+        b.h = (b.h - 10.0).max(0.0);
+    }
     let gap = (b.h * 0.2).clamp(3.0, 8.0);
     let h = (b.h - gap) * 0.5;
     let n = 30;
@@ -785,7 +957,13 @@ pub fn draw_flat_bars(scene: &mut Scene, r: Rect, l: f32, rr: f32, peak_l: f32, 
         hline(scene, row.bottom() + 1.5, row.x, row.right(), Color(0x16ffffff), 0.6);
         for i in 0..n {
             let f = i as f32 / (n - 1) as f32;
-            let cc = if f > 0.88 { Color(0xffe5382a) } else if f > 0.70 { Color(0xffe8b923) } else { lo };
+            let cc = if f > 0.88 {
+                Color(0xffe5382a)
+            } else if f > 0.70 {
+                Color(0xffe8b923)
+            } else {
+                lo
+            };
             let peak = (f - pk).abs() < 0.5 / n as f32;
             let on = f <= lv + 0.5 / n as f32 || peak;
             let cell = Rect::new(row.x + i as f32 * seg + 0.6, row.y, (seg - 1.2).max(0.5), row.h);
@@ -812,11 +990,21 @@ pub fn draw_flat_bars(scene: &mut Scene, r: Rect, l: f32, rr: f32, peak_l: f32, 
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Icon { Battery, Warning, ArrowLeft, ArrowRight, Beam, Temp }
+pub enum Icon {
+    Battery,
+    Warning,
+    ArrowLeft,
+    ArrowRight,
+    Beam,
+    Temp,
+}
 
 /// Icon stroke on a lamp lens: a ghost when off, a lit filament with a soft sleeve when on.
 fn lamp_poly(scene: &mut Scene, pts: Vec<Point>, c: Color, w: f32, closed: bool, on: bool) {
-    if !on { scene.stroke_poly(pts, c.with_alpha(0.12), w, closed); return; }
+    if !on {
+        scene.stroke_poly(pts, c.with_alpha(0.12), w, closed);
+        return;
+    }
     scene.stroke_poly(pts.clone(), c.with_alpha(0.26), w + 2.4, closed);
     scene.stroke_poly(pts.clone(), c, w, closed);
     scene.stroke_poly(pts, c.brighter(0.65).with_alpha(0.85), w * 0.4, closed);
@@ -824,7 +1012,9 @@ fn lamp_poly(scene: &mut Scene, pts: Vec<Point>, c: Color, w: f32, closed: bool,
 
 pub fn draw_icon_lamp(scene: &mut Scene, r: Rect, icon: Icon, c: Color, on: bool) {
     let hue = c.with_alpha(1.0);
-    if on { bloom_rect(scene, r, 3.0, hue, 7.0, 0.13); }
+    if on {
+        bloom_rect(scene, r, 3.0, hue, 7.0, 0.13);
+    }
     window_ground(scene, r, 3.0, if on { hue.darker(0.90) } else { Color(0xff070808) }, if on { hue.darker(0.96) } else { Color(0xff030404) });
     if on {
         // The lamp behind the lens: brightest in the middle, falling off toward the bezel.
@@ -841,16 +1031,26 @@ pub fn draw_icon_lamp(scene: &mut Scene, r: Rect, icon: Icon, c: Color, on: bool
             lamp_poly(scene, rect_pts(trim_top(a, a.h * 0.2)), c, 1.4, true, on);
             let nub = box_at(a.w * 0.3, a.h * 0.16, Point::new(a.center().x, a.y + a.h * 0.08));
             lamp_poly(scene, rect_pts(nub), c, 1.4, true, on);
-            if on { lit_text(scene, trim_top(a, a.h * 0.2), "+", hot, a.h * 0.55, true); } else { text_c(scene, trim_top(a, a.h * 0.2), "+", hot, a.h * 0.55); }
+            if on {
+                lit_text(scene, trim_top(a, a.h * 0.2), "+", hot, a.h * 0.55, true);
+            } else {
+                text_c(scene, trim_top(a, a.h * 0.2), "+", hot, a.h * 0.55);
+            }
         }
         Icon::Warning => {
             lamp_poly(scene, vec![Point::new(a.center().x, a.y), Point::new(a.right(), a.bottom()), Point::new(a.x, a.bottom())], c, 1.5, true, on);
-            if on { lit_text(scene, trim_top(a, a.h * 0.25), "!", hot, a.h * 0.62, true); } else { text_c(scene, trim_top(a, a.h * 0.25), "!", hot, a.h * 0.62); }
+            if on {
+                lit_text(scene, trim_top(a, a.h * 0.25), "!", hot, a.h * 0.62, true);
+            } else {
+                text_c(scene, trim_top(a, a.h * 0.25), "!", hot, a.h * 0.62);
+            }
         }
         Icon::ArrowLeft | Icon::ArrowRight => {
             let (tip, back) = if icon == Icon::ArrowLeft { (a.x, a.right()) } else { (a.right(), a.x) };
             let tri = vec![Point::new(tip, a.center().y), Point::new(back, a.y), Point::new(back, a.bottom())];
-            if on { scene.stroke_poly(tri.clone(), c.with_alpha(0.26), 2.6, true); }
+            if on {
+                scene.stroke_poly(tri.clone(), c.with_alpha(0.26), 2.6, true);
+            }
             scene.fill_poly(tri, if on { c.brighter(0.4) } else { col }, if on { c.darker(0.12) } else { col });
         }
         Icon::Beam => {
@@ -859,13 +1059,17 @@ pub fn draw_icon_lamp(scene: &mut Scene, r: Rect, icon: Icon, c: Color, on: bool
                 lamp_poly(scene, vec![Point::new(a.x + a.w * 0.35, y), Point::new(a.right(), y)], c, 1.6, false, on);
             }
             let lens = Rect::new(a.x, a.center().y - a.h * 0.3, a.w * 0.4, a.h * 0.6);
-            if on { scene.fill_ellipse_solid(lens.expanded(1.2), c.with_alpha(0.26)); }
+            if on {
+                scene.fill_ellipse_solid(lens.expanded(1.2), c.with_alpha(0.26));
+            }
             scene.fill_ellipse(lens, hot, col);
         }
         Icon::Temp => {
             lamp_poly(scene, vec![Point::new(a.center().x, a.y), Point::new(a.center().x, a.bottom() - a.w * 0.3)], c, 2.4, false, on);
             let bulb = Rect::new(a.center().x - a.w * 0.28, a.bottom() - a.w * 0.56, a.w * 0.56, a.w * 0.56);
-            if on { scene.fill_ellipse_solid(bulb.expanded(1.2), c.with_alpha(0.26)); }
+            if on {
+                scene.fill_ellipse_solid(bulb.expanded(1.2), c.with_alpha(0.26));
+            }
             scene.fill_ellipse(bulb, hot, col);
         }
     }
@@ -877,7 +1081,13 @@ fn rect_pts(r: Rect) -> Vec<Point> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SliderStyle { Neon, Bar, Chamfer, Wedge, Flat }
+pub enum SliderStyle {
+    Neon,
+    Bar,
+    Chamfer,
+    Wedge,
+    Flat,
+}
 
 /// Raised slider cap: soft shadow thrown away from the light, a bevelled rim and a flatter face.
 fn cap(scene: &mut Scene, r: Rect, radius: f32, face: Color, lt: Lt) {
@@ -891,8 +1101,12 @@ fn cap(scene: &mut Scene, r: Rect, radius: f32, face: Color, lt: Lt) {
 }
 /// The lit part of a track: bloom below, then a bar that is brightest along its upper third.
 fn lit_bar(scene: &mut Scene, r: Rect, radius: f32, c: Color, k: f32, glow: bool) {
-    if r.w <= 0.0 || r.h <= 0.0 { return; }
-    if glow { bloom_block(scene, r, radius, c, 2.0 * k); }
+    if r.w <= 0.0 || r.h <= 0.0 {
+        return;
+    }
+    if glow {
+        bloom_block(scene, r, radius, c, 2.0 * k);
+    }
     let stops = Stops::new(&[(0.0, c.brighter(0.2)), (0.3, c.brighter(0.6)), (0.6, c), (1.0, c.darker(0.25))]);
     scene.fill_round_linear(r, radius, stops, HALF_PI);
 }
@@ -934,7 +1148,13 @@ fn slider_h(scene: &mut Scene, r: Rect, mut prop: f32, st: SliderStyle, c: Color
             for i in 0..n {
                 let f = i as f32 / (n - 1) as f32;
                 let on = f <= prop + 0.5 / n as f32;
-                let cc = if f > 0.85 { Color(0xffff3b2a) } else if f > 0.66 { Color(0xffffcf2a) } else { c };
+                let cc = if f > 0.85 {
+                    Color(0xffff3b2a)
+                } else if f > 0.66 {
+                    Color(0xffffcf2a)
+                } else {
+                    c
+                };
                 segs.push(Seg { r: box_at(seg - 1.8, 12.0 + 10.0 * f, Point::new(r.x + i as f32 * seg + 0.8 + (seg - 1.8) * 0.5, cy)), c: cc, on });
             }
             segments(scene, &segs, 0.5, t, glow);
@@ -945,7 +1165,9 @@ fn slider_h(scene: &mut Scene, r: Rect, mut prop: f32, st: SliderStyle, c: Color
             let track = box_at(r.w, 12.0, Point::new(r.center().x, cy));
             let frame = chamfer(track, 4.0, false);
             let lit = with_right(track, x);
-            if glow && lit.w > 0.0 { bloom_rect(scene, lit, 3.0, c.with_alpha(1.0), 6.0, 0.16 * k); }
+            if glow && lit.w > 0.0 {
+                bloom_rect(scene, lit, 3.0, c.with_alpha(1.0), 6.0, 0.16 * k);
+            }
             scene.fill_poly(frame.clone(), Color(0xff04080b), Color(0xff020405));
             scene.clip_round(track.reduced(1.0, 1.0), 3.0);
             let stops = Stops::new(&[(0.0, c.darker(0.1)), (0.28, c.brighter(0.5)), (0.6, c.darker(0.05)), (1.0, c.darker(0.4))]);
@@ -980,18 +1202,30 @@ fn slider_h(scene: &mut Scene, r: Rect, mut prop: f32, st: SliderStyle, c: Color
             let mut segs = Vec::with_capacity(n);
             for i in 0..n {
                 let f = (i as f32 + 0.5) / n as f32;
-                let cc = if f > 0.86 { Color(0xffff3b2a) } else if f > 0.70 { c.mix(Color(0xffff8a1f), 0.65) } else { c };
+                let cc = if f > 0.86 {
+                    Color(0xffff3b2a)
+                } else if f > 0.70 {
+                    c.mix(Color(0xffff8a1f), 0.65)
+                } else {
+                    c
+                };
                 let h = height(f);
                 segs.push(Seg { r: Rect::new(r.x + i as f32 * pitch + pitch * 0.2, base - h, pitch * 0.6, h), c: cc, on: f <= prop });
             }
             // Haze behind the lit part of the ramp.
-            if glow && prop > 0.0 { bloom_rect(scene, Rect::new(r.x, base - height(prop) * 0.6, x - r.x, height(prop) * 0.6), 2.0, c.with_alpha(1.0), 7.0, 0.07 * k); }
+            if glow && prop > 0.0 {
+                bloom_rect(scene, Rect::new(r.x, base - height(prop) * 0.6, x - r.x, height(prop) * 0.6), 2.0, c.with_alpha(1.0), 7.0, 0.07 * k);
+            }
             segments(scene, &segs, 0.6, t, glow);
             for pair in segs.windows(2) {
                 let (a, d) = (&pair[0], &pair[1]);
-                if !(a.on && d.on) { continue; }
+                if !(a.on && d.on) {
+                    continue;
+                }
                 let gap = Rect::new(a.r.right() + 0.2, d.r.y, (d.r.x - a.r.right() - 0.4).max(0.0), d.r.h);
-                if gap.w > 0.3 { solid_rect(scene, gap, Color(0xff030405).with_alpha(0.6)); }
+                if gap.w > 0.3 {
+                    solid_rect(scene, gap, Color(0xff030405).with_alpha(0.6));
+                }
             }
             // Bright caps on the lit bars, the slope guide and the baseline.
             for sg in segs.iter().filter(|sg| sg.on) {

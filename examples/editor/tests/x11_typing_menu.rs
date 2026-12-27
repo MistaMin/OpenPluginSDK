@@ -120,7 +120,10 @@ mod linux {
             let parent = conn.generate_id().expect("an id from the server");
             // Unmanaged, so the window manager neither tiles nor decorates it.
             let aux = CreateWindowAux::new().override_redirect(1).background_pixel(0).event_mask(EventMask::KEY_PRESS | EventMask::KEY_RELEASE);
-            conn.create_window(0, parent, root, 40 + slot * 420, 380, 400, 300, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap().check().expect("the parent window");
+            conn.create_window(0, parent, root, 40 + slot * 420, 380, 400, 300, 0, WindowClass::INPUT_OUTPUT, 0, &aux)
+                .unwrap()
+                .check()
+                .expect("the parent window");
             conn.map_window(parent).unwrap().check().expect("the parent window on screen");
             Host { conn, root, parent, clock: Cell::new(100_000) }
         }

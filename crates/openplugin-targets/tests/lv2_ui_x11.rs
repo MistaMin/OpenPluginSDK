@@ -14,15 +14,7 @@ use openplugin_targets::lv2::{self, Lv2Feature, Lv2UiDescriptor};
 
 static PARAMS: [ParamInfo; 1] = [ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db)];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "urn:openplugin:test-x11-ui",
-    "X11 UI Test",
-    "OpenGrid",
-    "0.1.0",
-    Category::Utility,
-    &PARAMS,
-)
-.with_editor(true);
+static INFO: PluginInfo = PluginInfo::new("urn:openplugin:test-x11-ui", "X11 UI Test", "OpenGrid", "0.1.0", Category::Utility, &PARAMS).with_editor(true);
 
 #[derive(Default)]
 struct Probe;
@@ -213,17 +205,8 @@ fn instantiate(desc: *const Lv2UiDescriptor, plugin: &CStr, features: &[(&CStr, 
     list.push(std::ptr::null());
     let mut widget: *mut c_void = std::ptr::null_mut();
     let bundle = CString::new("/nonexistent/").unwrap();
-    let handle = unsafe {
-        ((*desc).instantiate)(
-            desc,
-            plugin.as_ptr() as *const c_char,
-            bundle.as_ptr(),
-            Some(no_write),
-            std::ptr::null_mut(),
-            &mut widget,
-            list.as_ptr(),
-        )
-    };
+    let handle =
+        unsafe { ((*desc).instantiate)(desc, plugin.as_ptr() as *const c_char, bundle.as_ptr(), Some(no_write), std::ptr::null_mut(), &mut widget, list.as_ptr()) };
     (handle, widget)
 }
 
@@ -268,9 +251,7 @@ fn instantiate_fails_cleanly_without_a_parent_or_a_view() {
     // Wider than an XID.
     assert!(instantiate(desc, plugin, &[(parent, (1usize << 40) as *mut c_void)]).0.is_null());
     let mut widget = std::ptr::null_mut();
-    let null_list = unsafe {
-        ((*desc).instantiate)(desc, plugin.as_ptr(), c"/".as_ptr(), Some(no_write), std::ptr::null_mut(), &mut widget, std::ptr::null())
-    };
+    let null_list = unsafe { ((*desc).instantiate)(desc, plugin.as_ptr(), c"/".as_ptr(), Some(no_write), std::ptr::null_mut(), &mut widget, std::ptr::null()) };
     assert!(null_list.is_null() && widget.is_null());
     assert_eq!(MADE.load(Ordering::SeqCst), made, "no editor without a parent window");
 

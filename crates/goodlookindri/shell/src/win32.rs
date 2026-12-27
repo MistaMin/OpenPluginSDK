@@ -14,29 +14,82 @@ type HINSTANCE = *mut c_void;
 type WNDPROC = unsafe extern "system" fn(HWND, u32, usize, isize) -> isize;
 
 #[repr(C)]
-struct POINT { x: i32, y: i32 }
-#[repr(C)]
-struct RECT { left: i32, top: i32, right: i32, bottom: i32 }
-#[repr(C)]
-struct MSG { hwnd: HWND, message: u32, wparam: usize, lparam: isize, time: u32, pt: POINT }
-#[repr(C)]
-struct WNDCLASSEXW {
-    cbSize: u32, style: u32, lpfnWndProc: Option<WNDPROC>, cbClsExtra: i32, cbWndExtra: i32,
-    hInstance: HINSTANCE, hIcon: *mut c_void, hCursor: *mut c_void, hbrBackground: *mut c_void,
-    lpszMenuName: *const u16, lpszClassName: *const u16, hIconSm: *mut c_void,
+struct POINT {
+    x: i32,
+    y: i32,
 }
 #[repr(C)]
-struct PAINTSTRUCT { hdc: HDC, fErase: i32, rcPaint: RECT, fRestore: i32, fIncUpdate: i32, rgbReserved: [u8; 32] }
+struct RECT {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+#[repr(C)]
+struct MSG {
+    hwnd: HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    time: u32,
+    pt: POINT,
+}
+#[repr(C)]
+struct WNDCLASSEXW {
+    cbSize: u32,
+    style: u32,
+    lpfnWndProc: Option<WNDPROC>,
+    cbClsExtra: i32,
+    cbWndExtra: i32,
+    hInstance: HINSTANCE,
+    hIcon: *mut c_void,
+    hCursor: *mut c_void,
+    hbrBackground: *mut c_void,
+    lpszMenuName: *const u16,
+    lpszClassName: *const u16,
+    hIconSm: *mut c_void,
+}
+#[repr(C)]
+struct PAINTSTRUCT {
+    hdc: HDC,
+    fErase: i32,
+    rcPaint: RECT,
+    fRestore: i32,
+    fIncUpdate: i32,
+    rgbReserved: [u8; 32],
+}
 #[repr(C)]
 struct BITMAPINFOHEADER {
-    biSize: u32, biWidth: i32, biHeight: i32, biPlanes: u16, biBitCount: u16, biCompression: u32,
-    biSizeImage: u32, biXPelsPerMeter: i32, biYPelsPerMeter: i32, biClrUsed: u32, biClrImportant: u32,
+    biSize: u32,
+    biWidth: i32,
+    biHeight: i32,
+    biPlanes: u16,
+    biBitCount: u16,
+    biCompression: u32,
+    biSizeImage: u32,
+    biXPelsPerMeter: i32,
+    biYPelsPerMeter: i32,
+    biClrUsed: u32,
+    biClrImportant: u32,
 }
 
 #[link(name = "user32")]
 extern "system" {
     fn RegisterClassExW(c: *const WNDCLASSEXW) -> u16;
-    fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: HWND, menu: *mut c_void, inst: HINSTANCE, param: *mut c_void) -> HWND;
+    fn CreateWindowExW(
+        ex: u32,
+        class: *const u16,
+        title: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: HWND,
+        menu: *mut c_void,
+        inst: HINSTANCE,
+        param: *mut c_void,
+    ) -> HWND;
     fn DefWindowProcW(h: HWND, m: u32, w: usize, l: isize) -> isize;
     fn GetMessageW(m: *mut MSG, h: HWND, min: u32, max: u32) -> i32;
     fn TranslateMessage(m: *const MSG) -> i32;
@@ -62,7 +115,21 @@ extern "system" {
 #[link(name = "gdi32")]
 extern "system" {
     fn GetDeviceCaps(dc: HDC, index: i32) -> i32;
-    fn StretchDIBits(dc: HDC, xd: i32, yd: i32, wd: i32, hd: i32, xs: i32, ys: i32, ws: i32, hs: i32, bits: *const c_void, info: *const BITMAPINFOHEADER, usage: u32, rop: u32) -> i32;
+    fn StretchDIBits(
+        dc: HDC,
+        xd: i32,
+        yd: i32,
+        wd: i32,
+        hd: i32,
+        xs: i32,
+        ys: i32,
+        ws: i32,
+        hs: i32,
+        bits: *const c_void,
+        info: *const BITMAPINFOHEADER,
+        usage: u32,
+        rop: u32,
+    ) -> i32;
 }
 #[link(name = "kernel32")]
 extern "system" {
@@ -90,11 +157,17 @@ const TIMER_ID: usize = 1;
 static mut CORE: *mut Core = null_mut();
 static mut SCALE: f32 = 1.0;
 
-fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
 
 unsafe fn core<'a>() -> Option<&'a mut Core> {
     let p = CORE;
-    if p.is_null() { None } else { Some(&mut *p) }
+    if p.is_null() {
+        None
+    } else {
+        Some(&mut *p)
+    }
 }
 
 fn mouse(lparam: isize) -> (f32, f32) {
@@ -125,33 +198,62 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: 
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                     biWidth: fb.width as i32,
                     biHeight: -(fb.height as i32),
-                    biPlanes: 1, biBitCount: 32, biCompression: 0, biSizeImage: 0,
-                    biXPelsPerMeter: 0, biYPelsPerMeter: 0, biClrUsed: 0, biClrImportant: 0,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: 0,
+                    biSizeImage: 0,
+                    biXPelsPerMeter: 0,
+                    biYPelsPerMeter: 0,
+                    biClrUsed: 0,
+                    biClrImportant: 0,
                 };
-                StretchDIBits(dc, 0, 0, fb.width as i32, fb.height as i32, 0, 0, fb.width as i32, fb.height as i32,
-                    fb.pixels.as_ptr() as *const c_void, &info, 0, 0x00CC_0020);
+                StretchDIBits(
+                    dc,
+                    0,
+                    0,
+                    fb.width as i32,
+                    fb.height as i32,
+                    0,
+                    0,
+                    fb.width as i32,
+                    fb.height as i32,
+                    fb.pixels.as_ptr() as *const c_void,
+                    &info,
+                    0,
+                    0x00CC_0020,
+                );
             }
             EndPaint(hwnd, &ps);
             return 0;
         }
         WM_TIMER => {
             if let Some(c) = core() {
-                if let Some(code) = c.smoke_result() { std::process::exit(code); }
-                if c.tick() { InvalidateRect(hwnd, null(), 0); }
+                if let Some(code) = c.smoke_result() {
+                    std::process::exit(code);
+                }
+                if c.tick() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
             }
             return 0;
         }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
             let (x, y) = mouse(lparam);
-            if msg == WM_LBUTTONDOWN { SetCapture(hwnd); }
-            if msg == WM_LBUTTONUP { ReleaseCapture(); }
+            if msg == WM_LBUTTONDOWN {
+                SetCapture(hwnd);
+            }
+            if msg == WM_LBUTTONUP {
+                ReleaseCapture();
+            }
             if let Some(c) = core() {
                 let e = match msg {
                     WM_MOUSEMOVE => Event::MouseMove { x, y },
                     WM_LBUTTONDOWN => Event::MouseDown { x, y },
                     _ => Event::MouseUp { x, y },
                 };
-                if c.event(e) { InvalidateRect(hwnd, null(), 0); }
+                if c.event(e) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
             }
             return 0;
         }
@@ -164,7 +266,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: 
             if let Some(c) = core() {
                 // Shell wheel events are positive when content moves up, the opposite of the wheel.
                 let e = Event::MouseWheel { x: pt.x as f32 / s, y: pt.y as f32 / s, dy: -notches };
-                if c.event(e) { InvalidateRect(hwnd, null(), 0); }
+                if c.event(e) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
             }
             return 0;
         }
@@ -180,7 +284,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: 
             };
             if let (Some(key), Some(c)) = (key, core()) {
                 let shift = GetKeyState(0x10) < 0;
-                if c.event(Event::Key { key, shift }) { InvalidateRect(hwnd, null(), 0); }
+                if c.event(Event::Key { key, shift }) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 return 0;
             }
         }
@@ -198,17 +304,27 @@ pub(crate) fn run(mut core: Core) -> i32 {
         SetProcessDPIAware();
         let dc = GetDC(null_mut());
         let dpi = if dc.is_null() { 96 } else { GetDeviceCaps(dc, LOGPIXELSX) };
-        if !dc.is_null() { ReleaseDC(null_mut(), dc); }
+        if !dc.is_null() {
+            ReleaseDC(null_mut(), dc);
+        }
         let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
         SCALE = scale;
 
         let inst = GetModuleHandleW(null());
         let class = wide("GoodLookinDriShell");
         let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, style: CS_HREDRAW_VREDRAW,
-            lpfnWndProc: Some(wnd_proc), cbClsExtra: 0, cbWndExtra: 0, hInstance: inst,
-            hIcon: null_mut(), hCursor: LoadCursorW(null_mut(), 32512), hbrBackground: null_mut(),
-            lpszMenuName: null(), lpszClassName: class.as_ptr(), hIconSm: null_mut(),
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW_VREDRAW,
+            lpfnWndProc: Some(wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: inst,
+            hIcon: null_mut(),
+            hCursor: LoadCursorW(null_mut(), 32512),
+            hbrBackground: null_mut(),
+            lpszMenuName: null(),
+            lpszClassName: class.as_ptr(),
+            hIconSm: null_mut(),
         };
         if RegisterClassExW(&wc) == 0 {
             eprintln!("goodlookindri-shell: RegisterClassExW failed");
@@ -220,8 +336,20 @@ pub(crate) fn run(mut core: Core) -> i32 {
         core.resize(core.cfg.width as f32, core.cfg.height as f32, scale);
         let title = wide(&core.cfg.title);
         CORE = &mut core;
-        let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
-            r.right - r.left, r.bottom - r.top, null_mut(), null_mut(), inst, null_mut());
+        let hwnd = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            r.right - r.left,
+            r.bottom - r.top,
+            null_mut(),
+            null_mut(),
+            inst,
+            null_mut(),
+        );
         if hwnd.is_null() {
             CORE = null_mut();
             eprintln!("goodlookindri-shell: CreateWindowExW failed");

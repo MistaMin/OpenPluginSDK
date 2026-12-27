@@ -57,15 +57,7 @@ impl ModDelay {
     /// A line for delays up to `max_delay_ms` at `sample_rate` (made finite and
     /// clamped by [`effective_rate`]). Allocates.
     pub fn new(sample_rate: f32, max_delay_ms: f32, interp: Interpolation) -> Self {
-        let mut line = Self {
-            buf: Vec::new(),
-            mask: 0,
-            write: 0,
-            max_delay: 0.0,
-            interp,
-            thiran: ThiranState::new(),
-            sample_rate: 48_000.0,
-        };
+        let mut line = Self { buf: Vec::new(), mask: 0, write: 0, max_delay: 0.0, interp, thiran: ThiranState::new(), sample_rate: 48_000.0 };
         line.prepare(sample_rate, max_delay_ms);
         line
     }
@@ -246,12 +238,7 @@ mod tests {
 
     #[test]
     fn integer_delays_are_exact_for_every_interpolator() {
-        for interp in [
-            Interpolation::Linear,
-            Interpolation::Hermite,
-            Interpolation::Lagrange(3),
-            Interpolation::Lagrange(5),
-        ] {
+        for interp in [Interpolation::Linear, Interpolation::Hermite, Interpolation::Lagrange(3), Interpolation::Lagrange(5)] {
             let mut line = ModDelay::new(48_000.0, 10.0, interp);
             let mut out = Vec::new();
             for n in 0..32 {

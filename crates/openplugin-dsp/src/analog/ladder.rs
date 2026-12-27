@@ -134,16 +134,7 @@ pub struct TransistorLadder {
 impl TransistorLadder {
     /// A 24 dB/oct low-pass at 1 kHz, no resonance, drive 1.
     pub fn new(sample_rate: f32) -> Self {
-        let mut f = Self {
-            sample_rate: 48_000.0,
-            gg: 0.0,
-            k: 0.0,
-            drive: 1.0,
-            tap: 4,
-            s: [0.0; 4],
-            u: 0.0,
-            iterations: 0,
-        };
+        let mut f = Self { sample_rate: 48_000.0, gg: 0.0, k: 0.0, drive: 1.0, tap: 4, s: [0.0; 4], u: 0.0, iterations: 0 };
         f.set_sample_rate(sample_rate);
         f.set_cutoff(1000.0);
         f
@@ -365,17 +356,7 @@ fn solve4(mut a: Mat4, mut b: Vec4) -> Option<Vec4> {
 impl DiodeLadder {
     /// A low-pass at 1 kHz, no resonance, drive 1.
     pub fn new(sample_rate: f32) -> Self {
-        let mut f = Self {
-            sample_rate: 48_000.0,
-            g: 0.0,
-            k: 0.0,
-            drive: 1.0,
-            tap: 4,
-            s: [0.0; 4],
-            y: [0.0; 4],
-            iterations: 0,
-            residual: 0.0,
-        };
+        let mut f = Self { sample_rate: 48_000.0, g: 0.0, k: 0.0, drive: 1.0, tap: 4, s: [0.0; 4], y: [0.0; 4], iterations: 0, residual: 0.0 };
         f.set_sample_rate(sample_rate);
         f.set_cutoff(1000.0);
         f

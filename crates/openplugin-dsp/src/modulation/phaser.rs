@@ -101,11 +101,7 @@ impl Phaser {
         self.sample_rate = effective_rate(sample_rate);
         self.channels.clear();
         for _ in 0..channels.max(1) {
-            self.channels.push(ChannelState {
-                z: [0.0; MAX_PHASER_STAGES],
-                last: 0.0,
-                lfo: Lfo::new(self.sample_rate),
-            });
+            self.channels.push(ChannelState { z: [0.0; MAX_PHASER_STAGES], last: 0.0, lfo: Lfo::new(self.sample_rate) });
         }
         self.apply_lfo_setup();
     }

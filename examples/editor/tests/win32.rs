@@ -787,7 +787,13 @@ mod win {
         RESIZE_ASKED.store((w << 16) | h, Ordering::Relaxed);
         false
     }
-    static HOST_GUI: clap_host_gui = clap_host_gui { resize_hints_changed: None, request_resize: Some(host_gui_resize), request_show: None, request_hide: None, closed: Some(host_gui_closed) };
+    static HOST_GUI: clap_host_gui = clap_host_gui {
+        resize_hints_changed: None,
+        request_resize: Some(host_gui_resize),
+        request_show: None,
+        request_hide: None,
+        closed: Some(host_gui_closed),
+    };
     thread_local! {
         /// The host's parameter menus asked for: parameter, x, y.
         static POPUPS: RefCell<Vec<(u32, i32, i32)>> = const { RefCell::new(Vec::new()) };

@@ -37,16 +37,38 @@ struct Look {
 }
 
 const SILVER: Look = Look {
-    panel: (0xffdfe2e4, 0xffc3c8cb), finish: FINISH_BRUSHED, ear: (0xffd8dbdd, 0xffb9bec1),
-    ink: 0xff1c2022, dark_marks: true, title_fill: 0xff23272a, accent: 0xffc0392b,
-    big: "Knl", medium: "Rck", blend: "Dbl", face: VuFace::Cream, lamp: 0xffff3b30, key: 0xffffa52e,
-    palette: SpectrumPalette::Amber, backdrop: 0xff14181b,
+    panel: (0xffdfe2e4, 0xffc3c8cb),
+    finish: FINISH_BRUSHED,
+    ear: (0xffd8dbdd, 0xffb9bec1),
+    ink: 0xff1c2022,
+    dark_marks: true,
+    title_fill: 0xff23272a,
+    accent: 0xffc0392b,
+    big: "Knl",
+    medium: "Rck",
+    blend: "Dbl",
+    face: VuFace::Cream,
+    lamp: 0xffff3b30,
+    key: 0xffffa52e,
+    palette: SpectrumPalette::Amber,
+    backdrop: 0xff14181b,
 };
 const BLUE: Look = Look {
-    panel: (0xff263c86, 0xff182a66), finish: FINISH_ANODISED, ear: (0xff2d2e31, 0xff141516),
-    ink: 0xfff0e7cd, dark_marks: false, title_fill: 0xfff0e7cd, accent: 0xfff0e7cd,
-    big: "Ivr", medium: "Wh", blend: "Brz", face: VuFace::Black, lamp: 0xffffb02e, key: 0xff39d8ff,
-    palette: SpectrumPalette::Cyan, backdrop: 0xff101317,
+    panel: (0xff263c86, 0xff182a66),
+    finish: FINISH_ANODISED,
+    ear: (0xff2d2e31, 0xff141516),
+    ink: 0xfff0e7cd,
+    dark_marks: false,
+    title_fill: 0xfff0e7cd,
+    accent: 0xfff0e7cd,
+    big: "Ivr",
+    medium: "Wh",
+    blend: "Brz",
+    face: VuFace::Black,
+    lamp: 0xffffb02e,
+    key: 0xff39d8ff,
+    palette: SpectrumPalette::Cyan,
+    backdrop: 0xff101317,
 };
 
 /// A lit knob with a printed scale round it and its name underneath. The scale is centred on
@@ -59,7 +81,9 @@ fn knob(sc: &mut Scene, look: &Look, code: &str, c: Point, r: f32, value: f32, m
     ring.legend = legend;
     ring.font_size = (r * 0.27).clamp(8.5, 10.0);
     ring.tick = (r * 0.15).clamp(3.0, 5.5);
-    if dots { ring.marks = ScaleMarks::Dots; }
+    if dots {
+        ring.marks = ScaleMarks::Dots;
+    }
     draw_scale_ring_with(sc, &ring);
     let angle = (value.clamp(0.0, 1.0) * 1.6 - 0.8) * std::f32::consts::PI;
     draw::knob_named_mode(sc, code, c, r, angle, Color(look.accent), look.dark_marks, KnobMode::Lit);
@@ -132,10 +156,16 @@ fn main() {
     meters::draw_stereo_ladder(&mut sc, Rect::new(921.0, 36.0, 70.0, 134.0), -7.0, -10.0, -3.0);
     label(&mut sc, 956.0, 186.0, "LEVEL", 9.0);
     let n = 44usize;
-    let cols: Vec<f32> = (0..n).map(|i| {
-        let f = i as f32 / n as f32;
-        -74.0 + 44.0 * (-(f - 0.2).powi(2) / 0.012).exp() + 32.0 * (-(f - 0.52).powi(2) / 0.02).exp() + 16.0 * (-(f - 0.8).powi(2) / 0.006).exp() + 3.0 * (i as f32 * 2.3).sin()
-    }).collect();
+    let cols: Vec<f32> = (0..n)
+        .map(|i| {
+            let f = i as f32 / n as f32;
+            -74.0
+                + 44.0 * (-(f - 0.2).powi(2) / 0.012).exp()
+                + 32.0 * (-(f - 0.52).powi(2) / 0.02).exp()
+                + 16.0 * (-(f - 0.8).powi(2) / 0.006).exp()
+                + 3.0 * (i as f32 * 2.3).sin()
+        })
+        .collect();
     let hold: Vec<f32> = cols.iter().map(|v| (v + 7.0).min(0.0)).collect();
     let mut st = SpectrumSettings::default();
     st.style = SpectrumStyle::Bars;

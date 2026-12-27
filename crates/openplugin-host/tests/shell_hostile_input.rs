@@ -48,19 +48,9 @@ const GAIN: u32 = 0;
 const MUTE: u32 = 1;
 const PARAM_COUNT: u32 = 2;
 
-static PARAMS: [ParamInfo; 2] = [
-    ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db),
-    ParamInfo::new("mute", "Mute", 0.0, 1.0, 0.0, Unit::Toggle),
-];
+static PARAMS: [ParamInfo; 2] = [ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db), ParamInfo::new("mute", "Mute", 0.0, 1.0, 0.0, Unit::Toggle)];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.test.shell-fuzz",
-    "Shell Fuzz",
-    "OpenGrid",
-    "0.3.0",
-    Category::Utility,
-    &PARAMS,
-);
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.shell-fuzz", "Shell Fuzz", "OpenGrid", "0.3.0", Category::Utility, &PARAMS);
 
 /// Two parameters and two states: a gain path and a mute switch. `tail` is one
 /// second at every accepted rate, so the host property can be checked before
@@ -74,12 +64,7 @@ struct FuzzGain {
 
 impl Default for FuzzGain {
     fn default() -> Self {
-        Self {
-            db: 0.0,
-            linear: 1.0,
-            mute: false,
-            rate: 48_000.0,
-        }
+        Self { db: 0.0, linear: 1.0, mute: false, rate: 48_000.0 }
     }
 }
 
@@ -152,10 +137,7 @@ impl Lcg {
     }
 
     fn next_u32(&mut self) -> u32 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         (self.0 >> 32) as u32
     }
 
@@ -227,11 +209,7 @@ fn fill(rng: &mut Lcg, dst: &mut [f32], frames: usize, pattern: u32) {
         1 => slice.fill(f32::NAN),
         2 => {
             for (index, sample) in slice.iter_mut().enumerate() {
-                *sample = if index % 2 == 0 {
-                    f32::INFINITY
-                } else {
-                    f32::NEG_INFINITY
-                };
+                *sample = if index % 2 == 0 { f32::INFINITY } else { f32::NEG_INFINITY };
             }
         }
         3 => {
@@ -259,25 +237,14 @@ fn assert_desc(index: u32, desc: &OpParamDesc) {
     let param = &PARAMS[index as usize];
     assert_eq!(desc.min, f64::from(param.min), "param {index} min");
     assert_eq!(desc.max, f64::from(param.max), "param {index} max");
-    assert_eq!(
-        desc.default_plain,
-        f64::from(param.default),
-        "param {index} default"
-    );
-    assert!(
-        desc.name.starts_with(param.name.as_bytes()),
-        "param {index} name"
-    );
+    assert_eq!(desc.default_plain, f64::from(param.default), "param {index} default");
+    assert!(desc.name.starts_with(param.name.as_bytes()), "param {index} name");
     assert!(desc.id.starts_with(param.id.as_bytes()), "param {index} id");
     if param.unit == Unit::Toggle {
         assert_ne!(desc.flags & PARAM_DISCRETE, 0, "toggle {index} is discrete");
         assert_eq!(desc.steps, 2, "toggle {index} steps");
     } else {
-        assert_eq!(
-            desc.flags & PARAM_DISCRETE,
-            0,
-            "continuous {index} is not discrete"
-        );
+        assert_eq!(desc.flags & PARAM_DISCRETE, 0, "continuous {index} is not discrete");
     }
 }
 
@@ -297,10 +264,7 @@ struct Rig {
 impl Rig {
     fn new(rate: f64, max_block: u32, channels: u32) -> Self {
         let ptr = shell::create::<FuzzGain>(rate, max_block, channels);
-        assert!(
-            !ptr.is_null(),
-            "create({rate}, {max_block}, {channels}) was rejected"
-        );
+        assert!(!ptr.is_null(), "create({rate}, {max_block}, {channels}) was rejected");
         let capacity = max_block as usize + 1;
         Self {
             ptr,
@@ -366,42 +330,13 @@ fn call(rig: &mut Rig, kind: Kind, frames: u32) -> u32 {
     unsafe {
         match kind {
             Kind::Separate => shell::process(ptr, left_in, right_in, out_left, out_right, frames),
-            Kind::InPlace => {
-                shell::process(ptr, left_in, right_in, inplace_left, inplace_right, frames)
-            }
-            Kind::Crossed => {
-                shell::process(ptr, left_in, right_in, inplace_right, inplace_left, frames)
-            }
-            Kind::MonoRight => {
-                shell::process(ptr, left_in, std::ptr::null(), out_left, out_right, frames)
-            }
-            Kind::NullOutRight => shell::process(
-                ptr,
-                left_in,
-                right_in,
-                out_left,
-                std::ptr::null_mut(),
-                frames,
-            ),
-            Kind::NullInLeft => {
-                shell::process(ptr, std::ptr::null(), right_in, out_left, out_right, frames)
-            }
-            Kind::NullOutLeft => shell::process(
-                ptr,
-                left_in,
-                right_in,
-                std::ptr::null_mut(),
-                out_right,
-                frames,
-            ),
-            Kind::HugeNull => shell::process(
-                ptr,
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                frames,
-            ),
+            Kind::InPlace => shell::process(ptr, left_in, right_in, inplace_left, inplace_right, frames),
+            Kind::Crossed => shell::process(ptr, left_in, right_in, inplace_right, inplace_left, frames),
+            Kind::MonoRight => shell::process(ptr, left_in, std::ptr::null(), out_left, out_right, frames),
+            Kind::NullOutRight => shell::process(ptr, left_in, right_in, out_left, std::ptr::null_mut(), frames),
+            Kind::NullInLeft => shell::process(ptr, std::ptr::null(), right_in, out_left, out_right, frames),
+            Kind::NullOutLeft => shell::process(ptr, left_in, right_in, std::ptr::null_mut(), out_right, frames),
+            Kind::HugeNull => shell::process(ptr, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), frames),
         }
     }
 }
@@ -421,15 +356,9 @@ fn check_outputs(rig: &Rig, kind: Kind, frames: u32, pattern: u32) {
     };
     for slice in written {
         for (frame, &sample) in slice.iter().enumerate() {
-            assert!(
-                !sample.is_nan(),
-                "kind {kind:?}: NaN output at frame {frame}"
-            );
+            assert!(!sample.is_nan(), "kind {kind:?}: NaN output at frame {frame}");
             if non_finite_input {
-                assert_eq!(
-                    sample, 0.0,
-                    "kind {kind:?}: non-finite input leaked to frame {frame}"
-                );
+                assert_eq!(sample, 0.0, "kind {kind:?}: non-finite input leaked to frame {frame}");
             }
         }
     }
@@ -448,33 +377,14 @@ fn clean_block_after_junk(rigs: &mut [Rig]) {
             rig.left[..n].fill(0.25);
             rig.right[..n].fill(-0.125);
             assert_eq!(
-                shell::process(
-                    rig.ptr,
-                    rig.left.as_ptr(),
-                    rig.right.as_ptr(),
-                    rig.out_left.as_mut_ptr(),
-                    rig.out_right.as_mut_ptr(),
-                    frames,
-                ),
+                shell::process(rig.ptr, rig.left.as_ptr(), rig.right.as_ptr(), rig.out_left.as_mut_ptr(), rig.out_right.as_mut_ptr(), frames,),
                 1,
                 "clean block after junk was rejected"
             );
-            assert!(
-                (rig.out_left[0] - 0.25 * linear).abs() < 1e-5,
-                "left gain after junk: {}",
-                rig.out_left[0]
-            );
+            assert!((rig.out_left[0] - 0.25 * linear).abs() < 1e-5, "left gain after junk: {}", rig.out_left[0]);
             // A mono engine copies its single channel into both outputs.
-            let right = if rig.channels == 1 {
-                0.25 * linear
-            } else {
-                -0.125 * linear
-            };
-            assert!(
-                (rig.out_right[0] - right).abs() < 1e-5,
-                "right gain after junk: {}",
-                rig.out_right[0]
-            );
+            let right = if rig.channels == 1 { 0.25 * linear } else { -0.125 * linear };
+            assert!((rig.out_right[0] - right).abs() < 1e-5, "right gain after junk: {}", rig.out_right[0]);
             assert!((rig.out_left[n - 1] - 0.25 * linear).abs() < 1e-5);
         }
     }
@@ -504,26 +414,17 @@ fn shell_create_accepts_only_the_documented_ranges() {
     for &rate in GOOD_RATES.iter().chain(BAD_RATES.iter()) {
         for &max_block in &BLOCKS {
             for &channels in &CHANNELS {
-                let accepted = rate.is_finite()
-                    && (1_000.0..=768_000.0).contains(&rate)
-                    && (1..=65_536).contains(&max_block)
-                    && (1..=2).contains(&channels);
+                let accepted = rate.is_finite() && (1_000.0..=768_000.0).contains(&rate) && (1..=65_536).contains(&max_block) && (1..=2).contains(&channels);
                 let ptr = shell::create::<FuzzGain>(rate, max_block, channels);
                 if accepted {
-                    assert!(
-                        !ptr.is_null(),
-                        "create({rate}, {max_block}, {channels}) was rejected"
-                    );
+                    assert!(!ptr.is_null(), "create({rate}, {max_block}, {channels}) was rejected");
                     unsafe {
                         assert_eq!(shell::latency(ptr), 7);
                         assert!((shell::tail_seconds(ptr) - 1.0).abs() < 1e-9);
                         shell::destroy(ptr);
                     }
                 } else {
-                    assert!(
-                        ptr.is_null(),
-                        "create({rate}, {max_block}, {channels}) was accepted"
-                    );
+                    assert!(ptr.is_null(), "create({rate}, {max_block}, {channels}) was accepted");
                 }
             }
         }
@@ -535,10 +436,7 @@ fn shell_null_pointers_are_rejected_calls() {
     let null = std::ptr::null_mut::<ShellInstance>();
     let null_const = std::ptr::null::<ShellInstance>();
     let mut desc = unsafe { std::mem::zeroed::<OpParamDesc>() };
-    assert_eq!(
-        write_param(GAIN, std::ptr::null_mut()),
-        0
-    );
+    assert_eq!(write_param(GAIN, std::ptr::null_mut()), 0);
     assert_eq!(write_param(GAIN, &mut desc), 1);
     assert_eq!(write_info(std::ptr::null_mut()), 0);
     unsafe {
@@ -550,29 +448,9 @@ fn shell_null_pointers_are_rejected_calls() {
         assert_eq!(shell::set_normalized(null, GAIN, 0.5), 0);
         assert_eq!(shell::get_plain(null_const, GAIN), 0.0);
         assert_eq!(shell::get_normalized(null_const, GAIN), 0.0);
-        assert_eq!(
-            shell::process(
-                null,
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                1,
-            ),
-            0
-        );
+        assert_eq!(shell::process(null, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), 1,), 0);
         // A null *instance* is rejected before the empty-block shortcut.
-        assert_eq!(
-            shell::process(
-                null,
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                0,
-            ),
-            0
-        );
+        assert_eq!(shell::process(null, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), 0,), 0);
     }
 }
 
@@ -602,29 +480,15 @@ fn shell_parameter_surface_survives_generated_junk() {
                 // rejected with 0 and must leave the plane alone.
                 let accepted = u32::from(valid && value.is_finite());
                 let before = unsafe { shell::get_plain(ptr, index) };
-                assert_eq!(
-                    unsafe { shell::set_plain(ptr, index, value) },
-                    accepted,
-                    "set_plain({index}, {value})"
-                );
+                assert_eq!(unsafe { shell::set_plain(ptr, index, value) }, accepted, "set_plain({index}, {value})");
                 let stored = unsafe { shell::get_plain(ptr, index) };
                 if accepted == 0 {
-                    assert_eq!(
-                        stored.to_bits(),
-                        before.to_bits(),
-                        "rejected set_plain changed the plane"
-                    );
+                    assert_eq!(stored.to_bits(), before.to_bits(), "rejected set_plain changed the plane");
                 } else {
                     let expected = PARAMS[index as usize].clamp(value);
-                    assert!(
-                        approx(stored, expected),
-                        "set_plain({index}, {value}) stored {stored}, expected {expected}"
-                    );
+                    assert!(approx(stored, expected), "set_plain({index}, {value}) stored {stored}, expected {expected}");
                     let normalized = unsafe { shell::get_normalized(ptr, index) };
-                    assert!(
-                        (0.0..=1.0).contains(&normalized),
-                        "normalized {normalized} outside 0..=1"
-                    );
+                    assert!((0.0..=1.0).contains(&normalized), "normalized {normalized} outside 0..=1");
                 }
             }
             1 => {
@@ -632,28 +496,14 @@ fn shell_parameter_surface_survives_generated_junk() {
                 // Documented: only a missing parameter is rejected. Non-finite
                 // travel falls back to the default (HostSession::store_normalized).
                 let accepted = u32::from(valid);
-                assert_eq!(
-                    unsafe { shell::set_normalized(ptr, index, value) },
-                    accepted,
-                    "set_normalized({index}, {value})"
-                );
+                assert_eq!(unsafe { shell::set_normalized(ptr, index, value) }, accepted, "set_normalized({index}, {value})");
                 if accepted == 1 {
                     let param = &PARAMS[index as usize];
-                    let expected = if value.is_finite() {
-                        param.from_normalized(value)
-                    } else {
-                        param.default
-                    };
+                    let expected = if value.is_finite() { param.from_normalized(value) } else { param.default };
                     let stored = unsafe { shell::get_plain(ptr, index) };
-                    assert!(
-                        approx(stored, expected),
-                        "set_normalized({index}, {value}) stored {stored}, expected {expected}"
-                    );
+                    assert!(approx(stored, expected), "set_normalized({index}, {value}) stored {stored}, expected {expected}");
                     let normalized = unsafe { shell::get_normalized(ptr, index) };
-                    assert!(
-                        (0.0..=1.0).contains(&normalized),
-                        "normalized {normalized} outside 0..=1"
-                    );
+                    assert!((0.0..=1.0).contains(&normalized), "normalized {normalized} outside 0..=1");
                 }
             }
             2 => {
@@ -661,12 +511,7 @@ fn shell_parameter_surface_survives_generated_junk() {
                 if valid {
                     let param = &PARAMS[index as usize];
                     assert!(plain.is_finite(), "plain {plain} is not finite");
-                    assert!(
-                        plain >= param.min && plain <= param.max,
-                        "plain {plain} outside {}..={}",
-                        param.min,
-                        param.max
-                    );
+                    assert!(plain >= param.min && plain <= param.max, "plain {plain} outside {}..={}", param.min, param.max);
                 } else {
                     // Documented: `load_param` is `unwrap_or(0.0)`.
                     assert_eq!(plain, 0.0);
@@ -675,35 +520,22 @@ fn shell_parameter_surface_survives_generated_junk() {
             3 => {
                 let normalized = unsafe { shell::get_normalized(ptr, index) };
                 if valid {
-                    assert!(
-                        normalized.is_finite(),
-                        "normalized {normalized} is not finite"
-                    );
-                    assert!(
-                        (0.0..=1.0).contains(&normalized),
-                        "normalized {normalized} outside 0..=1"
-                    );
+                    assert!(normalized.is_finite(), "normalized {normalized} is not finite");
+                    assert!((0.0..=1.0).contains(&normalized), "normalized {normalized} outside 0..=1");
                 } else {
                     assert_eq!(normalized, 0.0);
                 }
             }
             4 => {
                 let mut desc = unsafe { std::mem::zeroed::<OpParamDesc>() };
-                assert_eq!(
-                    write_param(index, &mut desc),
-                    u32::from(valid),
-                    "write_param({index})"
-                );
+                assert_eq!(write_param(index, &mut desc), u32::from(valid), "write_param({index})");
                 if valid {
                     assert_desc(index, &desc);
                 }
             }
             _ => {
                 // Null outputs are rejected with 0 and never written.
-                assert_eq!(
-                    write_param(index, std::ptr::null_mut()),
-                    0
-                );
+                assert_eq!(write_param(index, std::ptr::null_mut()), 0);
                 assert_eq!(write_info(std::ptr::null_mut()), 0);
             }
         }
@@ -726,12 +558,7 @@ fn shell_parameter_surface_survives_generated_junk() {
 #[test]
 fn shell_process_survives_generated_junk_and_keeps_the_gain_path() {
     let mut rng = Lcg::new(SEED ^ 0x5052_4F43); // "PROC"
-    let mut rigs = vec![
-        Rig::new(48_000.0, 512, 2),
-        Rig::new(8_000.0, 1, 1),
-        Rig::new(768_000.0, 64, 2),
-        Rig::new(44_100.0, 7, 2),
-    ];
+    let mut rigs = vec![Rig::new(48_000.0, 512, 2), Rig::new(8_000.0, 1, 1), Rig::new(768_000.0, 64, 2), Rig::new(44_100.0, 7, 2)];
     for _ in 0..PROCESS_ITERATIONS {
         let index = rng.below(rigs.len() as u32) as usize;
         let kind = Kind::from(rng.below(Kind::COUNT));
@@ -741,11 +568,7 @@ fn shell_process_survives_generated_junk_and_keeps_the_gain_path() {
         };
         let pattern = rng.below(6);
         let rig = &mut rigs[index];
-        let fill_frames = if kind == Kind::HugeNull {
-            0
-        } else {
-            frames as usize
-        };
+        let fill_frames = if kind == Kind::HugeNull { 0 } else { frames as usize };
         fill(&mut rng, &mut rig.left, fill_frames, pattern);
         fill(&mut rng, &mut rig.right, fill_frames, pattern);
         // `reset` at an arbitrary valid point must not disturb the next block.
@@ -754,11 +577,7 @@ fn shell_process_survives_generated_junk_and_keeps_the_gain_path() {
         }
         let got = call(rig, kind, frames);
         let want = expected_result(kind, frames, rig.max_block);
-        assert_eq!(
-            got, want,
-            "kind {kind:?}, frames {frames}, max_block {}",
-            rig.max_block
-        );
+        assert_eq!(got, want, "kind {kind:?}, frames {frames}, max_block {}", rig.max_block);
         if got == 1 && frames > 0 {
             check_outputs(rig, kind, frames, pattern);
         }
@@ -766,10 +585,7 @@ fn shell_process_survives_generated_junk_and_keeps_the_gain_path() {
         if rng.chance(16) {
             unsafe {
                 assert_eq!(shell::latency(rig.ptr), 7, "latency after junk");
-                assert!(
-                    (shell::tail_seconds(rig.ptr) - 1.0).abs() < 1e-9,
-                    "tail after junk"
-                );
+                assert!((shell::tail_seconds(rig.ptr) - 1.0).abs() < 1e-9, "tail after junk");
             }
         }
     }
@@ -787,44 +603,10 @@ fn shell_process_handles_the_block_boundaries() {
     assert!(!small.is_null());
     let mut mono = [0.25f32; 2];
     unsafe {
-        assert_eq!(
-            shell::process(
-                small,
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                0,
-            ),
-            1
-        );
-        assert_eq!(
-            shell::process(
-                small,
-                mono.as_ptr(),
-                std::ptr::null(),
-                mono.as_mut_ptr(),
-                std::ptr::null_mut(),
-                1,
-            ),
-            1
-        );
-        assert!(
-            (mono[0] - 0.25).abs() < 1e-6,
-            "the default gain is 0 dB, got {}",
-            mono[0]
-        );
-        assert_eq!(
-            shell::process(
-                small,
-                mono.as_ptr(),
-                mono.as_ptr(),
-                mono.as_mut_ptr(),
-                mono.as_mut_ptr(),
-                2,
-            ),
-            0
-        );
+        assert_eq!(shell::process(small, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), 0,), 1);
+        assert_eq!(shell::process(small, mono.as_ptr(), std::ptr::null(), mono.as_mut_ptr(), std::ptr::null_mut(), 1,), 1);
+        assert!((mono[0] - 0.25).abs() < 1e-6, "the default gain is 0 dB, got {}", mono[0]);
+        assert_eq!(shell::process(small, mono.as_ptr(), mono.as_ptr(), mono.as_mut_ptr(), mono.as_mut_ptr(), 2,), 0);
         shell::destroy(small);
     }
 
@@ -836,56 +618,16 @@ fn shell_process_handles_the_block_boundaries() {
     let mut out_left = vec![0.0f32; 65_537];
     let mut out_right = vec![0.0f32; 65_537];
     unsafe {
-        assert_eq!(
-            shell::process(
-                big,
-                left.as_ptr(),
-                right.as_ptr(),
-                out_left.as_mut_ptr(),
-                out_right.as_mut_ptr(),
-                65_536,
-            ),
-            1
-        );
+        assert_eq!(shell::process(big, left.as_ptr(), right.as_ptr(), out_left.as_mut_ptr(), out_right.as_mut_ptr(), 65_536,), 1);
         assert!((out_left[65_535] - 0.25).abs() < 1e-6);
         assert!((out_right[65_535] + 0.125).abs() < 1e-6);
         // One frame over the prepared block is rejected; the buffers are
         // `frames` long under the # Safety contract, so the call is legal.
-        assert_eq!(
-            shell::process(
-                big,
-                left.as_ptr(),
-                right.as_ptr(),
-                out_left.as_mut_ptr(),
-                out_right.as_mut_ptr(),
-                65_537,
-            ),
-            0
-        );
+        assert_eq!(shell::process(big, left.as_ptr(), right.as_ptr(), out_left.as_mut_ptr(), out_right.as_mut_ptr(), 65_537,), 0);
         // u32::MAX frames cannot have buffers that long here, so every pointer
         // is null: the call must still be rejected, never dereferenced.
-        assert_eq!(
-            shell::process(
-                big,
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                u32::MAX,
-            ),
-            0
-        );
-        assert_eq!(
-            shell::process(
-                big,
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                0,
-            ),
-            1
-        );
+        assert_eq!(shell::process(big, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), u32::MAX,), 0);
+        assert_eq!(shell::process(big, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), 0,), 1);
         shell::destroy(big);
     }
 }
@@ -912,14 +654,7 @@ fn shell_reset_keeps_the_parameter_plane() {
             fill(&mut rng, &mut left, n, pattern);
             fill(&mut rng, &mut right, n, pattern);
             let want = u32::from(n == 0 || n <= 32);
-            let got = shell::process(
-                ptr,
-                left.as_ptr(),
-                right.as_ptr(),
-                left.as_mut_ptr(),
-                right.as_mut_ptr(),
-                frames,
-            );
+            let got = shell::process(ptr, left.as_ptr(), right.as_ptr(), left.as_mut_ptr(), right.as_mut_ptr(), frames);
             assert_eq!(got, want, "frames {frames}");
             shell::reset(ptr);
             assert_eq!(shell::get_plain(ptr, GAIN), 6.0, "reset changed the plane");
@@ -929,27 +664,9 @@ fn shell_reset_keeps_the_parameter_plane() {
         let linear = 10f32.powf(6.0 / 20.0);
         left[..8].fill(0.25);
         right[..8].fill(-0.125);
-        assert_eq!(
-            shell::process(
-                ptr,
-                left.as_ptr(),
-                right.as_ptr(),
-                left.as_mut_ptr(),
-                right.as_mut_ptr(),
-                8,
-            ),
-            1
-        );
-        assert!(
-            (left[0] - 0.25 * linear).abs() < 1e-5,
-            "gain lost after reset: {}",
-            left[0]
-        );
-        assert!(
-            (right[0] + 0.125 * linear).abs() < 1e-5,
-            "right gain lost after reset: {}",
-            right[0]
-        );
+        assert_eq!(shell::process(ptr, left.as_ptr(), right.as_ptr(), left.as_mut_ptr(), right.as_mut_ptr(), 8,), 1);
+        assert!((left[0] - 0.25 * linear).abs() < 1e-5, "gain lost after reset: {}", left[0]);
+        assert!((right[0] + 0.125 * linear).abs() < 1e-5, "right gain lost after reset: {}", right[0]);
         shell::destroy(ptr);
     }
 }
@@ -1009,10 +726,7 @@ fn shell_info_and_descriptors_ignore_junk_plane_values() {
     for index in [PARAM_COUNT, PARAM_COUNT + 1, u32::MAX] {
         let mut desc = unsafe { std::mem::zeroed::<OpParamDesc>() };
         assert_eq!(write_param(index, &mut desc), 0);
-        assert_eq!(
-            write_param(index, std::ptr::null_mut()),
-            0
-        );
+        assert_eq!(write_param(index, std::ptr::null_mut()), 0);
     }
     unsafe { shell::destroy(ptr) };
 }

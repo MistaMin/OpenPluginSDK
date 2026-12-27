@@ -761,7 +761,8 @@ pub mod entry {
     pub fn open(doc: DocumentKey, host: Option<Arc<dyn Host>>) {
         let mut reg = registry();
         reg.docs.retain(|d| d.state.key != doc);
-        reg.docs.push(DocEntry { state: Arc::new(DocState { key: doc, ..DocState::default() }), host, model: std::thread::current().id() });
+        reg.docs
+            .push(DocEntry { state: Arc::new(DocState { key: doc, ..DocState::default() }), host, model: std::thread::current().id() });
     }
 
     /// The host destroyed a document: its links hear [`Event::Closed`].
@@ -902,14 +903,8 @@ pub mod entry {
         let id = reg.next_link;
         reg.next_link += 1;
         let link = Link { shared: Arc::new(LinkShared { id, generation: AtomicU64::new(0), listener: Mutex::new(None) }) };
-        reg.links.push(LinkEntry {
-            id,
-            shared: Arc::downgrade(&link.shared),
-            held: Some(link),
-            doc: None,
-            roles: Roles::default(),
-            assigned: Default::default(),
-        });
+        reg.links
+            .push(LinkEntry { id, shared: Arc::downgrade(&link.shared), held: Some(link), doc: None, roles: Roles::default(), assigned: Default::default() });
         id
     }
 

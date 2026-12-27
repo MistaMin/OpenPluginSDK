@@ -49,9 +49,7 @@ fn phasiness(fs: f32, ratio: f32, locking: PhaseLocking) -> f64 {
     let mut t = TimeStretch::new(1, fs, cfg);
     t.set_ratio(ratio);
     let y = t.stretch_offline(0, &x);
-    let ideal: Vec<f32> = (0..y.len())
-        .map(|i| vibrato_tone(i as f64 / f64::from(fs), f0, 5.0 / f64::from(ratio)) as f32)
-        .collect();
+    let ideal: Vec<f32> = (0..y.len()).map(|i| vibrato_tone(i as f64 / f64::from(fs), f0, 5.0 / f64::from(ratio)) as f32).collect();
     let lo = (0.4 * fs) as usize;
     let hi = y.len() - lo;
     let (a, b) = (spectrogram(&y, lo, hi), spectrogram(&ideal, lo, hi));

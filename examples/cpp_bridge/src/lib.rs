@@ -50,16 +50,9 @@ static PARAMS: [ParamInfo; 2] = [
     ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.example.cpp-bridge",
-    "OpenPlugin C++ Bridge",
-    "OpenGrid",
-    "1.0.0-beta.2",
-    Category::Eq,
-    &PARAMS,
-)
-.with_url("https://github.com/MistaMin/OpenPluginSDK")
-.with_email("contact@mistamin.com");
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.example.cpp-bridge", "OpenPlugin C++ Bridge", "OpenGrid", "1.0.0-beta.2", Category::Eq, &PARAMS)
+    .with_url("https://github.com/MistaMin/OpenPluginSDK")
+    .with_email("contact@mistamin.com");
 
 /// Faults a test can inject (feature `test-faults`).
 #[cfg(feature = "test-faults")]

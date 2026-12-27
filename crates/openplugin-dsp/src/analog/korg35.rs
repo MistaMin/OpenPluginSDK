@@ -94,16 +94,7 @@ pub struct Korg35 {
 impl Korg35 {
     /// A low-pass at 1 kHz, no resonance.
     pub fn new(sample_rate: f32) -> Self {
-        let mut f = Self {
-            sample_rate: 48_000.0,
-            mode: Korg35Mode::LowPass,
-            gg: 0.0,
-            k: 0.0,
-            drive: 1.0,
-            s: [0.0; 3],
-            h: 0.0,
-            iterations: 0,
-        };
+        let mut f = Self { sample_rate: 48_000.0, mode: Korg35Mode::LowPass, gg: 0.0, k: 0.0, drive: 1.0, s: [0.0; 3], h: 0.0, iterations: 0 };
         f.set_sample_rate(sample_rate);
         f.set_cutoff(1000.0);
         f

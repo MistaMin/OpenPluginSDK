@@ -90,7 +90,9 @@ pub fn probe(bundle_path: &Path) -> Result<ProbeResult, String> {
         }
     }
     if ids.manufacturer.is_empty() {
-        plugin.warnings.push("no page table with manID, prodID and plugID in Contents/Resources: the AAX ids are inside the compiled binary and cannot be read without hosting it".into());
+        plugin.warnings.push(
+            "no page table with manID, prodID and plugID in Contents/Resources: the AAX ids are inside the compiled binary and cannot be read without hosting it".into(),
+        );
     } else {
         plugin.ids.aax = Some(ids);
     }

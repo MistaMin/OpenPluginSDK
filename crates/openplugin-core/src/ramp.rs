@@ -33,15 +33,7 @@ pub struct SampleRamp {
 impl SampleRamp {
     /// A ramp holding `value`, with no points queued.
     pub const fn new(value: f32) -> Self {
-        Self {
-            value,
-            origin_sample: 0,
-            origin_value: value,
-            points: [(0, 0.0); POINTS],
-            count: 0,
-            cursor: 0,
-            sample: 0,
-        }
+        Self { value, origin_sample: 0, origin_value: value, points: [(0, 0.0); POINTS], count: 0, cursor: 0, sample: 0 }
     }
 
     /// The value of the last point reached (or the last [`Self::set`]).

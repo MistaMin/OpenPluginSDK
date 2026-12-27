@@ -422,7 +422,15 @@ mod lanes {
             F4([self.0[0] / o.0[0], self.0[1] / o.0[1], self.0[2] / o.0[2], self.0[3] / o.0[3]])
         }
         pub fn clamp(self, lo: f32, hi: f32) -> Self {
-            let f = |x: f32| if x < lo { lo } else if x > hi { hi } else { x };
+            let f = |x: f32| {
+                if x < lo {
+                    lo
+                } else if x > hi {
+                    hi
+                } else {
+                    x
+                }
+            };
             F4([f(self.0[0]), f(self.0[1]), f(self.0[2]), f(self.0[3])])
         }
         pub fn flush(self, lo: f32, hi: f32) -> Self {
@@ -559,7 +567,6 @@ impl Shelf {
         let n = 1.0 / (1.0 + kk);
         Self { b0: (k + kk) * n, b1: (kk - k) * n, a1: (kk - 1.0) * n }
     }
-
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -788,9 +795,7 @@ impl FdnReverb {
         let fs = effective_rate(sample_rate);
         self.sample_rate = fs;
         let n = self.n;
-        let max_len = (f64::from(FDN_SIZE_RANGE.1) * BASE_MAX_MS * f64::from(fs) / 1000.0 * 1.1) as usize
-            + 96
-            + (MOD_MAX_MS * 0.001 * fs) as usize * 2;
+        let max_len = (f64::from(FDN_SIZE_RANGE.1) * BASE_MAX_MS * f64::from(fs) / 1000.0 * 1.1) as usize + 96 + (MOD_MAX_MS * 0.001 * fs) as usize * 2;
         for l in &mut self.lines[..n] {
             *l = Ring::new(max_len);
         }
@@ -1095,12 +1100,7 @@ impl FdnReverb {
                 (ii, eta)
             };
             ii.store(&mut idx);
-            let a = F4::new([
-                lines[i].at(idx[0] as usize),
-                lines[i + 1].at(idx[1] as usize),
-                lines[i + 2].at(idx[2] as usize),
-                lines[i + 3].at(idx[3] as usize),
-            ]);
+            let a = F4::new([lines[i].at(idx[0] as usize), lines[i + 1].at(idx[1] as usize), lines[i + 2].at(idx[2] as usize), lines[i + 3].at(idx[3] as usize)]);
             let b = F4::new([
                 lines[i].at(idx[0] as usize + 1),
                 lines[i + 1].at(idx[1] as usize + 1),

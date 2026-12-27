@@ -28,10 +28,10 @@ use openplugin_core::DenormalGuard;
 #[cfg(feature = "editor")]
 use openplugin_core::EditorFactory;
 use openplugin_core::{
-    Channels, ChannelsMut,
-    decode_session, encode_params, encode_session, has_state_chunk, identity::clap_id_valid, mpe, release_momentary, sample_rate_supported, BusMeters, EditorState, Expression,
-    ExpressionSet, Gesture, GestureQueue, HostNotifier, HostSpace, IoConfig, MpeReceiver, NoteRef, MeterFrame, MeterRelay, ParamCursor, ParamFlags, ParamIdMap, ParamInfo, ParamPlane, PinFormat, Plugin, PluginGate, PluginInfo, PortKind,
-    Seqlock, SessionData, SpeakerLayout, Tail, TrackInfo, Transport, MAX_AUDIO_CHANNELS,
+    Channels, ChannelsMut, decode_session, encode_params, encode_session, has_state_chunk, identity::clap_id_valid, mpe, release_momentary, sample_rate_supported,
+    BusMeters, EditorState, Expression, ExpressionSet, Gesture, GestureQueue, HostNotifier, HostSpace, IoConfig, MpeReceiver, NoteRef, MeterFrame, MeterRelay,
+    ParamCursor, ParamFlags, ParamIdMap, ParamInfo, ParamPlane, PinFormat, Plugin, PluginGate, PluginInfo, PortKind, Seqlock, SessionData, SpeakerLayout, Tail,
+    TrackInfo, Transport, MAX_AUDIO_CHANNELS,
 };
 use openplugin_core::session_data::decode_record;
 
@@ -180,16 +180,7 @@ struct Sched {
 
 impl Sched {
     const fn empty() -> Self {
-        Self {
-            time: 0,
-            kind: 0,
-            param: 0,
-            value: 0.0,
-            velocity: 0,
-            expression: 0,
-            midi: [0; 3],
-            target: NoteRef::ALL,
-        }
+        Self { time: 0, kind: 0, param: 0, value: 0.0, velocity: 0, expression: 0, midi: [0; 3], target: NoteRef::ALL }
     }
 }
 
@@ -330,11 +321,7 @@ fn instance<'a>(plugin: *const clap_plugin) -> Option<&'a mut Instance> {
     }
     unsafe {
         let data = (*plugin).plugin_data;
-        if data.is_null() {
-            None
-        } else {
-            Some(&mut *(data as *mut Instance))
-        }
+        if data.is_null() { None } else { Some(&mut *(data as *mut Instance)) }
     }
 }
 
@@ -476,9 +463,11 @@ fn push_sched(instance: &mut Events, event: Sched) {
             set_overflow_param(instance, event.param, event.value, true);
             return;
         }
-        KIND_NOTE_OFF => cancel_queued_start(instance, |queued| queued.kind == KIND_NOTE_ON && queued.target == event.target, |queued| {
-            queued.kind == KIND_NOTE_OFF && queued.target == event.target
-        }),
+        KIND_NOTE_OFF => cancel_queued_start(
+            instance,
+            |queued| queued.kind == KIND_NOTE_ON && queued.target == event.target,
+            |queued| queued.kind == KIND_NOTE_OFF && queued.target == event.target,
+        ),
         KIND_MIDI => midi_note_off(event.midi).is_some_and(|note| {
             cancel_queued_start(
                 instance,
@@ -573,13 +562,7 @@ fn collect_into(instance: &mut Events, events: *const clap_input_events) {
                 // An id the plugin does not have is not a parameter of this build.
                 let Some(index) = instance.ids.index(event.param_id) else { continue };
                 let value = host_to_plain(instance.info, index, event.value);
-                push_sched(instance, Sched {
-                    time: header.time,
-                    kind: KIND_PARAM,
-                    param: index as u32,
-                    value,
-                    ..Sched::empty()
-                });
+                push_sched(instance, Sched { time: header.time, kind: KIND_PARAM, param: index as u32, value, ..Sched::empty() });
             }
             EVENT_NOTE_ON => {
                 let event = unsafe { &*(header as *const clap_event_header as *const clap_event_note) };
@@ -587,24 +570,30 @@ fn collect_into(instance: &mut Events, events: *const clap_input_events) {
                 let channel = if event.channel < 0 { 0 } else { event.channel.min(15) };
                 // The key goes on as given: Plugin::note_on_ref's default hands
                 // it to note_on_channel exactly as before note ids existed.
-                push_sched(instance, Sched {
-                    time: header.time,
-                    kind: KIND_NOTE_ON,
-                    velocity,
-                    target: NoteRef::new(note_id(event.note_id), event.port_index.max(0), channel, event.key),
-                    ..Sched::empty()
-                });
+                push_sched(
+                    instance,
+                    Sched {
+                        time: header.time,
+                        kind: KIND_NOTE_ON,
+                        velocity,
+                        target: NoteRef::new(note_id(event.note_id), event.port_index.max(0), channel, event.key),
+                        ..Sched::empty()
+                    },
+                );
             }
             EVENT_NOTE_OFF => {
                 let event = unsafe { &*(header as *const clap_event_header as *const clap_event_note) };
                 let velocity = if event.velocity.is_finite() { (event.velocity.clamp(0.0, 1.0) * 127.0).round() as u8 } else { 0 };
-                push_sched(instance, Sched {
-                    time: header.time,
-                    kind: KIND_NOTE_OFF,
-                    velocity,
-                    target: NoteRef::new(note_id(event.note_id), event.port_index, event.channel, event.key),
-                    ..Sched::empty()
-                });
+                push_sched(
+                    instance,
+                    Sched {
+                        time: header.time,
+                        kind: KIND_NOTE_OFF,
+                        velocity,
+                        target: NoteRef::new(note_id(event.note_id), event.port_index, event.channel, event.key),
+                        ..Sched::empty()
+                    },
+                );
             }
             EVENT_NOTE_EXPRESSION => {
                 if instance.expressions.is_empty() || !sized::<clap_event_note_expression>(header) {
@@ -615,20 +604,10 @@ fn collect_into(instance: &mut Events, events: *const clap_input_events) {
                 if !instance.expressions.contains(expression) {
                     continue;
                 }
-                let (Some(target), Some(value)) = (
-                    NoteRef::checked(event.note_id, event.port_index, event.channel, event.key),
-                    expression.sanitize(event.value),
-                ) else {
+                let (Some(target), Some(value)) = (NoteRef::checked(event.note_id, event.port_index, event.channel, event.key), expression.sanitize(event.value)) else {
                     continue;
                 };
-                push_sched(instance, Sched {
-                    time: header.time,
-                    kind: KIND_EXPRESSION,
-                    expression: expression as u8,
-                    value,
-                    target,
-                    ..Sched::empty()
-                });
+                push_sched(instance, Sched { time: header.time, kind: KIND_EXPRESSION, expression: expression as u8, value, target, ..Sched::empty() });
             }
             EVENT_PARAM_MOD => {
                 if header.space_id != 0 || !sized::<clap_event_param_mod>(header) {
@@ -651,23 +630,14 @@ fn collect_into(instance: &mut Events, events: *const clap_input_events) {
                     continue;
                 }
                 let span = (param.max - param.min).abs();
-                push_sched(instance, Sched {
-                    time: header.time,
-                    kind: KIND_MOD,
-                    param: index as u32,
-                    value: (event.amount as f32).clamp(-span, span),
-                    target,
-                    ..Sched::empty()
-                });
+                push_sched(
+                    instance,
+                    Sched { time: header.time, kind: KIND_MOD, param: index as u32, value: (event.amount as f32).clamp(-span, span), target, ..Sched::empty() },
+                );
             }
             EVENT_MIDI => {
                 let event = unsafe { &*(header as *const clap_event_header as *const clap_event_midi) };
-                push_sched(instance, Sched {
-                    time: header.time,
-                    kind: KIND_MIDI,
-                    midi: event.data,
-                    ..Sched::empty()
-                });
+                push_sched(instance, Sched { time: header.time, kind: KIND_MIDI, midi: event.data, ..Sched::empty() });
             }
             _ => {}
         }
@@ -772,14 +742,7 @@ fn copy_bus(buffers: &mut [Vec<f32>], input: &clap_audio_buffer, start: usize, f
     }
 }
 
-fn process_span(
-    instance: &mut Instance,
-    input: &clap_audio_buffer,
-    sidechain: Option<&clap_audio_buffer>,
-    output: &mut clap_audio_buffer,
-    start: usize,
-    end: usize,
-) {
+fn process_span(instance: &mut Instance, input: &clap_audio_buffer, sidechain: Option<&clap_audio_buffer>, output: &mut clap_audio_buffer, start: usize, end: usize) {
     let n = end.saturating_sub(start);
     if n == 0 || instance.buffers.is_empty() || instance.buffers[0].len() < n {
         return;
@@ -794,12 +757,7 @@ fn process_span(
             channel[..n].fill(0.0);
         }
     }
-    let Instance {
-        inner,
-        buffers,
-        sidechain,
-        ..
-    } = instance;
+    let Instance { inner, buffers, sidechain, .. } = instance;
     let sidechain_arg = Channels::new(sidechain);
     let sidechain_arg = (!sidechain_arg.is_empty()).then_some(&*sidechain_arg);
     inner.process_buses(&mut ChannelsMut::new(buffers), sidechain_arg, n);
@@ -817,13 +775,7 @@ fn process_span(
     }
 }
 
-fn render_block(
-    instance: &mut Instance,
-    input: &clap_audio_buffer,
-    sidechain: Option<&clap_audio_buffer>,
-    output: &mut clap_audio_buffer,
-    frames: usize,
-) {
+fn render_block(instance: &mut Instance, input: &clap_audio_buffer, sidechain: Option<&clap_audio_buffer>, output: &mut clap_audio_buffer, frames: usize) {
     let max_block = instance.max_block.max(1);
     let count = instance.sched_count;
     let mut done = 0;
@@ -1211,13 +1163,7 @@ fn process_block(instance: &mut Instance, process: *const clap_process) -> i32 {
         }
         render_block(instance, input, sidechain, output, frames);
     } else {
-        let silent = clap_audio_buffer {
-            data32: std::ptr::null_mut(),
-            data64: std::ptr::null_mut(),
-            channel_count: 0,
-            latency: 0,
-            constant_mask: 0,
-        };
+        let silent = clap_audio_buffer { data32: std::ptr::null_mut(), data64: std::ptr::null_mut(), channel_count: 0, latency: 0, constant_mask: 0 };
         render_block(instance, &silent, None, output, frames);
     }
     if !process.out_events.is_null() {
@@ -1228,12 +1174,7 @@ fn process_block(instance: &mut Instance, process: *const clap_process) -> i32 {
 }
 
 fn selected_layout(instance: &Instance) -> IoConfig {
-    instance
-        .inner
-        .supported_layouts()
-        .get(instance.layout_index as usize)
-        .copied()
-        .unwrap_or(IoConfig::STEREO)
+    instance.inner.supported_layouts().get(instance.layout_index as usize).copied().unwrap_or(IoConfig::STEREO)
 }
 
 fn port_type_ptr(layout: SpeakerLayout) -> *const c_char {
@@ -1260,7 +1201,11 @@ fn write_audio_port(info: &mut clap_audio_port_info, id: u32, name: &str, layout
 
 /// Whether the main port opposite a main port on `is_input`'s side exists.
 fn main_pair_exists(layout: IoConfig, is_input: bool) -> bool {
-    if is_input { layout.output != SpeakerLayout::Absent } else { layout.input != SpeakerLayout::Absent }
+    if is_input {
+        layout.output != SpeakerLayout::Absent
+    } else {
+        layout.input != SpeakerLayout::Absent
+    }
 }
 
 fn layout_port(layout: IoConfig, is_input: bool, index: u32) -> Option<(u32, &'static str, SpeakerLayout, bool)> {
@@ -1318,10 +1263,7 @@ unsafe extern "C" fn audio_ports_get(plugin: *const clap_plugin, index: u32, is_
     })
 }
 
-static AUDIO_PORTS: clap_plugin_audio_ports = clap_plugin_audio_ports {
-    count: Some(audio_ports_count),
-    get: Some(audio_ports_get),
-};
+static AUDIO_PORTS: clap_plugin_audio_ports = clap_plugin_audio_ports { count: Some(audio_ports_count), get: Some(audio_ports_get) };
 
 unsafe extern "C" fn note_ports_count(plugin: *const clap_plugin, is_input: bool) -> u32 {
     guarded(std::ptr::null(), 0, || {
@@ -1351,10 +1293,7 @@ unsafe extern "C" fn note_ports_get(plugin: *const clap_plugin, index: u32, is_i
     })
 }
 
-static NOTE_PORTS: clap_plugin_note_ports = clap_plugin_note_ports {
-    count: Some(note_ports_count),
-    get: Some(note_ports_get),
-};
+static NOTE_PORTS: clap_plugin_note_ports = clap_plugin_note_ports { count: Some(note_ports_count), get: Some(note_ports_get) };
 
 unsafe extern "C" fn latency_get(plugin: *const clap_plugin) -> u32 {
     guarded(std::ptr::null(), 0, || {
@@ -1368,9 +1307,7 @@ unsafe extern "C" fn latency_get(plugin: *const clap_plugin) -> u32 {
 static LATENCY: clap_plugin_latency = clap_plugin_latency { get: Some(latency_get) };
 
 unsafe extern "C" fn params_count(plugin: *const clap_plugin) -> u32 {
-    guarded(std::ptr::null(), 0, || {
-        instance(plugin).map(|instance| instance.inner.info().params.len() as u32).unwrap_or(0)
-    })
+    guarded(std::ptr::null(), 0, || instance(plugin).map(|instance| instance.inner.info().params.len() as u32).unwrap_or(0))
 }
 
 unsafe extern "C" fn params_get_info(plugin: *const clap_plugin, index: u32, info: *mut clap_param_info) -> bool {
@@ -1459,11 +1396,12 @@ fn report_gestures(instance: &Instance, out: *const clap_output_events) {
                     continue;
                 }
                 let Some(id) = instance.ids.id(index as usize) else { continue };
-                let kind = if matches!(gesture, Gesture::Begin(_)) { EVENT_PARAM_GESTURE_BEGIN } else { EVENT_PARAM_GESTURE_END };
-                let event = clap_event_param_gesture {
-                    header: event_header(kind, std::mem::size_of::<clap_event_param_gesture>()),
-                    param_id: id,
+                let kind = if matches!(gesture, Gesture::Begin(_)) {
+                    EVENT_PARAM_GESTURE_BEGIN
+                } else {
+                    EVENT_PARAM_GESTURE_END
                 };
+                let event = clap_event_param_gesture { header: event_header(kind, std::mem::size_of::<clap_event_param_gesture>()), param_id: id };
                 unsafe { push(out, &event.header) };
             }
             Gesture::Perform(index, value) => {
@@ -1602,15 +1540,8 @@ unsafe extern "C" fn state_load(plugin: *const clap_plugin, stream: *const clap_
         if bytes.is_empty() {
             return false;
         }
-        let (plane, epoch, info, has_chunk, host) = unsafe {
-            (
-                &*std::ptr::addr_of!((*raw).plane),
-                &*std::ptr::addr_of!((*raw).plane_epoch),
-                (*raw).info,
-                (*raw).has_chunk,
-                (*raw).host,
-            )
-        };
+        let (plane, epoch, info, has_chunk, host) =
+            unsafe { (&*std::ptr::addr_of!((*raw).plane), &*std::ptr::addr_of!((*raw).plane_epoch), (*raw).info, (*raw).has_chunk, (*raw).host) };
         let Some(_serial) = serial_state(unsafe { &*std::ptr::addr_of!((*raw).state_lock) }) else { return false };
         let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
         // Everything is checked before the plugin or the first slot is touched.
@@ -1668,10 +1599,7 @@ unsafe extern "C" fn state_load(plugin: *const clap_plugin, stream: *const clap_
     })
 }
 
-static STATE: clap_plugin_state = clap_plugin_state {
-    save: Some(state_save),
-    load: Some(state_load),
-};
+static STATE: clap_plugin_state = clap_plugin_state { save: Some(state_save), load: Some(state_load) };
 
 /// The plain value for a CLAP host's value of parameter `index` ([`HostSpace::CLAP`]).
 fn host_to_plain(info: &PluginInfo, index: usize, value: f64) -> f32 {
@@ -1688,10 +1616,11 @@ fn clap_param_flags(param: &ParamInfo) -> u32 {
     // for example) stays continuous: a host would round it to whole numbers. The same rule as
     // the LV2 `lv2:integer` property.
     let whole_grid = param.steps > 1 && param.min.fract() == 0.0 && (param.max - param.min) == (param.steps - 1) as f32;
-    let stepped = !param.normalized_in.contains(HostSpace::CLAP) && (param.flags.contains(ParamFlags::STEPPED)
-        || whole_grid
-        || !param.choices.is_empty()
-        || matches!(param.unit, openplugin_core::Unit::Toggle | openplugin_core::Unit::Choice));
+    let stepped = !param.normalized_in.contains(HostSpace::CLAP)
+        && (param.flags.contains(ParamFlags::STEPPED)
+            || whole_grid
+            || !param.choices.is_empty()
+            || matches!(param.unit, openplugin_core::Unit::Toggle | openplugin_core::Unit::Choice));
     let mut flags = 0;
     if stepped {
         flags |= PARAM_IS_STEPPED;
@@ -1708,20 +1637,14 @@ fn clap_param_flags(param: &ParamInfo) -> u32 {
     if param.flags.contains(ParamFlags::NOT_REALTIME) {
         flags |= PARAM_REQUIRES_PROCESS;
     }
-    if param.flags.contains(ParamFlags::AUTOMATABLE)
-        && !param.flags.contains(ParamFlags::READ_ONLY)
-        && !param.flags.contains(ParamFlags::NOT_REALTIME)
-    {
+    if param.flags.contains(ParamFlags::AUTOMATABLE) && !param.flags.contains(ParamFlags::READ_ONLY) && !param.flags.contains(ParamFlags::NOT_REALTIME) {
         flags |= PARAM_IS_AUTOMATABLE;
     }
     if param.flags.contains(ParamFlags::MODULATABLE) {
         flags |= PARAM_IS_MODULATABLE;
     }
     if param.flags.contains(ParamFlags::POLY_MODULATION) {
-        flags |= PARAM_IS_MODULATABLE_PER_NOTE_ID
-            | PARAM_IS_MODULATABLE_PER_KEY
-            | PARAM_IS_MODULATABLE_PER_CHANNEL
-            | PARAM_IS_MODULATABLE_PER_PORT;
+        flags |= PARAM_IS_MODULATABLE_PER_NOTE_ID | PARAM_IS_MODULATABLE_PER_KEY | PARAM_IS_MODULATABLE_PER_CHANNEL | PARAM_IS_MODULATABLE_PER_PORT;
     }
     flags
 }
@@ -1941,13 +1864,7 @@ fn drain_midi(instance: &mut Instance, out: *const clap_output_events) {
     let Some(push) = out.try_push else { return };
     while let Some((time, data)) = instance.inner.pull_midi() {
         let event = clap_event_midi {
-            header: clap_event_header {
-                size: std::mem::size_of::<clap_event_midi>() as u32,
-                time,
-                space_id: 0,
-                type_: EVENT_MIDI,
-                flags: 0,
-            },
+            header: clap_event_header { size: std::mem::size_of::<clap_event_midi>() as u32, time, space_id: 0, type_: EVENT_MIDI, flags: 0 },
             port_index: 0,
             data,
         };
@@ -1973,13 +1890,7 @@ fn drain_note_ends(instance: &mut Instance, out: *const clap_output_events, time
         let Some(note) = instance.inner.pull_note_end() else { break };
         let Some(push) = push.filter(|_| open) else { continue };
         let event = clap_event_note {
-            header: clap_event_header {
-                size: std::mem::size_of::<clap_event_note>() as u32,
-                time,
-                space_id: 0,
-                type_: EVENT_NOTE_END,
-                flags: 0,
-            },
+            header: clap_event_header { size: std::mem::size_of::<clap_event_note>() as u32, time, space_id: 0, type_: EVENT_NOTE_END, flags: 0 },
             note_id: note.id,
             port_index: note.port,
             channel: note.channel,
@@ -2004,11 +1915,7 @@ fn release_offline_momentary(plane: &ParamPlane, inner: &mut dyn Plugin, offline
 }
 
 unsafe extern "C" fn tail_get(plugin: *const clap_plugin) -> u32 {
-    guarded(std::ptr::null(), 0, || {
-        instance(plugin)
-            .and_then(|item| item.inner.tail().to_clap_samples())
-            .unwrap_or(0)
-    })
+    guarded(std::ptr::null(), 0, || instance(plugin).and_then(|item| item.inner.tail().to_clap_samples()).unwrap_or(0))
 }
 
 static TAIL: clap_plugin_tail = clap_plugin_tail { get: Some(tail_get) };
@@ -2056,11 +1963,7 @@ fn offered_layout(plugin: &dyn Plugin, config_id: u32) -> Option<IoConfig> {
 }
 
 unsafe extern "C" fn config_count(plugin: *const clap_plugin) -> u32 {
-    guarded(std::ptr::null(), 0, || {
-        instance(plugin)
-            .map(|item| offered_layouts(item.inner.as_ref()).count() as u32)
-            .unwrap_or(0)
-    })
+    guarded(std::ptr::null(), 0, || instance(plugin).map(|item| offered_layouts(item.inner.as_ref()).count() as u32).unwrap_or(0))
 }
 
 unsafe extern "C" fn config_get(plugin: *const clap_plugin, index: u32, config: *mut clap_audio_ports_config) -> bool {
@@ -2077,8 +1980,7 @@ unsafe extern "C" fn config_get(plugin: *const clap_plugin, index: u32, config: 
             let config = &mut *config;
             config.id = id;
             copy_cstr(&mut config.name, &layout.name());
-            config.input_port_count = if layout.input == SpeakerLayout::Absent { 0 } else { 1 }
-                + u32::from(layout.sidechain_channels() > 0);
+            config.input_port_count = if layout.input == SpeakerLayout::Absent { 0 } else { 1 } + u32::from(layout.sidechain_channels() > 0);
             config.output_port_count = u32::from(layout.output != SpeakerLayout::Absent);
             config.has_main_input = layout.input != SpeakerLayout::Absent;
             config.main_input_channel_count = layout.input_channels() as u32;
@@ -2108,25 +2010,14 @@ unsafe extern "C" fn config_select(plugin: *const clap_plugin, config_id: u32) -
     })
 }
 
-static AUDIO_PORTS_CONFIG: clap_plugin_audio_ports_config = clap_plugin_audio_ports_config {
-    count: Some(config_count),
-    get: Some(config_get),
-    select: Some(config_select),
-};
+static AUDIO_PORTS_CONFIG: clap_plugin_audio_ports_config =
+    clap_plugin_audio_ports_config { count: Some(config_count), get: Some(config_get), select: Some(config_select) };
 
 unsafe extern "C" fn config_current(plugin: *const clap_plugin) -> u32 {
-    guarded(std::ptr::null(), 0, || {
-        instance(plugin).map(|item| item.layout_index).unwrap_or(CLAP_INVALID_ID)
-    })
+    guarded(std::ptr::null(), 0, || instance(plugin).map(|item| item.layout_index).unwrap_or(CLAP_INVALID_ID))
 }
 
-unsafe extern "C" fn config_info_get(
-    plugin: *const clap_plugin,
-    config_id: u32,
-    port_index: u32,
-    is_input: bool,
-    info: *mut clap_audio_port_info,
-) -> bool {
+unsafe extern "C" fn config_info_get(plugin: *const clap_plugin, config_id: u32, port_index: u32, is_input: bool, info: *mut clap_audio_port_info) -> bool {
     guarded(std::ptr::null(), false, || {
         let Some(instance) = instance(plugin) else { return false };
         let Some(layout) = offered_layout(instance.inner.as_ref(), config_id) else {
@@ -2146,30 +2037,22 @@ unsafe extern "C" fn config_info_get(
     })
 }
 
-static AUDIO_PORTS_CONFIG_INFO: clap_plugin_audio_ports_config_info = clap_plugin_audio_ports_config_info {
-    current_config: Some(config_current),
-    get: Some(config_info_get),
-};
+static AUDIO_PORTS_CONFIG_INFO: clap_plugin_audio_ports_config_info =
+    clap_plugin_audio_ports_config_info { current_config: Some(config_current), get: Some(config_info_get) };
 
 fn mask_supported(instance: &Instance, channel_mask: u64) -> bool {
-    instance.inner.supported_layouts().iter().any(|layout| {
-        layout.input.surround_mask() == Some(channel_mask) || layout.output.surround_mask() == Some(channel_mask)
-    })
+    instance
+        .inner
+        .supported_layouts()
+        .iter()
+        .any(|layout| layout.input.surround_mask() == Some(channel_mask) || layout.output.surround_mask() == Some(channel_mask))
 }
 
 unsafe extern "C" fn surround_supported(plugin: *const clap_plugin, channel_mask: u64) -> bool {
-    guarded(std::ptr::null(), false, || {
-        instance(plugin).map(|item| mask_supported(item, channel_mask)).unwrap_or(false)
-    })
+    guarded(std::ptr::null(), false, || instance(plugin).map(|item| mask_supported(item, channel_mask)).unwrap_or(false))
 }
 
-unsafe extern "C" fn surround_map(
-    plugin: *const clap_plugin,
-    is_input: bool,
-    port_index: u32,
-    channel_map: *mut u8,
-    channel_map_capacity: u32,
-) -> u32 {
+unsafe extern "C" fn surround_map(plugin: *const clap_plugin, is_input: bool, port_index: u32, channel_map: *mut u8, channel_map_capacity: u32) -> u32 {
     guarded(std::ptr::null(), 0, || {
         let Some(instance) = instance(plugin) else { return 0 };
         let Some((_, _, layout, _)) = layout_port(selected_layout(instance), is_input, port_index) else {
@@ -2186,10 +2069,7 @@ unsafe extern "C" fn surround_map(
     })
 }
 
-static SURROUND: clap_plugin_surround = clap_plugin_surround {
-    is_channel_mask_supported: Some(surround_supported),
-    get_channel_map: Some(surround_map),
-};
+static SURROUND: clap_plugin_surround = clap_plugin_surround { is_channel_mask_supported: Some(surround_supported), get_channel_map: Some(surround_map) };
 
 unsafe extern "C" fn ambisonic_supported(_plugin: *const clap_plugin, config: *const clap_ambisonic_config) -> bool {
     guarded(std::ptr::null(), false, || {
@@ -2201,12 +2081,7 @@ unsafe extern "C" fn ambisonic_supported(_plugin: *const clap_plugin, config: *c
     })
 }
 
-unsafe extern "C" fn ambisonic_get(
-    plugin: *const clap_plugin,
-    is_input: bool,
-    port_index: u32,
-    config: *mut clap_ambisonic_config,
-) -> bool {
+unsafe extern "C" fn ambisonic_get(plugin: *const clap_plugin, is_input: bool, port_index: u32, config: *mut clap_ambisonic_config) -> bool {
     guarded(std::ptr::null(), false, || {
         let Some(instance) = instance(plugin) else { return false };
         let Some((_, _, layout, _)) = layout_port(selected_layout(instance), is_input, port_index) else {
@@ -2216,19 +2091,13 @@ unsafe extern "C" fn ambisonic_get(
             return false;
         }
         unsafe {
-            *config = clap_ambisonic_config {
-                ordering: AMBISONIC_ORDERING_ACN,
-                normalization: AMBISONIC_NORMALIZATION_SN3D,
-            };
+            *config = clap_ambisonic_config { ordering: AMBISONIC_ORDERING_ACN, normalization: AMBISONIC_NORMALIZATION_SN3D };
         }
         true
     })
 }
 
-static AMBISONIC: clap_plugin_ambisonic = clap_plugin_ambisonic {
-    is_config_supported: Some(ambisonic_supported),
-    get_config: Some(ambisonic_get),
-};
+static AMBISONIC: clap_plugin_ambisonic = clap_plugin_ambisonic { is_config_supported: Some(ambisonic_supported), get_config: Some(ambisonic_get) };
 
 unsafe extern "C" fn render_hard(_plugin: *const clap_plugin) -> bool {
     false
@@ -2261,10 +2130,7 @@ unsafe extern "C" fn render_set(plugin: *const clap_plugin, mode: u32) -> bool {
     })
 }
 
-static RENDER: clap_plugin_render = clap_plugin_render {
-    has_hard_realtime_requirement: Some(render_hard),
-    set: Some(render_set),
-};
+static RENDER: clap_plugin_render = clap_plugin_render { has_hard_realtime_requirement: Some(render_hard), set: Some(render_set) };
 
 unsafe extern "C" fn plugin_extension(plugin: *const clap_plugin, id: *const c_char) -> *const c_void {
     guarded(std::ptr::null(), std::ptr::null(), || {
@@ -2364,8 +2230,7 @@ fn read_track_info(host: *const clap_host) -> Option<TrackInfo> {
             String::from_utf8_lossy(&bytes).into_owned()
         })
         .filter(|name| !name.is_empty());
-    let colour = (raw.flags & TRACK_INFO_HAS_TRACK_COLOR != 0)
-        .then(|| u32::from_be_bytes([raw.color.red, raw.color.green, raw.color.blue, raw.color.alpha]));
+    let colour = (raw.flags & TRACK_INFO_HAS_TRACK_COLOR != 0).then(|| u32::from_be_bytes([raw.color.red, raw.color.green, raw.color.blue, raw.color.alpha]));
     let mut kind = 0;
     if raw.flags & TRACK_INFO_IS_FOR_RETURN_TRACK != 0 {
         kind |= TrackInfo::IS_RETURN;
@@ -2455,16 +2320,9 @@ fn feature_labels(plugin: &dyn Plugin) -> Vec<&'static str> {
     let mut labels = Vec::with_capacity(4);
     labels.push(if plugin.info().is_instrument { "instrument" } else { "audio-effect" });
     let layouts = plugin.supported_layouts();
-    let stereo = layouts.is_empty()
-        || layouts.iter().any(|layout| {
-            layout.input.kind() == PortKind::Stereo || layout.output.kind() == PortKind::Stereo
-        });
-    let surround = layouts.iter().any(|layout| {
-        layout.input.kind() == PortKind::Surround || layout.output.kind() == PortKind::Surround
-    });
-    let ambisonic = layouts.iter().any(|layout| {
-        layout.input.kind() == PortKind::Ambisonic || layout.output.kind() == PortKind::Ambisonic
-    });
+    let stereo = layouts.is_empty() || layouts.iter().any(|layout| layout.input.kind() == PortKind::Stereo || layout.output.kind() == PortKind::Stereo);
+    let surround = layouts.iter().any(|layout| layout.input.kind() == PortKind::Surround || layout.output.kind() == PortKind::Surround);
+    let ambisonic = layouts.iter().any(|layout| layout.input.kind() == PortKind::Ambisonic || layout.output.kind() == PortKind::Ambisonic);
     if stereo || (!surround && !ambisonic) {
         labels.push("stereo");
     }
@@ -2719,9 +2577,7 @@ impl<P: Plugin + 'static> ClapAdapter<P> {
     }
 
     pub fn activate(&mut self, sample_rate: f64, min_frames: u32, max_frames: u32) -> bool {
-        unsafe {
-            (*self.raw).activate.map(|activate| activate(self.raw, sample_rate, min_frames, max_frames)).unwrap_or(false)
-        }
+        unsafe { (*self.raw).activate.map(|activate| activate(self.raw, sample_rate, min_frames, max_frames)).unwrap_or(false) }
     }
 }
 
@@ -2935,11 +2791,8 @@ struct AraPluginExt {
 }
 
 #[cfg(target_os = "macos")]
-static ARA_FACTORY: AraFactory = AraFactory {
-    get_factory_count: Some(ara_factory_count),
-    get_ara_factory: Some(ara_factory_get),
-    get_plugin_id: Some(ara_factory_plugin_id),
-};
+static ARA_FACTORY: AraFactory =
+    AraFactory { get_factory_count: Some(ara_factory_count), get_ara_factory: Some(ara_factory_get), get_plugin_id: Some(ara_factory_plugin_id) };
 
 #[cfg(target_os = "macos")]
 static ARA_PLUGIN_EXT: AraPluginExt = AraPluginExt { get_factory: Some(ara_plugin_factory), bind_to_document_controller: Some(ara_plugin_bind) };
@@ -3072,11 +2925,8 @@ fn ara_pass_through(instance: &mut Instance, output: &mut clap_audio_buffer, fra
     instance.ara.delay_pos = (start + frames) % len;
 }
 
-static FACTORY: clap_plugin_factory = clap_plugin_factory {
-    get_plugin_count: Some(factory_count),
-    get_plugin_descriptor: Some(factory_descriptor),
-    create_plugin: Some(factory_create),
-};
+static FACTORY: clap_plugin_factory =
+    clap_plugin_factory { get_plugin_count: Some(factory_count), get_plugin_descriptor: Some(factory_descriptor), create_plugin: Some(factory_create) };
 
 /// `clap_entry.get_factory`. Returns the plugin factory after [`set_creator`].
 ///
@@ -3158,9 +3008,7 @@ mod gui {
     }
 
     unsafe extern "C" fn is_api_supported(_plugin: *const clap_plugin, api: *const c_char, floating: bool) -> bool {
-        guarded(std::ptr::null(), false, || {
-            is_cocoa(api, floating)
-        })
+        guarded(std::ptr::null(), false, || is_cocoa(api, floating))
     }
 
     unsafe extern "C" fn get_preferred_api(_plugin: *const clap_plugin, api: *mut *const c_char, floating: *mut bool) -> bool {
@@ -3257,9 +3105,7 @@ mod gui {
     }
 
     unsafe extern "C" fn can_resize(plugin: *const clap_plugin) -> bool {
-        guarded(std::ptr::null(), false, || {
-            range(plugin).is_some_and(|r| !r.is_fixed())
-        })
+        guarded(std::ptr::null(), false, || range(plugin).is_some_and(|r| !r.is_fixed()))
     }
 
     unsafe extern "C" fn get_resize_hints(plugin: *const clap_plugin, hints: *mut clap_gui_resize_hints) -> bool {
@@ -3330,26 +3176,22 @@ mod gui {
     unsafe extern "C" fn suggest_title(_plugin: *const clap_plugin, _title: *const c_char) {}
 
     unsafe extern "C" fn show(plugin: *const clap_plugin) -> bool {
-        guarded(std::ptr::null(), false, || {
-            match instance(plugin).and_then(|inst| inst.gui.as_ref()) {
-                Some(gui) => {
-                    gui.view.set_hidden(false);
-                    true
-                }
-                None => false,
+        guarded(std::ptr::null(), false, || match instance(plugin).and_then(|inst| inst.gui.as_ref()) {
+            Some(gui) => {
+                gui.view.set_hidden(false);
+                true
             }
+            None => false,
         })
     }
 
     unsafe extern "C" fn hide(plugin: *const clap_plugin) -> bool {
-        guarded(std::ptr::null(), false, || {
-            match instance(plugin).and_then(|inst| inst.gui.as_ref()) {
-                Some(gui) => {
-                    gui.view.set_hidden(true);
-                    true
-                }
-                None => false,
+        guarded(std::ptr::null(), false, || match instance(plugin).and_then(|inst| inst.gui.as_ref()) {
+            Some(gui) => {
+                gui.view.set_hidden(true);
+                true
             }
+            None => false,
         })
     }
 
@@ -3409,9 +3251,7 @@ macro_rules! __export_clap_editor {
 #[macro_export]
 macro_rules! __export_clap_editor {
     ($plugin:ty, $editor:path) => {
-        ::core::compile_error!(
-            "enable the `editor` feature on openplugin-targets (or `dri` on openplugin) to export an editor"
-        );
+        ::core::compile_error!("enable the `editor` feature on openplugin-targets (or `dri` on openplugin) to export an editor");
     };
 }
 
@@ -3486,28 +3326,29 @@ mod tests {
         info
     }
 
-    static INFO: PluginInfo = PluginInfo::new(
-        "com.opengrid.test.gain",
-        "Test Gain",
-        "OpenGrid",
-        "0.1.0-beta.1",
-        Category::Utility,
-        &PARAMS,
-    )
-    .with_url("https://github.com/MistaMin/OpenPluginSDK")
-    .with_email("contact@mistamin.com");
+    static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.gain", "Test Gain", "OpenGrid", "0.1.0-beta.1", Category::Utility, &PARAMS)
+        .with_url("https://github.com/MistaMin/OpenPluginSDK")
+        .with_email("contact@mistamin.com");
 
     impl Plugin for Gain {
-        fn info(&self) -> &'static PluginInfo { &INFO }
-        fn prepare(&mut self, _: f32, _: usize, _: usize) { self.linear = 10f32.powf(self.db / 20.0); }
+        fn info(&self) -> &'static PluginInfo {
+            &INFO
+        }
+        fn prepare(&mut self, _: f32, _: usize, _: usize) {
+            self.linear = 10f32.powf(self.db / 20.0);
+        }
         fn reset(&mut self) {}
         fn set_param(&mut self, id: &str, value: f32) -> bool {
-            if id != "gain" { return false; }
+            if id != "gain" {
+                return false;
+            }
             self.db = PARAMS[0].clamp(value);
             self.linear = 10f32.powf(self.db / 20.0);
             true
         }
-        fn param(&self, id: &str) -> Option<f32> { (id == "gain").then_some(self.db) }
+        fn param(&self, id: &str) -> Option<f32> {
+            (id == "gain").then_some(self.db)
+        }
         fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
             for channel in io {
                 for sample in &mut channel[..frames] {
@@ -3515,7 +3356,9 @@ mod tests {
                 }
             }
         }
-        fn save_state(&mut self) -> Option<Vec<u8>> { Some(self.db.to_le_bytes().to_vec()) }
+        fn save_state(&mut self) -> Option<Vec<u8>> {
+            Some(self.db.to_le_bytes().to_vec())
+        }
         fn load_state(&mut self, data: &[u8]) -> bool {
             let Ok(bytes) = <[u8; 4]>::try_from(data) else { return false };
             self.set_param("gain", f32::from_le_bytes(bytes))
@@ -3570,30 +3413,14 @@ mod tests {
                 value: 6.0,
             };
             let list = EventList { events: vec![event] };
-            let input_events = clap_input_events {
-                ctx: &list as *const EventList as *mut c_void,
-                size: Some(event_size),
-                get: Some(event_get),
-            };
+            let input_events = clap_input_events { ctx: &list as *const EventList as *mut c_void, size: Some(event_size), get: Some(event_get) };
 
             let mut input = [0.5f32; 8];
             let mut output = [0.0f32; 8];
             let mut input_ptr = input.as_mut_ptr();
             let mut output_ptr = output.as_mut_ptr();
-            let inputs = clap_audio_buffer {
-                data32: &mut input_ptr,
-                data64: std::ptr::null_mut(),
-                channel_count: 1,
-                latency: 0,
-                constant_mask: 0,
-            };
-            let mut outputs = clap_audio_buffer {
-                data32: &mut output_ptr,
-                data64: std::ptr::null_mut(),
-                channel_count: 1,
-                latency: 0,
-                constant_mask: 0,
-            };
+            let inputs = clap_audio_buffer { data32: &mut input_ptr, data64: std::ptr::null_mut(), channel_count: 1, latency: 0, constant_mask: 0 };
+            let mut outputs = clap_audio_buffer { data32: &mut output_ptr, data64: std::ptr::null_mut(), channel_count: 1, latency: 0, constant_mask: 0 };
             let block = clap_process {
                 steady_time: 0,
                 frames_count: 8,
@@ -3634,27 +3461,11 @@ mod tests {
                 value: 6.0,
             };
             let stepped_list = EventList { events: vec![late, early] };
-            let stepped_events = clap_input_events {
-                ctx: &stepped_list as *const EventList as *mut c_void,
-                size: Some(event_size),
-                get: Some(event_get),
-            };
+            let stepped_events = clap_input_events { ctx: &stepped_list as *const EventList as *mut c_void, size: Some(event_size), get: Some(event_get) };
             let mut stepped_in = stepped.as_mut_ptr();
             let mut stepped_out_ptr = stepped_out.as_mut_ptr();
-            let stepped_inputs = clap_audio_buffer {
-                data32: &mut stepped_in,
-                data64: std::ptr::null_mut(),
-                channel_count: 1,
-                latency: 0,
-                constant_mask: 0,
-            };
-            let mut stepped_outputs = clap_audio_buffer {
-                data32: &mut stepped_out_ptr,
-                data64: std::ptr::null_mut(),
-                channel_count: 1,
-                latency: 0,
-                constant_mask: 0,
-            };
+            let stepped_inputs = clap_audio_buffer { data32: &mut stepped_in, data64: std::ptr::null_mut(), channel_count: 1, latency: 0, constant_mask: 0 };
+            let mut stepped_outputs = clap_audio_buffer { data32: &mut stepped_out_ptr, data64: std::ptr::null_mut(), channel_count: 1, latency: 0, constant_mask: 0 };
             let stepped_block = clap_process {
                 steady_time: 8,
                 frames_count: 8,
@@ -3698,13 +3509,21 @@ mod tests {
     struct Wide;
 
     impl Plugin for Wide {
-        fn info(&self) -> &'static PluginInfo { &INFO }
+        fn info(&self) -> &'static PluginInfo {
+            &INFO
+        }
         fn prepare(&mut self, _: f32, _: usize, _: usize) {}
         fn reset(&mut self) {}
-        fn set_param(&mut self, _: &str, _: f32) -> bool { false }
-        fn param(&self, _: &str) -> Option<f32> { None }
+        fn set_param(&mut self, _: &str, _: f32) -> bool {
+            false
+        }
+        fn param(&self, _: &str) -> Option<f32> {
+            None
+        }
         fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
-        fn supported_layouts(&self) -> &'static [openplugin_core::IoConfig] { WIDE_LAYOUTS }
+        fn supported_layouts(&self) -> &'static [openplugin_core::IoConfig] {
+            WIDE_LAYOUTS
+        }
         fn accepts_sample_rate(&self, sample_rate: f32) -> bool {
             sample_rate == 48_000.0 || sample_rate == 96_000.0
         }
@@ -3716,12 +3535,20 @@ mod tests {
 
     #[cfg(feature = "editor")]
     impl Plugin for Reducer {
-        fn info(&self) -> &'static PluginInfo { &INFO }
+        fn info(&self) -> &'static PluginInfo {
+            &INFO
+        }
         fn prepare(&mut self, _: f32, _: usize, _: usize) {}
         fn reset(&mut self) {}
-        fn set_param(&mut self, _: &str, _: f32) -> bool { false }
-        fn param(&self, _: &str) -> Option<f32> { None }
-        fn process(&mut self, io: &mut [&mut [f32]], _: usize) { self.0 = io[0][0]; }
+        fn set_param(&mut self, _: &str, _: f32) -> bool {
+            false
+        }
+        fn param(&self, _: &str) -> Option<f32> {
+            None
+        }
+        fn process(&mut self, io: &mut [&mut [f32]], _: usize) {
+            self.0 = io[0][0];
+        }
         fn meters(&self) -> MeterFrame {
             let mut frame = MeterFrame::SILENT;
             frame.reduction_db = self.0;
@@ -3734,10 +3561,16 @@ mod tests {
     fn levels_reach_the_editor_with_the_highest_since_the_last_poll() {
         struct Shown(Vec<f32>);
         impl openplugin_core::Editor for Shown {
-            fn size(&self) -> (u32, u32) { (1, 1) }
+            fn size(&self) -> (u32, u32) {
+                (1, 1)
+            }
             fn param_changed(&mut self, _: usize, _: f32) {}
-            fn meters_changed(&mut self, frame: &MeterFrame) { self.0.push(frame.reduction_db); }
-            fn render(&mut self, _: f32) -> openplugin_core::Frame<'_> { openplugin_core::Frame::new(&[], 0, 0) }
+            fn meters_changed(&mut self, frame: &MeterFrame) {
+                self.0.push(frame.reduction_db);
+            }
+            fn render(&mut self, _: f32) -> openplugin_core::Frame<'_> {
+                openplugin_core::Frame::new(&[], 0, 0)
+            }
         }
         let mut adapter = ClapAdapter::new(Reducer(0.0));
         assert!(adapter.activate(48_000.0, 1, 64));
@@ -3745,13 +3578,7 @@ mod tests {
         let run = |reduction: f32| {
             let mut samples = [reduction; 8];
             let mut data = samples.as_mut_ptr();
-            let mut buffer = || clap_audio_buffer {
-                data32: &mut data,
-                data64: std::ptr::null_mut(),
-                channel_count: 1,
-                latency: 0,
-                constant_mask: 0,
-            };
+            let mut buffer = || clap_audio_buffer { data32: &mut data, data64: std::ptr::null_mut(), channel_count: 1, latency: 0, constant_mask: 0 };
             let inputs = buffer();
             let mut outputs = buffer();
             let block = clap_process {
@@ -3811,16 +3638,8 @@ mod tests {
     static BED_LAYOUTS: &[openplugin_core::IoConfig] = &[
         openplugin_core::IoConfig::STEREO,
         // 5.1.2 uses top side channels CLAP has no ids for.
-        openplugin_core::IoConfig {
-            input: openplugin_core::SpeakerLayout::Surround512,
-            output: openplugin_core::SpeakerLayout::Surround512,
-            sidechain: None,
-        },
-        openplugin_core::IoConfig {
-            input: openplugin_core::SpeakerLayout::Surround714,
-            output: openplugin_core::SpeakerLayout::Surround714,
-            sidechain: None,
-        },
+        openplugin_core::IoConfig { input: openplugin_core::SpeakerLayout::Surround512, output: openplugin_core::SpeakerLayout::Surround512, sidechain: None },
+        openplugin_core::IoConfig { input: openplugin_core::SpeakerLayout::Surround714, output: openplugin_core::SpeakerLayout::Surround714, sidechain: None },
         // An expressible main bus with a 9.1.6 sidechain is not expressible either.
         openplugin_core::IoConfig {
             input: openplugin_core::SpeakerLayout::Surround51,
@@ -3832,13 +3651,21 @@ mod tests {
     struct Beds;
 
     impl Plugin for Beds {
-        fn info(&self) -> &'static PluginInfo { &INFO }
+        fn info(&self) -> &'static PluginInfo {
+            &INFO
+        }
         fn prepare(&mut self, _: f32, _: usize, _: usize) {}
         fn reset(&mut self) {}
-        fn set_param(&mut self, _: &str, _: f32) -> bool { false }
-        fn param(&self, _: &str) -> Option<f32> { None }
+        fn set_param(&mut self, _: &str, _: f32) -> bool {
+            false
+        }
+        fn param(&self, _: &str) -> Option<f32> {
+            None
+        }
         fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
-        fn supported_layouts(&self) -> &'static [openplugin_core::IoConfig] { BED_LAYOUTS }
+        fn supported_layouts(&self) -> &'static [openplugin_core::IoConfig] {
+            BED_LAYOUTS
+        }
     }
 
     #[test]
@@ -3880,7 +3707,6 @@ mod tests {
         assert!(bed.clap_map().is_none() && !layout_expressible(BED_LAYOUTS[1]) && !layout_expressible(BED_LAYOUTS[3]));
         assert!(layout_expressible(BED_LAYOUTS[0]) && layout_expressible(BED_LAYOUTS[2]));
     }
-
 
     // ---- A fake host with context-menu and track-info ----------------------
 
@@ -3973,7 +3799,11 @@ mod tests {
     unsafe extern "C" fn fake_extension(host: *const clap_host, id: *const c_char) -> *const c_void {
         let this = fake(host);
         let id = unsafe { CStr::from_ptr(id) }.to_bytes_with_nul();
-        let (menu, track) = if this.draft_ids { (EXT_CONTEXT_MENU_COMPAT, EXT_TRACK_INFO_COMPAT) } else { (EXT_CONTEXT_MENU, EXT_TRACK_INFO) };
+        let (menu, track) = if this.draft_ids {
+            (EXT_CONTEXT_MENU_COMPAT, EXT_TRACK_INFO_COMPAT)
+        } else {
+            (EXT_CONTEXT_MENU, EXT_TRACK_INFO)
+        };
         if this.offer_menu && id == menu {
             return &FAKE_MENU as *const clap_host_context_menu as *const c_void;
         }
@@ -3991,11 +3821,17 @@ mod tests {
     }
 
     impl Plugin for Listener {
-        fn info(&self) -> &'static PluginInfo { &INFO }
+        fn info(&self) -> &'static PluginInfo {
+            &INFO
+        }
         fn prepare(&mut self, _: f32, _: usize, _: usize) {}
         fn reset(&mut self) {}
-        fn set_param(&mut self, _: &str, _: f32) -> bool { false }
-        fn param(&self, _: &str) -> Option<f32> { None }
+        fn set_param(&mut self, _: &str, _: f32) -> bool {
+            false
+        }
+        fn param(&self, _: &str) -> Option<f32> {
+            None
+        }
         fn process(&mut self, _: &mut [&mut [f32]], _: usize) {
             self.in_process.store(true, Ordering::SeqCst);
             std::thread::sleep(Duration::from_micros(200));
@@ -4224,12 +4060,7 @@ mod tests {
         }
         assert_eq!(
             captured.events,
-            vec![
-                (EVENT_PARAM_GESTURE_BEGIN, 0, 0.0),
-                (EVENT_PARAM_VALUE, 0, 6.0),
-                (EVENT_PARAM_VALUE, 0, 24.0),
-                (EVENT_PARAM_GESTURE_END, 0, 0.0),
-            ]
+            vec![(EVENT_PARAM_GESTURE_BEGIN, 0, 0.0), (EVENT_PARAM_VALUE, 0, 6.0), (EVENT_PARAM_VALUE, 0, 24.0), (EVENT_PARAM_GESTURE_END, 0, 0.0),]
         );
         // Collected once only.
         captured.events.clear();
@@ -4245,15 +4076,21 @@ mod tests {
     }
 
     impl Plugin for NoState {
-        fn info(&self) -> &'static PluginInfo { &INFO }
+        fn info(&self) -> &'static PluginInfo {
+            &INFO
+        }
         fn prepare(&mut self, _: f32, _: usize, _: usize) {}
         fn reset(&mut self) {}
         fn set_param(&mut self, id: &str, value: f32) -> bool {
-            if id != "gain" { return false; }
+            if id != "gain" {
+                return false;
+            }
             self.db = PARAMS[0].clamp(value);
             true
         }
-        fn param(&self, id: &str) -> Option<f32> { (id == "gain").then_some(self.db) }
+        fn param(&self, id: &str) -> Option<f32> {
+            (id == "gain").then_some(self.db)
+        }
         fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
     }
 
@@ -4305,17 +4142,22 @@ mod tests {
         ParamInfo::new("broken", "Broken", 0.0, 1.0, 0.0, Unit::None).with_group("Filter//Envelope"),
     ];
 
-    static GROUPED_INFO: PluginInfo =
-        PluginInfo::new("com.opengrid.test.grouped", "Grouped", "OpenGrid", "0.1.0-beta.1", Category::Utility, &GROUPED_PARAMS)
-            .with_url("https://github.com/MistaMin/OpenPluginSDK")
-            .with_email("contact@mistamin.com");
+    static GROUPED_INFO: PluginInfo = PluginInfo::new("com.opengrid.test.grouped", "Grouped", "OpenGrid", "0.1.0-beta.1", Category::Utility, &GROUPED_PARAMS)
+        .with_url("https://github.com/MistaMin/OpenPluginSDK")
+        .with_email("contact@mistamin.com");
 
     impl Plugin for Grouped {
-        fn info(&self) -> &'static PluginInfo { &GROUPED_INFO }
+        fn info(&self) -> &'static PluginInfo {
+            &GROUPED_INFO
+        }
         fn prepare(&mut self, _: f32, _: usize, _: usize) {}
         fn reset(&mut self) {}
-        fn set_param(&mut self, id: &str, _: f32) -> bool { GROUPED_INFO.param(id).is_some() }
-        fn param(&self, id: &str) -> Option<f32> { GROUPED_INFO.param(id).map(|p| p.default) }
+        fn set_param(&mut self, id: &str, _: f32) -> bool {
+            GROUPED_INFO.param(id).is_some()
+        }
+        fn param(&self, id: &str) -> Option<f32> {
+            GROUPED_INFO.param(id).map(|p| p.default)
+        }
         fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
     }
 
@@ -4358,8 +4200,12 @@ mod tests {
         }
     }
 
-    fn hz_text(v: f32) -> String { format!("{} Hz", v.round()) }
-    fn hz_parse(t: &str) -> Option<f32> { t.trim_end_matches("Hz").trim().parse().ok() }
+    fn hz_text(v: f32) -> String {
+        format!("{} Hz", v.round())
+    }
+    fn hz_parse(t: &str) -> Option<f32> {
+        t.trim_end_matches("Hz").trim().parse().ok()
+    }
 
     struct Normalized;
 
@@ -4376,11 +4222,17 @@ mod tests {
     static NORMALIZED_INFO: PluginInfo = PluginInfo::new("com.opengrid.test.normalized", "Normalized", "OpenGrid", "0.1.0-beta.1", Category::Utility, &NORMALIZED_PARAMS);
 
     impl Plugin for Normalized {
-        fn info(&self) -> &'static PluginInfo { &NORMALIZED_INFO }
+        fn info(&self) -> &'static PluginInfo {
+            &NORMALIZED_INFO
+        }
         fn prepare(&mut self, _: f32, _: usize, _: usize) {}
         fn reset(&mut self) {}
-        fn set_param(&mut self, id: &str, _: f32) -> bool { NORMALIZED_INFO.param(id).is_some() }
-        fn param(&self, id: &str) -> Option<f32> { NORMALIZED_INFO.param(id).map(|p| p.default) }
+        fn set_param(&mut self, id: &str, _: f32) -> bool {
+            NORMALIZED_INFO.param(id).is_some()
+        }
+        fn param(&self, id: &str) -> Option<f32> {
+            NORMALIZED_INFO.param(id).map(|p| p.default)
+        }
         fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
     }
 
@@ -4504,14 +4356,8 @@ mod tests {
         overflow_param!("p31"),
     ];
 
-    static OVERFLOW_INFO: PluginInfo = PluginInfo::new(
-        "com.opengrid.test.clap-overflow-params",
-        "CLAP Overflow Params",
-        "OpenGrid",
-        "0.1.0",
-        Category::Utility,
-        &OVERFLOW_PARAMS,
-    );
+    static OVERFLOW_INFO: PluginInfo =
+        PluginInfo::new("com.opengrid.test.clap-overflow-params", "CLAP Overflow Params", "OpenGrid", "0.1.0", Category::Utility, &OVERFLOW_PARAMS);
 
     #[derive(Default)]
     struct OverflowLog {
@@ -4575,13 +4421,7 @@ mod tests {
 
         fn param(time: u32, param_id: u32, value: f64) -> Self {
             Self::from(&clap_event_param_value {
-                header: clap_event_header {
-                    size: std::mem::size_of::<clap_event_param_value>() as u32,
-                    time,
-                    space_id: 0,
-                    type_: EVENT_PARAM_VALUE,
-                    flags: 0,
-                },
+                header: clap_event_header { size: std::mem::size_of::<clap_event_param_value>() as u32, time, space_id: 0, type_: EVENT_PARAM_VALUE, flags: 0 },
                 param_id,
                 cookie: std::ptr::null_mut(),
                 note_id: -1,
@@ -4594,13 +4434,7 @@ mod tests {
 
         fn note_off(time: u32, channel: i16, key: i16) -> Self {
             Self::from(&clap_event_note {
-                header: clap_event_header {
-                    size: std::mem::size_of::<clap_event_note>() as u32,
-                    time,
-                    space_id: 0,
-                    type_: EVENT_NOTE_OFF,
-                    flags: 0,
-                },
+                header: clap_event_header { size: std::mem::size_of::<clap_event_note>() as u32, time, space_id: 0, type_: EVENT_NOTE_OFF, flags: 0 },
                 note_id: -1,
                 port_index: 0,
                 channel,
@@ -4620,28 +4454,14 @@ mod tests {
 
     unsafe extern "C" fn overflow_event_get(list: *const clap_input_events, index: u32) -> *const clap_event_header {
         let events = unsafe { &*((*list).ctx as *const OverflowEvents) };
-        events
-            .events
-            .get(index as usize)
-            .map(|event| event.0.as_ptr() as *const clap_event_header)
-            .unwrap_or(std::ptr::null())
+        events.events.get(index as usize).map(|event| event.0.as_ptr() as *const clap_event_header).unwrap_or(std::ptr::null())
     }
 
     unsafe fn overflow_process(plugin: *const clap_plugin, events: &OverflowEvents, frames: u32, outputs: u32) -> i32 {
-        let input = clap_input_events {
-            ctx: events as *const OverflowEvents as *mut c_void,
-            size: Some(overflow_event_size),
-            get: Some(overflow_event_get),
-        };
+        let input = clap_input_events { ctx: events as *const OverflowEvents as *mut c_void, size: Some(overflow_event_size), get: Some(overflow_event_get) };
         let mut out = [0.0f32; 64];
         let mut out_ptr = out.as_mut_ptr();
-        let mut buffer = clap_audio_buffer {
-            data32: &mut out_ptr,
-            data64: std::ptr::null_mut(),
-            channel_count: 1,
-            latency: 0,
-            constant_mask: 0,
-        };
+        let mut buffer = clap_audio_buffer { data32: &mut out_ptr, data64: std::ptr::null_mut(), channel_count: 1, latency: 0, constant_mask: 0 };
         let process = clap_process {
             steady_time: 0,
             frames_count: frames,
@@ -4657,11 +4477,7 @@ mod tests {
     }
 
     unsafe fn overflow_flush(plugin: *const clap_plugin, events: &OverflowEvents) {
-        let input = clap_input_events {
-            ctx: events as *const OverflowEvents as *mut c_void,
-            size: Some(overflow_event_size),
-            get: Some(overflow_event_get),
-        };
+        let input = clap_input_events { ctx: events as *const OverflowEvents as *mut c_void, size: Some(overflow_event_size), get: Some(overflow_event_get) };
         let params = unsafe { plugin_extension(plugin, EXT_PARAMS.as_ptr() as *const c_char) } as *const clap_plugin_params;
         assert!(!params.is_null());
         unsafe { (*params).flush.unwrap()(plugin, &input, std::ptr::null()) };
@@ -4745,11 +4561,7 @@ mod tests {
         let mut unique = ClapAdapter::new(OverflowPlugin::new(Arc::new(OverflowLog::default())));
         let plugin = unique.as_plugin();
         assert!(unique.activate(48_000.0, 1, 64));
-        let events = OverflowEvents {
-            events: (0..300)
-                .map(|index| if index == 299 { RawEvent::param(0, 31, 0.75) } else { RawEvent::param(0, 0, 0.25) })
-                .collect(),
-        };
+        let events = OverflowEvents { events: (0..300).map(|index| if index == 299 { RawEvent::param(0, 31, 0.75) } else { RawEvent::param(0, 0, 0.25) }).collect() };
         unsafe { overflow_flush(plugin, &events) };
         assert_overflow_value(unsafe { overflow_host_value(plugin, 31) } as f32, 0.75, "get_value p31");
         assert_overflow_value(unsafe { overflow_inner_param(plugin, 31) }, 0.75, "inner p31");
@@ -4770,11 +4582,7 @@ mod tests {
         let mut unique = ClapAdapter::new(OverflowPlugin::new(Arc::new(OverflowLog::default())));
         let plugin = unique.as_plugin();
         assert!(unique.activate(48_000.0, 1, 64));
-        let events = OverflowEvents {
-            events: (0..300)
-                .map(|index| if index == 299 { RawEvent::param(0, 31, 0.75) } else { RawEvent::param(0, 0, 0.25) })
-                .collect(),
-        };
+        let events = OverflowEvents { events: (0..300).map(|index| if index == 299 { RawEvent::param(0, 31, 0.75) } else { RawEvent::param(0, 0, 0.25) }).collect() };
         assert_eq!(unsafe { overflow_process(plugin, &events, 0, 1) }, PROCESS_CONTINUE);
         assert_overflow_value(unsafe { overflow_host_value(plugin, 31) } as f32, 0.75, "get_value p31");
         assert_overflow_value(unsafe { overflow_inner_param(plugin, 31) }, 0.75, "inner p31");
@@ -4787,8 +4595,7 @@ mod tests {
         let plugin = adapter.as_plugin();
         assert!(adapter.activate(48_000.0, 1, 64));
         let raw = unsafe { (*plugin).plugin_data as *mut Instance };
-        let held = unsafe { &*std::ptr::addr_of!((*raw).gate) }.enter_state(Duration::from_secs(1))
-            .expect("the idle gate is free");
+        let held = unsafe { &*std::ptr::addr_of!((*raw).gate) }.enter_state(Duration::from_secs(1)).expect("the idle gate is free");
         let events = OverflowEvents { events: duplicate_overflow_events(300, 260) };
         assert_eq!(unsafe { overflow_process(plugin, &events, 64, 1) }, PROCESS_CONTINUE);
         assert!(adapter.dry_blocks() >= 1, "the block must be skipped, not processed");
@@ -4806,8 +4613,7 @@ mod tests {
         let plugin = adapter.as_plugin();
         assert!(adapter.activate(48_000.0, 1, 64));
         let raw = unsafe { (*plugin).plugin_data as *mut Instance };
-        let held = unsafe { &*std::ptr::addr_of!((*raw).gate) }.enter_state(Duration::from_secs(1))
-            .expect("the idle gate is free");
+        let held = unsafe { &*std::ptr::addr_of!((*raw).gate) }.enter_state(Duration::from_secs(1)).expect("the idle gate is free");
         // 254 note-offs, then two parameters fill the queue. The first overflowing
         // note-off evicts the p23 slot; the second evicts the p31 slot.
         let mut events: Vec<RawEvent> = (0..254).map(|index| RawEvent::note_off(0, 0, (index % 128) as i16)).collect();

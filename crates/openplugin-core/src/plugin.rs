@@ -4,9 +4,7 @@ use crate::editor::EditorState;
 use crate::expression::{Expression, ExpressionSet, NoteRef, VoiceInfo};
 use crate::foreign_state;
 use crate::identity::{AuIds, Vst3Ids};
-use crate::layout::{
-    BusMeters, IoConfig, NotePorts, ParamFlags, Tail, MAX_AUDIO_CHANNELS, STEREO_LAYOUTS,
-};
+use crate::layout::{BusMeters, IoConfig, NotePorts, ParamFlags, Tail, MAX_AUDIO_CHANNELS, STEREO_LAYOUTS};
 use crate::mpe::MpeZones;
 use crate::notify::HostNotifier;
 use crate::{ara, AaxIds, MeterFrame, PluginInfo, SessionData, TrackInfo, Transport};
@@ -35,9 +33,7 @@ pub const MAX_SAMPLE_RATE: f32 = 768_000.0;
 /// defaults to this range. A format bridge checks this range first, so a
 /// plugin can narrow the decision but not widen it.
 pub fn sample_rate_supported(sample_rate: f64) -> bool {
-    sample_rate.is_finite()
-        && sample_rate >= f64::from(MIN_SAMPLE_RATE)
-        && sample_rate <= f64::from(MAX_SAMPLE_RATE)
+    sample_rate.is_finite() && sample_rate >= f64::from(MIN_SAMPLE_RATE) && sample_rate <= f64::from(MAX_SAMPLE_RATE)
 }
 
 /// Core Plugin Trait.
@@ -187,12 +183,7 @@ pub trait Plugin: Send + 'static {
     /// existing sidechain plug-in keeps its sidechain through the f64 call.
     /// A native 64-bit plug-in that needs the sidechain overrides this
     /// method.
-    fn process_buses_f64(
-        &mut self,
-        io: &mut [&mut [f64]],
-        sidechain: Option<&[&[f64]]>,
-        frames: usize,
-    ) {
+    fn process_buses_f64(&mut self, io: &mut [&mut [f64]], sidechain: Option<&[&[f64]]>, frames: usize) {
         let _ = sidechain;
         self.process_f64(io, frames);
     }
@@ -257,10 +248,7 @@ pub trait Plugin: Send + 'static {
     /// MIDI effects still receive notes. An audio effect that does not read
     /// MIDI should return both flags false.
     fn note_ports(&self) -> NotePorts {
-        NotePorts {
-            input: true,
-            output: false,
-        }
+        NotePorts { input: true, output: false }
     }
 
     /// Same as [`Self::note_on`] with a MIDI channel 0..15. The bridges call

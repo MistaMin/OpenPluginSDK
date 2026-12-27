@@ -150,7 +150,9 @@ mod linux {
     impl Desk {
         fn open() -> Option<Desk> {
             let (conn, screen) = connect("editor x11")?;
-            let scale = EditorView::new(Box::new(GainEditor::new(EditorHost::detached())), None).expect("the test connected to the display, but the view did not").scale();
+            let scale = EditorView::new(Box::new(GainEditor::new(EditorHost::detached())), None)
+                .expect("the test connected to the display, but the view did not")
+                .scale();
             let (root, size) = {
                 let s = &conn.setup().roots[screen];
                 (s.root, (u32::from(s.width_in_pixels), u32::from(s.height_in_pixels)))
@@ -1439,10 +1441,14 @@ mod linux {
         assert_eq!(host(|h| (h.registered, h.unregistered)), ([21, 21], [21, 21]));
         // The server has no more windows than before (another client may be closing one of its own).
         let mut now = 0;
-        until("the server's window count to be what it was", || wait_on(&[], 20).clear(), || {
-            now = desk.window_count();
-            now <= windows
-        });
+        until(
+            "the server's window count to be what it was",
+            || wait_on(&[], 20).clear(),
+            || {
+                now = desk.window_count();
+                now <= windows
+            },
+        );
         plug.destroy();
         desk.close(parent);
         desk.no_errors("lifecycle");

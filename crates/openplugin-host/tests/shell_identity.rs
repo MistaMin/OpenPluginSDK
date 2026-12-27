@@ -15,14 +15,7 @@ static PARAMS: [ParamInfo; 3] = [
     ParamInfo::new("c", "C", 0.0, 1.0, 0.75, Unit::None).with_au_id(0xFFFF_FFFE).with_clap_id(9),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.test.ids",
-    "Ids",
-    "Test",
-    "1.0.0",
-    Category::Utility,
-    &PARAMS,
-);
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.ids", "Ids", "Test", "1.0.0", Category::Utility, &PARAMS);
 
 const PROCESSOR: &str = "00112233445566778899AABBCCDDEEFF";
 
@@ -84,10 +77,7 @@ fn a_pinned_processor_id_replaces_the_derived_one_and_nothing_else() {
     // the plugin id and vendor: the pin does not seed them. (Computed apart from this
     // library, from the derivation in docs/VERSIONING.md.)
     assert_eq!(hex(&info.controller_cid), "50AE5FFBE4FF063C128A80A81FFBEA9E");
-    assert_eq!(
-        (info.manufacturer_id, info.product_id, info.plugin_id_mono, info.plugin_id_stereo),
-        (0x3BA5_E82E, 0xBAAE_7832, 0x3531_E7F9, 0xFB7F_AE70)
-    );
+    assert_eq!((info.manufacturer_id, info.product_id, info.plugin_id_mono, info.plugin_id_stereo), (0x3BA5_E82E, 0xBAAE_7832, 0x3531_E7F9, 0xFB7F_AE70));
 }
 
 #[test]

@@ -38,8 +38,7 @@ pub fn fast_exp(x: f32) -> f32 {
     let x = x.clamp(-87.0, 88.0);
     let n = (x * LOG2_E).round();
     let g = x - n * LN_2;
-    let p = 1.0
-        + g * (1.0 + g * (0.5 + g * (1.0 / 6.0 + g * (1.0 / 24.0 + g * (1.0 / 120.0 + g * (1.0 / 720.0))))));
+    let p = 1.0 + g * (1.0 + g * (0.5 + g * (1.0 / 6.0 + g * (1.0 / 24.0 + g * (1.0 / 120.0 + g * (1.0 / 720.0))))));
     let scale = f32::from_bits(((n as i32 + 127) as u32) << 23);
     p * scale
 }
@@ -53,11 +52,7 @@ pub fn fast_sin(x: f32) -> f32 {
     let r = x - (x * (1.0 / TAU)).round() * TAU;
     let folded = PI / 2.0 - (PI / 2.0 - r.abs()).abs();
     let t2 = folded * folded;
-    let s = folded
-        * (1.0
-            + t2 * (-1.0 / 6.0
-                + t2 * (1.0 / 120.0
-                    + t2 * (-1.0 / 5_040.0 + t2 * (1.0 / 362_880.0 + t2 * (-1.0 / 39_916_800.0))))));
+    let s = folded * (1.0 + t2 * (-1.0 / 6.0 + t2 * (1.0 / 120.0 + t2 * (-1.0 / 5_040.0 + t2 * (1.0 / 362_880.0 + t2 * (-1.0 / 39_916_800.0))))));
     s.copysign(r)
 }
 
@@ -73,13 +68,7 @@ pub struct ErrorReport {
     pub max_rel: f64,
 }
 
-fn scan(
-    name: &'static str,
-    domain: &'static str,
-    (lo, hi, step): (f64, f64, f64),
-    f: impl Fn(f32) -> f32,
-    exact: impl Fn(f64) -> f64,
-) -> ErrorReport {
+fn scan(name: &'static str, domain: &'static str, (lo, hi, step): (f64, f64, f64), f: impl Fn(f32) -> f32, exact: impl Fn(f64) -> f64) -> ErrorReport {
     let (mut max_abs, mut at_abs, mut max_rel) = (0.0f64, 0.0f64, 0.0f64);
     let n = ((hi - lo) / step) as usize;
     for i in 0..=n {

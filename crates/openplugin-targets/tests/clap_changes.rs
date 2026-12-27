@@ -137,10 +137,7 @@ fn new_parameter_names_are_rescanned_once_on_the_main_thread() {
     // The host's main-thread callback.
     unsafe { (*p).on_main_thread.unwrap()(p) };
     assert_eq!(host.count(&host.rescans), 1);
-    assert_eq!(
-        host.last_rescan_flags.load(std::sync::atomic::Ordering::SeqCst),
-        CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT | CLAP_PARAM_RESCAN_INFO
-    );
+    assert_eq!(host.last_rescan_flags.load(std::sync::atomic::Ordering::SeqCst), CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT | CLAP_PARAM_RESCAN_INFO);
     assert_eq!(unsafe { param_name(p, 0) }, "Look Ahead (renamed)", "the host reads the new name back");
     assert!(!host.off_main.load(std::sync::atomic::Ordering::SeqCst));
     // Told once: another callback, or more blocks, rescans nothing.

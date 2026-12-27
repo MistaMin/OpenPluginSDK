@@ -73,7 +73,13 @@ fn find(key: &str) -> Option<(PathBuf, u32)> {
 /// Names one face gives itself, lower case: the legacy family and style (name ids 1, 2), the
 /// typographic ones (16, 17; a style missing there is the legacy one), and full and PostScript (4, 6).
 #[derive(Default, Debug)]
-pub(crate) struct Names { family: Vec<String>, style: Vec<String>, typo_family: Vec<String>, typo_style: Vec<String>, full: Vec<String> }
+pub(crate) struct Names {
+    family: Vec<String>,
+    style: Vec<String>,
+    typo_family: Vec<String>,
+    typo_style: Vec<String>,
+    full: Vec<String>,
+}
 
 impl Names {
     pub(crate) fn matches(&self, key: &str) -> bool {
@@ -176,18 +182,29 @@ mod tests {
 
     #[test]
     fn rejects_bytes_that_are_not_a_font() {
-        assert!(faces(&mut |off, n| b"not a font at all".get(off as usize..off as usize + n).map(<[u8]>::to_vec)).unwrap_or_default().iter().all(|n| !n.matches("not")));
+        assert!(faces(&mut |off, n| b"not a font at all".get(off as usize..off as usize + n).map(<[u8]>::to_vec))
+            .unwrap_or_default()
+            .iter()
+            .all(|n| !n.matches("not")));
         assert_eq!(system("No Such Font Anywhere 1234"), None);
     }
 
     #[test]
     fn every_bundled_face_registers_once_and_draws() {
         let all = [
-            bundled::INTER_REGULAR, bundled::INTER_SEMIBOLD, bundled::INTER_BOLD,
-            bundled::SOURCE_SANS_3_REGULAR, bundled::SOURCE_SANS_3_SEMIBOLD, bundled::SOURCE_SANS_3_BOLD,
-            bundled::JETBRAINS_MONO_REGULAR, bundled::JETBRAINS_MONO_BOLD,
-            bundled::BARLOW_CONDENSED_REGULAR, bundled::BARLOW_CONDENSED_SEMIBOLD,
-            bundled::DSEG7_CLASSIC_REGULAR, bundled::DSEG7_CLASSIC_BOLD, bundled::DSEG14_CLASSIC_REGULAR,
+            bundled::INTER_REGULAR,
+            bundled::INTER_SEMIBOLD,
+            bundled::INTER_BOLD,
+            bundled::SOURCE_SANS_3_REGULAR,
+            bundled::SOURCE_SANS_3_SEMIBOLD,
+            bundled::SOURCE_SANS_3_BOLD,
+            bundled::JETBRAINS_MONO_REGULAR,
+            bundled::JETBRAINS_MONO_BOLD,
+            bundled::BARLOW_CONDENSED_REGULAR,
+            bundled::BARLOW_CONDENSED_SEMIBOLD,
+            bundled::DSEG7_CLASSIC_REGULAR,
+            bundled::DSEG7_CLASSIC_BOLD,
+            bundled::DSEG14_CLASSIC_REGULAR,
         ];
         for bytes in all {
             let id = register(bytes).expect("bundled face parses");
@@ -204,7 +221,13 @@ mod tests {
     /// Every macOS ships Helvetica and every Windows ships Arial; Linux has no font it must have.
     #[test]
     fn finds_a_font_the_system_always_has() {
-        let name = if cfg!(target_os = "macos") { "Helvetica" } else if cfg!(windows) { "Arial" } else { return };
+        let name = if cfg!(target_os = "macos") {
+            "Helvetica"
+        } else if cfg!(windows) {
+            "Arial"
+        } else {
+            return;
+        };
         let id = system(name).expect("system font found");
         assert_eq!(system(&name.to_uppercase()), Some(id), "case is ignored and the answer kept");
         assert!(width_in(id, "Hello", 16.0) > 0.0);
