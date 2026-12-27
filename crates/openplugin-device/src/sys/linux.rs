@@ -215,7 +215,7 @@ fn library() -> Result<Alsa, DeviceError> {
 /// Installs the quiet handler and puts the previous one back when dropped.
 /// namehint.c saves and restores around one call the same way. The audio
 /// thread does not use this: that thread is ours and keeps the handler.
-struct Quiet {
+pub(crate) struct Quiet {
     alsa: Alsa,
     previous: Option<LocalHandler>,
 }
@@ -235,6 +235,12 @@ impl Drop for Quiet {
         // on this thread, or null when there was none.
         unsafe { (self.alsa.set_local)(self.previous) };
     }
+}
+
+/// For a call the MIDI part makes: keep ALSA's messages off the terminal
+/// until the result is dropped.
+pub(crate) fn quiet() -> Option<Quiet> {
+    library().ok().map(Quiet::install)
 }
 
 /// The audio thread is ours, so its handler stays until the thread ends.

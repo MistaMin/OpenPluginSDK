@@ -93,7 +93,7 @@ pub struct StreamFormat {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DeviceError {
-    /// The machine has no audio system this crate can reach.
+    /// The machine has no audio or MIDI system this crate can reach.
     NoSystem,
     /// There is no device in this direction.
     NoDevice,
@@ -117,12 +117,12 @@ pub enum DeviceError {
 impl std::fmt::Display for DeviceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoSystem => f.write_str("this machine has no audio system to open"),
-            Self::NoDevice => f.write_str("there is no audio device"),
-            Self::UnknownDevice => f.write_str("the audio device is not there"),
-            Self::Busy => f.write_str("another program is using the audio device"),
-            Self::NotAllowed => f.write_str("the system does not allow access to the audio device"),
-            Self::FormatRefused => f.write_str("the audio device refuses this format"),
+            Self::NoSystem => f.write_str("this machine has no audio or MIDI system to open"),
+            Self::NoDevice => f.write_str("there is no device"),
+            Self::UnknownDevice => f.write_str("the device is not there"),
+            Self::Busy => f.write_str("another program is using the device"),
+            Self::NotAllowed => f.write_str("the system does not allow access to the device"),
+            Self::FormatRefused => f.write_str("the device refuses this format"),
             Self::Os { call, code } => write!(f, "{call} failed with code {code}"),
         }
     }

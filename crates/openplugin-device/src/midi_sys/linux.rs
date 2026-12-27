@@ -221,6 +221,8 @@ impl Drop for Seq {
 }
 
 fn open_seq(alsa: Alsa, mode: i32) -> Result<Seq, DeviceError> {
+    // Without a sequencer, ALSA would write a line on every call.
+    let _quiet = crate::sys::quiet();
     let mut handle = std::ptr::null_mut();
     // SAFETY: `handle` is a live output. "default" is the sequencer name
     // snd_seq_open takes (seq.h).
