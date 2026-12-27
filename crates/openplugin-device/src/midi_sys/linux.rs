@@ -5,7 +5,7 @@
 //! `RTLD_NOW` is 2 and `RTLD_LOCAL` is 0 (man dlopen); those are not the macOS
 //! values. The library is not closed: the function pointers stay in use.
 
-use std::ffi::{c_long, CStr, c_void};
+use std::ffi::{CStr, c_char, c_long, c_void};
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -77,8 +77,8 @@ fn endpoint_gone(event_type: u8, data0: u8, data1: u8, client: u8, port: u8) -> 
 }
 
 unsafe extern "C" {
-    fn dlopen(path: *const u8, mode: i32) -> *mut c_void;
-    fn dlsym(handle: *mut c_void, symbol: *const u8) -> *mut c_void;
+    fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn pipe(fds: *mut i32) -> i32;
     fn poll(fds: *mut PollFd, count: usize, timeout: i32) -> i32;
     fn read(fd: i32, buffer: *mut c_void, count: usize) -> isize;
@@ -97,7 +97,7 @@ macro_rules! sym {
         // SAFETY: `$name` is a NUL-terminated literal. A non-null dlsym result
         // is the function of that name in libasound.so.2, and a function
         // pointer is the same size as the dlsym pointer.
-        let found = unsafe { dlsym($lib, concat!($name, "\0").as_ptr()) };
+        let found = unsafe { dlsym($lib, concat!($name, "\0").as_ptr().cast()) };
         if found.is_null() {
             return None;
         }
@@ -149,7 +149,7 @@ fn load_alsa() -> Option<Alsa> {
     // SAFETY: the path is NUL-terminated. RTLD_NOW resolves every symbol now
     // and RTLD_LOCAL keeps them out of the global namespace (man dlopen).
     // The handle is leaked on purpose: the pointers below stay valid.
-    let lib = unsafe { dlopen(c"libasound.so.2".as_ptr().cast(), RTLD_NOW | RTLD_LOCAL) };
+    let lib = unsafe { dlopen(c"libasound.so.2".as_ptr(), RTLD_NOW | RTLD_LOCAL) };
     if lib.is_null() {
         return None;
     }
