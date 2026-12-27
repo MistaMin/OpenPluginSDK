@@ -148,7 +148,7 @@ pub fn open_output<F>(request: &StreamRequest, build: impl FnOnce(StreamFormat) 
 where
     F: FnMut(&mut [f32]) + Send + 'static,
 {
-    check(request)?;
+    let request = &checked(request)?;
     let status = Arc::new(Status::new());
     let shared = Arc::clone(&status);
     let (inner, format) = sys::open_output(request, Arc::clone(&status), Box::new(move |format| OutputSide::new(format, shared, Box::new(build(format)))))?;
@@ -165,7 +165,7 @@ pub fn open_input<F>(request: &StreamRequest, build: impl FnOnce(StreamFormat) -
 where
     F: FnMut(&[f32]) + Send + 'static,
 {
-    check(request)?;
+    let request = &checked(request)?;
     let status = Arc::new(Status::new());
     let shared = Arc::clone(&status);
     let (inner, format) = sys::open_input(request, Arc::clone(&status), Box::new(move |format| InputSide::new(format, shared, Box::new(build(format)))))?;
@@ -177,7 +177,28 @@ fn default_first(mut devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
     devices
 }
 
-fn check(request: &StreamRequest) -> Result<(), DeviceError> {
+/// The largest block to ask a system for: some take any number and then really
+/// make a buffer of that length.
+const MAX_BLOCK_FRAMES: u32 = 8192;
+
+fn checked(request: &StreamRequest) -> Result<StreamRequest, DeviceError> {
     let rate_ok = request.sample_rate.is_none_or(|rate| (1_000.0..=1_000_000.0).contains(&rate));
-    if rate_ok && request.block_frames != Some(0) { Ok(()) } else { Err(DeviceError::FormatRefused) }
+    if !rate_ok || request.block_frames == Some(0) {
+        return Err(DeviceError::FormatRefused);
+    }
+    Ok(StreamRequest { block_frames: request.block_frames.map(|frames| frames.min(MAX_BLOCK_FRAMES)), ..request.clone() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_huge_block_is_cut_and_the_rest_of_the_request_stays() {
+        let request = |block_frames| StreamRequest { device: Some("id".into()), sample_rate: Some(44_100.0), block_frames };
+        assert_eq!(checked(&request(Some(u32::MAX))), Ok(request(Some(8192))));
+        assert_eq!(checked(&request(Some(256))), Ok(request(Some(256))));
+        assert_eq!(checked(&request(None)), Ok(request(None)));
+        assert_eq!(checked(&request(Some(0))), Err(DeviceError::FormatRefused));
+    }
 }

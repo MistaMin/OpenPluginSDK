@@ -284,12 +284,6 @@ fn notification_effect(selector: u32) -> Notice {
     }
 }
 
-/// `kAudioDevicePropertyDeviceIsAlive`: 0 means the device is unusable.
-#[cfg(test)]
-fn device_is_lost(alive: u32) -> bool {
-    alive == 0
-}
-
 /// `true` when this release is the last stream that asked for a block size.
 /// The process has one buffer size, so an earlier stream must not put the old
 /// value back while another stream still holds it.
@@ -330,6 +324,13 @@ fn whole_frames(byte_size: u32, channels: u16, capacity_samples: usize) -> usize
         return 0;
     };
     samples.min(capacity_samples)
+}
+
+/// Samples to hand on, and whether that is shorter than the block that was asked for.
+/// A short block, including an empty one, is a glitch. Only a non-empty one is delivered.
+fn delivered_block(asked: usize, byte_size: u32, channels: u16) -> (usize, bool) {
+    let got = whole_frames(byte_size, channels, asked);
+    (got, got < asked)
 }
 
 /// Sample count for `frames` of interleaved `channels`, or `None` when it does
@@ -590,6 +591,12 @@ fn microphone_denied() -> bool {
     permission_blocks(status)
 }
 
+/// No channels in the asked direction. A named id is the other direction.
+/// The default simply is not there. `sys/mod.rs` requires `UnknownDevice` for the id.
+fn missing_device(named: bool) -> DeviceError {
+    if named { DeviceError::UnknownDevice } else { DeviceError::NoDevice }
+}
+
 fn resolve_device(output: bool, request: &StreamRequest) -> Result<u32, DeviceError> {
     if let Some(id) = request.device.as_deref() {
         return device_for_uid(id);
@@ -733,35 +740,10 @@ unsafe extern "C" fn device_changed(_object: u32, count: u32, addresses: *const 
     0
 }
 
-fn flush_denormals() {
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        // SAFETY: FPCR.FZ (bit 24) is the per-thread flush-to-zero flag. No memory is shared.
-        // `mrs` writes the register before `orr` reads it, so it is not a Rust input.
-        std::arch::asm!(
-            "mrs {value}, fpcr",
-            "orr {value}, {value}, {bit}",
-            "msr fpcr, {value}",
-            value = out(reg) _,
-            bit = in(reg) 1u64 << 24,
-        );
-    }
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        // SAFETY: MXCSR FTZ (bit 15) and DAZ (bit 6) are per-thread. 0x8040 is those bits.
-        // Intel SDM: STMXCSR stores the register and LDMXCSR loads it.
-        let mut mxcsr = 0u32;
-        std::arch::asm!("stmxcsr [{mxcsr}]", mxcsr = in(reg) &mut mxcsr, options(nostack, preserves_flags));
-        mxcsr |= 0x8040;
-        std::arch::asm!("ldmxcsr [{mxcsr}]", mxcsr = in(reg) &mxcsr, options(nostack, preserves_flags, readonly));
-    }
-}
-
 unsafe extern "C" fn render_output(reference: *mut c_void, _flags: *mut u32, _time: *const c_void, _bus: u32, frames: u32, data: *mut c_void) -> i32 {
     if reference.is_null() || data.is_null() {
         return ERR_PARAM;
     }
-    flush_denormals();
     // SAFETY: `reference` is the Callback box stored before start. Stop returns only after this function has left.
     let callback = unsafe { &mut *reference.cast::<Callback>() };
     if frames == 0 {
@@ -798,7 +780,6 @@ unsafe extern "C" fn render_input(reference: *mut c_void, flags: *mut u32, time:
     if reference.is_null() || flags.is_null() || time.is_null() {
         return ERR_PARAM;
     }
-    flush_denormals();
     // SAFETY: same lifetime as `render_output`: the box stays put until Stop has returned.
     let callback = unsafe { &mut *reference.cast::<Callback>() };
     if frames == 0 {
@@ -821,9 +802,11 @@ unsafe extern "C" fn render_input(reference: *mut c_void, flags: *mut u32, time:
         return status;
     }
     let written = list.buffers[0].data_byte_size;
-    let samples = whole_frames(written, callback.channels, samples);
-    if samples == 0 {
+    let (samples, short) = delivered_block(samples, written, callback.channels);
+    if short {
         callback.status.glitch();
+    }
+    if samples == 0 {
         return 0;
     }
     // SAFETY: `samples` is whole frames, at most the bytes `AudioUnitRender` wrote, inside `callback.samples`.
@@ -882,10 +865,10 @@ fn frame_scope(device: u32, direction: u32) -> Result<u32, i32> {
 }
 
 /// The one `kAudioDevicePropertyBufferFrameSize` of this process on one device.
-/// The first stream that changes it stores the previous value. Later streams
-/// only count as holders: a saved value per stream puts the wrong size back
-/// while another stream is still open. The previous value is written when the
-/// last holder closes.
+/// The first stream that asks stores the previous value, even when the wish is
+/// already the current size. Later streams only count as holders. The previous
+/// value is written when the last holder closes.
+/// A stream dropped inside its own callback keeps its count until the program ends.
 struct FrameHold {
     holders: u32,
     original: u32,
@@ -899,19 +882,22 @@ fn frame_holds() -> std::sync::MutexGuard<'static, BTreeMap<u32, FrameHold>> {
 }
 
 fn claim_block(engine: &mut Engine, requested: Option<u32>) -> Result<u32, DeviceError> {
+    // The size is read under the lock. A last stream can close between a read
+    // and the lock, and the closed size would then be stored as the original.
+    let mut holds = frame_holds();
     let scope = frame_scope(engine.device, engine.direction).map_err(|code| device_error("AudioObjectGetPropertyData", code))?;
     let current = read_u32(engine.device, SEL_FRAMES, scope).map_err(|code| device_error("AudioObjectGetPropertyData", code))?;
     let Some(want) = requested else {
         return Ok(current);
     };
-    let mut holds = frame_holds();
     if let Some(hold) = holds.get_mut(&engine.device) {
         // This program already chose the size. Do not write a second one.
         hold.holders = hold.holders.saturating_add(1);
         engine.holds_frame_size = true;
         return Ok(current);
     }
-    // A missing range or a refused write leaves the device's own size.
+    // A missing range or a refused write leaves the device's own size and holds nothing.
+    // The wish is never the reason for an error.
     let Ok(range) = read_pod::<ValueRange>(engine.device, SEL_FRAME_RANGE, scope) else {
         return Ok(current);
     };
@@ -921,12 +907,9 @@ fn claim_block(engine: &mut Engine, requested: Option<u32>) -> Result<u32, Devic
     if frames != current && write_u32(engine.device, SEL_FRAMES, scope, frames) != 0 {
         return Ok(current);
     }
-    if frames != current {
-        holds.insert(engine.device, FrameHold { holders: 1, original: current, scope });
-        engine.holds_frame_size = true;
-        return Ok(frames);
-    }
-    Ok(current)
+    holds.insert(engine.device, FrameHold { holders: 1, original: current, scope });
+    engine.holds_frame_size = true;
+    Ok(frames)
 }
 
 fn release_block(device: u32) {
@@ -1017,11 +1000,17 @@ struct Prepared {
 
 fn prepare(output: bool, request: &StreamRequest, status: Arc<Status>) -> Result<Prepared, DeviceError> {
     let device = resolve_device(output, request)?;
+    let direction = if output { SCOPE_OUTPUT } else { SCOPE_INPUT };
+    // A named device with no channels in this direction is the other direction.
+    // That is UnknownDevice, and the device is not opened. An output never asks
+    // about the microphone.
+    let channels = match configuration(device, direction) {
+        Some(channels) => channels,
+        None => return Err(missing_device(request.device.is_some())),
+    };
     if !output && microphone_denied() {
         return Err(DeviceError::NotAllowed);
     }
-    let direction = if output { SCOPE_OUTPUT } else { SCOPE_INPUT };
-    let channels = configuration(device, direction).ok_or(DeviceError::NoDevice)?;
     let (device_rate, rate_scope) = nominal_rate(device, direction).ok_or(DeviceError::FormatRefused)?;
     let sample_rate = choose_rate(output, device_rate, request.sample_rate)?;
     if let Ok(hog) = read_pod::<i32>(device, SEL_HOG, SCOPE_GLOBAL) {
@@ -1193,12 +1182,40 @@ mod tests {
     }
 
     #[test]
-    fn the_last_holder_restores_the_shared_block_size() {
-        // Two streams share one process value. Restoring while another holder
-        // remains would put the old size back under a stream that is still open.
-        assert!(!restore_on_release(2));
-        assert!(restore_on_release(1));
-        assert!(!restore_on_release(0));
+    #[ignore = "needs a sound card"]
+    fn two_wishes_leave_the_block_size_where_they_found_it() {
+        // Silence only. A asks for 1024 and B for 64 on the same output. After
+        // both are gone, a stream that asks for nothing has the same max_frames
+        // as one opened before them.
+        let play = |request: &StreamRequest| crate::open_output(request, |_| |_: &mut [f32]| ());
+        let device = crate::outputs().unwrap().into_iter().find(|device| device.is_default).unwrap();
+        let on_device = |block_frames| StreamRequest { device: Some(device.id.clone()), block_frames, ..StreamRequest::default() };
+        let before = play(&on_device(None)).unwrap();
+        let original = before.format().max_frames;
+        drop(before);
+        let a = play(&on_device(Some(1024))).unwrap();
+        let b = play(&on_device(Some(64))).unwrap();
+        drop(a);
+        drop(b);
+        let after = play(&on_device(None)).unwrap();
+        println!("block size before {original}, after {}", after.format().max_frames);
+        assert_eq!(after.format().max_frames, original);
+    }
+
+    #[test]
+    #[ignore = "needs a sound card"]
+    fn an_input_id_is_not_an_output() {
+        // Listing inputs does not open one. The output open must refuse an
+        // input-only id and must not start that device.
+        let output_ids: std::collections::BTreeSet<_> = crate::outputs().unwrap().into_iter().map(|device| device.id).collect();
+        let Some(input) = crate::inputs().unwrap().into_iter().find(|device| !output_ids.contains(&device.id)) else {
+            println!("every input is also an output");
+            return;
+        };
+        let request = StreamRequest { device: Some(input.id.clone()), ..StreamRequest::default() };
+        let error = crate::open_output(&request, |_| |_: &mut [f32]| ()).err();
+        println!("input id {} refused as an output: {error:?}", input.id);
+        assert_eq!(error, Some(DeviceError::UnknownDevice));
     }
 
     #[test]
@@ -1218,20 +1235,31 @@ mod tests {
 
     #[test]
     fn a_short_render_keeps_only_the_bytes_the_unit_wrote() {
-        // Stereo f32 is 8 bytes a frame. 24 bytes is 3 frames, 6 samples.
+        // Stereo f32 is 8 bytes a frame. Asked for 8 samples: 32 bytes is all of them.
+        assert_eq!(delivered_block(8, 32, 2), (8, false));
+        // 16 bytes is one frame, which is short of 8 samples, and that frame is kept.
+        assert_eq!(delivered_block(8, 16, 2), (4, true));
+        // 24 bytes is 3 frames, 6 samples. Asked for 100, so it is short.
         assert_eq!(whole_frames(24, 2, 100), 6);
-        // More bytes than the pull buffer: keep only what the buffer holds.
+        assert_eq!(delivered_block(100, 24, 2), (6, true));
+        // More bytes than the pull buffer: keep only what the buffer holds, and that is short.
         assert_eq!(whole_frames(80, 2, 20), 20);
-        // 4 bytes is not a whole stereo frame, so none of it is delivered.
-        assert_eq!(whole_frames(4, 2, 20), 0);
-        assert_eq!(whole_frames(0, 2, 20), 0);
+        assert_eq!(delivered_block(40, 80, 2), (20, true));
+        // 4 bytes is not a whole stereo frame, so none of it is delivered, and it is a glitch.
+        assert_eq!(delivered_block(8, 4, 2), (0, true));
+        assert_eq!(delivered_block(8, 0, 2), (0, true));
     }
 
     #[test]
-    fn alive_hog_and_microphone_status_follow_the_headers() {
-        // AudioHardwareBase.h: 0 means unusable, 1 means ready.
-        assert!(device_is_lost(0));
-        assert!(!device_is_lost(1));
+    fn a_named_id_of_the_other_direction_is_unknown() {
+        // sys/mod.rs: the id of a device of the other direction is UnknownDevice.
+        // No device in that direction at all is NoDevice. Neither opens the device.
+        assert_eq!(missing_device(true), DeviceError::UnknownDevice);
+        assert_eq!(missing_device(false), DeviceError::NoDevice);
+    }
+
+    #[test]
+    fn hog_and_microphone_status_follow_the_headers() {
         // AudioHardware.h: hog mode -1 is available to every process.
         assert!(!held_by_other(-1, 100));
         assert!(!held_by_other(100, 100));
