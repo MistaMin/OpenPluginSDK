@@ -50,7 +50,7 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 | [targets](modules/targets.md) | export_clap!, export_lv2!, export_shell!, export_ara!, LV2 TTL generation | ~1047t |
 | [host](modules/host.md) | In-process HostSession, parameter plane, gated state, rendering | ~865t |
 | [standalone](modules/standalone.md) | Standalone Player, MIDI queue, stand-in | ~790t |
-| [device](modules/device.md) | Audio devices: list, play, record | ~441t |
+| [device](modules/device.md) | Audio devices: list, play, record | ~1108t |
 | [testing](modules/testing.md) | Conformance suite, allocation check, RNG, benchmarks | ~1741t |
 | [port](modules/port.md) | Plugin scanner, state capture, null-tester, and project scaffolder | ~1977t |
 | [dri-scene](modules/dri-scene.md) | Hand-curated GoodLookin DRI scene, controls, and text API | ~2162t |

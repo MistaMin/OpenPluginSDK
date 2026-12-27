@@ -91,12 +91,12 @@ impl Status {
 
     /// Whether this thread is inside this stream's callback. Relaxed is enough:
     /// only this thread writes its own number.
-    fn runs_here(&self) -> bool {
+    pub(crate) fn runs_here(&self) -> bool {
         self.inside.load(Ordering::Relaxed) == sys::thread_number()
     }
 
     /// Run or free the callback in `work`.
-    fn enter<R>(&self, work: impl FnOnce() -> R) -> R {
+    pub(crate) fn enter<R>(&self, work: impl FnOnce() -> R) -> R {
         self.inside.store(sys::thread_number(), Ordering::Relaxed);
         let result = work();
         self.inside.store(0, Ordering::Relaxed);
@@ -105,7 +105,7 @@ impl Status {
 
     /// Hand `blocks` to the callback until the stream stops. A panic stops it
     /// and gives `false`.
-    fn run<T>(&self, blocks: impl Iterator<Item = T>, callback: impl FnMut(T)) -> bool {
+    pub(crate) fn run<T>(&self, blocks: impl Iterator<Item = T>, callback: impl FnMut(T)) -> bool {
         let done = self.enter(|| catch_unwind(AssertUnwindSafe(|| blocks.take_while(|_| self.is_running()).for_each(callback))).is_ok());
         if !done {
             self.stop();
