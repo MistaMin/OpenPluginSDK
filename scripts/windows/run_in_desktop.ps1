@@ -166,7 +166,11 @@ exit `$c
 
     $removeAfter = [DateTime]::UtcNow.AddSeconds($TimeoutSec + 600).ToString('o')
     $action = New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$wrapper`"" -WorkingDirectory $WorkingDirectory
-    $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Highest
+    # Only an elevated caller may register an elevated task (an administrator's SSH session is
+    # one). Any other caller's command runs at the normal level, which windows do not mind.
+    $caller = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+    $level = if ($caller.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { 'Highest' } else { 'Limited' }
+    $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel $level
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -ExecutionTimeLimit (New-TimeSpan -Seconds ($TimeoutSec + 120)) -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskName $name -TaskPath $TaskPath -Action $action -Principal $principal -Settings $settings `

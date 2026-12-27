@@ -37,9 +37,9 @@
 //! (Return commits, Escape cancels, losing focus commits valid text and drops
 //! invalid text); the SDK's parameter menu is a popup menu; tooltips are a
 //! `tooltips_class32` control whose text is asked of the editor when a tip
-//! shows; a file request is the system's open dialog, answered on a later
-//! tick; an editor that [`Editor::wants_drops`] takes files dropped from
-//! Explorer.
+//! shows, and a turn of the wheel or a key hides the tip; a file request is
+//! the system's open dialog, answered on a later tick; an editor that
+//! [`Editor::wants_drops`] takes files dropped from Explorer.
 //!
 //! Accessibility: the view answers `WM_GETOBJECT` with UI Automation providers
 //! for itself and for each node of [`Editor::accessibility_nodes`] (see
@@ -1409,6 +1409,7 @@ unsafe extern "system" fn field_proc(field: Hwnd, msg: u32, w: usize, l: isize) 
 const TTM_ADDTOOLW: u32 = 0x0400 + 50;
 const TTM_DELTOOLW: u32 = 0x0400 + 51;
 const TTM_SETMAXTIPWIDTH: u32 = 0x0400 + 24;
+const TTM_POP: u32 = 0x0400 + 28;
 const TTN_GETDISPINFOW: u32 = (-530i32) as u32;
 
 fn tool_info(hwnd: Hwnd, id: usize, rect: Rect) -> ToolInfoW {
@@ -1480,6 +1481,16 @@ unsafe fn sync_tooltips(sp: *mut State) {
             SendMessageW(st.tip, TTM_ADDTOOLW, 0, &info as *const ToolInfoW as isize);
         }
         st.tip_key = key;
+    }
+}
+
+/// Hide the tip on screen: the wheel or a key may change the value it shows, and the
+/// control asks for the text only when a tip appears. The X11 view does the same.
+unsafe fn hide_tip(sp: *mut State) {
+    unsafe {
+        if !(*sp).tip.is_null() {
+            SendMessageW((*sp).tip, TTM_POP, 0, 0);
+        }
     }
 }
 
@@ -1831,6 +1842,7 @@ unsafe fn view_message(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 }
             }
             WM_MOUSEWHEEL => {
+                hide_tip(sp);
                 // The position is in screen pixels; a notch of the wheel is 120.
                 let (sx, sy) = lparam_point(l);
                 let mut pt = Point { x: sx, y: sy };
@@ -1846,7 +1858,10 @@ unsafe fn view_message(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 }
                 0
             }
-            WM_KEYDOWN | WM_SYSKEYDOWN => key_event(sp, msg, w, l, true),
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                hide_tip(sp);
+                key_event(sp, msg, w, l, true)
+            }
             WM_KEYUP | WM_SYSKEYUP => key_event(sp, msg, w, l, false),
             WM_SETFOCUS | WM_KILLFOCUS => {
                 guarded(sp, |st| st.editor.focus_changed(msg == WM_SETFOCUS));
