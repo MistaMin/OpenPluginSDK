@@ -18,6 +18,8 @@
 //! - `LongConvolver`: partitioned convolution of impulses of seconds, zero latency, mono, stereo and true stereo (`ConvolverConfig`, `ConvolutionIr`).
 //! - [`GainComp`]: slow stereo RMS loudness match. The default cap is ±12 dB. `with_limit` opens it to ±60 dB.
 //! - [`SoftBypass`]: dry path delayed by the reported latency, with a short crossfade.
+//! - [`DryWet`]: linear wet/dry mix with the dry path delayed by the reported latency and a 10 ms glide.
+//! - [`LookupTable`]: a function sampled at evenly spaced points, read with linear interpolation.
 //! - [`DelayLine`], [`CrossfadeDelay`]: delays for a dry path; the second one fades to a new time without a click.
 //! - [`Delta`]: what the processing adds or removes (processed minus the aligned dry), with a glide.
 //! - `Loudness`: BS.1770-4 / EBU R 128 momentary, short-term and gated integrated LUFS (`KWeighting`).
@@ -69,8 +71,12 @@ pub mod delay;
 pub mod delta;
 #[path = "base/dither.rs"]
 pub mod dither;
+#[path = "base/dry_wet.rs"]
+pub mod dry_wet;
 #[path = "base/gain_comp.rs"]
 pub mod gain_comp;
+#[path = "base/lookup_table.rs"]
+pub mod lookup_table;
 #[path = "base/musical.rs"]
 pub mod musical;
 #[path = "base/noise.rs"]
@@ -362,7 +368,9 @@ pub use bypass::SoftBypass;
 pub use delay::{CrossfadeDelay, DelayLine};
 pub use delta::Delta;
 pub use dither::{Dither, DitherKind, NoiseShaping};
+pub use dry_wet::DryWet;
 pub use gain_comp::GainComp;
+pub use lookup_table::LookupTable;
 pub use musical::{ms_from_samples, ms_per_beat, samples_from_ms, samples_from_ticks, samples_per_beat};
 pub use noise::{PinkNoise, WhiteNoise, PINK_LOW_HZ, PINK_RMS};
 pub use pcm::{f32_to_i16, f32_to_i24, f32_to_i32, i16_to_f32, i24_to_f32, i32_to_f32};

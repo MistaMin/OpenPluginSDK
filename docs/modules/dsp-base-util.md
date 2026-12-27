@@ -2,10 +2,10 @@
 
 ## Purpose
 
-Core sample-rate planning (`effective_rate`, `plan_rate`), gain/pan/mid-side math, musical timing, pitch conversion, PCM conversion, WAV/RF64/AIFF/AIFF-C sample reading, dither and noise shaping, latency-aligned soft bypass and delta listening, slow RMS gain compensation, fixed integer delay lines, spectral windows, white/pink noise, runtime-dispatched SIMD kernels, and surround downmix/upmix/adapter utilities.
+Core sample-rate planning (`effective_rate`, `plan_rate`), gain/pan/mid-side math, musical timing, pitch conversion, PCM conversion, WAV/RF64/AIFF/AIFF-C sample reading, dither and noise shaping, latency-aligned soft bypass, wet/dry mixing, delta listening, lookup tables, slow RMS gain compensation, fixed integer delay lines, spectral windows, white/pink noise, runtime-dispatched SIMD kernels, and surround downmix/upmix/adapter utilities.
 
 **Cargo features** (`openplugin-dsp` / via `openplugin`):
-- `base` (always on): `rate`, `utility`, `bass_mono`, `musical`, `pitch`, `pcm`, `dither`, `bypass`, `delta`, `gain_comp`, `delay`, `windows`, `window`, `noise`.
+- `base` (always on): `rate`, `utility`, `bass_mono`, `musical`, `pitch`, `pcm`, `dither`, `bypass`, `dry_wet`, `delta`, `gain_comp`, `lookup_table`, `delay`, `windows`, `window`, `noise`.
 - `samples` (`openplugin`: `dsp-samples`): `samples` (`decode`, `Samples`, `SampleError`).
 - `simd` (`openplugin`: `dsp-simd`): `simd` (`Isa`, `Kernels`, `BiquadBank4`, `scalar`, `neon`/`sse2`/`avx`).
 - `surround` (`openplugin`: `dsp-surround`): `downmix` and `surround_adapter`.
@@ -50,6 +50,7 @@ impl Stage {
 - **Sample-rate clamping**: always pass host rates through `effective_rate` (clamps finite values to `MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE`, maps NaN/infinity to `48_000.0`) so coefficients match what the format bridges accept. Use `plan_rate` when validating oversampling factors (`1`, `2`, `4`, or `8`).
 - **Sample files**: `samples::decode(&[u8])` takes the whole file as bytes, does no file access, and allocates planar `f32` buffers proportional to the bytes present: call it off the audio thread. It recognises WAV, RF64, AIFF and AIFF-C from the bytes, refuses files whose header chunk or sound data is cut off and damaged headers, ignores bytes after the header and sound data are read, returns the rate as `f64`, and reads non-finite float samples as `0.0`. Integer full scale matches `pcm`: [-1, 1).
 - **`SoftBypass` and `Delta` alignment & RT rules**: allocate only in `prepare`; pass the dry input every block (even when disabled) so the delay ring stays filled. Call `set_latency` with the plugin's reported latency (clamped to `max_latency`) to avoid comb filtering, and call `snap()` only on tests or transport stops where a 10 ms crossfade should be skipped.
+- **`DryWet` and `LookupTable`**: `DryWet` mixes the wet signal with the dry input delayed by the reported latency (linear law; 1.0 is bit-exact wet, 0.0 bit-exact delayed dry) with a 10 ms glide on mix changes. Allocate only in `prepare`, pass the dry input every block, and call `snap()` only for tests or transport stops; non-finite mix values are ignored and non-finite wet samples become `0.0`. `LookupTable::new(points, start..=end, function)` allocates and samples the function off the audio thread; `value(x)` interpolates linearly with no allocation or panic, clamps out-of-range `x` to the end value, returns `0.0` for non-finite `x`, and `new` returns `None` for fewer than 2 points, a non-finite range or `start >= end`.
 - **`Dither` placement and auto-blank**: run `Dither` strictly last, after all gain stages (including `Gain` / `GainComp` / bypass crossfade). After `blank_after` consecutive exact `0.0` samples on a channel, output auto-blanks to exact `0.0` and clears the error-feedback state, resuming on the next non-zero sample. Non-finite inputs are treated as `0.0`.
 - **Surround channel order**: `Downmix`, `Upmix`, and `SurroundAdapter` operate on `openplugin_core::layout` `SURROUND_*` roles in the SDK's channel order (CLAP surround ids, `ROLE_MONO` for mono), never hardcoded indices. `SurroundAdapter` creates engines from the factory in `prepare_layout`, never in `process`.
 - **Denormals**: `openplugin-dsp` kernels do not flush denormals internally. Scope audio callbacks with `DenormalGuard` (re-exported from `openplugin_core`), especially when running `GainComp` or `simd::BiquadBank4` (which does not flush its state like `Biquad` does).
@@ -113,6 +114,11 @@ Latency-aligned dry path for soft bypass and wet/dry mix
 
 - `SoftBypass` (struct) — Dry delay and a 10 ms crossfade
 
+### `dry_wet`
+Wet/dry mix with the dry path delayed by the plugin's latency
+
+- `DryWet` (struct) — Wet/dry mix with a latency-aligned dry path and a 10 ms glide
+
 ### `delta`
 Delta listening: play what the processing adds or takes away
 
@@ -122,6 +128,11 @@ Delta listening: play what the processing adds or takes away
 Slow stereo RMS loudness match
 
 - `GainComp` (struct) — Plain state, no allocation; `process` runs per frame on the audio thread
+
+### `lookup_table`
+Lookup table built off the audio thread and read on it
+
+- `LookupTable` (struct) — A function sampled at evenly spaced points and read with linear interpolation
 
 ### `delay`
 Delay lines for dry-path alignment

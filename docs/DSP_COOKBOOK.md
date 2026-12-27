@@ -655,6 +655,44 @@ Choices:
 - `Gain` and `Panner` smooth with the core one-pole. Call `set_db` / `set_pan` from the parameter, never recompute coefficients per sample yourself. `db_to_gain(-120.0)` and below is exactly zero.
 - `DenormalGuard` sets flush-to-zero (aarch64 `FPCR.FZ`; x86_64 `MXCSR` FTZ and DAZ) with a few instructions and restores the previous setting when dropped. Every format entry (CLAP, LV2, the VST3, Audio Unit and AAX shells) already holds one around each audio-thread call into the plugin, unless the plugin returns `false` from `Plugin::flush_denormals`; make your own where your code runs outside an entry. It lives in `openplugin-core` and is re-exported here. It is `!Send` on purpose: the setting belongs to one thread. On other targets it does nothing (`guard.active()` says so). A feedback loop that decays into denormals returns exactly zero with the guard and keeps the denormal slow path without it.
 
+## Dry/wet mix and lookup tables
+
+`DryWet` mixes the processed signal with the input delayed by the latency the plugin reports, so the two line up instead of comb-filtering. `LookupTable` samples a function once, off the audio thread, and reads it on the audio thread with linear interpolation.
+
+```rust
+use openplugin_dsp::{DryWet, LookupTable};
+
+struct MyStage {
+    mix: DryWet,
+    curve: LookupTable,
+}
+
+impl MyStage {
+    fn prepare(&mut self, sample_rate: f32, channels: usize, max_latency: usize) {
+        self.mix = DryWet::prepare(channels, max_latency, sample_rate); // allocates here
+        self.mix.set_latency(max_latency);
+        self.mix.set_mix(0.5);
+        self.curve = LookupTable::new(1024, -1.0..=1.0, |x| x.tanh()).unwrap();
+    }
+
+    fn process(&mut self, dry: &[&[f32]], io: &mut [&mut [f32]], frames: usize) {
+        for channel in io.iter_mut() {
+            for sample in &mut channel[..frames] {
+                *sample = self.curve.value(*sample);
+            }
+        }
+        self.mix.mix(dry, io); // wet is in place; dry is delayed by the reported latency
+    }
+}
+```
+
+Choices:
+
+- The mix law is linear: `delayed_dry * (1 - mix) + wet * mix`. At `1.0` the output is the wet signal bit for bit and the dry signal contributes nothing; at `0.0` it is the delayed dry signal bit for bit. The mix glides over 10 ms so a step does not click; `snap()` jumps to the target (tests, transport stops). `set_mix` ignores a non-finite value and clamps a finite one to `0..=1`.
+- Non-finite dry samples are stored as `0.0` and non-finite wet samples become `0.0`, as in `SoftBypass`. Pass `dry` every block so the delay ring stays full; `reset()` clears the delay and keeps the mix.
+- `LookupTable::new(points, start..=end, function)` calls `function` `points` times; the first and last entries are exactly `function(start)` and `function(end)`, and non-finite function values are stored as `0.0`. It returns `None` for fewer than 2 points, a non-finite range, or `start >= end`.
+- `value(x)` clamps `x` outside the range to the value at that end and returns `0.0` for a non-finite `x`. It allocates nothing and does not panic. Build the table in `prepare`; to swap tables while audio runs, build them on a worker and publish through `openplugin_core::worker::Slot`.
+
 ## Metering
 
 All meters take blocks, allocate in `new` only, and treat NaN and infinity as silence.

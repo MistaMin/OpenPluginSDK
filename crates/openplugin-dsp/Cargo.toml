@@ -101,6 +101,14 @@ name = "downmix_no_alloc"
 required-features = ["surround"]
 
 [[test]]
+name = "dry_wet"
+required-features = []
+
+[[test]]
+name = "dry_wet_lookup_no_alloc"
+required-features = []
+
+[[test]]
 name = "dsp_speed_bench"
 required-features = ["convolution", "dynamics"]
 
@@ -151,6 +159,10 @@ required-features = ["convolution"]
 [[test]]
 name = "long_convolution_no_alloc"
 required-features = ["convolution"]
+
+[[test]]
+name = "lookup_table"
+required-features = []
 
 [[test]]
 name = "low_rates"
