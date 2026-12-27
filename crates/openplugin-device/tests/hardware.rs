@@ -190,19 +190,22 @@ fn the_named_input_hears_the_room() {
     let request = StreamRequest { device: Some(named[0].id.clone()), ..Default::default() };
     let stream = open_input(&request, move |format| {
         let mut heap_at_start = None;
-        let mut level = Level { report: send, count: 0, zeros: 0, sum: 0.0, squares: 0.0, peak: 0.0 };
+        let mut level = Level { report: send, count: 0, zeros: 0, silent_start: 0, sum: 0.0, squares: 0.0, peak: 0.0 };
         move |input: &[f32]| {
             shared.note(zero, &mut heap_at_start, format, input.len());
             level.add(input);
         }
     })
     .unwrap();
-    let (format, glitches) = wait_and_drop(stream, &seen, Duration::from_secs(3));
+    std::thread::sleep(Duration::from_secs(1));
+    let first_second = stream.glitches();
+    let (format, glitches) = wait_and_drop(stream, &seen, Duration::from_secs(2));
+    println!("{first_second} glitches in the first second");
     check(format, &seen, glitches);
 
-    let (count, zeros, mean, deviation, peak) = levels.try_recv().expect("the stream did not free its callback");
+    let (count, zeros, silent_start, mean, deviation, peak) = levels.try_recv().expect("the stream did not free its callback");
     let decibels = |level: f64| 20.0 * level.log10();
-    println!("noise {:.1} dBFS, peak {:.1} dBFS, mean {mean:.6}, {zeros} of {count} samples are exactly 0", decibels(deviation), decibels(peak));
+    println!("noise {:.1} dBFS, peak {:.1} dBFS, mean {mean:.6}, {zeros} of {count} samples are exactly 0, {silent_start} of them before the first sound", decibels(deviation), decibels(peak));
     // A microphone that is muted or blocked gives exact zeros or one constant value.
     assert!(deviation > 1e-6, "the input is digital silence");
     assert!(peak <= 1.0, "a sample is louder than full scale: {peak}");
@@ -210,9 +213,11 @@ fn the_named_input_hears_the_room() {
 
 /// Adds up what an input hears, and sends the numbers when the callback is freed.
 struct Level {
-    report: std::sync::mpsc::Sender<(u64, u64, f64, f64, f64)>,
+    report: std::sync::mpsc::Sender<(u64, u64, u64, f64, f64, f64)>,
     count: u64,
     zeros: u64,
+    /// Exact zeros before the first other sample: the device was still starting.
+    silent_start: u64,
     sum: f64,
     squares: f64,
     peak: f64,
@@ -227,6 +232,9 @@ impl Level {
             self.sum += sample;
             self.squares += sample * sample;
             self.peak = self.peak.max(sample.abs());
+            if self.peak == 0.0 {
+                self.silent_start = self.count;
+            }
         }
     }
 }
@@ -236,18 +244,19 @@ impl Drop for Level {
         let count = self.count.max(1) as f64;
         let mean = self.sum / count;
         let deviation = (self.squares / count - mean * mean).max(0.0).sqrt();
-        let _ = self.report.send((self.count, self.zeros, mean, deviation, self.peak));
+        let _ = self.report.send((self.count, self.zeros, self.silent_start, mean, deviation, self.peak));
     }
 }
 
 #[test]
 fn the_level_of_a_known_signal_is_right() {
     let (report, levels) = std::sync::mpsc::channel();
-    let mut level = Level { report, count: 0, zeros: 0, sum: 0.0, squares: 0.0, peak: 0.0 };
-    level.add(&[0.5, -0.5, 0.5]);
+    let mut level = Level { report, count: 0, zeros: 0, silent_start: 0, sum: 0.0, squares: 0.0, peak: 0.0 };
+    level.add(&[0.0]);
+    level.add(&[0.0, 0.5, -0.5, 0.5]);
     level.add(&[-0.5, 0.0, 0.0]);
     drop(level);
-    let (count, zeros, mean, deviation, peak) = levels.try_recv().unwrap();
-    assert_eq!((count, zeros, mean, peak), (6, 2, 0.0, 0.5));
-    assert!((deviation - (1.0f64 / 6.0).sqrt()).abs() < 1e-12);
+    let (count, zeros, silent_start, mean, deviation, peak) = levels.try_recv().unwrap();
+    assert_eq!((count, zeros, silent_start, mean, peak), (8, 4, 2, 0.0, 0.5));
+    assert!((deviation - (1.0f64 / 8.0).sqrt()).abs() < 1e-12);
 }
