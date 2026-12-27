@@ -69,6 +69,7 @@ mod info;
 pub mod layout;
 mod meters;
 pub mod midi;
+pub mod midi_file;
 pub mod mpe;
 pub mod notify;
 mod param;
