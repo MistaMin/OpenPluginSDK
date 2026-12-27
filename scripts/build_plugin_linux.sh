@@ -315,9 +315,11 @@ if [ "$VERIFY" = 1 ] && [ "$DRY" = 0 ]; then
       if ! file -b "$f" | grep -q 'ELF .* executable'; then echo "not an ELF executable: $f"; bad=1; fi
       if [ ! -x "$f" ]; then echo "not executable: $f"; bad=1; fi
     elif ! file -b "$f" | grep -q 'ELF .* shared object'; then echo "not an ELF shared object: $f"; bad=1; fi
-    # No build path in a shipped binary.
+    # No build path in a shipped binary. grep -q must not end a pipe here or in the library and
+    # export checks below: it stops at the first match, the closed pipe fails the writer, and
+    # pipefail makes that a miss.
     for p in "$WORK" "$WS_PARENT" "$MANIFEST_DIR" "$SDK_ROOT" "$HOME" ${VST3_SDK:+"$VST3_SDK"}; do
-      if strings -a "$f" | grep -qF "$p"; then echo "path leak: $f contains $p"; bad=1; fi
+      if grep -qF "$p" < <(strings -a "$f"); then echo "path leak: $f contains $p"; bad=1; fi
     done
     # Linked libraries: only the expected system ones, and all of them found.
     while IFS= read -r lib; do
@@ -326,7 +328,7 @@ if [ "$VERIFY" = 1 ] && [ "$DRY" = 0 ]; then
         *) echo "unexpected library: $f needs $lib (allow it with --allow-lib $lib)"; bad=1 ;;
       esac
     done < <(readelf -d "$f" | sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p')
-    if ldd "$f" | grep -q 'not found'; then ldd "$f" | grep 'not found'; echo "missing library for $f"; bad=1; fi
+    if grep -q 'not found' < <(ldd "$f"); then ldd "$f" | grep 'not found'; echo "missing library for $f"; bad=1; fi
     # The oldest glibc the file loads on: the newest GLIBC_ version among its symbols.
     glibc="$(readelf --dyn-syms -W "$f" | sed -n 's/.*@GLIBC_\([0-9][0-9.]*\).*/\1/p' | sort -V | tail -1)"
     if [ -n "$glibc" ]; then echo "oldest glibc: $glibc"; fi
@@ -343,7 +345,7 @@ if [ "$VERIFY" = 1 ] && [ "$DRY" = 0 ]; then
     # The format's entry point is exported (an executable has none).
     case "$kind" in clap) syms=clap_entry ;; lv2) syms=lv2_descriptor ;; vst3) syms="GetPluginFactory ModuleEntry ModuleExit" ;; standalone) continue ;; esac
     for sym in $syms; do
-      if nm -D --defined-only "$f" | awk '{print $NF}' | grep -qx "$sym"; then
+      if grep -qx "$sym" < <(nm -D --defined-only "$f" | awk '{print $NF}'); then
         echo "exports $sym"
       else
         echo "missing export: $f does not define $sym"; bad=1
