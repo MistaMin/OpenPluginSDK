@@ -13,3 +13,4 @@
 .DS_Store
 Thumbs.db
 /build-format-parity/
+/build/
