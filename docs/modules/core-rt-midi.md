@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Real-time primitives (`ParamPlane`/`ParamCursor`, `Seqlock`, `spsc`, `worker`, `OnePole`, `SampleRamp`, `Channels`/`ChannelsMut`, `DenormalGuard`), MIDI 1.0/MPE parsing and delivery, per-note `Expression`/`NoteRef`, and `HostNotifier`.
+Real-time primitives (`ParamPlane`/`ParamCursor`, `Seqlock`, `spsc`, `worker`, `OnePole`, `SampleRamp`, `Channels`/`ChannelsMut`, `DenormalGuard`), MIDI 1.0/MPE parsing and delivery, Standard MIDI file reading and writing (`midi_file`), per-note `Expression`/`NoteRef`, and `HostNotifier`.
 
 **Crate / feature:** `openplugin-core` (always on). The separate `automation` feature is optional and outside the 1.0 API guarantee.
 
@@ -41,6 +41,7 @@ if slot.poll() {
 - **`note_on_ref` vs `note_on_channel`:** Bridges call `Plugin::note_on_ref` / `note_off_ref`. By default, `note_on_ref` delegates to `note_on_channel` (clamped channel `0..=15`) which delegates to `note_on`; `note_off_ref` delegates directly to `note_off` (ignoring release velocity; wildcard key `-1` becomes `255`).
 - **`MpeReceiver` running status & velocity 0:** `MpeReceiver::receive` expects a complete `[u8; 3]` message and silently drops bytes with status `< 0x80` (no running status—parse raw byte streams with `midi::Parser` first). On zone channels, note-on velocity `0` becomes `MpeEvent::NoteOff { velocity: 64 }`; on non-zone channels (and in `midi::Parser`), it stays `NoteOn` with `velocity: 0`.
 - **ARA 2 (`ara`):** `Plugin::set_ara` receives the host's document link for random-access audio sources, playback regions, and archive data; see [../ARA.md](../ARA.md).
+- **MIDI files (`midi_file`):** `read` and `write` handle format 0 and 1 files off the audio thread and keep the file's own format, division, and absolute ticks; they allocate, so never call them from `process`. After the declared number of tracks, fewer than 8 trailing bytes are ignored; 8 or more are read as another chunk. Format 2, truncated files, a header track count that does not match the tracks present, tracks without End of Track, and other malformed input are refused; writing refuses a tick step over `0x0FFFFFFF`, format 0 with more than one track, and events the format cannot hold. Tempo and time signature with their specification lengths of 3 and 4 bytes get their own variants; a wrong-length tempo or time signature, and every other meta event including key signature, is kept as `EventKind::Meta` with its type and bytes, never dropped.
 
 ## API
 
@@ -109,6 +110,17 @@ MIDI 1.0 byte parser
 - `Parser` (struct) — Running-status cursor
 - Functions: `deliver`
 - Constants: `PITCH_BEND_CENTER`
+
+### `midi_file`
+Standard MIDI Files (SMF formats 0 and 1), read and written off the audio thread
+
+- `Division` (enum) — SMF time division: ticks per quarter note, or SMPTE frames per second
+- `Event` (struct) — An event in a track, at an absolute tick from the start of the track
+- `EventKind` (enum) — What one event holds
+- `Track` (struct) — One track of a Standard MIDI File
+- `MidiFile` (struct) — A Standard MIDI File: format 0 or 1, its time division, and its tracks
+- `MidiFileError` (enum) — Why `read` or `write` refused a MIDI file
+- Functions: `read`, `write`
 
 ### `mpe`
 MPE (MIDI Polyphonic Expression) over MIDI 1.0, turned into per-note events

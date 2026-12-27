@@ -104,6 +104,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | Adding events to the `MidiBuffer` | `pull_midi() -> Option<(u32, [u8; 3])>` | The entry drains it after each block |
 | `Synthesiser`, `MPESynthesiser` | `openplugin::dsp::voice_alloc`, `Plugin::mpe_input` | See [EXPRESSION.md](../EXPRESSION.md) |
 | SysEx messages | Not available | See the list at the end |
+| `MidiFile::readFrom`, `writeTo` | `openplugin_core::midi_file::{read, write}` | Ticks stay as in the file, notes are not paired, format 2 is refused |
 
 ### Threading
 

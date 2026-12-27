@@ -1,0 +1,7 @@
+OpenPluginSDK includes code adapted from craft-libs.
+
+`crates/openplugin-core/src/midi_file.rs` is adapted from `crates/midi/src/smf.rs`
+in https://github.com/storytold/craft-libs at commit
+`31175ece5be22cd5e60a8b11645eb18827ef5fe5`.
+Copyright (c) 2026 ArtCraft Team and the craft-libs contributors.
+Used under MIT or Apache-2.0 (see `LICENSE-MIT` and `LICENSE-APACHE`).
