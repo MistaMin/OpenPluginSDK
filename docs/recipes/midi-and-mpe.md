@@ -139,6 +139,24 @@ assert_eq!(synth.pull_note_end(), Some(note));
 assert_eq!(synth.pull_note_end(), None);
 ```
 
+## Standard MIDI files
+
+`openplugin_core::midi_file` reads and writes format 0 and format 1 `.mid` files off the audio thread. The model keeps the file's time division and each event's absolute tick; it does not rescale ticks or pair notes.
+
+```rust
+use openplugin_core::midi_file::{read, write, Division, Event, EventKind, MidiFile, Track};
+
+let file = MidiFile {
+    format: 0,
+    division: Division::TicksPerQuarter(480),
+    tracks: vec![Track {
+        events: vec![Event { tick: 0, kind: EventKind::Tempo(500_000) }],
+    }],
+};
+let bytes = write(&file).unwrap();
+assert_eq!(read(&bytes).unwrap(), file);
+```
+
 ## Notes
 
 - Hosts with MPE enabled wrap incoming MIDI in `openplugin::core::mpe::MpeReceiver` using the zones returned by `mpe_input()`.
