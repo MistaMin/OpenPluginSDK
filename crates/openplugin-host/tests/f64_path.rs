@@ -23,11 +23,18 @@ static INFO: PluginInfo = PluginInfo::new(
     Category::Utility,
     &PARAMS,
 );
-static SIDE_LAYOUTS: [IoConfig; 1] = [IoConfig {
-    input: SpeakerLayout::Stereo,
-    output: SpeakerLayout::Stereo,
-    sidechain: Some(SpeakerLayout::Stereo),
-}];
+static SIDE_LAYOUTS: [IoConfig; 2] = [
+    IoConfig {
+        input: SpeakerLayout::Stereo,
+        output: SpeakerLayout::Stereo,
+        sidechain: Some(SpeakerLayout::Stereo),
+    },
+    IoConfig {
+        input: SpeakerLayout::Stereo,
+        output: SpeakerLayout::Stereo,
+        sidechain: Some(SpeakerLayout::Mono),
+    },
+];
 
 // ---- realtime allocator check ------------------------------------------------
 
@@ -722,6 +729,20 @@ fn the_trait_bus_default_drops_the_sidechain_like_the_f32_default() {
     let mut gain64 = Gain::new(0.75);
     gain64.process_buses_f64(&mut [&mut l64[..]], Some(&[&side64[..]]), frames);
     assert_same_as_f32(&l64, &l32, "bus default");
+}
+
+#[test]
+fn a_selected_layout_sizes_the_f64_buses_too() {
+    let plugin = NativeSide { calls: Arc::new(AtomicUsize::new(0)) };
+    // One main channel and a stereo sidechain, then stereo with a mono sidechain.
+    let session = HostSession::new(Box::new(plugin), 48_000.0, FRAMES, 1).unwrap();
+    assert!(session.select_layout(1));
+    let (mut left, mut right) = ([0.5; FRAMES], [0.5; FRAMES]);
+    assert!(session.process_stereo_f64(&mut left, &mut right));
+    assert_eq!((left, right), ([-1.0; FRAMES], [-1.0; FRAMES]), "no sidechain given");
+    let side = [0.25; FRAMES];
+    assert!(session.process_with_sidechain_f64(&mut [&mut left[..], &mut right[..]], &[&side[..]]));
+    assert_eq!((left, right), ([0.25; FRAMES], [-1.0; FRAMES]), "the sidechain has one channel");
 }
 
 #[test]
