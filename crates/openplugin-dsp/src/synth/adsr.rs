@@ -130,6 +130,9 @@ pub struct Adsr {
     decay_curve: Curve,
     release_curve: Curve,
     curvature: f64,
+    /// `exp(-curvature)` and `1 - exp(-curvature)`, computed when the curvature is set.
+    exp_c: f64,
+    denom: f64,
     mode: RetriggerMode,
     stage: Stage,
     level: f64,
@@ -161,6 +164,8 @@ impl Adsr {
             decay_curve: Curve::Exponential,
             release_curve: Curve::Exponential,
             curvature: 5.0,
+            exp_c: 0.0,
+            denom: 1.0,
             mode: RetriggerMode::Retrigger,
             stage: Stage::Idle,
             level: 0.0,
@@ -170,6 +175,8 @@ impl Adsr {
             len: 0,
         };
         e.set_sample_rate(sample_rate);
+        // black_box: the exp runs on the target at run time, not folded by the build host's libm.
+        e.set_curvature(std::hint::black_box(5.0));
         e
     }
 
@@ -213,6 +220,8 @@ impl Adsr {
     pub fn set_curvature(&mut self, c: f32) {
         if c.is_finite() {
             self.curvature = f64::from(c.clamp(0.1, 20.0));
+            self.exp_c = (-self.curvature).exp();
+            self.denom = 1.0 - self.exp_c;
         }
     }
 
@@ -333,11 +342,10 @@ impl Adsr {
             }
             Curve::Exponential => {
                 let c = self.curvature;
-                let denom = 1.0 - (-c).exp();
                 if rising {
-                    (1.0 - (-c * p).exp()) / denom
+                    (1.0 - (-c * p).exp()) / self.denom
                 } else {
-                    ((-c * p).exp() - (-c).exp()) / denom
+                    ((-c * p).exp() - self.exp_c) / self.denom
                 }
             }
         }
@@ -525,5 +533,34 @@ mod tests {
         z.gate_off();
         assert_eq!(z.next(), 0.0);
         assert!(!z.is_active());
+    }
+
+    #[test]
+    fn cached_exponential_is_the_plain_formula_bit_for_bit() {
+        // The plain shape: exp(-c) and the denominator computed on every call.
+        fn plain(c: f64, rising: bool, p: f64) -> f64 {
+            let denom = 1.0 - (-c).exp();
+            if rising { (1.0 - (-c * p).exp()) / denom } else { ((-c * p).exp() - (-c).exp()) / denom }
+        }
+        let check = |e: &Adsr| {
+            for k in 0..=500 {
+                let p = f64::from(k) / 500.0;
+                for rising in [true, false] {
+                    let want = plain(e.curvature, rising, p);
+                    assert_eq!(e.shape(Curve::Exponential, rising, p).to_bits(), want.to_bits(), "c {} p {p}", e.curvature);
+                }
+            }
+        };
+        let mut e = Adsr::new(48_000.0);
+        check(&e);
+        for c in [0.1f32, 0.5, 6.0, 20.0, 1.3, 5.0] {
+            e.set_curvature(c);
+            check(&e);
+        }
+        e.set_curvature(f32::NAN); // ignored, so the cache stays valid
+        e.kill(); // a reset does not change the curvature
+        check(&e);
+        e.set_sample_rate(96_000.0);
+        check(&e);
     }
 }

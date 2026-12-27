@@ -43,6 +43,8 @@ struct Ctx<'a, S: Surface> {
     rise: f32,
     tans: (f32, f32),
     bound: f32,
+    /// Squared distance from the base centre beyond which every height is exactly 0.
+    far2: f32,
     zmax: f32,
     r: f32,
 }
@@ -55,6 +57,10 @@ impl<S: Surface> Ctx<'_, S> {
         let lh = (k.x * k.x + k.y * k.y).sqrt().max(1e-4);
         let (dx, dy) = (k.x / lh, k.y / lh);
         let rise = k.z / lh;
+        // Field::height is 0 past the bound. A baked cell is at most 1/1.5 px wide (grid k >= 1.5), so the
+        // four corners of a cell lie within sqrt(2)/1.5 = 0.95 px of any point in it. A point beyond the bound
+        // plus 1 px therefore has all four corners past the bound, and its bilinear height is exactly 0.
+        let far = f.bound() + 1.0;
         Ctx {
             f,
             l,
@@ -68,6 +74,7 @@ impl<S: Surface> Ctx<'_, S> {
             rise,
             tans: wide_tans(&l.rig, rise),
             bound: f.bound(),
+            far2: far * far,
             zmax: f.zmax(),
             r: f.radius(),
         }
@@ -94,7 +101,11 @@ impl<S: Surface> Ctx<'_, S> {
         }
         let (cx, cy) = self.cap(px, py);
         let f = self.f;
-        let over = |z: f32| f.height(cx + self.td.0 * z, cy + self.td.1 * z) - z;
+        let over = |z: f32| {
+            let (x, y) = (cx + self.td.0 * z, cy + self.td.1 * z);
+            let h = if x * x + y * y > self.far2 { 0.0 } else { f.height(x, y) };
+            h - z
+        };
         let top = self.zmax + 0.5;
         let steps = ((reach / 0.7).ceil() as usize).max(1);
         let mut z_hi = top;
@@ -137,7 +148,8 @@ impl<S: Surface> Ctx<'_, S> {
             if qx * qx + qy * qy > b2 && qx * dx + qy * dy > 0.0 {
                 break;
             }
-            let hq = self.f.height(qx, qy);
+            // beyond the far circle the height is exactly 0: no lookup
+            let hq = if qx * qx + qy * qy > self.far2 { 0.0 } else { self.f.height(qx, qy) };
             if hq > h0 + 0.01 {
                 let clear = h0 + t * rise + 0.25 - hq;
                 ra = ra.min(clear / (t * tan_a + min_w));
@@ -326,4 +338,101 @@ fn pixel<S: Surface>(ctx: &Ctx<S>, ix: usize, iy: usize, ox: f32, oy: f32, w: us
         out |= (v as u32) << shift;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::knob3d::{preset, PRESETS};
+
+    /// The view-ray march as it was before the skip: every step looks the height up.
+    fn trace_plain<S: Surface>(c: &Ctx<S>, px: f32, py: f32) -> Option<(f32, f32, f32)> {
+        let reach = c.zmax * c.tan_tilt;
+        let b = c.bound;
+        if px.abs() > b || py < -b || py > b + reach || px * px + (py - py.clamp(0.0, reach)).powi(2) > b * b {
+            return None;
+        }
+        let (cx, cy) = c.cap(px, py);
+        let f = c.f;
+        let over = |z: f32| f.height(cx + c.td.0 * z, cy + c.td.1 * z) - z;
+        let top = c.zmax + 0.5;
+        let steps = ((reach / 0.7).ceil() as usize).max(1);
+        let mut z_hi = top;
+        for i in 1..=steps {
+            let z = top * (1.0 - i as f32 / steps as f32);
+            if over(z) > 0.02 {
+                let (mut lo, mut hi) = (z, z_hi);
+                for _ in 0..8 {
+                    let mid = 0.5 * (lo + hi);
+                    if over(mid) > 0.02 {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let z = 0.5 * (lo + hi);
+                return Some((cx + c.td.0 * z, cy + c.td.1 * z, z));
+            }
+            z_hi = z;
+        }
+        None
+    }
+
+    /// The shadow march as it was before the skip.
+    fn shadow_plain<S: Surface>(c: &Ctx<S>, x: f32, y: f32, h0: f32, min_w: f32) -> f32 {
+        let (dx, dy) = c.ld;
+        let rise = c.rise;
+        let (tan_a, tan_b) = c.tans;
+        let (mut ra, mut rb) = (1.0f32, 1.0f32);
+        let step = 0.8 * c.sc.max(0.5);
+        let mut t = 0.6 * c.sc.max(0.5);
+        let t_max = (c.zmax - h0) / (rise - tan_b) + 1.0;
+        let b2 = c.bound * c.bound;
+        while t < t_max {
+            let (qx, qy) = (x + dx * t, y + dy * t);
+            if qx * qx + qy * qy > b2 && qx * dx + qy * dy > 0.0 {
+                break;
+            }
+            let hq = c.f.height(qx, qy);
+            if hq > h0 + 0.01 {
+                let clear = h0 + t * rise + 0.25 - hq;
+                ra = ra.min(clear / (t * tan_a + min_w));
+                rb = rb.min(clear / (t * tan_b + 2.0 * min_w));
+                if rb < -1.0 {
+                    break;
+                }
+            }
+            t += (t * 0.16).max(step);
+        }
+        0.55 * ss(-0.6, 1.0, ra.max(-1.0)) + 0.45 * ss(-0.6, 1.0, rb.max(-1.0))
+    }
+
+    #[test]
+    fn skipped_lookups_match_the_plain_march_bit_for_bit() {
+        let lights = Lights::new(&Rig::studio());
+        let bits = |t: Option<(f32, f32, f32)>| t.map(|t| [t.0.to_bits(), t.1.to_bits(), t.2.to_bits()]);
+        for code in PRESETS.iter().step_by(4) {
+            let model = preset(code).unwrap();
+            for r in [14.0f32, 45.0] {
+                let field = Field::new(&model, r, Color(0xffc9_6f4a));
+                for angle in [0.0f32, -2.3] {
+                    let ctx = Ctx::new(&field, &lights, angle, Quality::DIRECT);
+                    let lay = layout(ctx.r, ctx.bound, ctx.zmax, &lights);
+                    for iy in (0..lay.h).step_by(4) {
+                        for ix in (0..lay.w).step_by(4) {
+                            let (px, py) = (ix as f32 - lay.ox + 0.3, lay.oy - iy as f32 - 0.2);
+                            let hit = trace_plain(&ctx, px, py);
+                            assert_eq!(bits(ctx.trace(px, py)), bits(hit), "{code} r={r} angle={angle} at {ix},{iy}");
+                            if let Some((x, y, z)) = hit {
+                                assert_eq!(ctx.shadow(x, y, z, 0.0).to_bits(), shadow_plain(&ctx, x, y, z, 0.0).to_bits());
+                            }
+                            let (x, y) = ctx.cap(px, py);
+                            let w = 0.045 * ctx.r;
+                            assert_eq!(ctx.shadow(x, y, 0.0, w).to_bits(), shadow_plain(&ctx, x, y, 0.0, w).to_bits());
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

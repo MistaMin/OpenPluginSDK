@@ -414,9 +414,185 @@ impl ModalBank {
 
     /// Process a block in place: excitation in, bank output out.
     pub fn process(&mut self, io: &mut [f32]) {
-        for s in io {
-            *s = self.next(*s);
+        let n = self.count;
+        if n == 0 {
+            if io.len() < 8 {
+                for s in io.iter_mut() {
+                    *s = 0.0;
+                }
+            } else {
+                io.fill(0.0);
+            }
+            let step = (io.len() % FLUSH_EVERY as usize) as u32;
+            self.flush_in = FLUSH_EVERY - ((FLUSH_EVERY - self.flush_in + step) % FLUSH_EVERY);
+            return;
         }
+        // Shorter blocks lose to the 2.6 KB stack setup in `process_block`; 1, 2, 3 and 5 modes always do.
+        let min_block = match n {
+            1..=3 | 5 => usize::MAX,
+            4..=7 => 32,
+            8..=11 => 12,
+            12..=15 => 8,
+            16..=23 => 6,
+            _ => 4,
+        };
+        if io.len() < min_block {
+            for s in io {
+                *s = self.next(*s);
+            }
+            return;
+        }
+        self.process_block(io, min_block);
+    }
+
+    // Separate frame keeps the 2.6 KB stack buffers off 1..3-frame calls.
+    #[inline(never)]
+    fn process_block(&mut self, io: &mut [f32], min_block: usize) {
+        const B: usize = 64;
+        let n = self.count;
+        let mut rest = io;
+        while !rest.is_empty() {
+            let take = rest.len().min(self.flush_in as usize).min(B);
+            let (now, later) = rest.split_at_mut(take);
+            rest = later;
+            if take < min_block {
+                // A piece cut short by the flush, or the end of the block: `process` runs `next` on it.
+                self.process(now);
+                continue;
+            }
+            let mut x = [0.0f64; B];
+            for (d, s) in x.iter_mut().zip(now.iter()) {
+                *d = if s.is_finite() { f64::from(*s) } else { 0.0 };
+            }
+            let x = &x[..take];
+            let mut acc = [[0.0f64; 4]; B];
+            let acc = &mut acc[..take];
+            let mut i = 0;
+            if i + 16 <= n {
+                self.run_modes::<16, true>(i, x, acc);
+                i += 16;
+                while i + 16 <= n {
+                    self.run_modes::<16, false>(i, x, acc);
+                    i += 16;
+                }
+            }
+            if i + 12 <= n {
+                if i == 0 {
+                    self.run_modes::<12, true>(i, x, acc);
+                } else {
+                    self.run_modes::<12, false>(i, x, acc);
+                }
+                i += 12;
+            }
+            if i + 8 <= n {
+                if i == 0 {
+                    self.run_modes::<8, true>(i, x, acc);
+                } else {
+                    self.run_modes::<8, false>(i, x, acc);
+                }
+                i += 8;
+            }
+            if i + 4 <= n {
+                if i == 0 {
+                    self.run_modes::<4, true>(i, x, acc);
+                } else {
+                    self.run_modes::<4, false>(i, x, acc);
+                }
+                i += 4;
+            }
+            match n - i {
+                1 => self.run_rest::<1>(i, x, acc),
+                2 => self.run_rest::<2>(i, x, acc),
+                3 => self.run_rest::<3>(i, x, acc),
+                _ => {}
+            }
+            self.flush_in -= take as u32;
+            if self.flush_in == 0 {
+                self.flush_in = FLUSH_EVERY;
+                self.flush_states();
+            }
+            for (o, a) in now.iter_mut().zip(acc.iter()) {
+                *o = ((a[0] + a[1]) + (a[2] + a[3])) as f32;
+            }
+        }
+    }
+
+    // The last 1 to 3 modes in one pass; as in `next` they all add to `acc[0]`.
+    #[inline]
+    fn run_rest<const M: usize>(&mut self, at: usize, x: &[f64], acc: &mut [[f64; 4]]) {
+        let get = |v: &[f64]| -> [f64; M] { v[at..at + M].try_into().unwrap() };
+        let (a1, a2, b) = (get(&self.a1), get(&self.a2), get(&self.b));
+        let (mut s1, mut s2) = (get(&self.y1), get(&self.y2));
+        for (&x, a) in x.iter().zip(acc) {
+            for k in 0..M {
+                let y = a1[k] * s1[k] - a2[k] * s2[k] + b[k] * x;
+                s2[k] = s1[k];
+                s1[k] = y;
+                a[0] += y;
+            }
+        }
+        self.y1[at..at + M].copy_from_slice(&s1);
+        self.y2[at..at + M].copy_from_slice(&s2);
+    }
+
+    // 16/12/8/4-mode chunks minimize sequential passes over the block (each pass carries
+    // a two-pole recurrence latency chain); two-sample ping-pong removes state-shift moves
+    // while keeping mode sum order exact.
+    #[inline]
+    #[allow(clippy::needless_range_loop)]
+    fn run_modes<const M: usize, const FIRST: bool>(
+        &mut self,
+        at: usize,
+        x: &[f64],
+        acc: &mut [[f64; 4]],
+    ) {
+        let get = |v: &[f64]| -> [f64; M] { v[at..at + M].try_into().unwrap() };
+        let (a1, a2, b) = (get(&self.a1), get(&self.a2), get(&self.b));
+        let (mut s1, mut s2) = (get(&self.y1), get(&self.y2));
+        let mut xc = x.chunks_exact(2);
+        let mut ac = acc.chunks_exact_mut(2);
+        for (xp, ap) in xc.by_ref().zip(ac.by_ref()) {
+            let [x0, x1] = [xp[0], xp[1]];
+            if let [a0, a1p] = ap {
+                for k in 0..M {
+                    s2[k] = a1[k] * s1[k] - a2[k] * s2[k] + b[k] * x0;
+                }
+                let mut t0 = if FIRST { [0.0f64; 4] } else { *a0 };
+                for g in 0..M / 4 {
+                    for j in 0..4 {
+                        t0[j] += s2[g * 4 + j];
+                    }
+                }
+                *a0 = t0;
+                for k in 0..M {
+                    s1[k] = a1[k] * s2[k] - a2[k] * s1[k] + b[k] * x1;
+                }
+                let mut t1 = if FIRST { [0.0f64; 4] } else { *a1p };
+                for g in 0..M / 4 {
+                    for j in 0..4 {
+                        t1[j] += s1[g * 4 + j];
+                    }
+                }
+                *a1p = t1;
+            }
+        }
+        if let (Some(&x0), Some(a0)) = (xc.remainder().first(), ac.into_remainder().first_mut()) {
+            let mut y = [0.0f64; M];
+            for k in 0..M {
+                y[k] = a1[k] * s1[k] - a2[k] * s2[k] + b[k] * x0;
+            }
+            let mut t0 = if FIRST { [0.0f64; 4] } else { *a0 };
+            for g in 0..M / 4 {
+                for j in 0..4 {
+                    t0[j] += y[g * 4 + j];
+                }
+            }
+            *a0 = t0;
+            s2 = s1;
+            s1 = y;
+        }
+        self.y1[at..at + M].copy_from_slice(&s1);
+        self.y2[at..at + M].copy_from_slice(&s2);
     }
 }
 
@@ -555,5 +731,83 @@ mod tests {
         for n in 0..100 {
             assert_eq!(m.next(if n == 0 { f32::NAN } else { 1.0 }), 0.0);
         }
+    }
+
+    #[test]
+    fn process_matches_next_bit_for_bit() {
+        let mut signal = vec![0.0f32; 600];
+        signal[0] = 1.0;
+        signal[1] = -0.0;
+        signal[2] = f32::NAN;
+        signal[3] = f32::INFINITY;
+        signal[4] = f32::NEG_INFINITY;
+        signal[5] = 1e-40;
+        for (i, s) in signal.iter_mut().enumerate().skip(6) {
+            *s = if (200..280).contains(&i) { 0.0 } else { (i as f32 * 0.37).sin() * 0.5 };
+        }
+        let assert_eq_bank = |a: &ModalBank, b: &ModalBank, label: &str| {
+            assert_eq!(a.flush_in, b.flush_in, "{label}: flush_in");
+            for i in 0..a.capacity() {
+                assert_eq!(a.y1[i].to_bits(), b.y1[i].to_bits(), "{label}: y1[{i}]");
+                assert_eq!(a.y2[i].to_bits(), b.y2[i].to_bits(), "{label}: y2[{i}]");
+            }
+        };
+        let check = |ref_b: &mut ModalBank, blk_b: &mut ModalBank, block: usize, label: &str| {
+            let mut a = signal.clone();
+            let mut b = signal.clone();
+            for s in &mut a {
+                *s = ref_b.next(*s);
+            }
+            for chunk in b.chunks_mut(block.max(1)) {
+                blk_b.process(chunk);
+            }
+            for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+                assert_eq!(x.to_bits(), y.to_bits(), "{label} sample {i}: {x} vs {y}");
+            }
+            assert_eq_bank(ref_b, blk_b, label);
+        };
+        for modes in [0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 15, 16, 17, 28, 37, 64] {
+            for block in [1, 2, 3, 4, 5, 7, 8, 37, 63, 64, 65, 255, 256, 257, 512] {
+                let mut ref_b = ModalBank::new(48_000.0, 64);
+                ref_b.load_preset(
+                    ModalPreset::Plate { aspect: 1.3 },
+                    &PresetSettings { f1: 220.0, t60: 0.8, modes, ..PresetSettings::default() },
+                );
+                ref_b.set_len(modes);
+                if modes > 1 {
+                    ref_b.set_mode(1, f32::NAN, 1.0, 1.0);
+                }
+                if modes > 3 {
+                    // Two loud modes that cancel: another order of the additions shows in the output.
+                    ref_b.set_mode(modes - 2, 500.0, 1.0, 1e12);
+                    ref_b.set_mode(modes - 1, 500.0, 1.0, -1e12);
+                }
+                let mut blk_b = ref_b.clone();
+                let mut empty = [];
+                blk_b.process(&mut empty);
+                check(&mut ref_b, &mut blk_b, block, &format!("m{modes}/b{block}"));
+            }
+        }
+        // Reset, sample-rate change, set_len and set_mode transitions, plus -0.0 state.
+        let mut ref_b = ModalBank::new(48_000.0, 16);
+        ref_b.load_preset(ModalPreset::Membrane, &PresetSettings { modes: 16, ..PresetSettings::default() });
+        let mut blk_b = ref_b.clone();
+        check(&mut ref_b, &mut blk_b, 64, "before-reset");
+        ref_b.reset();
+        blk_b.reset();
+        check(&mut ref_b, &mut blk_b, 37, "after-reset");
+        ref_b.set_sample_rate(96_000.0);
+        blk_b.set_sample_rate(96_000.0);
+        check(&mut ref_b, &mut blk_b, 65, "after-rate");
+        ref_b.set_len(0);
+        blk_b.set_len(0);
+        check(&mut ref_b, &mut blk_b, 512, "len-zero");
+        ref_b.set_len(9);
+        blk_b.set_len(9);
+        ref_b.set_mode(8, 333.0, 0.4, 0.9);
+        blk_b.set_mode(8, 333.0, 0.4, 0.9);
+        ref_b.y1[0] = -0.0;
+        blk_b.y1[0] = -0.0;
+        check(&mut ref_b, &mut blk_b, 16, "neg-zero-state");
     }
 }

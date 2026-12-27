@@ -129,3 +129,36 @@ impl KnobCache {
         *self.inner.lock().unwrap() = Inner::default();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::knob3d::PRESETS;
+
+    fn same(a: &Sprite, b: &Sprite) -> bool {
+        a.w == b.w && a.h == b.h && a.px == b.px && a.origin.0.to_bits() == b.origin.0.to_bits() && a.origin.1.to_bits() == b.origin.1.to_bits()
+    }
+
+    /// A cached sprite is the plain bake's frame bit for bit. A changed model, panel colour or size
+    /// gets a sprite of its own, and a clear rebuilds the same bits.
+    #[test]
+    fn cached_sprites_match_the_plain_frame() {
+        let rig = Rig::studio();
+        let (acc, floor) = (Color(0xffc9_6f4a), Color(0xff80_8080));
+        let (a, b) = (preset(PRESETS[0]).unwrap(), preset(PRESETS[1]).unwrap());
+        let plain = |m: &KnobModel, r: f32, ang: f32, fl: Color| {
+            let (rq, angq) = KnobCache::quantise(r, ang);
+            let lit = Rig { floor: fl, ..rig };
+            KnobBake::build(m, &lit, rq, acc).frame_lit(&Lights::new(&lit), angq)
+        };
+        let cache = KnobCache::with_capacity(64 << 20);
+        let got = cache.get(&a, &rig, 24.0, 0.6, acc, floor);
+        assert!(same(&got, &plain(&a, 24.0, 0.6, floor)));
+        assert!(Arc::ptr_eq(&got, &cache.get(&a, &rig, 24.0, 0.6, acc, floor)));
+        assert!(same(&cache.get(&b, &rig, 24.0, 0.6, acc, floor), &plain(&b, 24.0, 0.6, floor)));
+        assert!(same(&cache.get(&a, &rig, 24.0, 0.6, acc, Color(0xff20_2020)), &plain(&a, 24.0, 0.6, Color(0xff20_2020))));
+        assert_eq!(cache.stats().0, 3);
+        cache.clear();
+        assert!(same(&cache.get(&a, &rig, 24.0, 0.6, acc, floor), &got));
+    }
+}

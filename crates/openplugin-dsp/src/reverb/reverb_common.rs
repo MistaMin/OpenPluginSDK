@@ -21,13 +21,6 @@ pub(crate) fn flush(x: f32) -> f32 {
     if (1.0e-20..1.0e18).contains(&a) { x } else { 0.0 }
 }
 
-/// `f64` twin of [`flush`] for filter states.
-#[inline]
-pub(crate) fn flush64(x: f64) -> f64 {
-    let a = x.abs();
-    if (1.0e-30..1.0e18).contains(&a) { x } else { 0.0 }
-}
-
 /// Smallest prime that is `>= n` (trial division; `n` is a few thousand at most).
 pub(crate) fn next_prime(n: usize) -> usize {
     let mut c = n.max(2);
@@ -56,6 +49,11 @@ pub(crate) struct Ring {
     buf: Vec<f32>,
     mask: usize,
     w: usize,
+    // Last Thiran coefficient and its delay bits: the coefficient is a pure
+    // function of the clamped delay, so it is reused while the bits stay equal.
+    eta_d: u32,
+    eta_i: usize,
+    eta: f32,
 }
 
 impl Ring {
@@ -67,6 +65,9 @@ impl Ring {
             buf: vec![0.0; size],
             mask: size - 1,
             w: 0,
+            eta_d: 0,
+            eta_i: 0,
+            eta: 0.0,
         }
     }
 
@@ -77,13 +78,21 @@ impl Ring {
 
     #[inline]
     pub(crate) fn push(&mut self, v: f32) {
-        self.buf[self.w] = v;
+        // SAFETY: `mask` is `buf.len() - 1` and `w` is always `<= mask`.
+        unsafe { *self.buf.get_unchecked_mut(self.w) = v };
         self.w = (self.w + 1) & self.mask;
     }
 
     #[inline]
     pub(crate) fn at(&self, d: usize) -> f32 {
-        self.buf[self.w.wrapping_sub(d) & self.mask]
+        // SAFETY: `mask` is `buf.len() - 1` (a power of two), so the index is in bounds.
+        unsafe { *self.buf.get_unchecked(self.w.wrapping_sub(d) & self.mask) }
+    }
+
+    /// Largest delay the interpolating reader accepts.
+    #[inline]
+    pub(crate) fn max_delay(&self) -> f32 {
+        (self.buf.len() - 6) as f32
     }
 
     /// First-order allpass (Thiran) fractional-delay read at delay `d >= 2`,
@@ -94,12 +103,21 @@ impl Ring {
     /// digital filters with maximally flat group delay", IEEE Trans. Circuit
     /// Theory 18(6), 1971). The fraction is kept in `[0.5, 1.5)`, where the
     /// pole stays inside `(-0.34, 0.2]`.
-    #[inline]
-    pub(crate) fn at_allpass(&self, d: f32, state: &mut f32) -> f32 {
-        let d = d.clamp(2.0, (self.buf.len() - 6) as f32);
-        let i = (d - 0.5) as usize;
-        let delta = d - i as f32;
-        let eta = (1.0 - delta) / (1.0 + delta);
+    #[inline(always)]
+    pub(crate) fn at_allpass(&mut self, d: f32, state: &mut f32) -> f32 {
+        let d = d.clamp(2.0, self.max_delay());
+        let bits = d.to_bits();
+        let (i, eta) = if bits == self.eta_d {
+            (self.eta_i, self.eta)
+        } else {
+            let i = (d - 0.5) as usize;
+            let delta = d - i as f32;
+            let eta = (1.0 - delta) / (1.0 + delta);
+            self.eta_d = bits;
+            self.eta_i = i;
+            self.eta = eta;
+            (i, eta)
+        };
         let y = eta * self.at(i) + self.at(i + 1) - eta * *state;
         *state = flush(y);
         y
@@ -211,6 +229,43 @@ mod tests {
             }
         }
         assert!(worst < 0.01, "{worst}");
+    }
+
+    #[test]
+    fn allpass_cache_matches_plain() {
+        fn plain(r: &Ring, d: f32, state: &mut f32) -> f32 {
+            let d = d.clamp(2.0, (r.buf.len() - 6) as f32);
+            let i = (d - 0.5) as usize;
+            let delta = d - i as f32;
+            let eta = (1.0 - delta) / (1.0 + delta);
+            let y = eta * r.at(i) + r.at(i + 1) - eta * *state;
+            *state = flush(y);
+            y
+        }
+        let mut r = Ring::new(64);
+        let mut seed = 1u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+        };
+        let mut st = 0.0;
+        let mut st_plain = 0.0;
+        // Equal delays, changed delays, changed ring contents and states, both clamp ends.
+        let ds = [10.0f32, 10.0, 10.0, 10.5, 10.5, 10.5, 2.0, 1.0, 10.5, 62.0, 100.0, 62.0, 10.5, 10.5, 10.0, 10.0];
+        for round in 0..3 {
+            if round == 1 {
+                r.clear();
+            }
+            for &d in &ds {
+                for _ in 0..3 {
+                    r.push(next());
+                }
+                let a = r.at_allpass(d, &mut st);
+                let b = plain(&r, d, &mut st_plain);
+                assert_eq!(a.to_bits(), b.to_bits(), "round {round}, d {d}");
+                assert_eq!(st.to_bits(), st_plain.to_bits(), "state, round {round}, d {d}");
+            }
+        }
     }
 
     #[test]

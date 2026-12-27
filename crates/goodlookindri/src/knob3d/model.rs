@@ -1,5 +1,7 @@
 //! Public description of a knob: radial profile, angular detail, materials, light rig.
 
+use std::hash::{Hash, Hasher};
+
 use crate::color::Color;
 use super::vec::to_linear;
 
@@ -545,25 +547,139 @@ impl KnobModel {
         }
         (0.5 * (up - down), wide.max(0.5 * (up + down)))
     }
-    /// Stable-within-process identity of the model for cache keys.
+    /// Cache identity of the model: a hash of the bits of every field.
     pub(crate) fn fingerprint(&self) -> u64 {
-        hash_debug(self)
+        hash_bits(self)
     }
 }
 
 impl Rig {
     pub(crate) fn fingerprint(&self) -> u64 {
-        hash_debug(self)
+        hash_bits(self)
     }
     /// Identity of everything but the panel colour (what the environment maps depend on).
     pub(crate) fn env_fingerprint(&self) -> u64 {
-        hash_debug(&Rig { floor: Color(0), ..*self })
+        hash_bits(&Rig { floor: Color(0), ..*self })
     }
 }
 
-fn hash_debug<T: std::fmt::Debug>(v: &T) -> u64 {
-    use std::hash::{Hash, Hasher};
+/// One hash over all the words: a single write is cheaper than one write per word.
+fn hash_bits(v: &impl Bits) -> u64 {
+    let mut words = Vec::with_capacity(320);
+    v.put(&mut words);
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    format!("{v:?}").hash(&mut h);
+    words.hash(&mut h);
     h.finish()
+}
+
+/// Writes the bits of a value, lengths before lists and tags before options and variants, so the words tell two values
+/// apart exactly. `bits!` takes a struct apart in full: a field added later is a compile error, not a key that ignores it.
+trait Bits {
+    fn put(&self, w: &mut Vec<u32>);
+}
+
+macro_rules! bits {
+    ($($t:ident { $($f:ident),* })*) => { $(impl Bits for $t {
+        fn put(&self, w: &mut Vec<u32>) {
+            let $t { $($f),* } = self;
+            $($f.put(w);)*
+        }
+    })* };
+    ($($t:ty: $v:ident => $e:expr;)*) => { $(impl Bits for $t {
+        fn put(&self, w: &mut Vec<u32>) {
+            let $v = *self;
+            w.push($e);
+        }
+    })* };
+}
+
+bits! {
+    u32: v => v;
+    f32: v => v.to_bits();
+    Color: v => v.0;
+    Shape: v => v as u32;
+    PointerKind: v => v as u32;
+}
+
+bits! {
+    Material { base, metallic, roughness, f0, anisotropy, clear_coat, grain, accent, accent_shade, rings, wood, sheen, translucency }
+    Segment { r0, r1, h0, h1, shape, material }
+    Angular { kind, count, depth, r_in, r_out }
+    Part { profile, plan, angular }
+    Insert { r, depth, material }
+    SetScrew { angle, height, radius }
+    Pointer { kind, r0, r1, width, depth, material }
+    KnobModel { profile, under, angular, pointer, height, edge, plan, parts, marks, insert, screw }
+    Rig { key_azimuth, key_elevation, key_intensity, key_size, shadow_softness, ambient, environment, floor, tilt, shadow, occlusion, rim }
+}
+
+impl Bits for [f32; 3] {
+    fn put(&self, w: &mut Vec<u32>) {
+        self.iter().for_each(|x| x.put(w));
+    }
+}
+
+impl<T: Bits> Bits for Vec<T> {
+    fn put(&self, w: &mut Vec<u32>) {
+        w.push(self.len() as u32);
+        self.iter().for_each(|x| x.put(w));
+    }
+}
+
+impl<T: Bits> Bits for Option<T> {
+    fn put(&self, w: &mut Vec<u32>) {
+        w.push(self.is_some() as u32);
+        self.iter().for_each(|x| x.put(w));
+    }
+}
+
+impl Bits for AngularKind {
+    fn put(&self, w: &mut Vec<u32>) {
+        match *self {
+            AngularKind::Knurl => w.push(0),
+            AngularKind::Flutes => w.push(1),
+            AngularKind::Scallops => w.push(2),
+            AngularKind::Teeth { duty } => w.extend([3, duty.to_bits()]),
+            AngularKind::Bar { tip_width, tail_width, tail } => w.extend([4, tip_width.to_bits(), tail_width.to_bits(), tail.to_bits()]),
+        }
+    }
+}
+
+impl Bits for Plan {
+    fn put(&self, w: &mut Vec<u32>) {
+        match *self {
+            Plan::Round => w.push(0),
+            Plan::Polygon { sides, rounding } => w.extend([1, sides, rounding.to_bits()]),
+            Plan::Bar { tip, tail, tip_width, tail_width, rounding } => {
+                w.push(2);
+                w.extend([tip, tail, tip_width, tail_width, rounding].map(f32::to_bits));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::knob3d::{preset, style_model, PRESETS, STYLE_CODES};
+
+    /// Two built-in models share a cache key exactly when they are equal, and a one-ulp change
+    /// of one field is another key.
+    #[test]
+    fn cache_keys_tell_models_and_rigs_apart_exactly() {
+        let models: Vec<KnobModel> = PRESETS.iter().filter_map(|c| preset(c)).chain(STYLE_CODES.iter().filter_map(|c| style_model(c))).collect();
+        assert!(models.len() > 15);
+        let keys: Vec<u64> = models.iter().map(KnobModel::fingerprint).collect();
+        for i in 0..models.len() {
+            for j in 0..models.len() {
+                assert_eq!(keys[i] == keys[j], models[i] == models[j], "models {i} and {j}");
+            }
+        }
+        let mut m = models[0].clone();
+        m.height = f32::from_bits(m.height.to_bits() + 1);
+        assert_ne!(m.fingerprint(), models[0].fingerprint());
+        let rig = Rig::studio();
+        let lit = Rig { rim: f32::from_bits(rig.rim.to_bits() + 1), ..rig };
+        assert_ne!(lit.fingerprint(), rig.fingerprint());
+    }
 }

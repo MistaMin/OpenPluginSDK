@@ -14,7 +14,9 @@
 //! 20 kHz by 11.5 and the edge at 22.08 kHz by 19.7. Where the phase has to
 //! stay linear use [`crate::LinearPhaseOversampler`].
 
+use std::array::from_fn;
 use std::f64::consts::{FRAC_PI_4, PI, TAU};
+use std::ops::Range;
 
 /// Most coefficients a design may use.
 const MAX_COEFFS: usize = 16;
@@ -150,6 +152,15 @@ impl IirHalfband {
     /// Doubles the rate: two output samples per input sample, for as many
     /// input samples as both slices hold. Non-finite input counts as 0.
     pub fn upsample_2x(&mut self, input: &[f32], output: &mut [f32]) {
+        let n = input.len().min(output.len() / 2);
+        if n >= WAVE_MIN {
+            let (input, output) = (&input[..n], &mut output[..2 * n]);
+            let read = |t| [clean(input[t]); 2];
+            return wave(&self.coeffs, self.count, &mut self.up, n, read, |t, [even, odd]| {
+                output[2 * t] = crate::finite_f32(even);
+                output[2 * t + 1] = crate::finite_f32(odd);
+            });
+        }
         let coeffs = &self.coeffs[..self.count];
         for (x, pair) in input.iter().zip(output.chunks_exact_mut(2)) {
             let x = clean(*x);
@@ -161,6 +172,15 @@ impl IirHalfband {
     /// Halves the rate: one output sample per two input samples, for as many
     /// output samples as both slices hold. Non-finite input counts as 0.
     pub fn downsample_2x(&mut self, oversampled: &[f32], output: &mut [f32]) {
+        let n = (oversampled.len() / 2).min(output.len());
+        if n >= WAVE_MIN {
+            let (input, output) = (&oversampled[..2 * n], &mut output[..n]);
+            let late = std::mem::replace(&mut self.late, clean(input[2 * n - 1]));
+            let read = |t| [clean(input[2 * t]), if t == 0 { late } else { clean(input[2 * t - 1]) }];
+            return wave(&self.coeffs, self.count, &mut self.down, n, read, |t, [even, odd]| {
+                output[t] = crate::finite_f32(0.5 * (even + odd));
+            });
+        }
         let coeffs = &self.coeffs[..self.count];
         for (pair, y) in oversampled.chunks_exact(2).zip(output) {
             let even = branch(coeffs, &mut self.down, 0, clean(pair[0]));
@@ -193,6 +213,80 @@ fn branch(coeffs: &[f64], state: &mut [[f64; 2]; MAX_COEFFS], first: usize, mut 
         x = y;
     }
     x
+}
+
+/// Shortest block for [`wave`]; at least its largest `P`.
+const WAVE_MIN: usize = MAX_COEFFS / 2;
+
+/// Both branches of `n` samples at once, bit for bit what [`branch`] gives. The sections with the
+/// same place in `A0` and `A1` are a pair with one lane each. Pair `j` works `j` samples behind the
+/// first, so in one step no pair waits for another.
+#[inline(never)] // keeps the callers small for short blocks
+fn wave(
+    coeffs: &[f64; MAX_COEFFS],
+    count: usize,
+    state: &mut [[f64; 2]; MAX_COEFFS],
+    n: usize,
+    read: impl FnMut(usize) -> [f64; 2],
+    write: impl FnMut(usize, [f64; 2]),
+) {
+    match count.div_ceil(2) {
+        1 => pairs::<1>(coeffs, count, state, n, read, write),
+        2 => pairs::<2>(coeffs, count, state, n, read, write),
+        3 => pairs::<3>(coeffs, count, state, n, read, write),
+        4 => pairs::<4>(coeffs, count, state, n, read, write),
+        5 => pairs::<5>(coeffs, count, state, n, read, write),
+        6 => pairs::<6>(coeffs, count, state, n, read, write),
+        7 => pairs::<7>(coeffs, count, state, n, read, write),
+        _ => pairs::<8>(coeffs, count, state, n, read, write),
+    }
+}
+
+#[inline(never)]
+fn pairs<const P: usize>(
+    coeffs: &[f64; MAX_COEFFS],
+    count: usize,
+    state: &mut [[f64; 2]; MAX_COEFFS],
+    n: usize,
+    mut read: impl FnMut(usize) -> [f64; 2],
+    mut write: impl FnMut(usize, [f64; 2]),
+) {
+    let a: [_; P] = from_fn(|j| [coeffs[2 * j], coeffs[2 * j + 1]]);
+    let mut held: [[_; P]; 2] = from_fn(|k| from_fn(|j| [state[2 * j][k], state[2 * j + 1][k]]));
+    // In an odd count the last pair has no section for `A1`, whose lane passes it unchanged.
+    let mut write = |t, x: [f64; 2], y: [f64; 2]| write(t, [y[0], if count % 2 == 1 { x[1] } else { y[1] }]);
+    steps(&a, &mut held, 0..P - 1, |s| 0..s + 1, &mut read, &mut write);
+    steps(&a, &mut held, P - 1..n, |_| 0..P, &mut read, &mut write);
+    steps(&a, &mut held, n..n + P - 1, |s| s + 1 - n..P, &mut read, &mut write);
+    for (i, state) in state[..count].iter_mut().enumerate() {
+        *state = [held[0][i / 2][i % 2], held[1][i / 2][i % 2]];
+    }
+}
+
+/// Some steps of [`pairs`], each with the pairs that are `busy` in it, the last one first: it takes
+/// what the one before it put out in the step before. `held` has the last inputs and outputs.
+#[inline(always)]
+fn steps<const P: usize>(
+    a: &[[f64; 2]; P],
+    held: &mut [[[f64; 2]; P]; 2],
+    range: Range<usize>,
+    busy: impl Fn(usize) -> Range<usize>,
+    read: &mut impl FnMut(usize) -> [f64; 2],
+    write: &mut impl FnMut(usize, [f64; 2], [f64; 2]),
+) {
+    // Copies per call: with all pairs busy every index is a constant, and they stay in registers.
+    let [mut x1, mut y1] = *held;
+    for s in range {
+        for j in busy(s).rev() {
+            let x = if j == 0 { read(s) } else { y1[j - 1] };
+            let y = from_fn(|l| flush(a[j][l] * (x[l] - y1[j][l]) + x1[j][l]));
+            (x1[j], y1[j]) = (x, y);
+            if j == P - 1 {
+                write(s - j, x, y);
+            }
+        }
+    }
+    *held = [x1, y1];
 }
 
 #[cfg(test)]
@@ -280,8 +374,10 @@ mod tests {
     #[test]
     fn block_sizes_do_not_matter_and_silence_empties_the_state() {
         let input: Vec<f32> = (0..4_000).map(|n| ((n * n) as f32 * 0.37).sin()).collect();
-        let run = |size: usize| {
+        let run = |count: usize, size: usize| {
             let mut os = standard();
+            os.count = count;
+            os.coeffs = from_fn(|i| if i < count { (i + 1) as f64 / (count + 1) as f64 } else { 0.0 });
             let mut output = vec![0.0f32; input.len()];
             for (x, y) in input.chunks(size).zip(output.chunks_mut(size)) {
                 let mut high = vec![0.0f32; 2 * x.len()];
@@ -290,13 +386,20 @@ mod tests {
             }
             (os, output.iter().map(|y| y.to_bits()).collect::<Vec<_>>())
         };
-        let (mut os, whole) = run(4_000);
-        assert!(run(1).1 == whole && run(7).1 == whole && run(512).1 == whole);
-        let (mut high, mut output) = (vec![0.0f32; 4_000], vec![0.0f32; 2_000]);
-        os.upsample_2x(&[0.0; 2_000], &mut high);
-        os.downsample_2x(&high, &mut output);
-        assert!(os.up.iter().chain(&os.down).flatten().all(|s| *s == 0.0));
-        assert_eq!(output[1_999], 0.0);
+        for count in 1..=MAX_COEFFS {
+            let (mut os, whole) = run(count, 4_000);
+            // Below WAVE_MIN the plain form works, from there on `wave`.
+            for size in [1, WAVE_MIN - 1, WAVE_MIN, 13, 512] {
+                let (other, output) = run(count, size);
+                assert!(output == whole, "count {count}, blocks of {size}");
+                assert_eq!((other.up, other.down, other.late), (os.up, os.down, os.late));
+            }
+            let (mut high, mut output) = (vec![0.0f32; 4_000], vec![0.0f32; 2_000]);
+            os.upsample_2x(&[0.0; 2_000], &mut high);
+            os.downsample_2x(&high, &mut output);
+            assert!(os.up.iter().chain(&os.down).flatten().all(|s| *s == 0.0));
+            assert_eq!(output[1_999], 0.0);
+        }
     }
 
     #[test]

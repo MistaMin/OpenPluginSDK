@@ -204,15 +204,17 @@ pub(crate) fn rectifier_factor(rate: f32) -> usize {
     factor
 }
 
+/// `[k][p / 4][p % 4]` multiplies the `k`-th newest input sample for output phase `p`.
+pub(crate) type Taps = [[[f32; 4]; MAX_FACTOR / 4]; TAPS];
+
 /// Kaiser-windowed sinc interpolator, cut-off at the input Nyquist rate, each
-/// phase normalised to unity gain at DC. `[p][k]` multiplies the `k`-th newest
-/// input sample for output phase `p`.
-pub(crate) fn interpolator(factor: usize) -> [[f32; TAPS]; MAX_FACTOR] {
-    let mut out = [[0.0f32; TAPS]; MAX_FACTOR];
+/// phase normalised to unity gain at DC.
+pub(crate) fn interpolator(factor: usize) -> Taps {
+    let mut out = [[[0.0f32; 4]; MAX_FACTOR / 4]; TAPS];
     let n = TAPS * factor;
     let centre = (n as f64 - 1.0) / 2.0;
     let norm = bessel_i0(KAISER_BETA);
-    for (p, phase) in out.iter_mut().enumerate().take(factor) {
+    for p in 0..factor {
         let mut h = [0.0f64; TAPS];
         for (k, tap) in h.iter_mut().enumerate() {
             let m = (k * factor + p) as f64;
@@ -222,20 +224,98 @@ pub(crate) fn interpolator(factor: usize) -> [[f32; TAPS]; MAX_FACTOR] {
             *tap = sinc * bessel_i0(KAISER_BETA * (1.0 - r * r).max(0.0).sqrt()) / norm;
         }
         let sum: f64 = h.iter().sum();
-        for (o, tap) in phase.iter_mut().zip(h) {
-            *o = (tap / sum) as f32;
+        for (row, tap) in out.iter_mut().zip(h) {
+            row[p / 4][p % 4] = (tap / sum) as f32;
         }
     }
     out
 }
 
-/// Magnitude of one interpolated phase of `history` (newest sample first).
-/// Samples near `f32::MAX` overflow the sum; it stops there, because an
-/// infinite value would never leave the meter's state.
-#[inline]
-pub(crate) fn rectified(phase: &[f32; TAPS], history: &[f32; TAPS]) -> f64 {
-    let v: f32 = phase.iter().zip(history).map(|(a, b)| a * b).sum();
-    f64::from(v.abs().min(f32::MAX))
+/// Length of [`Rectifier::line`].
+const LINE: usize = 80;
+
+/// The oversampling rectifier of [`Ppm`] and [`crate::VuIec`].
+///
+/// Aligned, so that no row of `taps` lies across a memory page; in this order, so that the
+/// compiler sees that a write to `line` changes neither `factor` nor `end`.
+#[derive(Clone, Copy, Debug)]
+#[repr(C, align(16))]
+pub(crate) struct Rectifier {
+    pub(crate) factor: usize,
+    end: usize,
+    taps: Taps,
+    /// The input in order, the newest sample just before `end`. When the line is full,
+    /// its last `TAPS - 1` samples move to the start.
+    line: [f32; LINE],
+}
+
+/// `sum + taps * x` in four lanes, two roundings each. Written out because the compiler
+/// does not find the lanes in every kernel by itself.
+#[inline(always)]
+fn add_scaled(sum: [f32; 4], taps: [f32; 4], x: f32) -> [f32; 4] {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    // SAFETY: the target has NEON; both types are 16 bytes and valid for all bits.
+    unsafe {
+        use core::arch::aarch64::*;
+        core::mem::transmute::<float32x4_t, [f32; 4]>(vaddq_f32(
+            core::mem::transmute::<[f32; 4], float32x4_t>(sum),
+            vmulq_n_f32(core::mem::transmute::<[f32; 4], float32x4_t>(taps), x),
+        ))
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    // SAFETY: the target has SSE2; both types are 16 bytes and valid for all bits.
+    unsafe {
+        use core::arch::x86_64::*;
+        core::mem::transmute::<__m128, [f32; 4]>(_mm_add_ps(
+            core::mem::transmute::<[f32; 4], __m128>(sum),
+            _mm_mul_ps(core::mem::transmute::<[f32; 4], __m128>(taps), _mm_set1_ps(x)),
+        ))
+    }
+    #[cfg(not(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "x86_64", target_feature = "sse2")
+    )))]
+    std::array::from_fn(|i| sum[i] + taps[i] * x)
+}
+
+impl Rectifier {
+    pub(crate) fn new(rate: f32) -> Self {
+        let factor = rectifier_factor(rate);
+        Self { factor, taps: interpolator(factor), line: [0.0; LINE], end: TAPS - 1 }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.line = [0.0; LINE];
+        self.end = TAPS - 1;
+    }
+
+    /// Takes `N` samples (a non-finite one as 0) and returns the magnitudes of the `F`
+    /// phases of each; `F` is `factor`. Samples near `f32::MAX` overflow the sums; they
+    /// stop there, because an infinite value would never leave a meter's state.
+    #[inline(always)]
+    pub(crate) fn push<const F: usize, const N: usize>(&mut self, x: &[f32]) -> [[f32; F]; N] {
+        let x: [f32; N] = std::array::from_fn(|i| if x[i].is_finite() { x[i] } else { 0.0 });
+        if F == 1 {
+            return x.map(|x| [x.abs(); F]);
+        }
+        if self.end + N > LINE {
+            self.line.copy_within(self.end - (TAPS - 1)..self.end, 0);
+            self.end = TAPS - 1;
+        }
+        self.line[self.end..self.end + N].copy_from_slice(&x);
+        self.end += N;
+        let line = &self.line[self.end - N - (TAPS - 1)..self.end];
+        // All phases at once, tap by tap: each phase's sum keeps the order of its taps.
+        let mut sum = [[[0.0f32; 4]; MAX_FACTOR / 4]; N];
+        for (k, row) in self.taps.iter().enumerate() {
+            for (sum, &x) in sum.iter_mut().zip(&line[TAPS - 1 - k..]) {
+                for (sum, taps) in sum[..F.div_ceil(4)].iter_mut().zip(row) {
+                    *sum = add_scaled(*sum, *taps, x);
+                }
+            }
+        }
+        sum.map(|sum| std::array::from_fn(|p| sum[p / 4][p % 4].abs().min(f32::MAX)))
+    }
 }
 
 /// Where one stage settles on a steady sine of unit peak: the charge taken
@@ -276,16 +356,15 @@ fn settled(tau: f64, lambda: f64) -> f64 {
 #[derive(Clone, Copy, Debug)]
 pub struct Ppm {
     kind: PpmType,
-    factor: usize,
-    taps: [[f32; TAPS]; MAX_FACTOR],
-    /// `history[0]` is the newest input sample.
-    history: [f32; TAPS],
+    rectifier: Rectifier,
     /// Per detector step: charge coefficient of each stage.
     attack: [f64; 2],
     /// Stage weight times the calibration that makes a steady sine read its peak.
     gain: [f64; 2],
     /// Per detector step: discharge factor.
     release: f64,
+    /// The discharge over one input sample, a little less for the rounding of its steps.
+    release_all: f64,
     stage: [f64; 2],
     level: f32,
 }
@@ -295,20 +374,20 @@ impl Ppm {
     /// state, no allocation.
     pub fn new(sample_rate: f32, kind: PpmType) -> Self {
         let rate = crate::rate::effective_rate(sample_rate);
-        let factor = rectifier_factor(rate);
-        let detector_rate = f64::from(rate) * factor as f64;
+        let rectifier = Rectifier::new(rate);
+        let detector_rate = f64::from(rate) * rectifier.factor as f64;
         let (db, seconds) = kind.return_time();
         let lambda = f64::from(db) / f64::from(seconds) * std::f64::consts::LN_10 / 20.0;
         let stages = kind.stages();
         let steady: f64 = stages.iter().map(|&(weight, tau)| weight * settled(tau, lambda)).sum();
+        let release = (-lambda / detector_rate).exp();
         Self {
             kind,
-            factor,
-            taps: if factor > 1 { interpolator(factor) } else { [[0.0; TAPS]; MAX_FACTOR] },
-            history: [0.0; TAPS],
+            rectifier,
             attack: stages.map(|(_, tau)| 1.0 - (-1.0 / (tau * detector_rate)).exp()),
             gain: stages.map(|(weight, _)| weight / steady),
-            release: (-lambda / detector_rate).exp(),
+            release,
+            release_all: release.powi(rectifier.factor as i32) * (1.0 - 1.0e-6),
             stage: [0.0; 2],
             level: 0.0,
         }
@@ -321,12 +400,12 @@ impl Ppm {
 
     /// The oversampling factor of the rectifier (8, 4, 2 or 1 by rate).
     pub fn oversampling(&self) -> usize {
-        self.factor
+        self.rectifier.factor
     }
 
     /// Returns the meter to rest.
     pub fn reset(&mut self) {
-        self.history = [0.0; TAPS];
+        self.rectifier.reset();
         self.stage = [0.0; 2];
         self.level = 0.0;
     }
@@ -334,19 +413,7 @@ impl Ppm {
     /// One sample; returns the linear reading.
     #[inline]
     pub fn next(&mut self, x: f32) -> f32 {
-        let x = if x.is_finite() { x } else { 0.0 };
-        let mut stage = self.stage;
-        if self.factor == 1 {
-            self.charge(&mut stage, f64::from(x.abs()));
-        } else {
-            self.history.copy_within(0..TAPS - 1, 1);
-            self.history[0] = x;
-            for phase in &self.taps[..self.factor] {
-                self.charge(&mut stage, rectified(phase, &self.history));
-            }
-        }
-        self.stage = stage;
-        self.level = crate::finite_f32(self.gain[0] * stage[0] + self.gain[1] * stage[1]);
+        self.feed(&[x]);
         self.level
     }
 
@@ -366,10 +433,60 @@ impl Ppm {
         }
     }
 
+    /// The detector steps of one input sample.
+    #[inline(always)]
+    fn charge_all<const F: usize>(&self, stage: &mut [f64; 2], v: &[f32; F]) {
+        // No value is over a stage, however far the stage falls on the way, and none
+        // falls to the floor (or both rest at 0): the steps are the discharge alone.
+        let low = stage[0].min(stage[1]) * self.release_all;
+        if F > 1 && v.iter().fold(true, |all, &v| all & (v <= low as f32)) {
+            if *stage == [0.0; 2] {
+                return;
+            }
+            if low > STAGE_FLOOR {
+                for _ in 0..F {
+                    *stage = stage.map(|y| y * self.release);
+                }
+                return;
+            }
+        }
+        for &v in v {
+            self.charge(stage, f64::from(v));
+        }
+    }
+
+    /// Runs the kernel of the rate. Comparisons with factor 1 first, not a `match`: the
+    /// compiler then splits a caller's loop over `next` by the factor.
+    #[inline(always)]
+    fn feed(&mut self, block: &[f32]) {
+        let factor = self.rectifier.factor;
+        if factor < 2 {
+            self.run::<1>(block);
+        } else if factor < 4 {
+            self.run::<2>(block);
+        } else if factor < 8 {
+            self.run::<4>(block);
+        } else {
+            self.run::<8>(block);
+        }
+    }
+
+    #[inline(always)]
+    fn run<const F: usize>(&mut self, block: &[f32]) {
+        let mut stage = self.stage;
+        for &x in block {
+            let [v] = self.rectifier.push::<F, 1>(&[x]);
+            self.charge_all(&mut stage, &v);
+        }
+        self.stage = stage;
+        self.level = crate::finite_f32(self.gain[0] * stage[0] + self.gain[1] * stage[1]);
+    }
+
     /// A block; returns the reading at its end.
     pub fn process(&mut self, block: &[f32]) -> f32 {
-        for &x in block {
-            self.next(x);
+        // An empty block leaves the reading as it is: another denormal mode would round it anew.
+        if !block.is_empty() {
+            self.feed(block);
         }
         self.level
     }
@@ -387,6 +504,13 @@ impl Ppm {
             20.0 * self.level.log10()
         }
     }
+}
+
+/// The scalar reference of the tests: phase `p` of `history` (newest sample first).
+#[cfg(test)]
+pub(crate) fn rectified(taps: &Taps, p: usize, history: &[f32; TAPS]) -> f64 {
+    let v: f32 = taps.iter().zip(history).map(|(row, x)| row[p / 4][p % 4] * x).sum();
+    f64::from(v.abs().min(f32::MAX))
 }
 
 #[cfg(test)]
@@ -804,6 +928,121 @@ mod tests {
                 assert!(n < 48_000 * 40, "{kind:?} never reaches zero");
             }
             assert!(p.stage.iter().all(|&y| y == 0.0));
+        }
+    }
+    /// The discharge shortcut gives the bits of the single steps for phases right beside
+    /// every value that a stage falls through, and beside the floor.
+    #[test]
+    fn the_discharge_shortcut_is_exact_beside_the_stages() {
+        let ppm = Ppm::new(48_000.0, PpmType::Ebu);
+        let floor = STAGE_FLOOR / ppm.release.powi(8) * (1.0 - 5.0e-7); // falls just below it
+        for low in [0.0, floor, 1.0e-11, 0.3] {
+            for stage in [[low, low], [low, 0.4], [0.4, low]] {
+                for step in 0..=8 {
+                    let beside = (low * ppm.release.powi(step)) as f32;
+                    for ulps in -20..=20 {
+                        let v = [f32::from_bits(beside.to_bits().saturating_add_signed(ulps)); 8];
+                        let (mut got, mut want) = (stage, stage);
+                        ppm.charge_all(&mut got, &v);
+                        v.iter().for_each(|&v| ppm.charge(&mut want, f64::from(v)));
+                        assert_eq!(got.map(f64::to_bits), want.map(f64::to_bits), "{stage:?} {v:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn ref_ppm_run(rate: f32, kind: PpmType, blocks: &[&[f32]], reset_after: Option<usize>) -> Vec<u32> {
+        let eff = crate::rate::effective_rate(rate);
+        let factor = rectifier_factor(eff);
+        let detector_rate = f64::from(eff) * factor as f64;
+        let (db, seconds) = kind.return_time();
+        let lambda = f64::from(db) / f64::from(seconds) * std::f64::consts::LN_10 / 20.0;
+        let stages = kind.stages();
+        let steady: f64 = stages.iter().map(|&(w, tau)| w * settled(tau, lambda)).sum();
+        let taps = interpolator(factor);
+        let attack = stages.map(|(_, tau)| 1.0 - (-1.0 / (tau * detector_rate)).exp());
+        let gain = stages.map(|(w, _)| w / steady);
+        let release = (-lambda / detector_rate).exp();
+        let mut history = [0.0f32; TAPS];
+        let mut stage = [0.0f64; 2];
+        let mut level = 0.0f32;
+        let mut out = Vec::new();
+        for (bi, block) in blocks.iter().enumerate() {
+            if reset_after == Some(bi) {
+                history = [0.0; TAPS];
+                stage = [0.0; 2];
+                level = 0.0;
+            }
+            for &raw in *block {
+                let x = if raw.is_finite() { raw } else { 0.0 };
+                let step = |stage: &mut [f64; 2], v: f64| {
+                    for (y, a) in stage.iter_mut().zip(attack) {
+                        if v > *y {
+                            *y += (v - *y) * a;
+                        } else {
+                            *y *= release;
+                            if *y < STAGE_FLOOR {
+                                *y = 0.0;
+                            }
+                        }
+                    }
+                };
+                if factor == 1 {
+                    step(&mut stage, f64::from(x.abs()));
+                } else {
+                    history.copy_within(0..TAPS - 1, 1);
+                    history[0] = x;
+                    for p in 0..factor {
+                        step(&mut stage, rectified(&taps, p, &history));
+                    }
+                }
+                level = crate::finite_f32(gain[0] * stage[0] + gain[1] * stage[1]);
+            }
+            out.push(level.to_bits());
+        }
+        out
+    }
+
+    #[test]
+    fn fast_path_matches_scalar_reference_bit_for_bit() {
+        let mut seed = 0x1234_5678u32;
+        let mut next_f32 = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+        };
+        let mut sig = Vec::new();
+        sig.extend((0..128).map(|_| 0.0f32));
+        sig.extend((0..64).map(|_| 0.5f32));
+        sig.extend((0..200).map(|_| 0.0f32));
+        sig.extend([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0, 0.0]);
+        sig.extend((0..32).map(|n| if n % 3 == 0 { f32::MIN } else { f32::MAX }));
+        sig.extend((0..600).map(|_| next_f32()));
+        sig.extend((0..300).map(|_| 1.0e-12f32));
+        sig.extend((0..100).map(|_| 0.0f32));
+        let sizes = [0usize, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 37, 64, 65, 129, 256];
+        let mut blocks = Vec::new();
+        let mut at = 0usize;
+        for &sz in &sizes {
+            if at + sz <= sig.len() {
+                blocks.push(&sig[at..at + sz]);
+                at += sz;
+            }
+        }
+        blocks.push(&sig[at..]);
+        for rate in [48_000.0f32, 96_000.0, 192_000.0, 384_000.0] {
+            for kind in [PpmType::Ebu, PpmType::Din] {
+                let mut ppm = Ppm::new(rate, kind);
+                let mut got = Vec::new();
+                for (bi, b) in blocks.iter().enumerate() {
+                    if bi == 10 {
+                        ppm.reset();
+                    }
+                    got.push(ppm.process(b).to_bits());
+                }
+                let want = ref_ppm_run(rate, kind, &blocks, Some(10));
+                assert_eq!(got, want, "{rate} Hz {kind:?}");
+            }
         }
     }
 }
