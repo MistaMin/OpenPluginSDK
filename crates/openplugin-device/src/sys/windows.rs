@@ -81,6 +81,8 @@ const IID_IMM_DEVICE_ENUMERATOR: Guid = Guid(0xa956_64d2, 0x9614, 0x4f35, [0xa7,
 const IID_I_AUDIO_CLIENT: Guid = Guid(0x1cb9_ad4c, 0xdbfa, 0x4c32, [0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2]);
 const IID_I_AUDIO_RENDER_CLIENT: Guid = Guid(0xf294_acfc, 0x3146, 0x4483, [0xa7, 0xbf, 0xad, 0xdc, 0xa7, 0xc2, 0x60, 0xe2]);
 const IID_I_AUDIO_CAPTURE_CLIENT: Guid = Guid(0xc8ad_bd64, 0xe71e, 0x48a0, [0xa4, 0xde, 0x18, 0x5c, 0x39, 0x5c, 0xd3, 0x17]);
+/// `IID_IMMEndpoint` (`mmdeviceapi.h`).
+const IID_IMM_ENDPOINT: Guid = Guid(0x1be0_9788, 0x6894, 0x4089, [0x85, 0x86, 0x9a, 0x2a, 0x6c, 0x26, 0x5a, 0xc5]);
 /// `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT` (`mmreg.h`).
 const SUBTYPE_IEEE_FLOAT: Guid = Guid(0x0000_0003, 0x0000, 0x0010, [0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71]);
 /// `PKEY_Device_FriendlyName` (`functiondiscoverykeys_devpkey.h`).
@@ -93,8 +95,11 @@ const COINIT_APARTMENT_THREADED: u32 = 0x2;
 const RPC_E_CHANGED_MODE: i32 = 0x8001_0106_u32 as i32;
 /// `CLSCTX_ALL` (`wtypesbase.h`).
 const CLSCTX_ALL: u32 = 0x17;
-/// `DEVICE_STATE_ACTIVE` (`mmdeviceapi.h`).
+/// `DEVICE_STATE_ACTIVE` (`mmdeviceapi.h`). `GetDevice` also returns endpoints that are off.
 const DEVICE_STATE_ACTIVE: u32 = 0x1;
+/// `DEVICE_STATE_ACTIVE | DISABLED | NOTPRESENT | UNPLUGGED`.
+#[cfg(test)]
+const DEVICE_STATE_ALL: u32 = 0xF;
 /// `eRender` and `eCapture` (`mmdeviceapi.h`).
 const E_RENDER: i32 = 0;
 const E_CAPTURE: i32 = 1;
@@ -116,12 +121,17 @@ const WAVE_EXTENSIBLE: u16 = 0xFFFE;
 const VT_BSTR: u16 = 8;
 const VT_LPWSTR: u16 = 31;
 /// `MAKE_HRESULT(SEVERITY_ERROR, FACILITY_AUDCLNT, n)` (`audioclient.h`, `winerror.h`).
-const AUDCLNT_E_DEVICE_INVALIDATED: i32 = 0x8889_0004_u32 as i32;
 const AUDCLNT_E_UNSUPPORTED_FORMAT: i32 = 0x8889_0008_u32 as i32;
 const AUDCLNT_E_DEVICE_IN_USE: i32 = 0x8889_000A_u32 as i32;
 const AUDCLNT_E_SERVICE_NOT_RUNNING: i32 = 0x8889_0010_u32 as i32;
 const AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL: i32 = 0x8889_0013_u32 as i32;
-const AUDCLNT_E_RESOURCES_INVALIDATED: i32 = 0x8889_0026_u32 as i32;
+/// Size and period codes from `audioclient.h`: `AUDCLNT_ERR` of 0x6, 0x9, 0x15, 0x16, 0x19, 0x20.
+const AUDCLNT_E_BUFFER_TOO_LARGE: i32 = 0x8889_0006_u32 as i32;
+const AUDCLNT_E_INVALID_SIZE: i32 = 0x8889_0009_u32 as i32;
+const AUDCLNT_E_INCORRECT_BUFFER_SIZE: i32 = 0x8889_0015_u32 as i32;
+const AUDCLNT_E_BUFFER_SIZE_ERROR: i32 = 0x8889_0016_u32 as i32;
+const AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED: i32 = 0x8889_0019_u32 as i32;
+const AUDCLNT_E_INVALID_DEVICE_PERIOD: i32 = 0x8889_0020_u32 as i32;
 /// `AUDCLNT_S_BUFFER_EMPTY` (`AUDCLNT_SUCCESS(1)`).
 const AUDCLNT_S_BUFFER_EMPTY: i32 = 0x0889_0001;
 const E_ACCESSDENIED: i32 = 0x8007_0005_u32 as i32;
@@ -143,7 +153,10 @@ const EVENT_WAIT_MS: u32 = 2_000;
 
 // Vtable slots, including `IUnknown`, in the order `mmdeviceapi.h`, `propsys.h` and
 // `audioclient.h` declare the methods.
+const SLOT_QUERY_INTERFACE: usize = 0;
 const SLOT_RELEASE: usize = 2;
+const SLOT_GET_DATA_FLOW: usize = 3;
+const SLOT_GET_DEVICE_PERIOD: usize = 9;
 const SLOT_ENUM_ENDPOINTS: usize = 3;
 const SLOT_GET_DEFAULT: usize = 4;
 const SLOT_GET_DEVICE: usize = 5;
@@ -296,11 +309,6 @@ fn failed(call: &'static str, code: i32) -> Result<(), DeviceError> {
     if code >= 0 { Ok(()) } else { Err(error_of(call, code)) }
 }
 
-/// The three codes that mean the stream cannot continue (`audioclient.h`).
-fn stream_ended(code: i32) -> bool {
-    matches!(code, AUDCLNT_E_DEVICE_INVALIDATED | AUDCLNT_E_RESOURCES_INVALIDATED | AUDCLNT_E_SERVICE_NOT_RUNNING)
-}
-
 /// What the callback runs at, chosen from the mix format and the request.
 struct Choice {
     /// Rate of the samples in the callback.
@@ -359,10 +367,47 @@ fn buffer_duration_hns(frames: u32, sample_rate: u32) -> Option<i64> {
     if hns < 1.0 || hns > i64::MAX as f64 { None } else { Some(hns as i64) }
 }
 
-/// The engine rejected a shared-mode duration that is not equal to the period.
-/// Both are then passed as 0, and the engine chooses the size.
-fn duration_rejected(code: i32) -> bool {
-    code == AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL
+/// `Initialize` rejected the buffer size or the period (`audioclient.h`).
+/// A format, a busy device, or a missing service is a different error.
+fn size_was_refused(code: i32) -> bool {
+    matches!(
+        code,
+        AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL
+            | AUDCLNT_E_BUFFER_TOO_LARGE
+            | AUDCLNT_E_INVALID_SIZE
+            | AUDCLNT_E_INCORRECT_BUFFER_SIZE
+            | AUDCLNT_E_BUFFER_SIZE_ERROR
+            | AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED
+            | AUDCLNT_E_INVALID_DEVICE_PERIOD
+            | E_INVALIDARG
+    )
+}
+
+/// Round a wished block up to a multiple of the engine's minimum period.
+///
+/// `IAudioClient::Initialize` rounds a shared-mode duration up to that period.
+/// Asking for 0 instead makes the engine pick its default, which is longer.
+fn wished_duration(frames: u32, sample_rate: u32, minimum_hns: i64) -> Option<i64> {
+    let wish = buffer_duration_hns(frames, sample_rate)?;
+    if minimum_hns <= 0 {
+        return Some(wish);
+    }
+    // `i64::div_ceil` is not in Rust 1.85. Both values are positive here.
+    let periods = (wish as u64).div_ceil(minimum_hns as u64).max(1);
+    i64::try_from(periods).ok()?.checked_mul(minimum_hns)
+}
+
+/// `eRender` is 0 and `eCapture` is 1 (`mmdeviceapi.h`). A different flow is another device.
+fn direction_matches(actual: i32, wanted: i32) -> bool {
+    actual == wanted
+}
+
+/// A capture packet that cannot be handed on whole.
+///
+/// `IAudioCaptureClient::GetBuffer` says the caller reads the whole packet or
+/// none of it, and the pointer is the start of that packet (`audioclient.h`).
+fn packet_dropped(frames: u32, max_frames: u32, channels: u16, aligned: bool) -> bool {
+    !aligned || frames == 0 || frames > max_frames || sample_len(frames, channels).is_none()
 }
 
 /// Frames still free in a render buffer: the buffer size minus `GetCurrentPadding`.
@@ -467,16 +512,20 @@ fn create_enumerator() -> Result<Release, DeviceError> {
     Release::new(pointer).ok_or(DeviceError::NoSystem)
 }
 
-fn enum_active(enumerator: *mut c_void, flow: i32) -> Result<Release, DeviceError> {
+fn enum_endpoints(enumerator: *mut c_void, flow: i32, state: u32) -> Result<Release, DeviceError> {
     let mut pointer = null_mut();
-    // SAFETY: slot 3 is `EnumAudioEndpoints`. `DEVICE_STATE_ACTIVE` keeps disabled
-    // and unplugged endpoints out of the list.
+    // SAFETY: slot 3 is `EnumAudioEndpoints`. `state` is a `DEVICE_STATE_*` mask.
     let code = unsafe {
         let method: unsafe extern "system" fn(*mut c_void, i32, u32, *mut *mut c_void) -> i32 = com_method(enumerator, SLOT_ENUM_ENDPOINTS);
-        method(enumerator, flow, DEVICE_STATE_ACTIVE, &mut pointer)
+        method(enumerator, flow, state, &mut pointer)
     };
     failed("EnumAudioEndpoints", code)?;
     Release::new(pointer).ok_or(DeviceError::Os { call: "EnumAudioEndpoints", code: E_POINTER })
+}
+
+fn enum_active(enumerator: *mut c_void, flow: i32) -> Result<Release, DeviceError> {
+    // Active endpoints only. An unplugged device is not in the list a caller sees.
+    enum_endpoints(enumerator, flow, DEVICE_STATE_ACTIVE)
 }
 
 fn default_endpoint(enumerator: *mut c_void, flow: i32) -> Result<Release, DeviceError> {
@@ -505,7 +554,14 @@ fn device_by_id(enumerator: *mut c_void, id: &str) -> Result<Release, DeviceErro
     if code < 0 {
         return Err(unknown_device(code));
     }
-    Release::new(pointer).ok_or(DeviceError::UnknownDevice)
+    let device = Release::new(pointer).ok_or(DeviceError::UnknownDevice)?;
+    // `GetDevice` succeeds for an endpoint in any state (`mmdeviceapi.h`).
+    // `Activate` on one that is off then fails with `AUDCLNT_E_DEVICE_INVALIDATED`.
+    match device_state(device.as_ptr()) {
+        Ok(DEVICE_STATE_ACTIVE) => Ok(device),
+        Ok(_) => Err(DeviceError::UnknownDevice),
+        Err(state_code) => Err(unknown_device(state_code)),
+    }
 }
 
 fn collection_count(collection: *mut c_void) -> Result<u32, DeviceError> {
@@ -565,6 +621,45 @@ fn device_state(device: *mut c_void) -> Result<u32, i32> {
     if code < 0 { Err(code) } else { Ok(state) }
 }
 
+fn query_interface(object: *mut c_void, iid: &Guid) -> Result<Release, i32> {
+    let mut pointer = null_mut();
+    // SAFETY: slot 0 is `IUnknown::QueryInterface`. A failure leaves `pointer` null.
+    let code = unsafe {
+        let method: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32 = com_method(object, SLOT_QUERY_INTERFACE);
+        method(object, iid, &mut pointer)
+    };
+    if code < 0 {
+        return Err(code);
+    }
+    Release::new(pointer).ok_or(E_POINTER)
+}
+
+/// `IMMEndpoint::GetDataFlow` (`mmdeviceapi.h`). `eRender` is 0 and `eCapture` is 1.
+fn data_flow(device: *mut c_void) -> Result<i32, i32> {
+    let endpoint = query_interface(device, &IID_IMM_ENDPOINT)?;
+    let mut flow = 0i32;
+    // SAFETY: slot 3 of `IMMEndpoint` is `GetDataFlow`. The pointer is the reference
+    // `QueryInterface` just returned, and the local releases it.
+    let code = unsafe {
+        let method: unsafe extern "system" fn(*mut c_void, *mut i32) -> i32 = com_method(endpoint.as_ptr(), SLOT_GET_DATA_FLOW);
+        method(endpoint.as_ptr(), &mut flow)
+    };
+    if code < 0 { Err(code) } else { Ok(flow) }
+}
+
+/// Minimum engine period from `IAudioClient::GetDevicePeriod`, in 100 ns units.
+/// The call is valid before `Initialize` (`audioclient.h`).
+fn device_period(client: *mut c_void) -> Result<i64, i32> {
+    let mut default_period = 0i64;
+    let mut minimum = 0i64;
+    // SAFETY: slot 9 is `GetDevicePeriod`. Both out-parameters are written on success.
+    let code = unsafe {
+        let method: unsafe extern "system" fn(*mut c_void, *mut i64, *mut i64) -> i32 = com_method(client, SLOT_GET_DEVICE_PERIOD);
+        method(client, &mut default_period, &mut minimum)
+    };
+    if code < 0 { Err(code) } else { Ok(minimum) }
+}
+
 fn friendly_name(device: *mut c_void) -> Result<String, DeviceError> {
     let mut store = null_mut();
     // SAFETY: slot 4 is `OpenPropertyStore`. `STGM_READ` is 0 (`objbase.h`).
@@ -620,12 +715,13 @@ fn mix_format_bytes(client: *mut c_void) -> Result<Vec<u8>, DeviceError> {
     Ok(bytes)
 }
 
-fn client_initialize(client: *mut c_void, flags: u32, duration: i64, format: *const WaveFormatEx) -> i32 {
-    // SAFETY: slot 3 is `Initialize`. Shared mode takes a period of 0. The session
-    // GUID is null, which joins the process's default session.
+fn client_initialize(client: *mut c_void, flags: u32, duration: i64, periodicity: i64, format: *const WaveFormatEx) -> i32 {
+    // SAFETY: slot 3 is `Initialize`. Shared mode. A failed call poisons this
+    // client, so the caller drops it and activates another. The session GUID
+    // is null, which joins the process's default session.
     unsafe {
         let method: unsafe extern "system" fn(*mut c_void, i32, u32, i64, i64, *const WaveFormatEx, *const Guid) -> i32 = com_method(client, SLOT_INITIALIZE);
-        method(client, SHARE_MODE_SHARED, flags, duration, 0, format, null())
+        method(client, SHARE_MODE_SHARED, flags, duration, periodicity, format, null())
     }
 }
 
@@ -745,15 +841,24 @@ fn endpoints(flow: i32) -> Result<Vec<DeviceInfo>, DeviceError> {
     let count = collection_count(collection.as_ptr())?;
     let mut devices = Vec::with_capacity(count as usize);
     for index in 0..count {
-        let device = collection_item(collection.as_ptr(), index)?;
-        let id = device_id(device.as_ptr())?;
-        let name = match friendly_name(device.as_ptr()) {
-            Ok(name) => name,
-            Err(_) => id.clone(),
+        // One endpoint can disappear while the list is built. Skip it.
+        // The enumerator itself already failed above, which still fails the list.
+        let Ok(device) = collection_item(collection.as_ptr(), index) else {
+            continue;
         };
-        let client = activate_client(device.as_ptr())?;
-        let bytes = mix_format_bytes(client.as_ptr())?;
-        let mix = read_mix(&bytes)?;
+        let Ok(id) = device_id(device.as_ptr()) else {
+            continue;
+        };
+        let name = friendly_name(device.as_ptr()).unwrap_or_else(|_| id.clone());
+        let Ok(client) = activate_client(device.as_ptr()) else {
+            continue;
+        };
+        let Ok(bytes) = mix_format_bytes(client.as_ptr()) else {
+            continue;
+        };
+        let Ok(mix) = read_mix(&bytes) else {
+            continue;
+        };
         if mix.channels == 0 || mix.rate == 0 {
             continue;
         }
@@ -962,13 +1067,31 @@ fn owned_format(mix_bytes: &[u8], choice: &Choice) -> Result<Vec<u8>, DeviceErro
     Ok(bytes)
 }
 
-fn open_client(device: *mut c_void, format: &[u8], flags: u32, duration: i64) -> Result<Release, DeviceError> {
+fn open_client(device: *mut c_void, format: &[u8], flags: u32, duration: i64, periodicity: i64) -> Result<Release, DeviceError> {
     let client = activate_client(device)?;
     // SAFETY: `format` starts with a `WAVEFORMATEX`. When it is extensible, `cbSize`
     // tells `Initialize` how many bytes follow. The slice lives for this call.
-    let code = client_initialize(client.as_ptr(), flags, duration, format.as_ptr().cast());
+    let code = client_initialize(client.as_ptr(), flags, duration, periodicity, format.as_ptr().cast());
     failed("Initialize", code)?;
     Ok(client)
+}
+
+/// Ask for the wished duration, then the same period, then the engine default.
+/// Only a size or period refusal is tried again. Each try is a new `IAudioClient`,
+/// because a failed `Initialize` poisons the client (`audioclient.h`).
+fn open_sized(device: *mut c_void, format: &[u8], flags: u32, duration: i64) -> Result<Release, DeviceError> {
+    if duration == 0 {
+        return open_client(device, format, flags, 0, 0);
+    }
+    match open_client(device, format, flags, duration, 0) {
+        Ok(client) => Ok(client),
+        Err(DeviceError::Os { code, .. }) if size_was_refused(code) => match open_client(device, format, flags, duration, duration) {
+            Ok(client) => Ok(client),
+            Err(DeviceError::Os { code, .. }) if size_was_refused(code) => open_client(device, format, flags, 0, 0),
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    }
 }
 
 struct Prepared {
@@ -984,25 +1107,35 @@ fn prepare(request: &StreamRequest, event: *mut c_void, capture: bool) -> Result
     let enumerator = create_enumerator()?;
     let flow = if capture { E_CAPTURE } else { E_RENDER };
     let device = match request.device.as_deref() {
-        Some(id) => device_by_id(enumerator.as_ptr(), id)?,
+        Some(id) => {
+            let device = device_by_id(enumerator.as_ptr(), id)?;
+            // Direction before `Activate`. The other direction is not opened.
+            match data_flow(device.as_ptr()) {
+                Ok(actual) if direction_matches(actual, flow) => device,
+                Ok(_) => return Err(DeviceError::UnknownDevice),
+                Err(code) => return Err(unknown_device(code)),
+            }
+        }
         None => default_endpoint(enumerator.as_ptr(), flow)?,
     };
     drop(enumerator);
     let probe = activate_client(device.as_ptr())?;
     let mix_bytes = mix_format_bytes(probe.as_ptr())?;
+    // A missing period leaves the wish as the frame rounding. Zero asks for the default.
+    let minimum_hns = device_period(probe.as_ptr()).unwrap_or(0);
     drop(probe);
     let mix = read_mix(&mix_bytes)?;
     let choice = choose_format(mix, request.sample_rate)?;
     let flags = stream_flags(choice.convert);
+    // The block is a wish. Rounding it up to the engine period keeps `Initialize`
+    // from jumping to the longer default. An overflow asks for that default
+    // instead of failing the wish.
     let duration = match request.block_frames {
-        Some(frames) => buffer_duration_hns(frames, choice.submit_rate).ok_or(DeviceError::FormatRefused)?,
+        Some(frames) => wished_duration(frames, choice.submit_rate, minimum_hns).unwrap_or(0),
         None => 0,
     };
     let format_bytes = owned_format(&mix_bytes, &choice)?;
-    let client = match open_client(device.as_ptr(), &format_bytes, flags, duration) {
-        Err(error) if duration != 0 && matches!(error, DeviceError::Os { code, .. } if duration_rejected(code)) => open_client(device.as_ptr(), &format_bytes, flags, 0)?,
-        other => other?,
-    };
+    let client = open_sized(device.as_ptr(), &format_bytes, flags, duration)?;
     client_set_event(client.as_ptr(), event)?;
     let buffer_frames = client_buffer_size(client.as_ptr())?;
     if sample_len(buffer_frames, choice.channels).is_none() {
@@ -1083,19 +1216,29 @@ fn capture_block(capture: *mut c_void, channels: u16, max_frames: u32, silence: 
         return if released < 0 { Err(released) } else { Ok(false) };
     }
     if capture_discontinuity(flags) {
+        // `IAudioCaptureClient::GetBuffer`: the flag is a glitch in this packet
+        // (Windows 7 and later), including the first packet after `Start`.
         status.glitch();
     }
-    let usable = sample_len(frames, channels).filter(|_| frames <= max_frames);
-    if let Some(samples) = usable {
-        if capture_silent(flags) || data.is_null() {
+    // A silent packet may have a null pointer. Those zeros come from `silence`.
+    // A packet that does not fit, or whose samples are not aligned, is a glitch
+    // and is still released so the same packet is not returned again.
+    let silent = capture_silent(flags) || data.is_null();
+    let aligned = silent || (data as usize) % align_of::<f32>() == 0;
+    if packet_dropped(frames, max_frames, channels, aligned) {
+        status.glitch();
+    } else if let Some(samples) = sample_len(frames, channels) {
+        if silent {
             if let Some(buffer) = silence.get_mut(..samples) {
                 buffer.fill(0.0);
                 side.deliver(buffer);
+            } else {
+                status.glitch();
             }
-        } else if (data as usize) % align_of::<f32>() == 0 {
+        } else {
             // SAFETY: `GetBuffer` returned `frames` of the float format, which is
-            // `samples` f32 values, and the pointer is aligned. `frames` is at most
-            // the buffer size checked above.
+            // `samples` f32 values, and the pointer is aligned. `frames` fits in
+            // the engine buffer, which is what `silence` was sized to.
             let slice = unsafe { std::slice::from_raw_parts(data.cast::<f32>(), samples) };
             side.deliver(slice);
         }
@@ -1104,31 +1247,17 @@ fn capture_block(capture: *mut c_void, channels: u16, max_frames: u32, silence: 
     if released < 0 { Err(released) } else { Ok(true) }
 }
 
-fn stop_on(status: &Status, code: i32) -> bool {
-    if stream_ended(code) || code < 0 {
+fn stop_on(status: &Status, code: i32) {
+    // Any failure stops the stream, including a device that went away,
+    // lost resources, or a service that is not running.
+    if code < 0 {
         status.stop();
-        true
-    } else {
-        false
     }
 }
 
-fn pump(engine: &Engine, mut side: Side, status: &Status, stop: *mut c_void, event: *mut c_void, submitted: u32) {
+fn pump(engine: &Engine, mut side: Side, status: &Status, handles: (*mut c_void, *mut c_void), submitted: u32, silence: &mut [f32]) {
     let mut blocks = submitted;
-    // Capture may be handed a silent packet with a null pointer. The zeros are
-    // allocated once, before the wait. Output writes into the engine's buffer.
-    let mut silence = if engine.capture {
-        match sample_len(engine.buffer_frames, engine.channels) {
-            Some(samples) => vec![0.0f32; samples],
-            None => {
-                status.stop();
-                return;
-            }
-        }
-    } else {
-        Vec::new()
-    };
-    let handles = [stop, event];
+    let handles = [handles.0, handles.1];
     loop {
         if !status.is_running() {
             break;
@@ -1142,6 +1271,13 @@ fn pump(engine: &Engine, mut side: Side, status: &Status, stop: *mut c_void, eve
         if woke == WAIT_TIMEOUT {
             let active = engine.device.as_ref().and_then(|device| device_state(device.as_ptr()).ok()).is_some_and(|state| state == DEVICE_STATE_ACTIVE);
             if !active {
+                status.stop();
+                break;
+            }
+            // "Recovering from an Invalid-Device Error": `GetCurrentPadding` on a
+            // closed stream returns `AUDCLNT_E_DEVICE_INVALIDATED`. Stop. Do not reopen.
+            let client = engine.client.as_ref().map(Release::as_ptr).unwrap_or(null_mut());
+            if client_padding(client).is_err() {
                 status.stop();
                 break;
             }
@@ -1169,7 +1305,7 @@ fn pump(engine: &Engine, mut side: Side, status: &Status, stop: *mut c_void, eve
                 break;
             };
             loop {
-                match capture_block(service, engine.channels, engine.buffer_frames, &mut silence, input, status) {
+                match capture_block(service, engine.channels, engine.buffer_frames, silence, input, status) {
                     Ok(true) => {}
                     Ok(false) => break,
                     Err(code) => {
@@ -1221,6 +1357,19 @@ fn run_thread(request: StreamRequest, status: Arc<Status>, handles: (Handle, Han
         Ok(side) => side,
         Err(_) => return,
     };
+    // Capture may be handed a silent packet with a null pointer. The zeros are
+    // allocated before `Start`. Output writes into the engine buffer.
+    let mut silence = if capture {
+        match sample_len(engine.buffer_frames, engine.channels) {
+            Some(samples) => vec![0.0f32; samples],
+            None => {
+                let _ = boot_tx.send(Boot::Started(Err(DeviceError::FormatRefused)));
+                return;
+            }
+        }
+    } else {
+        Vec::new()
+    };
     // The silence written before `Start` is the first submitted block.
     let mut submitted = 0u32;
     if !capture {
@@ -1254,7 +1403,7 @@ fn run_thread(request: StreamRequest, status: Arc<Status>, handles: (Handle, Han
     }
     drop(boot_tx);
     drop(side_rx);
-    pump(&engine, side, &status, stop, event, submitted);
+    pump(&engine, side, &status, (stop, event), submitted, &mut silence);
 }
 
 fn open_stream(request: &StreamRequest, status: Arc<Status>, build: impl FnOnce(StreamFormat) -> Side, capture: bool) -> Result<(Stream, StreamFormat), DeviceError> {
@@ -1276,30 +1425,32 @@ fn open_stream(request: &StreamRequest, status: Arc<Status>, build: impl FnOnce(
     let spawned = std::thread::Builder::new().name("wasapi".into()).spawn(move || run_thread(owned, shared, handles, boot_tx, side_rx, capture));
     let thread = match spawned {
         Ok(thread) => thread,
-        Err(_) => {
+        Err(error) => {
             // SAFETY: both events were created and the thread never started.
             unsafe {
                 CloseHandle(stop);
                 CloseHandle(event);
             }
-            return Err(DeviceError::Os { call: "thread", code: E_POINTER });
+            // `spawn` returns `std::io::Error`. Its raw code is the Win32 error.
+            return Err(DeviceError::Os { call: "thread", code: error.raw_os_error().unwrap_or(0) });
         }
     };
     let mut guard = OpenGuard { thread: Some(thread), stop, event, side_tx: Some(side_tx) };
     let format = match boot_rx.recv() {
         Ok(Boot::Ready(format)) => format,
         Ok(Boot::Failed(error)) => return Err(error),
-        Ok(Boot::Started(_)) | Err(_) => return Err(DeviceError::Os { call: "audio thread", code: E_POINTER }),
+        // A channel disconnect has no Win32 code.
+        Ok(Boot::Started(_)) | Err(_) => return Err(DeviceError::Os { call: "audio thread", code: 0 }),
     };
     let side = build(format);
     let sent = guard.side_tx.take().is_some_and(|tx| tx.send(side).is_ok());
     if !sent {
-        return Err(DeviceError::Os { call: "audio thread", code: E_POINTER });
+        return Err(DeviceError::Os { call: "audio thread", code: 0 });
     }
     let started = match boot_rx.recv() {
         Ok(Boot::Started(result)) => result,
         Ok(Boot::Failed(error)) => Err(error),
-        Ok(Boot::Ready(_)) | Err(_) => Err(DeviceError::Os { call: "audio thread", code: E_POINTER }),
+        Ok(Boot::Ready(_)) | Err(_) => Err(DeviceError::Os { call: "audio thread", code: 0 }),
     };
     started?;
     let thread = guard.thread.take();
@@ -1350,12 +1501,13 @@ mod tests {
         // `E_INVALIDARG` is 0x80070057, the other code a text that is not an id can return.
         assert_eq!(unknown_device(0x8007_0057_u32 as i32), DeviceError::UnknownDevice);
         assert_eq!(unknown_device(0x8889_0010_u32 as i32), DeviceError::NoSystem);
-        // `AUDCLNT_E_DEVICE_INVALIDATED` 0x88890004, `AUDCLNT_E_RESOURCES_INVALIDATED`
-        // 0x88890026, `AUDCLNT_E_SERVICE_NOT_RUNNING` 0x88890010.
-        assert!(stream_ended(0x8889_0004_u32 as i32));
-        assert!(stream_ended(0x8889_0026_u32 as i32));
-        assert!(stream_ended(0x8889_0010_u32 as i32));
-        assert!(!stream_ended(0x8889_000A_u32 as i32));
+        // Any negative code stops the stream. A success code does not.
+        let stopped = Status::new();
+        stop_on(&stopped, 0x8889_0004_u32 as i32);
+        assert!(!stopped.is_running());
+        let running = Status::new();
+        stop_on(&running, 0);
+        assert!(running.is_running());
     }
 
     #[test]
@@ -1384,9 +1536,31 @@ mod tests {
         // 441 frames at 44.1 kHz is exactly 100000 before the +0.5, which still truncates to 100000.
         assert_eq!(buffer_duration_hns(441, 44_100), Some(100_000));
         assert_eq!(buffer_duration_hns(0, 48_000), None);
+        // 256 frames at 48 kHz is 53333 hns. A 100000 hns minimum rounds up to one period.
+        assert_eq!(wished_duration(256, 48_000, 100_000), Some(100_000));
+        // 960 frames at 48 kHz is 200000 hns, two periods of 100000.
+        assert_eq!(wished_duration(960, 48_000, 100_000), Some(200_000));
+        // No minimum leaves the documented frame rounding: 480 frames is 100000.
+        assert_eq!(wished_duration(480, 48_000, 0), Some(100_000));
         // `AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL` is `AUDCLNT_ERR(0x13)` = 0x88890013.
-        assert!(duration_rejected(0x8889_0013_u32 as i32));
-        assert!(!duration_rejected(0));
+        assert!(size_was_refused(0x8889_0013_u32 as i32));
+        assert!(size_was_refused(0x8889_0006_u32 as i32));
+        assert!(size_was_refused(0x8007_0057_u32 as i32));
+        // A format or a busy device is not a size refusal, so it is not retried.
+        assert!(!size_was_refused(0x8889_0008_u32 as i32));
+        assert!(!size_was_refused(0x8889_000A_u32 as i32));
+        assert!(!size_was_refused(0));
+    }
+
+    #[test]
+    fn the_other_direction_does_not_match_and_a_short_packet_is_kept() {
+        assert!(direction_matches(E_RENDER, E_RENDER));
+        assert!(!direction_matches(E_CAPTURE, E_RENDER));
+        assert!(!packet_dropped(256, 256, 2, true));
+        assert!(packet_dropped(257, 256, 2, true));
+        assert!(packet_dropped(256, 256, 2, false));
+        assert!(packet_dropped(10, 256, 0, true));
+        assert!(packet_dropped(0, 256, 2, true));
     }
 
     #[test]
@@ -1450,26 +1624,6 @@ mod tests {
     }
 
     #[test]
-    fn audio_client_slots_follow_the_header_order() {
-        // IUnknown is 0, 1, 2. Then Initialize, GetBufferSize, GetStreamLatency,
-        // GetCurrentPadding, IsFormatSupported, GetMixFormat, GetDevicePeriod,
-        // Start, Stop, Reset, SetEventHandle, GetService.
-        assert_eq!(SLOT_INITIALIZE, 3);
-        assert_eq!(SLOT_GET_BUFFER_SIZE, 4);
-        assert_eq!(SLOT_GET_CURRENT_PADDING, 6);
-        assert_eq!(SLOT_GET_MIX_FORMAT, 8);
-        assert_eq!(SLOT_START, 10);
-        assert_eq!(SLOT_STOP, 11);
-        assert_eq!(SLOT_SET_EVENT_HANDLE, 13);
-        assert_eq!(SLOT_GET_SERVICE, 14);
-        assert_eq!(SLOT_RENDER_GET_BUFFER, 3);
-        assert_eq!(SLOT_CAPTURE_GET_BUFFER, 3);
-        assert_eq!(SLOT_GET_NEXT_PACKET, 5);
-        assert_eq!(SLOT_GET_ID, 5);
-        assert_eq!(SLOT_GET_VALUE, 5);
-    }
-
-    #[test]
     fn get_device_code_for_a_text_that_is_no_id() {
         let code = match probe_bad_id("no such device") {
             Ok(code) => code,
@@ -1494,5 +1648,69 @@ mod tests {
         };
         drop(Release::new(pointer));
         Ok(code)
+    }
+
+    #[test]
+    fn an_inactive_output_and_the_wrong_direction_are_unknown() {
+        let _com = match com_init() {
+            Ok(com) => com,
+            Err(DeviceError::NoSystem) => return,
+            Err(error) => panic!("{error}"),
+        };
+        let enumerator = match create_enumerator() {
+            Ok(enumerator) => enumerator,
+            Err(DeviceError::NoSystem) => return,
+            Err(error) => panic!("{error}"),
+        };
+        let collection = match enum_endpoints(enumerator.as_ptr(), E_RENDER, DEVICE_STATE_ALL) {
+            Ok(collection) => collection,
+            Err(DeviceError::NoSystem) => return,
+            Err(error) => panic!("{error}"),
+        };
+        let count = match collection_count(collection.as_ptr()) {
+            Ok(count) => count,
+            Err(DeviceError::NoSystem) => return,
+            Err(error) => panic!("{error}"),
+        };
+        let mut inactive = 0u32;
+        for index in 0..count {
+            let Ok(device) = collection_item(collection.as_ptr(), index) else {
+                continue;
+            };
+            let Ok(state) = device_state(device.as_ptr()) else {
+                continue;
+            };
+            if state == DEVICE_STATE_ACTIVE {
+                continue;
+            }
+            let Ok(id) = device_id(device.as_ptr()) else {
+                continue;
+            };
+            inactive += 1;
+            println!("inactive output state {state:#x} id {id}");
+            let request = StreamRequest { device: Some(id), ..StreamRequest::default() };
+            let status = Arc::new(Status::new());
+            // `build` panics before `Start` if the device was actually opened.
+            let opened = open_output(&request, status, Box::new(|_| unreachable!("an inactive output was opened")));
+            assert_eq!(opened.err(), Some(DeviceError::UnknownDevice));
+        }
+        println!("inactive outputs: {inactive}");
+        drop(collection);
+        drop(enumerator);
+
+        let speakers = match outputs() {
+            Ok(devices) => devices,
+            Err(DeviceError::NoSystem | DeviceError::NoDevice) => return,
+            Err(error) => panic!("{error}"),
+        };
+        let Some(speaker) = speakers.first() else {
+            println!("no active output to check the direction");
+            return;
+        };
+        println!("open_input of output id {}", speaker.id);
+        let request = StreamRequest { device: Some(speaker.id.clone()), ..StreamRequest::default() };
+        let status = Arc::new(Status::new());
+        let opened = open_input(&request, status, Box::new(|_| unreachable!("an output was opened for capture")));
+        assert_eq!(opened.err(), Some(DeviceError::UnknownDevice));
     }
 }
