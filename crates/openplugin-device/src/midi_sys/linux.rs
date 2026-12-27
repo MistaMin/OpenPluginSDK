@@ -9,7 +9,7 @@ use std::ffi::{c_long, CStr, c_void};
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-use crate::midi::{Inbox, alsa_connect_error, is_alsa_input, is_alsa_sysex, unique_names};
+use crate::midi::{Inbox, accept_alsa_event, alsa_connect_error, is_alsa_input, unique_names};
 use crate::stream::Status;
 use crate::{DeviceError, MidiPort};
 
@@ -346,7 +346,10 @@ fn reader(api: Alsa, seq: *mut c_void, parser: *mut c_void, stop: i32, mut inbox
 }
 
 fn drain(api: &Alsa, seq: *mut c_void, parser: *mut c_void, inbox: &mut Inbox, client: u8, port: u8) {
-    for _ in 0..256 {
+    // alsa-lib keeps events in its own buffer after `poll` has seen the fd.
+    // A cap would leave a note-off there until some later wake-up. Drain
+    // until the buffer is empty, or the input has stopped.
+    while inbox.is_connected() {
         // SAFETY: `seq` is the open sequencer. `event` is set on success and
         // freed before the next call, including its variable-length data.
         let pending = unsafe { (api.event_pending)(seq, 1) };
@@ -354,11 +357,14 @@ fn drain(api: &Alsa, seq: *mut c_void, parser: *mut c_void, inbox: &mut Inbox, c
             return;
         }
         let mut event = std::ptr::null_mut();
+        // SAFETY: `seq` is open. On success `event` points at an event that
+        // is freed below, including its variable-length data.
         let status = unsafe { (api.event_input)(seq, &mut event) };
         if status < 0 || event.is_null() {
             return;
         }
         deliver(api, parser, inbox, event, client, port);
+        // SAFETY: `event` was returned by snd_seq_event_input just above.
         unsafe { (api.free_event)(event) };
     }
 }
@@ -374,24 +380,24 @@ fn deliver(api: &Alsa, parser: *mut c_void, inbox: &mut Inbox, event: *mut SeqEv
     if view.source.client != client || view.source.port != port {
         return;
     }
-    // A system exclusive is not delivered. Skipping it before the decoder
-    // keeps a long one from coming back as data bytes for the running status.
-    if is_alsa_sysex(view.type_) {
-        return;
-    }
-    let mut buffer = [0u8; 256];
-    // SAFETY: `parser` decodes into `buffer`, whose length is passed. A
-    // negative count is an error and is not turned into a slice. The length
-    // argument is C `long` (seq_midi_event.h).
-    let count = unsafe { (api.midi_decode)(parser, buffer.as_mut_ptr(), buffer.len() as c_long, event) };
-    if count >= 1 {
-        let count = count as usize;
-        if count <= buffer.len() {
-            inbox.push(&buffer[..count]);
+    // System exclusive is refused before the decoder. A long one does not fit
+    // the buffer, and a later piece would come back as running status.
+    accept_alsa_event(view.type_, || {
+        let mut buffer = [0u8; 256];
+        // SAFETY: `parser` decodes into `buffer`, whose length is passed. A
+        // negative count is an error and is not turned into a slice. The length
+        // argument is C `long` (seq_midi_event.h).
+        let count = unsafe { (api.midi_decode)(parser, buffer.as_mut_ptr(), buffer.len() as c_long, event) };
+        if count >= 1 {
+            let count = count as usize;
+            if count <= buffer.len() {
+                inbox.push(&buffer[..count]);
+            }
+        } else if count < 0 {
+            // SAFETY: `parser` is the decoder created for this thread.
+            unsafe { (api.midi_reset)(parser) };
         }
-    } else if count < 0 {
-        unsafe { (api.midi_reset)(parser) };
-    }
+    });
 }
 
 /// The sequencer and the decoder. The reader thread is their only user
@@ -463,6 +469,10 @@ pub(crate) struct MidiInput {
 unsafe impl Send for MidiInput {}
 
 impl MidiInput {
+    pub(crate) fn running(&self) -> bool {
+        self.status.is_running()
+    }
+
     pub(crate) fn is_connected(&self) -> bool {
         self.status.is_running()
     }

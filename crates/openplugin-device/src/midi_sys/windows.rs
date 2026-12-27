@@ -7,7 +7,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use crate::midi::{Inbox, Slot, data_len, unique_names};
+use crate::midi::{Inbox, Slot, data_len, unique_names, windows_input_present};
 use crate::stream::Status;
 use crate::{DeviceError, MidiPort};
 
@@ -18,6 +18,11 @@ const MMSYSERR_ALLOCATED: u32 = 4;
 const MMSYSERR_NODRIVER: u32 = 6;
 const CALLBACK_FUNCTION: u32 = 0x0003_0000;
 const MAX_DEVICES: u32 = 256;
+/// mmddk.h: `DRV_RESERVED` is 0x800. These are `+ 12` and `+ 13`.
+const DRV_QUERYDEVICEINTERFACE: u32 = 0x80C;
+const DRV_QUERYDEVICEINTERFACESIZE: u32 = 0x80D;
+/// A device-interface path longer than this is treated as a failed query.
+const MAX_INTERFACE_BYTES: u32 = 1024;
 
 #[repr(C, packed)]
 struct MidiInCapsW {
@@ -43,6 +48,7 @@ unsafe extern "system" {
     fn midiInStart(handle: *mut c_void) -> u32;
     fn midiInStop(handle: *mut c_void) -> u32;
     fn midiInReset(handle: *mut c_void) -> u32;
+    fn midiInMessage(handle: *mut c_void, message: u32, param1: usize, param2: usize) -> u32;
 }
 
 fn map_mm(call: &'static str, code: u32) -> DeviceError {
@@ -62,23 +68,59 @@ fn short_message(word: u32) -> Option<(usize, [u8; 3])> {
     Some((extra as usize + 1, [raw[0], raw[1], raw[2]]))
 }
 
-fn wide_name(chars: &[u16]) -> String {
+fn wide_text(chars: &[u16]) -> String {
     let end = chars.iter().position(|unit| *unit == 0).unwrap_or(chars.len());
-    let text = String::from_utf16_lossy(&chars[..end]);
+    String::from_utf16_lossy(&chars[..end])
+}
+
+fn wide_name(chars: &[u16]) -> String {
+    let text = wide_text(chars);
     if text.is_empty() { "MIDI".to_string() } else { text }
+}
+
+/// The Plug and Play interface path, or nothing when the query fails.
+/// A missing path falls back to the name and its counter.
+fn device_interface(index: u32) -> Option<String> {
+    // The device number is cast to HMIDIIN. mmddk.h and midiInMessage:
+    // DRV_QUERYDEVICEINTERFACESIZE writes a byte count, including the null.
+    let handle = index as usize as *mut c_void;
+    let mut bytes = 0u32;
+    // SAFETY: `bytes` is a live u32. The message is handled by winmm and is
+    // not sent to the driver (Microsoft, "Obtaining a Device Interface Name").
+    let status = unsafe { midiInMessage(handle, DRV_QUERYDEVICEINTERFACESIZE, &mut bytes as *mut u32 as usize, 0) };
+    if status != 0 || !(2..=MAX_INTERFACE_BYTES).contains(&bytes) || bytes % 2 != 0 {
+        return None;
+    }
+    let mut units = vec![0u16; bytes as usize / 2];
+    // SAFETY: `units` is `bytes` long, the size just returned. The message
+    // writes a null-terminated UTF-16 interface path (mmddk.h 0x80C).
+    let status = unsafe { midiInMessage(handle, DRV_QUERYDEVICEINTERFACE, units.as_mut_ptr() as usize, bytes as usize) };
+    if status != 0 {
+        return None;
+    }
+    let text = wide_text(&units);
+    if text.is_empty() { None } else { Some(text) }
 }
 
 struct Listed {
     id: String,
     name: String,
     index: u32,
+    interface: Option<String>,
 }
 
-fn ports() -> Result<Vec<Listed>, DeviceError> {
+struct Scan {
+    ports: Vec<Listed>,
+    /// The count was above zero and every caps call failed.
+    unread: bool,
+}
+
+fn scan() -> Result<Scan, DeviceError> {
     // SAFETY: midiInGetNumDevs has no arguments (mmeapi.h).
     let count = unsafe { midiInGetNumDevs() }.min(MAX_DEVICES);
     let mut names = Vec::with_capacity(count as usize);
     let mut indexes = Vec::with_capacity(count as usize);
+    let mut paths = Vec::with_capacity(count as usize);
     for index in 0..count {
         let mut caps = MidiInCapsW { mid: 0, pid: 0, driver_version: 0, name: [0; 32], support: 0 };
         // SAFETY: `caps` is a MIDIINCAPSW of the size the header packs to 76.
@@ -91,11 +133,24 @@ fn ports() -> Result<Vec<Listed>, DeviceError> {
         }
         let name = caps.name;
         let name = wide_name(&name);
+        paths.push(device_interface(index));
         names.push(name);
         indexes.push(index);
     }
+    let unread = count > 0 && names.is_empty();
     let ids = unique_names(&names);
-    Ok(indexes.into_iter().zip(names).zip(ids).map(|((index, name), id)| Listed { id, name, index }).collect())
+    let ports = indexes
+        .into_iter()
+        .zip(names)
+        .zip(paths)
+        .zip(ids)
+        .map(|(((index, name), interface), id)| Listed { id, name, index, interface })
+        .collect();
+    Ok(Scan { ports, unread })
+}
+
+fn ports() -> Result<Vec<Listed>, DeviceError> {
+    Ok(scan()?.ports)
 }
 
 extern "system" fn callback(_handle: *mut c_void, message: u32, instance: usize, param: usize, _param2: usize) {
@@ -144,6 +199,8 @@ pub(crate) struct MidiInput {
     handle: *mut c_void,
     slot: *mut Slot,
     id: String,
+    name: String,
+    interface: Option<String>,
     status: Arc<Status>,
 }
 
@@ -153,8 +210,33 @@ pub(crate) struct MidiInput {
 unsafe impl Send for MidiInput {}
 
 impl MidiInput {
+    pub(crate) fn running(&self) -> bool {
+        self.status.is_running()
+    }
+
     pub(crate) fn is_connected(&self) -> bool {
-        self.status.is_running() && ports().ok().is_some_and(|list| list.iter().any(|port| port.id == self.id))
+        if !self.status.is_running() {
+            return false;
+        }
+        let scan = match scan() {
+            Ok(scan) => scan,
+            // A list that could not be read is not "gone".
+            Err(_) => return true,
+        };
+        if scan.unread {
+            return true;
+        }
+        let present = windows_input_present(
+            &self.name,
+            self.interface.as_deref(),
+            &self.id,
+            scan.ports.iter().map(|port| (port.name.as_str(), port.interface.as_deref(), port.id.as_str())),
+        );
+        if present {
+            return true;
+        }
+        self.status.stop();
+        false
     }
 }
 
@@ -205,6 +287,8 @@ pub(crate) fn open_midi_input(id: &str, inbox: Inbox) -> Result<MidiInput, Devic
     let opened = match caps_name(handle as usize) {
         Ok(name) => name,
         Err(error) => {
+            // SAFETY: `handle` was just opened and is not started. Closing it
+            // here is not the callback.
             unsafe { midiInClose(handle) };
             release_slot(slot);
             return Err(error);
@@ -221,11 +305,13 @@ pub(crate) fn open_midi_input(id: &str, inbox: Inbox) -> Result<MidiInput, Devic
     // slot is freed, so a callback still inside midiInOpen has returned.
     let status = unsafe { midiInStart(handle) };
     if status != 0 {
+        // SAFETY: `handle` was just opened and `midiInStart` failed. Closing
+        // it here is not the callback. The slot is freed after the close.
         unsafe { midiInClose(handle) };
         release_slot(slot);
         return Err(map_mm("midiInStart", status));
     }
-    Ok(MidiInput { handle, slot, id: found.id, status: state })
+    Ok(MidiInput { handle, slot, id: found.id, name: found.name, interface: found.interface, status: state })
 }
 
 #[cfg(test)]

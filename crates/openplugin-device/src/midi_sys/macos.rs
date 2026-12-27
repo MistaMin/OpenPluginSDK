@@ -299,8 +299,21 @@ pub(crate) struct MidiInput {
 unsafe impl Send for MidiInput {}
 
 impl MidiInput {
+    pub(crate) fn running(&self) -> bool {
+        self.status.is_running()
+    }
+
     pub(crate) fn is_connected(&self) -> bool {
-        self.status.is_running() && source_present(self.source)
+        if !self.status.is_running() {
+            return false;
+        }
+        if source_present(self.source) {
+            return true;
+        }
+        // Seen offline or gone. Stay stopped, so a later call cannot turn
+        // true and the callback delivers nothing more.
+        self.status.stop();
+        false
     }
 }
 

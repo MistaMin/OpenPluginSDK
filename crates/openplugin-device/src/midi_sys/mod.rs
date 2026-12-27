@@ -11,8 +11,9 @@
 //!   error nothing is left open.
 //! - `MidiInput`: `Send`. Its `Drop` disconnects and waits until the MIDI
 //!   thread has left the callback, unless the drop runs on that thread: then
-//!   it does not wait. `is_connected` is false once the device is gone or the
-//!   callback panicked.
+//!   it does not wait. Drop an input outside every MIDI callback. `is_connected`
+//!   is false once it has seen the device gone or the callback panicked, and
+//!   it stays false. It is not for a MIDI callback.
 
 #[cfg(target_os = "macos")]
 mod macos;

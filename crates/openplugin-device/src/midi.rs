@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 #[cfg(windows)]
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use crate::stream::Status;
 use crate::{DeviceError, midi_sys};
@@ -31,9 +31,10 @@ pub struct MidiPort {
 /// An open MIDI input. Dropping it disconnects the port. After the drop
 /// returns, the callback does not run again.
 ///
-/// Drop it outside its own callback. From inside, the callback stops and is
-/// not called again, but the port stays open until the program ends: the MIDI
-/// thread cannot wait for itself.
+/// Drop it outside every MIDI callback. On macOS, dropping a different input
+/// from inside a callback hangs in CoreMIDI. Dropping this input from inside
+/// its own callback does not wait: that callback stops and is not called
+/// again, and the port stays open until the program ends.
 pub struct MidiInput {
     inner: midi_sys::MidiInput,
 }
@@ -41,6 +42,11 @@ pub struct MidiInput {
 impl MidiInput {
     /// `false` once the device is gone or the callback panicked. It never
     /// turns `true` again: drop the input and open it again.
+    ///
+    /// Ask it regularly. A device that is unplugged and plugged back in
+    /// between two calls is not noticed, because that absence was never seen.
+    /// Not for a MIDI callback: this may ask the system. `Debug` prints the
+    /// stored state and does not ask.
     pub fn is_connected(&self) -> bool {
         self.inner.is_connected()
     }
@@ -48,7 +54,8 @@ impl MidiInput {
 
 impl std::fmt::Debug for MidiInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MidiInput").field("connected", &self.is_connected()).finish()
+        // The stored flag only. `is_connected` may ask the system.
+        f.debug_struct("MidiInput").field("connected", &self.inner.running()).finish()
     }
 }
 
@@ -65,8 +72,10 @@ pub fn midi_inputs() -> Result<Vec<MidiPort>, DeviceError> {
 /// only for the call. System exclusive is left out. The callback runs on the
 /// system's MIDI thread, so it must not allocate, lock or block. If it panics,
 /// [`MidiInput::is_connected`] turns `false` and it is not called again.
-/// Dropping the [`MidiInput`] from the callback does the same, and leaves the
-/// port open until the program ends.
+/// Drop the [`MidiInput`] outside every MIDI callback. Dropping it from inside
+/// its own callback stops that callback and leaves the port open until the
+/// program ends. On macOS, dropping a different input from inside a callback
+/// hangs in CoreMIDI.
 ///
 /// ```no_run
 /// use openplugin_device::open_midi_input;
@@ -179,6 +188,7 @@ impl Drop for Inbox {
 #[cfg(windows)]
 pub(crate) struct Slot {
     entered: AtomicUsize,
+    busy: AtomicBool,
     status: Arc<Status>,
     inbox: std::cell::UnsafeCell<Inbox>,
 }
@@ -187,7 +197,7 @@ pub(crate) struct Slot {
 impl Slot {
     pub(crate) fn new(inbox: Inbox) -> Self {
         let status = inbox.status();
-        Self { entered: AtomicUsize::new(0), status, inbox: std::cell::UnsafeCell::new(inbox) }
+        Self { entered: AtomicUsize::new(0), busy: AtomicBool::new(false), status, inbox: std::cell::UnsafeCell::new(inbox) }
     }
 
     /// Count this system callback until the guard drops, including the work
@@ -198,10 +208,16 @@ impl Slot {
     }
 
     pub(crate) fn push(&self, bytes: &[u8]) {
-        // SAFETY: winmm calls this slot from one callback at a time. Drop
-        // waits until `entered` is zero before freeing it, and does not touch
-        // the inbox until then. `hold` covers the rest of the callback.
-        // `disconnect` does not borrow the inbox.
+        // Two callbacks can overlap. The flag keeps a single `&mut Inbox`.
+        // A message that arrives while one is in progress is dropped.
+        if self.busy.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        let _clear = BusyClear(&self.busy);
+        // SAFETY: `busy` was false and is now true, so this is the only
+        // `&mut Inbox`. Drop waits until `entered` is zero before freeing
+        // the slot, and does not touch the inbox. `disconnect` does not
+        // borrow it.
         unsafe { (*self.inbox.get()).push(bytes) };
     }
 
@@ -227,12 +243,44 @@ impl Drop for SlotHold<'_> {
     }
 }
 
+/// Clears [`Slot`]'s busy flag when `push` returns, including on a panic.
+#[cfg(windows)]
+struct BusyClear<'a>(&'a AtomicBool);
+
+#[cfg(windows)]
+impl Drop for BusyClear<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// `true` for `SND_SEQ_EVENT_SYSEX` (130, asequencer.h). Those bytes are not
 /// decoded: a long system exclusive does not fit the decode buffer, and a
 /// later piece would be read as running status.
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn is_alsa_sysex(event_type: u8) -> bool {
+fn is_alsa_sysex(event_type: u8) -> bool {
     event_type == 130
+}
+
+/// Runs `deliver` unless the event is system exclusive. The decoder stays
+/// inside `deliver`, so a system exclusive is never decoded.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn accept_alsa_event(event_type: u8, deliver: impl FnOnce()) {
+    if !is_alsa_sysex(event_type) {
+        deliver();
+    }
+}
+
+/// Whether an open Windows input is still in `listed`.
+/// Each item is the device name, its interface path, and the public id.
+/// The path distinguishes two devices that share a name. Without a path,
+/// the id (the name plus its counter) is the match.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_input_present<'a>(name: &str, interface: Option<&str>, id: &str, listed: impl IntoIterator<Item = (&'a str, Option<&'a str>, &'a str)>) -> bool {
+    listed.into_iter().any(|(listed_name, listed_interface, listed_id)| match interface {
+        Some(path) => listed_name == name && listed_interface == Some(path),
+        None => listed_id == id,
+    })
 }
 
 /// An input another program may subscribe to. `seq.h`: bit 0 is read, bit 5
@@ -521,17 +569,31 @@ mod tests {
     fn a_system_exclusive_event_does_not_reach_the_splitter() {
         // asequencer.h: SND_SEQ_EVENT_SYSEX is 130. A later piece of a long
         // one is bare data, and running status would play it as notes.
-        assert!(is_alsa_sysex(130));
-        assert!(!is_alsa_sysex(6));
         let fragment = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0xF7];
         assert_eq!(feed(&[&[0x90, 0x3C, 0x40], &fragment]).len(), 4);
-        let mut splitter = Splitter::new();
+        let mut decoded = false;
         let mut out = Vec::new();
-        splitter.push(&[0x90, 0x3C, 0x40], &mut |message| out.push(message.to_vec()));
-        if !is_alsa_sysex(130) {
-            splitter.push(&fragment, &mut |message| out.push(message.to_vec()));
-        }
+        // The same decision `deliver` uses. A system exclusive must not decode.
+        accept_alsa_event(130, || {
+            decoded = true;
+            out.push(fragment.to_vec());
+        });
+        accept_alsa_event(6, || out.push(vec![0x90, 0x3C, 0x40]));
+        assert!(!decoded);
         assert_eq!(out, vec![vec![0x90, 0x3C, 0x40]]);
+    }
+
+    #[test]
+    fn two_equal_names_follow_the_device_that_is_still_plugged() {
+        // Both were "USB". The second's id was "USB 2". After the first is
+        // unplugged, the survivor is listed as id "USB" with the same path.
+        let after = [("USB", Some("B"), "USB")];
+        assert!(windows_input_present("USB", Some("B"), "USB 2", after));
+        assert!(!windows_input_present("USB", Some("A"), "USB", after));
+        // No interface path: the id with its counter is the match.
+        let same = [("USB", None, "USB 2")];
+        assert!(windows_input_present("USB", None, "USB 2", same));
+        assert!(!windows_input_present("USB", None, "USB", same));
     }
 
     #[test]
