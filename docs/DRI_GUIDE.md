@@ -269,4 +269,4 @@ Rows that cannot bind are reported, not dropped silently. A row with an empty `p
 
 `bindings()` gives each bound row, its parameter index and its control; `controls()` the `ControlSet` with the hit areas and values; `control_for("gain")` the control of a parameter.
 
-`examples/design_editor` is a working plugin: five rows of CSV give two knobs, a fader, a lever switch and a three-key bank. `cargo run -p example-design-editor --bin snapshot -- out.ppm 2` writes its editor to an image.
+`examples/design_editor` is a working plugin: five rows of CSV give two knobs, a fader, a lever switch and a three-key bank. `cargo run -p example-design-editor --bin design_snapshot -- out.ppm 2` writes its editor to an image.

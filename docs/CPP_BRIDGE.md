@@ -162,7 +162,7 @@ The other checks (`finite_output`, `no_denormals`, `hostile_input`, `state`, `ta
 ```bash
 scripts/build_plugin.sh --manifest-path examples/cpp_bridge/Cargo.toml --version 0.3.1 \
   --name CppBridge --bundle-id com.example.cppbridge \
-  --formats clap,lv2 --ttl-bin lv2_ttl --archs universal \
+  --formats clap,lv2 --ttl-bin cpp_bridge_lv2_ttl --archs universal \
   --out out --work-dir work
 ```
 
