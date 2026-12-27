@@ -4,7 +4,7 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 
 ## Layer model
 
-`openplugin` re-exports `openplugin-core` (traits, descriptors, state, MIDI/MPE, RT), `openplugin-dsp` (DSP blocks), `openplugin-dri` (DRI GUI + Cocoa/Win32/X11), `openplugin-host` (host session), `openplugin-targets` (CLAP/LV2/shell entries), and optional `openplugin-testing`. `openplugin-port` is the offline porting CLI.
+`openplugin` re-exports `openplugin-core`, `openplugin-dsp`, `openplugin-dri`, `openplugin-host`, `openplugin-targets`, and optional `openplugin-testing`. `openplugin-standalone` is the audio engine and stand-in. `openplugin-port` is the porting CLI.
 
 ## `openplugin::prelude::*`
 
@@ -49,6 +49,7 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 | [dri](modules/dri.md) | Panel, GUI checker, SceneCanvas, controls, DesignEditor, Cocoa/Win32/X11 views | ~1953t |
 | [targets](modules/targets.md) | export_clap!, export_lv2!, export_shell!, export_ara!, LV2 TTL generation | ~1047t |
 | [host](modules/host.md) | In-process HostSession, parameter plane, gated state, rendering | ~865t |
+| [standalone](modules/standalone.md) | Standalone Player, MIDI queue, stand-in | ~790t |
 | [testing](modules/testing.md) | Conformance suite, allocation check, RNG, benchmarks | ~1741t |
 | [port](modules/port.md) | Plugin scanner, state capture, null-tester, and project scaffolder | ~1977t |
 | [dri-scene](modules/dri-scene.md) | Hand-curated GoodLookin DRI scene, controls, and text API | ~2162t |

@@ -87,6 +87,7 @@ It combines:
 | [`openplugin-dri`](crates/openplugin-dri) | GoodLookin DRI adapter (knob tiers, faceplates, meters), `SceneCanvas` (scene to pixels, cached plate layer), and the editor views for macOS, Windows and X11. Drawing lives in GoodLookin DRI |
 | [`openplugin-targets`](crates/openplugin-targets) | CLAP and LV2 entries with their editors, the LV2 `.ttl` writer, and `export_shell!` with `op_editor_*`. See [docs/SHELL.md](docs/SHELL.md) |
 | [`openplugin-host`](crates/openplugin-host) | Rust host session (`HostSession`): parameter plane, scratch render, presets, session state. Also holds the Rust side of the `op_shell_*` ABI |
+| [`openplugin-standalone`](crates/openplugin-standalone) | Standalone audio engine (`Player` around `HostSession`, MIDI input queue) and a headless device stand-in for tests. Opens no device yet |
 
 ---
 

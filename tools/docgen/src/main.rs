@@ -22,6 +22,7 @@ const ALL_CRATES: &[&str] = &[
     "openplugin-dri",
     "openplugin-targets",
     "openplugin-host",
+    "openplugin-standalone",
     "openplugin-testing",
     "openplugin-port",
 ];
@@ -219,6 +220,15 @@ const PAGES: &[PageSpec] = &[
         page: "host",
         crate_dir: "openplugin-host",
         summary: "In-process HostSession, parameter plane, gated state, rendering",
+        include_root: true,
+        modules: &[],
+        include_all_pub_mods: false,
+        extract_macro_exports: false,
+    },
+    PageSpec {
+        page: "standalone",
+        crate_dir: "openplugin-standalone",
+        summary: "Standalone Player, MIDI queue, stand-in",
         include_root: true,
         modules: &[],
         include_all_pub_mods: false,
