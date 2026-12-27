@@ -306,6 +306,12 @@ fn serves(ioid: Option<&str>, playback: bool) -> bool {
     }
 }
 
+/// A name with no hint may be opened, and ALSA then says it is missing. A name
+/// that appears only for the other direction is not opened.
+fn may_open(directions: &[Option<&str>], playback: bool) -> bool {
+    directions.is_empty() || directions.iter().any(|direction| serves(*direction, playback))
+}
+
 /// The first line of a hint `DESC`. That line carries the card's name.
 fn device_label(desc: &str, id: &str) -> String {
     let line = desc.lines().next().unwrap_or("").trim();
@@ -579,6 +585,40 @@ impl Drop for HintGuard {
     }
 }
 
+/// `UnknownDevice` when `id` is listed only for the other direction. The PCM
+/// is not opened, so an output never starts a microphone.
+fn refuse_other_direction(alsa: Alsa, id: &str, playback: bool) -> Result<(), DeviceError> {
+    let mut hints: *mut *mut c_void = null_mut();
+    // SAFETY: `hints` is a place for the library to store a NULL-terminated
+    // array. The guard frees it, and every string is freed with `free`.
+    let rc = unsafe { (alsa.hint)(-1, c"pcm".as_ptr(), &mut hints) };
+    if rc < 0 {
+        return Err(error_from("snd_device_name_hint", rc, false));
+    }
+    let guard = HintGuard { alsa, hints };
+    let mut directions = Vec::new();
+    if !hints.is_null() {
+        let mut index = 0usize;
+        while index < 4_096 {
+            // SAFETY: the array is NULL-terminated and `index` stops at the
+            // terminator or at 4096. `free_hint` still releases the rest.
+            let hint = unsafe { *hints.add(index) };
+            if hint.is_null() {
+                break;
+            }
+            index += 1;
+            let name = take_hint(alsa, hint, c"NAME");
+            let ioid = take_hint(alsa, hint, c"IOID");
+            if name.as_deref() == Some(id) {
+                directions.push(ioid);
+            }
+        }
+    }
+    drop(guard);
+    let borrowed: Vec<Option<&str>> = directions.iter().map(|direction| direction.as_deref()).collect();
+    if may_open(&borrowed, playback) { Ok(()) } else { Err(DeviceError::UnknownDevice) }
+}
+
 fn take_hint(alsa: Alsa, hint: *const c_void, id: &CStr) -> Option<String> {
     // SAFETY: `hint` is one entry from the current hint list. The result is
     // a malloc'd C string, or null when the id is absent (IOID).
@@ -705,6 +745,7 @@ impl Pending {
         let alsa = library()?;
         let default_device = request.device.is_none();
         let name = request.device.clone().unwrap_or_else(|| "default".to_string());
+        refuse_other_direction(alsa, &name, playback)?;
         let c_name = CString::new(name).map_err(|_| DeviceError::UnknownDevice)?;
         let stream = if playback { STREAM_PLAYBACK } else { STREAM_CAPTURE };
         let mut pcm = null_mut();
@@ -886,12 +927,16 @@ fn install_hw(alsa: Alsa, pcm: *mut c_void, request: &StreamRequest, default_dev
     };
     let mut period = period_frames(request.block_frames, rate) as usize;
     let mut dir = 0i32;
-    // SAFETY: `period` is the wish. The device may pick a nearby size; it is read back below.
-    unsafe { check((alsa.set_period_near)(pcm, params, &mut period, &mut dir), "snd_pcm_hw_params_set_period_size_near", default_device)? };
+    // SAFETY: the block size is a wish. A device that refuses it keeps its own period.
+    unsafe {
+        let _ = (alsa.set_period_near)(pcm, params, &mut period, &mut dir);
+    }
     let mut periods = 3u32;
     dir = 0;
-    // SAFETY: three periods of buffer, or the nearest count the device accepts.
-    unsafe { check((alsa.set_periods_near)(pcm, params, &mut periods, &mut dir), "snd_pcm_hw_params_set_periods_near", default_device)? };
+    // SAFETY: three periods is a wish. A refusal leaves the device's own buffer.
+    unsafe {
+        let _ = (alsa.set_periods_near)(pcm, params, &mut periods, &mut dir);
+    }
     // SAFETY: `params` is complete. This installs it on `pcm`.
     unsafe { check((alsa.hw_install)(pcm, params), "snd_pcm_hw_params", default_device)? };
     let mut got_period = 0usize;
@@ -1400,6 +1445,20 @@ mod tests {
         assert!(serves(None, true) && serves(None, false));
         assert!(serves(Some("Output"), true) && !serves(Some("Output"), false));
         assert!(serves(Some("Input"), false) && !serves(Some("Input"), true));
+    }
+
+    #[test]
+    fn the_other_direction_is_not_opened() {
+        // snd_device_name_get_hint: IOID "Input" or "Output", missing means both.
+        assert!(may_open(&[], true));
+        assert!(!may_open(&[Some("Input")], true));
+        assert!(may_open(&[Some("Input")], false));
+        assert!(!may_open(&[Some("Output")], false));
+        assert!(may_open(&[Some("Output")], true));
+        assert!(may_open(&[None], true) && may_open(&[None], false));
+        assert!(may_open(&[Some("")], true) && may_open(&[Some("")], false));
+        assert!(may_open(&[Some("Input"), Some("Output")], true));
+        assert!(may_open(&[Some("Input"), Some("Output")], false));
     }
 
     #[test]
