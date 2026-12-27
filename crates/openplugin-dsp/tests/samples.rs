@@ -519,3 +519,136 @@ fn non_finite_float_samples_read_as_zero() {
     let audio = decode(&aifc(b"fl32", 1, 3, 32, 44_100, &data)).unwrap();
     assert_eq!(audio.channels, vec![vec![0.0, 0.0, 0.5]]);
 }
+
+#[test]
+fn extensible_accepts_fewer_valid_bits_than_the_container() {
+    let mut fmt = Vec::new();
+    fmt.extend_from_slice(&0xFFFEu16.to_le_bytes());
+    fmt.extend_from_slice(&1u16.to_le_bytes());
+    fmt.extend_from_slice(&48_000u32.to_le_bytes());
+    fmt.extend_from_slice(&(48_000u32 * 4).to_le_bytes());
+    fmt.extend_from_slice(&4u16.to_le_bytes());
+    fmt.extend_from_slice(&32u16.to_le_bytes());
+    fmt.extend_from_slice(&22u16.to_le_bytes());
+    fmt.extend_from_slice(&24u16.to_le_bytes());
+    fmt.extend_from_slice(&4u32.to_le_bytes());
+    fmt.extend_from_slice(&[0x01, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71]);
+    let mut data = Vec::new();
+    data.extend_from_slice(&0x7FFF_FF00u32.to_le_bytes());
+    data.extend_from_slice(&0x8000_0000u32.to_le_bytes());
+    let bytes = riff(&[chunk_le(b"fmt ", &fmt), chunk_le(b"data", &data)]);
+    let audio = decode(&bytes).unwrap();
+    assert_eq!(audio.sample_rate, 48_000.0);
+    let positive = (0x7FFF_FF00u32 as i32) as f32 / 2_147_483_648.0;
+    assert_eq!(positive, 1.0 - 1.0 / 8_388_608.0);
+    assert_eq!(audio.channels, vec![vec![positive, -1.0]]);
+
+    let mut too_many = fmt.clone();
+    too_many[18..20].copy_from_slice(&33u16.to_le_bytes());
+    assert_eq!(decode(&riff(&[chunk_le(b"fmt ", &too_many), chunk_le(b"data", &data)])), Err(SampleError::DamagedHeader));
+
+    let mut float_short = fmt.clone();
+    float_short[24..28].copy_from_slice(&3u32.to_le_bytes());
+    assert_eq!(decode(&riff(&[chunk_le(b"fmt ", &float_short), chunk_le(b"data", &data)])), Err(SampleError::UnsupportedCodec));
+}
+
+#[test]
+fn extensible_accepts_cb_size_larger_than_22_within_the_chunk() {
+    let mut fmt = Vec::new();
+    fmt.extend_from_slice(&0xFFFEu16.to_le_bytes());
+    fmt.extend_from_slice(&1u16.to_le_bytes());
+    fmt.extend_from_slice(&44_100u32.to_le_bytes());
+    fmt.extend_from_slice(&(44_100u32 * 2).to_le_bytes());
+    fmt.extend_from_slice(&2u16.to_le_bytes());
+    fmt.extend_from_slice(&16u16.to_le_bytes());
+    fmt.extend_from_slice(&26u16.to_le_bytes());
+    fmt.extend_from_slice(&16u16.to_le_bytes());
+    fmt.extend_from_slice(&1u32.to_le_bytes());
+    fmt.extend_from_slice(&[0x01, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71]);
+    fmt.extend_from_slice(&[0u8; 4]);
+    assert_eq!(fmt.len(), 44);
+    let mut data = Vec::new();
+    data.extend_from_slice(&0x4000u16.to_le_bytes());
+    data.extend_from_slice(&0xC000u16.to_le_bytes());
+    let bytes = riff(&[chunk_le(b"fmt ", &fmt), chunk_le(b"data", &data)]);
+    let audio = decode(&bytes).unwrap();
+    assert_eq!(audio.channels, vec![vec![0.5, -0.5]]);
+
+    let mut too_small = fmt.clone();
+    too_small[16..18].copy_from_slice(&21u16.to_le_bytes());
+    assert_eq!(decode(&riff(&[chunk_le(b"fmt ", &too_small), chunk_le(b"data", &data)])), Err(SampleError::DamagedHeader));
+    let mut past_end = fmt.clone();
+    past_end.truncate(40);
+    assert_eq!(decode(&riff(&[chunk_le(b"fmt ", &past_end), chunk_le(b"data", &data)])), Err(SampleError::DamagedHeader));
+}
+
+#[test]
+fn stray_bytes_after_complete_header_and_data_are_ignored() {
+    let data_le = [0x00, 0x40, 0x00, 0xC0];
+    let data_be = [0x40, 0x00, 0xC0, 0x00];
+    for extra in 1..=7 {
+        let mut wav_bytes = wav(1, 1, 44_100, 2, 16, &data_le);
+        wav_bytes.extend_from_slice(&[0xAA; 7][..extra]);
+        let audio = decode(&wav_bytes).unwrap();
+        assert_eq!(audio.channels, vec![vec![0.5, -0.5]], "wav + {extra} stray bytes");
+
+        let mut aiff_bytes = aiff(1, 2, 16, &data_be);
+        aiff_bytes.extend_from_slice(&[0xAA; 7][..extra]);
+        let audio = decode(&aiff_bytes).unwrap();
+        assert_eq!(audio.channels, vec![vec![0.5, -0.5]], "aiff + {extra} stray bytes");
+    }
+
+    let mut wav_missing_data = riff(&[chunk_le(b"fmt ", &wav_fmt(1, 1, 44_100, 2, 16))]);
+    wav_missing_data.extend_from_slice(&[1, 2, 3]);
+    assert_eq!(decode(&wav_missing_data), Err(SampleError::Truncated));
+    let mut wav_missing_fmt = riff(&[chunk_le(b"data", &data_le)]);
+    wav_missing_fmt.extend_from_slice(&[1, 2, 3]);
+    assert_eq!(decode(&wav_missing_fmt), Err(SampleError::Truncated));
+
+    let comm = aiff_comm(1, 2, 16, extended_80(44_100), None);
+    let mut aiff_missing_data = form(b"AIFF", &[chunk_be(b"COMM", &comm)]);
+    aiff_missing_data.extend_from_slice(&[1, 2, 3]);
+    assert_eq!(decode(&aiff_missing_data), Err(SampleError::Truncated));
+    let mut aiff_missing_comm = form(b"AIFF", &[chunk_be(b"SSND", &ssnd_payload(0, 0, &data_be))]);
+    aiff_missing_comm.extend_from_slice(&[1, 2, 3]);
+    assert_eq!(decode(&aiff_missing_comm), Err(SampleError::Truncated));
+}
+
+#[test]
+fn cut_off_trailing_chunk_after_complete_data_is_ignored() {
+    let data_le = [0x00, 0x40, 0x00, 0xC0];
+    let data_be = [0x40, 0x00, 0xC0, 0x00];
+
+    let mut wav_bytes = wav(1, 1, 44_100, 2, 16, &data_le);
+    wav_bytes.extend_from_slice(b"LIST");
+    wav_bytes.extend_from_slice(&100u32.to_le_bytes());
+    wav_bytes.extend_from_slice(&[1, 2, 3]);
+    let audio = decode(&wav_bytes).unwrap();
+    assert_eq!(audio.channels, vec![vec![0.5, -0.5]]);
+
+    let mut aiff_bytes = aiff(1, 2, 16, &data_be);
+    aiff_bytes.extend_from_slice(b"ID3 ");
+    aiff_bytes.extend_from_slice(&100u32.to_be_bytes());
+    aiff_bytes.extend_from_slice(&[1, 2]);
+    let audio = decode(&aiff_bytes).unwrap();
+    assert_eq!(audio.channels, vec![vec![0.5, -0.5]]);
+
+    let mut cut_wav_data = wav(1, 1, 44_100, 2, 16, &data_le);
+    cut_wav_data.pop();
+    assert_eq!(decode(&cut_wav_data), Err(SampleError::Truncated));
+    let mut cut_aiff_data = aiff(1, 2, 16, &data_be);
+    cut_aiff_data.pop();
+    assert_eq!(decode(&cut_aiff_data), Err(SampleError::Truncated));
+
+    let mut cut_before_data = riff(&[chunk_le(b"fmt ", &wav_fmt(1, 1, 44_100, 2, 16))]);
+    cut_before_data.extend_from_slice(b"LIST");
+    cut_before_data.extend_from_slice(&100u32.to_le_bytes());
+    cut_before_data.extend_from_slice(&[1, 2, 3]);
+    assert_eq!(decode(&cut_before_data), Err(SampleError::Truncated));
+    let comm = aiff_comm(1, 2, 16, extended_80(44_100), None);
+    let mut cut_before_ssnd = form(b"AIFF", &[chunk_be(b"COMM", &comm)]);
+    cut_before_ssnd.extend_from_slice(b"ID3 ");
+    cut_before_ssnd.extend_from_slice(&100u32.to_be_bytes());
+    cut_before_ssnd.extend_from_slice(&[1, 2]);
+    assert_eq!(decode(&cut_before_ssnd), Err(SampleError::Truncated));
+}

@@ -18,9 +18,10 @@
 //! [-1, 1), so `-32768` is `-1.0` for 16-bit PCM. Float samples that are not
 //! finite read as `0.0`, and a finite 64-bit sample beyond the `f32` range
 //! saturates to the largest finite `f32`. A file is refused with
-//! [`SampleError`] when it is not a known format, a chunk or the sound data
-//! runs past the end of the bytes given, a codec is not supported, or the
-//! header is damaged or inconsistent.
+//! [`SampleError`] when it is not a known format, its header chunk or sound
+//! data runs past the end of the bytes given, a codec is not supported, or
+//! the header is damaged or inconsistent. Bytes after the header chunk and
+//! sound data have both been read completely are ignored.
 
 use crate::finite_f32;
 use crate::pcm::{i16_to_f32, i24_to_f32, i32_to_f32};
@@ -31,7 +32,7 @@ use crate::pcm::{i16_to_f32, i24_to_f32, i32_to_f32};
 pub enum SampleError {
     /// The bytes are not a WAV, RF64, AIFF or AIFF-C file.
     UnknownFormat,
-    /// A chunk or the sound data runs past the end of the bytes given.
+    /// The header chunk or the sound data runs past the end of the bytes given.
     Truncated,
     /// The file is well formed but uses a codec this reader does not decode.
     UnsupportedCodec,
@@ -63,9 +64,11 @@ pub struct Samples {
 
 /// Decodes WAV, RF64, AIFF or AIFF-C bytes into planar `f32` channels.
 ///
-/// The format is recognised from the bytes, not a file name. Truncated files
-/// and damaged headers are errors. Memory is allocated only in proportion to
-/// the audio bytes present: call off the audio thread.
+/// The format is recognised from the bytes, not a file name. A file whose
+/// header chunk or sound data is cut off, and a damaged header, are errors;
+/// bytes after the header chunk and sound data have been read completely are
+/// ignored. Memory is allocated only in proportion to the audio bytes present:
+/// call off the audio thread.
 ///
 /// # Example
 ///
@@ -209,6 +212,9 @@ fn decode_wav(bytes: &[u8]) -> Result<Samples, SampleError> {
                 return Err(SampleError::Truncated);
             }
             data = Some((payload, len));
+            if fmt.is_some() {
+                break;
+            }
             let next = end.checked_add(len & 1).unwrap_or(end);
             if next > bytes.len() {
                 break;
@@ -237,30 +243,28 @@ fn decode_wav(bytes: &[u8]) -> Result<Samples, SampleError> {
                     return Err(SampleError::DamagedHeader);
                 }
                 let tag = if tag == 0xFFFE {
-                    if size < 40 {
-                        return Err(SampleError::DamagedHeader);
-                    }
-                    let cb_size = le_u16(chunk, 16).ok_or(SampleError::DamagedHeader)?;
-                    if cb_size != 22 {
+                    let cb_size = usize::from(le_u16(chunk, 16).ok_or(SampleError::DamagedHeader)?);
+                    if cb_size < 22 || size < 18 + cb_size {
                         return Err(SampleError::DamagedHeader);
                     }
                     let valid_bits = le_u16(chunk, 18).ok_or(SampleError::DamagedHeader)?;
                     if valid_bits > bits {
                         return Err(SampleError::DamagedHeader);
                     }
-                    if valid_bits != 0 && valid_bits != bits {
-                        return Err(SampleError::UnsupportedCodec);
-                    }
                     const GUID_TAIL: [u8; 14] = [0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71];
                     let guid = &chunk[24..40];
                     if guid[2..] != GUID_TAIL[..] {
                         return Err(SampleError::DamagedHeader);
                     }
-                    match le_u16(chunk, 24).ok_or(SampleError::DamagedHeader)? {
+                    let tag = match le_u16(chunk, 24).ok_or(SampleError::DamagedHeader)? {
                         1 => 1,
                         3 => 3,
                         _ => return Err(SampleError::UnsupportedCodec),
+                    };
+                    if tag == 3 && valid_bits != 0 && valid_bits != bits {
+                        return Err(SampleError::UnsupportedCodec);
                     }
+                    tag
                 } else {
                     tag
                 };
@@ -276,6 +280,9 @@ fn decode_wav(bytes: &[u8]) -> Result<Samples, SampleError> {
             }
             b"data" => data = Some((payload, size)),
             _ => {}
+        }
+        if fmt.is_some() && data.is_some() {
+            break;
         }
         let next = end.checked_add(size & 1).unwrap_or(end);
         if next > bytes.len() {
@@ -357,6 +364,9 @@ fn decode_aiff(bytes: &[u8]) -> Result<Samples, SampleError> {
             b"COMM" => comm = Some(parse_comm(chunk, aifc)?),
             b"SSND" => ssnd = Some(parse_ssnd(chunk, payload)?),
             _ => {}
+        }
+        if comm.is_some() && ssnd.is_some() {
+            break;
         }
         let next = end.checked_add(size & 1).unwrap_or(end);
         if next > bytes.len() {
