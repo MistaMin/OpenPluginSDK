@@ -238,7 +238,7 @@ const PAGES: &[PageSpec] = &[
     PageSpec {
         page: "device",
         crate_dir: "openplugin-device",
-        summary: "Audio devices: list, play, record",
+        summary: "Audio devices, MIDI inputs",
         include_root: true,
         modules: &[],
         include_all_pub_mods: false,

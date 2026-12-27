@@ -205,7 +205,11 @@ fn the_named_input_hears_the_room() {
 
     let (count, zeros, silent_start, mean, deviation, peak) = levels.try_recv().expect("the stream did not free its callback");
     let decibels = |level: f64| 20.0 * level.log10();
-    println!("noise {:.1} dBFS, peak {:.1} dBFS, mean {mean:.6}, {zeros} of {count} samples are exactly 0, {silent_start} of them before the first sound", decibels(deviation), decibels(peak));
+    println!(
+        "noise {:.1} dBFS, peak {:.1} dBFS, mean {mean:.6}, {zeros} of {count} samples are exactly 0, {silent_start} of them before the first sound",
+        decibels(deviation),
+        decibels(peak)
+    );
     // A microphone that is muted or blocked gives exact zeros or one constant value.
     assert!(deviation > 1e-6, "the input is digital silence");
     assert!(peak <= 1.0, "a sample is louder than full scale: {peak}");

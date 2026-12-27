@@ -7,7 +7,7 @@
 //! when the first client in the process was created, so a lost source is
 //! read from `kMIDIPropertyOffline` instead.
 
-use std::ffi::{CStr, c_void};
+use std::ffi::{CStr, c_char, c_void};
 use std::sync::{Arc, Mutex};
 
 use crate::midi::Inbox;
@@ -54,8 +54,8 @@ const _: () = {
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
-    fn CFStringCreateWithCString(alloc: *const c_void, text: *const u8, encoding: u32) -> *const c_void;
-    fn CFStringGetCString(string: *const c_void, buffer: *mut u8, size: isize, encoding: u32) -> u8;
+    fn CFStringCreateWithCString(allocator: *const c_void, text: *const c_char, encoding: u32) -> *const c_void;
+    fn CFStringGetCString(string: *const c_void, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
     fn CFRelease(value: *const c_void);
     fn CFRunLoopGetCurrent() -> *mut c_void;
     fn CFRunLoopRun();
@@ -236,7 +236,7 @@ fn string_property(object: u32, property: *const c_void) -> Option<String> {
     let mut buffer = [0u8; 512];
     // SAFETY: `value` is the string just returned. The buffer holds the
     // requested number of bytes, including the terminating NUL.
-    let ok = unsafe { CFStringGetCString(value, buffer.as_mut_ptr(), buffer.len() as isize, CF_STRING_UTF8) };
+    let ok = unsafe { CFStringGetCString(value, buffer.as_mut_ptr().cast(), buffer.len() as isize, CF_STRING_UTF8) };
     // SAFETY: `value` is still the string this function owns.
     unsafe { CFRelease(value) };
     if ok == 0 {

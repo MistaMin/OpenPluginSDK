@@ -180,12 +180,12 @@ unsafe extern "C" {
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
-    fn CFStringCreateWithCString(allocator: *mut c_void, text: *const c_char, encoding: u32) -> *mut c_void;
-    fn CFStringGetCStringPtr(string: *mut c_void, encoding: u32) -> *const c_char;
-    fn CFStringGetLength(string: *mut c_void) -> isize;
+    fn CFStringCreateWithCString(allocator: *const c_void, text: *const c_char, encoding: u32) -> *const c_void;
+    fn CFStringGetCStringPtr(string: *const c_void, encoding: u32) -> *const c_char;
+    fn CFStringGetLength(string: *const c_void) -> isize;
     fn CFStringGetMaximumSizeForEncoding(length: isize, encoding: u32) -> isize;
-    fn CFStringGetCString(string: *mut c_void, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
-    fn CFRelease(value: *mut c_void);
+    fn CFStringGetCString(string: *const c_void, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
+    fn CFRelease(value: *const c_void);
 }
 
 #[link(name = "objc")]
@@ -561,7 +561,7 @@ fn device_for_uid(uid: &str) -> Result<u32, DeviceError> {
     let address = address(SEL_TRANSLATE, SCOPE_GLOBAL);
     // SAFETY: the qualifier is the CFStringRef the header takes for `kAudioHardwarePropertyTranslateUIDToDevice`.
     let status = unsafe {
-        AudioObjectGetPropertyData(SYSTEM, &address, size_of::<*mut c_void>() as u32, (&cf as *const *mut c_void).cast(), &mut size, (&mut id as *mut u32).cast())
+        AudioObjectGetPropertyData(SYSTEM, &address, size_of::<*const c_void>() as u32, (&cf as *const *const c_void).cast(), &mut size, (&mut id as *mut u32).cast())
     };
     // SAFETY: `CFStringCreateWithCString` returned a +1 reference.
     unsafe { CFRelease(cf) };
