@@ -1427,7 +1427,8 @@ fn note_suspend(run: &mut Running, failures: &mut u32) -> bool {
     }
 }
 
-/// A prepare resets the ring, so the unwritten tail is dropped with the lost samples.
+/// The rest never reached ALSA's buffer. An underrun already left a gap, so
+/// it is dropped and not played late.
 fn drop_unwritten(run: &mut Running) {
     run.io.pending_left = 0;
 }
@@ -1924,6 +1925,10 @@ mod tests {
         empty_left: u32,
         suspended: bool,
         resume_left: i32,
+        // `snd_pcm_resume` returns `-ENOSYS` and does not start the device.
+        resume_enosys: bool,
+        // `snd_pcm_resume` returns 0 and leaves the state `PREPARED`.
+        resume_prepared: bool,
         xrun_left: u32,
         fail_start_once: bool,
         free_on_close: bool,
@@ -1948,6 +1953,8 @@ mod tests {
                 empty_left: 0,
                 suspended: false,
                 resume_left: 0,
+                resume_enosys: false,
+                resume_prepared: false,
                 xrun_left: 0,
                 fail_start_once: false,
                 free_on_close: false,
@@ -2030,6 +2037,13 @@ mod tests {
             return -EAGAIN;
         }
         device.suspended = false;
+        if device.resume_enosys {
+            return -ENOSYS;
+        }
+        if device.resume_prepared {
+            device.state = STATE_PREPARED;
+            return 0;
+        }
         device.state = STATE_RUNNING;
         0
     }
@@ -2122,6 +2136,10 @@ mod tests {
             POLLERR as u16
         } else if device.playback {
             POLLOUT as u16
+        } else if device.state == STATE_PREPARED {
+            // Capture in `PREPARED` collects nothing. `POLLIN` would make
+            // `readi` return `-EPIPE`, and the xrun path would start it.
+            0
         } else {
             POLLIN as u16
         };
@@ -2367,6 +2385,22 @@ mod tests {
         let xrun = drive(xrun, false, 32, 1);
         assert_eq!(xrun.calls, 1);
         assert!(xrun.dev.starts >= 1);
+
+        // `-ENOSYS` goes through `prepare_for_transfer`, which starts the input.
+        let mut nosys = Dev::new(STATE_SUSPENDED);
+        nosys.suspended = true;
+        nosys.resume_enosys = true;
+        let nosys = drive(nosys, false, 32, 1);
+        assert_eq!(nosys.calls, 1);
+        assert_eq!(nosys.dev.starts, 1);
+
+        // A resume that stays `PREPARED` starts at that arm, not via `prepare`.
+        let mut prepared = Dev::new(STATE_SUSPENDED);
+        prepared.suspended = true;
+        prepared.resume_prepared = true;
+        let prepared = drive(prepared, false, 32, 1);
+        assert_eq!(prepared.calls, 1);
+        assert_eq!(prepared.dev.starts, 1);
 
         assert_eq!(silence_writes(true), 1);
         assert_eq!(silence_writes(false), 0);
