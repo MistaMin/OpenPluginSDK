@@ -273,14 +273,28 @@ pub(crate) fn accept_alsa_event(event_type: u8, deliver: impl FnOnce()) {
 
 /// Whether an open Windows input is still in `listed`.
 /// Each item is the device name, its interface path, and the public id.
-/// The path distinguishes two devices that share a name. Without a path,
-/// the id (the name plus its counter) is the match.
+/// The path distinguishes two devices that share a name. A listed port of
+/// the same name whose path could not be read still counts. An open input
+/// that itself has no path matches the id (the name plus its counter).
 #[cfg(any(windows, test))]
 pub(crate) fn windows_input_present<'a>(name: &str, interface: Option<&str>, id: &str, listed: impl IntoIterator<Item = (&'a str, Option<&'a str>, &'a str)>) -> bool {
     listed.into_iter().any(|(listed_name, listed_interface, listed_id)| match interface {
-        Some(path) => listed_name == name && listed_interface == Some(path),
+        Some(path) => listed_name == name && (listed_interface.is_none() || listed_interface == Some(path)),
         None => listed_id == id,
     })
+}
+
+/// Whether to keep the input. `caps_failed` above zero means a caps call
+/// failed, so a missing match is not final and the stored state stands.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_input_stays<'a>(
+    name: &str,
+    interface: Option<&str>,
+    id: &str,
+    listed: impl IntoIterator<Item = (&'a str, Option<&'a str>, &'a str)>,
+    caps_failed: u32,
+) -> bool {
+    caps_failed > 0 || windows_input_present(name, interface, id, listed)
 }
 
 /// An input another program may subscribe to. `seq.h`: bit 0 is read, bit 5
@@ -594,6 +608,15 @@ mod tests {
         let same = [("USB", None, "USB 2")];
         assert!(windows_input_present("USB", None, "USB 2", same));
         assert!(!windows_input_present("USB", None, "USB", same));
+        // Opened with path B. A later list of the same name has no path.
+        let no_path = [("USB", None, "USB")];
+        assert!(windows_input_present("USB", Some("B"), "USB 2", no_path));
+        let two = [("USB", None, "USB"), ("USB", None, "USB 2")];
+        assert!(windows_input_present("USB", Some("B"), "USB 2", two));
+        // One caps call failed and this path is not among the ports that were read.
+        assert!(windows_input_stays("USB", Some("B"), "USB 2", [("Pad", Some("P"), "Pad")], 1));
+        // A complete list that does not contain it stops the input.
+        assert!(!windows_input_stays("USB", Some("B"), "USB 2", [("Pad", Some("P"), "Pad")], 0));
     }
 
     #[test]

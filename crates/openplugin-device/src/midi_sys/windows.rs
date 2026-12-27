@@ -7,7 +7,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use crate::midi::{Inbox, Slot, data_len, unique_names, windows_input_present};
+use crate::midi::{Inbox, Slot, data_len, unique_names, windows_input_stays};
 use crate::stream::Status;
 use crate::{DeviceError, MidiPort};
 
@@ -111,8 +111,8 @@ struct Listed {
 
 struct Scan {
     ports: Vec<Listed>,
-    /// The count was above zero and every caps call failed.
-    unread: bool,
+    /// Caps calls that failed. Any failure means the list is not complete.
+    caps_failed: u32,
 }
 
 fn scan() -> Result<Scan, DeviceError> {
@@ -121,6 +121,7 @@ fn scan() -> Result<Scan, DeviceError> {
     let mut names = Vec::with_capacity(count as usize);
     let mut indexes = Vec::with_capacity(count as usize);
     let mut paths = Vec::with_capacity(count as usize);
+    let mut caps_failed = 0u32;
     for index in 0..count {
         let mut caps = MidiInCapsW { mid: 0, pid: 0, driver_version: 0, name: [0; 32], support: 0 };
         // SAFETY: `caps` is a MIDIINCAPSW of the size the header packs to 76.
@@ -129,6 +130,7 @@ fn scan() -> Result<Scan, DeviceError> {
         // A device that disappears while the list is made is a gap, not an
         // error. An empty list is a machine with no inputs.
         if status != 0 {
+            caps_failed += 1;
             continue;
         }
         let name = caps.name;
@@ -137,7 +139,6 @@ fn scan() -> Result<Scan, DeviceError> {
         names.push(name);
         indexes.push(index);
     }
-    let unread = count > 0 && names.is_empty();
     let ids = unique_names(&names);
     let ports = indexes
         .into_iter()
@@ -146,7 +147,7 @@ fn scan() -> Result<Scan, DeviceError> {
         .zip(ids)
         .map(|(((index, name), interface), id)| Listed { id, name, index, interface })
         .collect();
-    Ok(Scan { ports, unread })
+    Ok(Scan { ports, caps_failed })
 }
 
 fn ports() -> Result<Vec<Listed>, DeviceError> {
@@ -223,16 +224,14 @@ impl MidiInput {
             // A list that could not be read is not "gone".
             Err(_) => return true,
         };
-        if scan.unread {
-            return true;
-        }
-        let present = windows_input_present(
+        let stays = windows_input_stays(
             &self.name,
             self.interface.as_deref(),
             &self.id,
             scan.ports.iter().map(|port| (port.name.as_str(), port.interface.as_deref(), port.id.as_str())),
+            scan.caps_failed,
         );
-        if present {
+        if stays {
             return true;
         }
         self.status.stop();
