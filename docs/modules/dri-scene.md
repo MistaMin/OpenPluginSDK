@@ -44,6 +44,7 @@ Hand-curated reference for `openplugin::dri::goodlookindri` and `openplugin::dri
 - **`FACEPLATES: &[Faceplate]`** (40 plates), **`find_faceplate(code) -> Option<&'static Faceplate>`**.
 - **`KnobMode`**: `Flat` | `Classic` | `Lit` (re-exported as `openplugin::dri::KnobTier`).
 - **`knob_named_mode(scene, style, c: Point, r: f32, angle: f32, accent: Color, dark_marks: bool, mode: KnobMode)`**.
+- **`knob_named_on(..., mode, floor: Color)`**: the same on a panel of colour `floor`; `knob_named_mode` reads the process-wide `set_knob_floor`, which any thread can set.
 
 ## `theme`
 

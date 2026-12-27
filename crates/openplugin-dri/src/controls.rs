@@ -96,12 +96,16 @@ pub fn draw_knob(dl: &mut DrawList, cx: f32, cy: f32, radius: f32, normalized: f
     let angle = knob_angle(normalized);
     let accent = gl_color(cap_color);
     let center = Point::new(cx, cy);
-    if let Some(floor) = dl.floor {
-        gl_draw::set_knob_floor(GlColor(floor));
-    }
     let dark_marks = wants_dark_marks(dl);
     let mut scene = Scene::new();
-    gl_draw::knob_named_mode(&mut scene, style_code, center, radius, angle, accent, dark_marks, tier);
+    match dl.floor {
+        // The plate of this list, handed over: the process-wide floor may be another thread's by the time it is read.
+        Some(floor) => {
+            gl_draw::set_knob_floor(GlColor(floor));
+            gl_draw::knob_named_on(&mut scene, style_code, center, radius, angle, accent, dark_marks, tier, GlColor(floor));
+        }
+        None => gl_draw::knob_named_mode(&mut scene, style_code, center, radius, angle, accent, dark_marks, tier),
+    }
     let label_y = cy + radius + 14.0;
     let mut legend = Scene::new();
     legend.text(Point::new(cx, label_y), label, on_floor(dl, NAME_INK), 11.0, true);

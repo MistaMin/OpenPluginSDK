@@ -459,10 +459,10 @@ impl Theme {
             ring.legend = Legend::Silk(self.ink(self.text, st));
             ring.tick = (r * 0.12).clamp(2.5, 5.0);
             hardware::draw_scale_ring_with(s, &ring);
-            // The floor is one colour for the whole process, read when the knob's picture is made.
-            // Set here, a knob drawn before its background still reflects the right one.
+            // The knob gets its floor by hand: the process-wide one may be another page's, or set by
+            // another thread, by the time the picture is made. It is still set, for what is drawn next.
             draw::set_knob_floor(self.panel);
-            draw::knob_named_mode(s, self.knob, m, k, angle(v), self.accent, self.pale(), KnobMode::Lit);
+            draw::knob_named_on(s, self.knob, m, k, angle(v), self.accent, self.pale(), KnobMode::Lit, self.panel);
             let halo = Scene::ellipse_at(hub, k * reach.max(1.0) + 1.0);
             if st.disabled {
                 s.fill_ellipse_solid(halo, self.panel.with_alpha(0.6));

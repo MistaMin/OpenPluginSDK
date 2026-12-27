@@ -920,6 +920,8 @@ mod tests {
 
     #[test]
     fn texts_and_the_hover_ring_read_on_every_plate() {
+        // It draws outside a frame: without the lock it sets the knob floor under a frame of another test.
+        let _paint = crate::render::paint_lock();
         for plate in design::FACEPLATES {
             let e = rig_with(&full(), &DesignOptions::default().plate(plate.code));
             let mut dl = DrawList::new();
