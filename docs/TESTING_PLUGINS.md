@@ -249,7 +249,8 @@ cargo run --release --example bench -- --baseline before.json # on the new one; 
 
 Flags: `--json`, `--out FILE`, `--baseline FILE`, `--tolerance 0.25`, `--quick`, `--filter TEXT`,
 `--iterations N`. Timing on a busy machine is noisy; leave the tolerance at 25 % or more, run on a quiet
-machine, and rerun a flagged case before believing it. The SDK's examples have a runner:
+machine, and rerun a flagged case before believing it. The SDK's examples have runners (`bench_examples` for `gain` and
+`console_eq`, `bench_editor`, `bench_design_editor`):
 
 ```sh
 cargo run --release -p openplugin-testing --example bench_examples -- gain
