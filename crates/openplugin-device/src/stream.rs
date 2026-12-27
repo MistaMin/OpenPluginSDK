@@ -10,9 +10,10 @@ use crate::{StreamFormat, sys};
 /// An open stream. Dropping it stops the device; the callback does not run
 /// again once the drop returns.
 ///
-/// Drop it outside its own callback. Inside, the audio thread cannot wait for
-/// itself: the callback never runs again, but the device stays open and silent
-/// until the program ends.
+/// Drop it outside every callback. Inside its own, the audio thread cannot wait
+/// for itself: the callback never runs again, but on some systems the device
+/// stays open and silent until the program ends. Inside another stream's, macOS
+/// can hang when streams open at the same moment.
 pub struct Stream {
     /// `None` only during the drop.
     inner: Option<sys::Stream>,
@@ -30,14 +31,16 @@ impl Stream {
         self.format
     }
 
-    /// `false` once the device is gone, the system stopped the stream, or the
-    /// callback panicked. It never turns `true` again: drop the stream and
-    /// open a new one.
+    /// `false` once the device is gone or runs at another rate, the system
+    /// stopped the stream, or the callback panicked. It never turns `true`
+    /// again: drop the stream and open a new one. This happens in normal use,
+    /// for example when a person changes the rate of the device.
     pub fn is_running(&self) -> bool {
         self.status.is_running()
     }
 
-    /// How often the system reported that samples were late or lost.
+    /// How often the system reported that samples were late or lost. An input can
+    /// count a few while the device starts.
     pub fn glitches(&self) -> u64 {
         self.status.glitches.load(Ordering::Relaxed)
     }

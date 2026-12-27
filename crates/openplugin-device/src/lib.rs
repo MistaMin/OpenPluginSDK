@@ -69,6 +69,8 @@ pub struct StreamRequest {
     /// system converts when the two differ; the device's own rate stays.
     pub sample_rate: Option<f64>,
     /// The block size to ask for. It is a wish: read [`StreamFormat::max_frames`].
+    /// Streams on one device can share its block size, and then the first one
+    /// decides: to change it, drop the old stream before opening the new one.
     pub block_frames: Option<u32>,
 }
 
