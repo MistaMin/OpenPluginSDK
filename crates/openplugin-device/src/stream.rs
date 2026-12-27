@@ -3,22 +3,26 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::{StreamFormat, sys};
 
 /// An open stream. Dropping it stops the device; the callback does not run
 /// again once the drop returns.
+///
+/// Drop it outside its own callback. Inside, the audio thread cannot wait for
+/// itself: the callback never runs again, but the device stays open and silent
+/// until the program ends.
 pub struct Stream {
-    // Dropped first: it stops the system's audio thread.
-    _inner: sys::Stream,
+    /// `None` only during the drop.
+    inner: Option<sys::Stream>,
     format: StreamFormat,
     status: Arc<Status>,
 }
 
 impl Stream {
     pub(crate) fn new(inner: sys::Stream, format: StreamFormat, status: Arc<Status>) -> Self {
-        Self { _inner: inner, format, status }
+        Self { inner: Some(inner), format, status }
     }
 
     /// The format the callback runs at.
@@ -39,6 +43,17 @@ impl Stream {
     }
 }
 
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let inner = self.inner.take();
+        if self.status.runs_here() {
+            self.status.stop();
+            // Freeing it would free the callback that is running.
+            std::mem::forget(inner);
+        }
+    }
+}
+
 impl std::fmt::Debug for Stream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Stream")
@@ -53,11 +68,13 @@ impl std::fmt::Debug for Stream {
 pub(crate) struct Status {
     running: AtomicBool,
     glitches: AtomicU64,
+    /// The thread that runs or frees the callback now, 0 when none does.
+    inside: AtomicUsize,
 }
 
 impl Status {
     pub(crate) fn new() -> Self {
-        Self { running: AtomicBool::new(true), glitches: AtomicU64::new(0) }
+        Self { running: AtomicBool::new(true), glitches: AtomicU64::new(0), inside: AtomicUsize::new(0) }
     }
 
     pub(crate) fn is_running(&self) -> bool {
@@ -67,6 +84,30 @@ impl Status {
     /// The device is gone or the callback cannot go on.
     pub(crate) fn stop(&self) {
         self.running.store(false, Ordering::Release);
+    }
+
+    /// Whether this thread is inside this stream's callback. Relaxed is enough:
+    /// only this thread writes its own number.
+    fn runs_here(&self) -> bool {
+        self.inside.load(Ordering::Relaxed) == sys::thread_number()
+    }
+
+    /// Run or free the callback in `work`.
+    fn enter<R>(&self, work: impl FnOnce() -> R) -> R {
+        self.inside.store(sys::thread_number(), Ordering::Relaxed);
+        let result = work();
+        self.inside.store(0, Ordering::Relaxed);
+        result
+    }
+
+    /// Hand `blocks` to the callback until the stream stops. A panic stops it
+    /// and gives `false`.
+    fn run<T>(&self, blocks: impl Iterator<Item = T>, callback: impl FnMut(T)) -> bool {
+        let done = self.enter(|| catch_unwind(AssertUnwindSafe(|| blocks.take_while(|_| self.is_running()).for_each(callback))).is_ok());
+        if !done {
+            self.stop();
+        }
+        done
     }
 
     /// The system reported late or lost samples.
@@ -104,10 +145,7 @@ impl OutputSide {
         if !self.status.is_running() {
             return;
         }
-        let callback = &mut self.callback;
-        let blocks = out.chunks_mut(self.max_samples);
-        if catch_unwind(AssertUnwindSafe(|| blocks.for_each(callback))).is_err() {
-            self.status.stop();
+        if !self.status.run(out.chunks_mut(self.max_samples), &mut self.callback) {
             out.fill(0.0);
             return;
         }
@@ -116,6 +154,14 @@ impl OutputSide {
                 *sample = 0.0;
             }
         }
+    }
+}
+
+/// A system's audio thread may free the callback, and with it the last owner of
+/// its own [`Stream`], whose drop must not wait for this thread.
+impl Drop for OutputSide {
+    fn drop(&mut self) {
+        self.status.enter(|| self.callback = Box::new(|_| ()));
     }
 }
 
@@ -137,11 +183,14 @@ impl InputSide {
         if !self.status.is_running() {
             return;
         }
-        let callback = &mut self.callback;
-        let blocks = input.chunks(self.max_samples);
-        if catch_unwind(AssertUnwindSafe(|| blocks.for_each(callback))).is_err() {
-            self.status.stop();
-        }
+        self.status.run(input.chunks(self.max_samples), &mut self.callback);
+    }
+}
+
+/// As for [`OutputSide`].
+impl Drop for InputSide {
+    fn drop(&mut self) {
+        self.status.enter(|| self.callback = Box::new(|_| ()));
     }
 }
 
@@ -197,6 +246,47 @@ mod tests {
             assert_eq!(buffer, [0.0; 8]);
             assert!(!status.is_running());
         }
+    }
+
+    #[test]
+    fn a_status_knows_when_its_own_callback_runs_on_this_thread() {
+        let (status, other) = (Arc::new(Status::new()), Arc::new(Status::new()));
+        let (own, foreign) = (Arc::clone(&status), Arc::clone(&other));
+        let mut blocks = 0;
+        let mut side = OutputSide::new(
+            FORMAT,
+            Arc::clone(&status),
+            Box::new(move |_| {
+                blocks += 1;
+                assert_eq!(blocks, 1, "called after the stop");
+                assert!(own.runs_here() && !foreign.runs_here());
+                own.stop();
+            }),
+        );
+        assert!(!status.runs_here());
+        side.render(&mut [9.0; 24]);
+        assert!(!status.runs_here());
+
+        let own = Arc::clone(&other);
+        InputSide::new(FORMAT, Arc::clone(&other), Box::new(move |_| panic!("{}", own.runs_here()))).deliver(&[0.0; 8]);
+        assert!(!other.runs_here() && !other.is_running());
+    }
+
+    #[test]
+    fn a_status_knows_when_its_callback_is_freed_on_this_thread() {
+        struct Own(Arc<Status>, std::sync::mpsc::Sender<bool>);
+        impl Drop for Own {
+            fn drop(&mut self) {
+                self.1.send(self.0.runs_here()).unwrap();
+            }
+        }
+        let status = Arc::new(Status::new());
+        let (send, freed_inside) = std::sync::mpsc::channel();
+        let (output, input) = (Own(Arc::clone(&status), send.clone()), Own(Arc::clone(&status), send));
+        drop(OutputSide::new(FORMAT, Arc::clone(&status), Box::new(move |_| assert!(output.0.is_running()))));
+        drop(InputSide::new(FORMAT, Arc::clone(&status), Box::new(move |_| assert!(input.0.is_running()))));
+        assert_eq!(freed_inside.try_iter().collect::<Vec<_>>(), [true, true]);
+        assert!(!status.runs_here());
     }
 
     #[test]
