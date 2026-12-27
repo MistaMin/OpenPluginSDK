@@ -22,11 +22,12 @@
 #                     the whole test under Rosetta (`arch -x86_64`)
 #   -h, --help
 #
-# A format whose SDK variable is unset is skipped and listed as skipped. CLAP
-# and LV2 need only Rust. AAX runs only when AAX_SDK is set: its SDK is not
-# redistributable, so CI never has it. Nothing is installed anywhere: bundles
-# are loaded from --work by path, and the Audio Unit is registered in-process.
-# The script deletes nothing but the output files it wrote under --work/out.
+# macOS only. A format whose SDK variable is unset is skipped and listed as
+# skipped; CLAP and LV2 need no SDK. AAX runs only when AAX_SDK is set: its SDK
+# is not redistributable, so CI never has it. Nothing is installed anywhere:
+# bundles are loaded from --work by path, and the Audio Unit is registered
+# in-process. The script deletes nothing but the output files it wrote under
+# --work/out.
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -44,7 +45,7 @@ while [ $# -gt 0 ]; do
     --skip-build) build=0; shift ;;
     --jobs) jobs=${2:-}; shift 2 ;;
     --arch) arch=${2:-}; shift 2 ;;
-    -h|--help) sed -n 2,27p "$0"; exit 0 ;;
+    -h|--help) sed -n 2,30p "$0"; exit 0 ;;
     *) echo "format_parity: unknown argument: $1" >&2; exit 2 ;;
   esac
 done

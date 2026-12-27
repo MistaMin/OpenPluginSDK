@@ -7,7 +7,7 @@ VST3_SDK=/path/to/vst3sdk AU_SDK=/path/to/AudioUnitSDK \
   [AAX_SDK=/path/to/aax-sdk] scripts/format_parity/run.sh [--work DIR] [--tolerance T] [--skip-build] [--jobs N]
 ```
 
-Every path is quoted, so the repository and `--work` may contain spaces. A format whose SDK variable is unset is skipped and printed as skipped; CLAP and LV2 need only Rust. Nothing is installed: the bundles are loaded from `--work` by path, the Audio Unit is registered in the test process only (`AudioComponentRegister`, as `au_proof` does), and the script deletes only the output files it wrote under `--work/out`.
+Every path is quoted, so the repository and `--work` may contain spaces. The script runs on macOS only. A format whose SDK variable is unset is skipped and printed as skipped; CLAP and LV2 need no SDK. Nothing is installed: the bundles are loaded from `--work` by path, the Audio Unit is registered in the test process only (`AudioComponentRegister`, as `au_proof` does), and the script deletes only the output files it wrote under `--work/out`.
 
 ## What runs
 
