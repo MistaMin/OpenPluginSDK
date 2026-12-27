@@ -52,6 +52,7 @@ Before 1.0 the SDK does not promise compatibility between releases: any release 
 
 ### Fixed
 
+- **64-bit audio no longer panics after a wider layout is selected** (`HostSession::select_layout`): only the 32-bit buffers followed the new layout, so `process_stereo_f64` read past the end after a change from mono to stereo, and a plugin with native 64-bit audio kept the old number of sidechain channels.
 - **Parts of an editor no longer vanish when its scale or size changes** (`examples/editor`): `frame_damaged` repaints everything after a new scale, a new size or many separate changes, but an editor that skipped parts by its own damage list drew only those, and the rest of the page stayed empty. The example now uses `frame_parts`. An editor that copied its `render` has the same fault and the same repair: ask the `Repaint`, not your own list.
 - **Hover follows the pointer** (editor views): on Windows and Linux a control stayed lit after the pointer had left the window, and on macOS and Windows a move or a turn of the wheel was shown only at the next tick, up to 33 ms later. The Windows and Linux parts were compiled but not run.
 - **`DesignEditor`: no old light stays around a key bank** when its value changes. The rectangle it repainted was smaller than the glow of a lit key.

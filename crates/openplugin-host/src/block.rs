@@ -552,6 +552,8 @@ impl HostSession {
             }
             audio.buffers = (0..main).map(|_| vec![0.0; audio.max_block]).collect();
             audio.sidechain = (0..side).map(|_| vec![0.0; audio.max_block]).collect();
+            audio.buffers64 = (0..main).map(|_| vec![0.0; audio.max_block]).collect();
+            audio.sidechain64 = (0..side).map(|_| vec![0.0; audio.max_block]).collect();
             audio.channels = main;
             audio.side_channels = side;
             audio.layout_index = index;
