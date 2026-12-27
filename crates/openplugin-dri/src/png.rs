@@ -115,7 +115,7 @@ fn zlib(raw: &[u8]) -> Vec<u8> {
         a = (a + *byte as u32) % 65_521;
         b = (b + a) % 65_521;
     }
-    out.extend((b << 16 | a).to_be_bytes());
+    out.extend(((b << 16) | a).to_be_bytes());
     out
 }
 
@@ -132,7 +132,7 @@ mod tests {
                 noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 match (x / 16, y / 16) {
                     (0, _) => 0x0010_1214,
-                    (1, _) => ((x * 7) as u32) << 16 | ((y * 4) as u32) << 8 | 0x40,
+                    (1, _) => (((x * 7) as u32) << 16) | (((y * 4) as u32) << 8) | 0x40,
                     (2, 1) => noise >> 8,
                     _ => 0x00ff_9a3c,
                 }

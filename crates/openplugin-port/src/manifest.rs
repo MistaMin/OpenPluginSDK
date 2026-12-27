@@ -260,7 +260,7 @@ impl Param {
 /// assert_eq!(openplugin_port::manifest::hex16(&[0xAB; 16]), "AB".repeat(16));
 /// ```
 pub fn hex16(bytes: &[u8; 16]) -> String {
-    bytes.iter().map(|b| format!("{b:02X}")).collect()
+    format!("{:032X}", u128::from_be_bytes(*bytes))
 }
 
 /// The result of one child probe: every plugin the bundle holds, and any note.

@@ -629,7 +629,7 @@ fn contrast_on(plain: &Framebuffer, word: &Words, page: Rect) -> f32 {
         return f32::INFINITY; // outside the window: `TextCut` says so
     }
     let [r, g, b] = sum.map(|total| (total + count / 2) / count);
-    let under = Color(0xff00_0000 | r << 16 | g << 8 | b);
+    let under = Color(0xff00_0000 | (r << 16) | (g << 8) | b);
     let ink = under.mix(Color(0xff00_0000 | (word.ink.0 & 0x00ff_ffff)), word.ink.alpha_f());
     theme::contrast(ink, under)
 }

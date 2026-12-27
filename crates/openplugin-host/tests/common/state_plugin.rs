@@ -88,10 +88,10 @@ impl Plugin for Chunky {
         }
     }
     fn note_on_channel(&mut self, _: usize, _: u8, _: u8, _: u8) {
-        NOTE_TRACE.store(NOTE_TRACE.load(Ordering::SeqCst) << 2 | 1, Ordering::SeqCst);
+        NOTE_TRACE.store((NOTE_TRACE.load(Ordering::SeqCst) << 2) | 1, Ordering::SeqCst);
     }
     fn note_off(&mut self, _: usize, _: u8) {
-        NOTE_TRACE.store(NOTE_TRACE.load(Ordering::SeqCst) << 2 | 2, Ordering::SeqCst);
+        NOTE_TRACE.store((NOTE_TRACE.load(Ordering::SeqCst) << 2) | 2, Ordering::SeqCst);
     }
     fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
         IN_PROCESS.store(true, Ordering::SeqCst);

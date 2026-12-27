@@ -158,7 +158,7 @@ fn small_text_reads_on_the_darkest_part_of_a_pale_plate() {
         let mut worst = [(21.0f32, 0u32); 2];
         for y in (MARGIN.1..f.height - MARGIN.1 - BOX).step_by(BOX) {
             for x in (MARGIN.0..f.width - MARGIN.0 - BOX).step_by(BOX) {
-                let rgb = mean(x, y, 16) << 16 | mean(x, y, 8) << 8 | mean(x, y, 0);
+                let rgb = (mean(x, y, 16) << 16) | (mean(x, y, 8) << 8) | mean(x, y, 0);
                 for (w, ink) in worst.iter_mut().zip([theme.text, theme.dim]) {
                     let ratio = contrast(ink, Color(0xff00_0000 | rgb));
                     if ratio < w.0 {

@@ -247,12 +247,10 @@ pub fn draw_pan_knob(dl: &mut DrawList, cx: f32, cy: f32, radius: f32, pan: f32,
 
 fn format_pan(p: f32) -> String {
     let percent = (p * 100.0).round() as i32;
-    if percent == 0 {
-        "< C >".to_string()
-    } else if percent < 0 {
-        format!("< L{}", -percent)
-    } else {
-        format!("R{} >", percent)
+    match percent {
+        0 => "< C >".to_string(),
+        ..0 => format!("< L{}", -percent),
+        _ => format!("R{} >", percent),
     }
 }
 

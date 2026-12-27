@@ -4787,7 +4787,7 @@ mod tests {
         let plugin = adapter.as_plugin();
         assert!(adapter.activate(48_000.0, 1, 64));
         let raw = unsafe { (*plugin).plugin_data as *mut Instance };
-        let held = unsafe { (&*std::ptr::addr_of!((*raw).gate)).enter_state(Duration::from_secs(1)) }
+        let held = unsafe { &*std::ptr::addr_of!((*raw).gate) }.enter_state(Duration::from_secs(1))
             .expect("the idle gate is free");
         let events = OverflowEvents { events: duplicate_overflow_events(300, 260) };
         assert_eq!(unsafe { overflow_process(plugin, &events, 64, 1) }, PROCESS_CONTINUE);
@@ -4806,7 +4806,7 @@ mod tests {
         let plugin = adapter.as_plugin();
         assert!(adapter.activate(48_000.0, 1, 64));
         let raw = unsafe { (*plugin).plugin_data as *mut Instance };
-        let held = unsafe { (&*std::ptr::addr_of!((*raw).gate)).enter_state(Duration::from_secs(1)) }
+        let held = unsafe { &*std::ptr::addr_of!((*raw).gate) }.enter_state(Duration::from_secs(1))
             .expect("the idle gate is free");
         // 254 note-offs, then two parameters fill the queue. The first overflowing
         // note-off evicts the p23 slot; the second evicts the p31 slot.
