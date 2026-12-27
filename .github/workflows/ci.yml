@@ -145,7 +145,11 @@ jobs:
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
+      # Settings in rustfmt.toml. --all also formats crates/goodlookindri.
+      - name: Formatting
+        working-directory: OpenPluginSDK
+        run: cargo fmt --all --check
       - name: Build the workspace
         working-directory: OpenPluginSDK
         run: cargo build --workspace --locked

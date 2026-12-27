@@ -1,0 +1,11 @@
+# The settings that changed the fewest lines of the code as it stood (25.5k, against 72k with rustfmt's defaults).
+# Stable options only. CI runs `cargo fmt --all --check`.
+max_width = 170
+use_small_heuristics = "Max"
+array_width = 130
+chain_width = 130
+struct_lit_width = 130
+single_line_if_else_max_width = 100
+reorder_imports = false
+reorder_modules = false
+newline_style = "Unix"
