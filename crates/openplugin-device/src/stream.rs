@@ -117,6 +117,12 @@ impl Status {
     pub(crate) fn glitch(&self) {
         self.glitches.fetch_add(1, Ordering::Relaxed);
     }
+
+    /// How many times [`Self::glitch`] has run. The Windows loop tests read it.
+    #[cfg(all(test, windows))]
+    pub(crate) fn glitch_count(&self) -> u64 {
+        self.glitches.load(Ordering::Relaxed)
+    }
 }
 
 type OutputCallback = Box<dyn FnMut(&mut [f32]) + Send>;
