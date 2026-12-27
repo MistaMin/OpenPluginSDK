@@ -1,11 +1,11 @@
 //! Module: openplugin-device
-//! Purpose: Lists and opens the machine's audio devices for a standalone plugin.
-//! Dependencies: none; the system calls are declared by hand in `sys/`.
-//! Entry: `outputs`, `inputs`, `open_output`, `open_input`, `Stream`.
-//! Audio thread: the callbacks run on the system's audio thread; everything else is main-thread.
+//! Purpose: Lists and opens the machine's audio devices and MIDI inputs for a standalone plugin.
+//! Dependencies: none; the system calls are declared by hand in `sys/` and `midi_sys/`.
+//! Entry: `outputs`, `inputs`, `open_output`, `open_input`, `Stream`, `midi_inputs`, `open_midi_input`.
+//! Audio thread: audio callbacks run on the system's audio thread, MIDI callbacks on its MIDI thread.
 //!
 //! Audio devices straight from the operating system: CoreAudio on macOS,
-//! WASAPI on Windows, ALSA on Linux.
+//! WASAPI on Windows, ALSA on Linux. MIDI inputs use CoreMIDI, winmm and the ALSA sequencer.
 //!
 //! A stream takes a function that makes the callback. It is called once, with
 //! the format the device really runs at, before the first block:
@@ -35,9 +35,12 @@
 #![deny(missing_docs)]
 #![allow(unsafe_code)]
 
+mod midi;
+mod midi_sys;
 mod stream;
 mod sys;
 
+pub use midi::{MidiInput, MidiPort, midi_inputs, open_midi_input};
 pub use stream::Stream;
 
 use stream::{InputSide, OutputSide, Status};
