@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Lists the machine's audio devices and runs one for a standalone plugin: CoreAudio on macOS, WASAPI on Windows, ALSA on Linux. The system calls are declared by hand in `src/sys/`; the crate has no dependencies, and no other SDK crate depends on it.
+Lists the machine's audio devices and runs one for a standalone plugin: CoreAudio on macOS, WASAPI on Windows, ALSA on Linux. MIDI inputs use CoreMIDI, winmm and the ALSA sequencer. The system calls are declared by hand in `src/sys/` and `src/midi_sys/`; the crate has no dependencies, and no other SDK crate depends on it.
 
 ## Example
 
@@ -23,6 +23,26 @@ assert!(stream.is_running()); // false: device gone, open a new stream
 - **Dropping the `Stream` stops the sound.** Keep it.
 - **Recording needs the user's permission** on macOS; `open_input` asks, `inputs` does not.
 
+## MIDI input
+
+```rust
+use openplugin_device::open_midi_input;
+
+let ports = openplugin_device::midi_inputs()?;
+let input = open_midi_input(&ports[0].id, |message| {
+    let _status = message[0]; // one to three bytes
+})?;
+assert!(input.is_connected()); // false: the device is gone, or the callback panicked
+```
+
+## MIDI pitfalls
+
+- **A message is one to three bytes and starts with a status byte.** System exclusive is left out.
+- **The callback runs on the system's MIDI thread.** It must return, and it must not allocate, lock or block. Drop waits for it. A panic makes `is_connected` false, and the callback is not called again.
+- **macOS notices a source that CoreMIDI removes.** The client runs a run loop, which is what those notifications need. A source that stays listed and sends nothing is not noticed, and neither is an I/O error that does not remove the source.
+- **Windows has no virtual MIDI ports.** The id is the port's name, with a counter when two share a name, because the port number changes when a device is plugged in. A device that disappears is not always reported, so `is_connected` can stay true until the callback panics.
+- **A Linux id is the client name and the port name.** The client and port numbers change. A port that goes away is announced by the system client. A port that stays and sends nothing is not noticed.
+
 <!-- BEGIN:GENERATED api -->
 ### Crate root (`openplugin_device`)
 
@@ -34,5 +54,9 @@ assert!(stream.is_running()); // false: device gone, open a new stream
 - `inputs` (fn) — The devices that record, the default one first
 - `open_output` (fn) — Open a device for playing and start it
 - `open_input` (fn) — Open a device for recording and start it
+- `MidiInput` (struct) — An open MIDI input
+- `MidiPort` (struct) — One MIDI input port, as `midi_inputs` lists it
+- `midi_inputs` (fn) — The ports a keyboard or another program sends from
+- `open_midi_input` (fn) — Open a port
 - `Stream` (struct) — An open stream
 <!-- END:GENERATED -->
