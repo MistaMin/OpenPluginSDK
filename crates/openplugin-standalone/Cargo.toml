@@ -1,0 +1,31 @@
+[package]
+name = "openplugin-standalone"
+description = "Audio engine for the standalone OpenPluginSDK target: a Player around HostSession and a headless device stand-in"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/openplugin-standalone"
+readme = "README.md"
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+openplugin-core = { workspace = true }
+openplugin-host = { workspace = true }
+
+[dev-dependencies]
+example-gain = { path = "../../examples/gain" }
+openplugin-testing = { workspace = true }
+
+[lib]
+crate-type = ["rlib"]
+
+[package.metadata.docs.rs]
+# No features; the API is the same on every target.
+all-features = true
+default-target = "x86_64-unknown-linux-gnu"
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
