@@ -190,12 +190,9 @@ impl Player {
                 }
             }
 
-            self.midi_events.clear();
-            while let Some(message) = self.midi.pop() {
-                // `MIDI_QUEUE` items fit in the preallocated list, below `MAX_EVENTS`.
-                self.midi_events
-                    .push(OpEvent { offset: 0, kind: EVENT_MIDI, midi: [message[0], message[1], message[2], 0], ..OpEvent::default() });
-            }
+            let midi_events = &mut self.midi_events;
+            let midi = &mut self.midi;
+            drain_midi(midi_events, || midi.pop());
 
             let mut inputs = [std::ptr::null::<f32>(); MAX_AUDIO_CHANNELS];
             let mut outputs = [std::ptr::null_mut::<f32>(); MAX_AUDIO_CHANNELS];
@@ -254,6 +251,17 @@ impl Player {
             }
             done += n;
         }
+    }
+}
+
+/// Moves at most `MIDI_QUEUE` queued messages into `midi_events`, leaving the
+/// rest in the source for the next block. Never allocates: the list is
+/// preallocated to `MIDI_QUEUE`.
+fn drain_midi(midi_events: &mut Vec<OpEvent>, mut next: impl FnMut() -> Option<[u8; 3]>) {
+    midi_events.clear();
+    while midi_events.len() < MIDI_QUEUE {
+        let Some(message) = next() else { break };
+        midi_events.push(OpEvent { offset: 0, kind: EVENT_MIDI, midi: [message[0], message[1], message[2], 0], ..OpEvent::default() });
     }
 }
 
@@ -344,5 +352,40 @@ impl StandIn {
             done += n;
         }
         output
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn midi_drain_stops_at_the_limit_without_losing_messages() {
+        let mut events = Vec::with_capacity(MIDI_QUEUE);
+        let mut calls = 0usize;
+        drain_midi(&mut events, || {
+            calls += 1;
+            assert!(calls <= MIDI_QUEUE, "drain asked for more than MIDI_QUEUE messages");
+            Some([0xB0, 1, (calls & 0x7f) as u8])
+        });
+        assert_eq!(events.len(), MIDI_QUEUE);
+        assert_eq!(calls, MIDI_QUEUE);
+        assert_eq!(events.capacity(), MIDI_QUEUE);
+
+        let mut source = (0..MIDI_QUEUE + 5).map(|i| [0xB0, 1, (i & 0x7f) as u8]);
+        drain_midi(&mut events, || source.next());
+        assert_eq!(events.len(), MIDI_QUEUE);
+        assert_eq!(source.len(), 5);
+        for (i, event) in events.iter().enumerate() {
+            assert_eq!(event.kind, EVENT_MIDI);
+            assert_eq!(event.offset, 0);
+            assert_eq!(event.midi, [0xB0, 1, (i & 0x7f) as u8, 0]);
+        }
+        drain_midi(&mut events, || source.next());
+        assert_eq!(events.len(), 5);
+        assert_eq!(source.len(), 0);
+        for (i, event) in events.iter().enumerate() {
+            assert_eq!(event.midi, [0xB0, 1, ((MIDI_QUEUE + i) & 0x7f) as u8, 0]);
+        }
     }
 }

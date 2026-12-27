@@ -1,5 +1,9 @@
 //! The audio callback allocates nothing and frees nothing.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+
 use openplugin_core::{Category, ParamInfo, Plugin, PluginInfo, Unit};
 use openplugin_standalone::{Player, StandIn};
 use openplugin_testing::alloc::{is_installed, measure};
@@ -92,4 +96,28 @@ fn player_callback_does_not_allocate() {
     assert_eq!(out.len(), 1_024 * 6);
     assert_eq!(counts.allocs, 1, "a callback allocated beyond the collected output");
     assert_eq!(counts.frees, 0, "a callback freed memory");
+}
+
+#[test]
+fn callback_does_not_allocate_while_midi_arrives() {
+    let mut player = Player::new(Box::new(Gain::default()), 48_000.0, 128).unwrap();
+    let mut midi = player.midi_handle().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let sender_stop = Arc::clone(&stop);
+    let sender = thread::spawn(move || {
+        for i in 0..100_000usize {
+            if sender_stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let _ = midi.send([0xB0, 1, (i & 0x7f) as u8]);
+        }
+    });
+
+    let mut output = [0.0f32; 256];
+    for _ in 0..64 {
+        let (_, counts) = measure(|| player.process(&mut output, 2, None));
+        assert_eq!((counts.allocs, counts.frees), (0, 0), "callback allocated while MIDI arrived");
+    }
+    stop.store(true, Ordering::Relaxed);
+    sender.join().unwrap();
 }

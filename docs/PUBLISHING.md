@@ -29,9 +29,10 @@ Each crate must be on the registry, and visible in the index, before the next on
 | 1 | `openplugin-core`    | none                                                   | passes (38 files, 177 KiB, 45 KiB compressed)              |
 | 2 | `openplugin-dsp`     | core                                                   | blocked: `openplugin-core` is not on crates.io yet         |
 | 3 | `openplugin-host`     | core                                                   | blocked: `openplugin-core` is not on crates.io yet         |
-| 4 | `openplugin-dri`     | core, `goodlookindri`, `goodlookindri-shell`           | blocked: GoodLookin DRI and `openplugin-core` not published |
-| 5 | `openplugin-targets` | core, dri, host (dsp as a dev dependency)               | blocked: SDK crates above not published                    |
-| 6 | `openplugin`         | core, dsp, dri, targets, host                          | blocked: SDK crates above not published                    |
+| 4 | `openplugin-standalone` | core, host                                           | blocked: `openplugin-core` is not on crates.io yet         |
+| 5 | `openplugin-dri`     | core, `goodlookindri`, `goodlookindri-shell`           | blocked: GoodLookin DRI and `openplugin-core` not published |
+| 6 | `openplugin-targets` | core, dri, host (dsp as a dev dependency)               | blocked: SDK crates above not published                    |
+| 7 | `openplugin`         | core, dsp, dri, targets, host                          | blocked: SDK crates above not published                    |
 
 `dsp` and `host` do not depend on each other and can swap places. `dsp` is also a dev dependency of `targets`, so it must be published before `targets`.
 
@@ -39,7 +40,7 @@ Every blocker above is an unpublished dependency. Metadata, package contents and
 
 ## What each crate carries
 
-All six crates inherit `version`, `edition`, `rust-version`, `license`, `repository`, `homepage`, `authors`, `keywords` and `categories` from the workspace, and set `description`, `documentation` (docs.rs) and `readme` (`crates/<name>/README.md`). Examples are `publish = false`.
+All seven crates inherit `version`, `edition`, `rust-version`, `license`, `repository`, `homepage`, `authors`, `keywords` and `categories` from the workspace, and set `description`, `documentation` (docs.rs) and `readme` (`crates/<name>/README.md`). Examples are `publish = false`.
 
 Before publishing, copy both licence texts (`LICENSE-MIT`, `LICENSE-APACHE`) from the repository root into the folder of each crate. crates.io takes a package without them because `license` is set, but `openplugin-port licenses` ([BUILD.md](BUILD.md#licences)) then fails for every plugin that takes the SDK from crates.io.
 
@@ -71,12 +72,13 @@ cargo publish -p openplugin-core
 
 cargo publish -p openplugin-dsp
 cargo publish -p openplugin-host
+cargo publish -p openplugin-standalone
 cargo publish -p openplugin-dri
 cargo publish -p openplugin-targets
 cargo publish -p openplugin
 ```
 
-A dry run of crates 2 to 6 only works once the crates before it are published, because cargo resolves the packaged manifest against the registry. After the last one, check that a fresh project builds:
+A dry run of crates 2 to 7 only works once the crates before it are published, because cargo resolves the packaged manifest against the registry. After the last one, check that a fresh project builds:
 
 ```sh
 cargo new check-openplugin && cd check-openplugin

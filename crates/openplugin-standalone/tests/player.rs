@@ -3,7 +3,7 @@
 
 use openplugin_core::{Category, DenormalGuard, IoConfig, NotePorts, ParamInfo, Plugin, PluginInfo, SpeakerLayout};
 use openplugin_host::HostSession;
-use openplugin_standalone::{Player, StandIn};
+use openplugin_standalone::{MidiHandle, Player, StandIn};
 
 fn noise(samples: usize, seed: u64) -> Vec<f32> {
     let mut state = seed;
@@ -408,4 +408,12 @@ fn callback_runs_with_denormals_flushed() {
 #[test]
 fn unsupported_rate_is_refused() {
     assert!(Player::new(Box::new(Pass), 1.0, 64).is_err());
+}
+
+fn assert_send<T: Send>() {}
+
+#[test]
+fn player_and_midi_handle_are_send() {
+    assert_send::<Player>();
+    assert_send::<MidiHandle>();
 }
