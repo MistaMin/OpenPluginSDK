@@ -5,21 +5,19 @@
 //! `RTLD_NOW` is 2 and `RTLD_LOCAL` is 0 (man dlopen); those are not the macOS
 //! values. The library is not closed: the function pointers stay in use.
 
-use std::ffi::{CStr, c_void};
+use std::ffi::{c_long, CStr, c_void};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
-use crate::midi::{Inbox, unique_names};
+use crate::midi::{Inbox, alsa_connect_error, is_alsa_input, is_alsa_sysex, unique_names};
+use crate::stream::Status;
 use crate::{DeviceError, MidiPort};
 
 const RTLD_NOW: i32 = 2;
 const RTLD_LOCAL: i32 = 0;
 const OPEN_DUPLEX: i32 = 3;
 const NONBLOCK: i32 = 1;
-const CAP_READ: u32 = 1 << 0;
 const CAP_WRITE: u32 = 1 << 1;
-const CAP_SUBS_READ: u32 = 1 << 5;
 const CAP_SUBS_WRITE: u32 = 1 << 6;
 const TYPE_MIDI_GENERIC: u32 = 1 << 1;
 const CLIENT_SYSTEM: i32 = 0;
@@ -29,10 +27,7 @@ const PORT_EXIT: u8 = 64;
 const POLLIN: i16 = 1;
 const EINTR: i32 = 4;
 const EPERM: i32 = 1;
-const ENOENT: i32 = 2;
 const EACCES: i32 = 13;
-const EBUSY: i32 = 16;
-const ENODEV: i32 = 19;
 
 #[repr(C)]
 struct SeqAddr {
@@ -70,12 +65,6 @@ const _: () = {
     assert!(std::mem::offset_of!(PollFd, events) == 4);
     assert!(std::mem::offset_of!(PollFd, revents) == 6);
 };
-
-/// A port another program can subscribe to, from the capability bits in
-/// `seq.h`: `SND_SEQ_PORT_CAP_READ` and `SND_SEQ_PORT_CAP_SUBS_READ`.
-fn is_input(capability: u32) -> bool {
-    capability & (CAP_READ | CAP_SUBS_READ) == CAP_READ | CAP_SUBS_READ
-}
 
 /// `CLIENT_EXIT` carries the client in `data.addr`. `PORT_EXIT` carries the
 /// client and the port (include/uapi/sound/asequencer.h).
@@ -147,7 +136,7 @@ struct Alsa {
     midi_new: unsafe extern "C" fn(usize, *mut *mut c_void) -> i32,
     midi_free: unsafe extern "C" fn(*mut c_void),
     midi_no_status: unsafe extern "C" fn(*mut c_void, i32),
-    midi_decode: unsafe extern "C" fn(*mut c_void, *mut u8, i64, *const SeqEvent) -> i64,
+    midi_decode: unsafe extern "C" fn(*mut c_void, *mut u8, c_long, *const SeqEvent) -> c_long,
     midi_reset: unsafe extern "C" fn(*mut c_void),
 }
 
@@ -157,9 +146,6 @@ fn alsa() -> Result<Alsa, DeviceError> {
 }
 
 fn load_alsa() -> Option<Alsa> {
-    if size_of::<unsafe extern "C" fn()>() != size_of::<*mut c_void>() {
-        return None;
-    }
     // SAFETY: the path is NUL-terminated. RTLD_NOW resolves every symbol now
     // and RTLD_LOCAL keeps them out of the global namespace (man dlopen).
     // The handle is leaked on purpose: the pointers below stay valid.
@@ -216,15 +202,6 @@ fn open_error(code: i32) -> DeviceError {
         DeviceError::NotAllowed
     } else {
         DeviceError::NoSystem
-    }
-}
-
-fn connect_error(code: i32) -> DeviceError {
-    match -code {
-        ENOENT | ENODEV => DeviceError::UnknownDevice,
-        EPERM | EACCES => DeviceError::NotAllowed,
-        EBUSY => DeviceError::Busy,
-        _ => DeviceError::Os { call: "snd_seq_connect_from", code },
     }
 }
 
@@ -302,7 +279,7 @@ fn list_ports(api: Alsa) -> Result<Vec<Listed>, DeviceError> {
                 break;
             }
             let capability = unsafe { (api.port_cap)(port_info) };
-            if !is_input(capability) {
+            if !is_alsa_input(capability) {
                 continue;
             }
             let port = unsafe { (api.port_get_port)(port_info) };
@@ -397,12 +374,21 @@ fn deliver(api: &Alsa, parser: *mut c_void, inbox: &mut Inbox, event: *mut SeqEv
     if view.source.client != client || view.source.port != port {
         return;
     }
+    // A system exclusive is not delivered. Skipping it before the decoder
+    // keeps a long one from coming back as data bytes for the running status.
+    if is_alsa_sysex(view.type_) {
+        return;
+    }
     let mut buffer = [0u8; 256];
     // SAFETY: `parser` decodes into `buffer`, whose length is passed. A
-    // negative count is an error and is not turned into a slice.
-    let count = unsafe { (api.midi_decode)(parser, buffer.as_mut_ptr(), buffer.len() as i64, event) };
-    if (1..=buffer.len() as i64).contains(&count) {
-        inbox.push(&buffer[..count as usize]);
+    // negative count is an error and is not turned into a slice. The length
+    // argument is C `long` (seq_midi_event.h).
+    let count = unsafe { (api.midi_decode)(parser, buffer.as_mut_ptr(), buffer.len() as c_long, event) };
+    if count >= 1 {
+        let count = count as usize;
+        if count <= buffer.len() {
+            inbox.push(&buffer[..count]);
+        }
     } else if count < 0 {
         unsafe { (api.midi_reset)(parser) };
     }
@@ -468,23 +454,27 @@ pub(crate) struct MidiInput {
     read_fd: i32,
     write_fd: i32,
     thread: Option<std::thread::JoinHandle<()>>,
-    flag: Arc<AtomicBool>,
+    status: Arc<Status>,
 }
 
 // SAFETY: the sequencer handle is used by the reader thread until it is
-// joined, and only then by Drop. The flag is an atomic. The join handle is
-// moved with this value.
+// joined, and only then by Drop. The status is an atomic. The join handle is
+// moved with this value. Drop from the reader thread does not join it.
 unsafe impl Send for MidiInput {}
 
 impl MidiInput {
     pub(crate) fn is_connected(&self) -> bool {
-        self.flag.load(Ordering::Acquire)
+        self.status.is_running()
     }
 }
 
 impl Drop for MidiInput {
     fn drop(&mut self) {
-        self.flag.store(false, Ordering::Release);
+        if self.status.runs_here() {
+            self.status.stop();
+            return;
+        }
+        self.status.stop();
         if self.write_fd >= 0 {
             let byte = [1u8];
             // SAFETY: `write_fd` is the write end of the stop pipe. One byte
@@ -529,7 +519,7 @@ pub(crate) fn open_midi_input(id: &str, inbox: Inbox) -> Result<MidiInput, Devic
     let Some(found) = list_ports(api)?.into_iter().find(|port| port.id == id) else {
         return Err(DeviceError::UnknownDevice);
     };
-    let flag = inbox.flag();
+    let state = inbox.status();
     let opened = open_seq(api, NONBLOCK)?;
     let mut owned = Owned { api, seq: opened.handle, port: -1, parser: std::ptr::null_mut(), read_fd: -1, write_fd: -1 };
     std::mem::forget(opened);
@@ -542,13 +532,18 @@ pub(crate) fn open_midi_input(id: &str, inbox: Inbox) -> Result<MidiInput, Devic
         return Err(DeviceError::Os { call: "snd_seq_create_simple_port", code: port });
     }
     owned.port = port;
-    let status = unsafe { (api.connect_from)(owned.seq, port, found.client as i32, found.port as i32) };
-    if status < 0 {
-        return Err(connect_error(status));
-    }
+    // SAFETY: `seq` is open and `port` was just created. The announce
+    // subscription is first, so a source that leaves before the next call is
+    // still announced. Closing the sequencer removes both.
     let status = unsafe { (api.connect_from)(owned.seq, port, CLIENT_SYSTEM, PORT_ANNOUNCE) };
     if status < 0 {
-        return Err(connect_error(status));
+        return Err(alsa_connect_error(status));
+    }
+    // SAFETY: same sequencer and port as the call above. `found` is a port
+    // from the list just taken.
+    let status = unsafe { (api.connect_from)(owned.seq, port, found.client as i32, found.port as i32) };
+    if status < 0 {
+        return Err(alsa_connect_error(status));
     }
     let mut parser = std::ptr::null_mut();
     let status = unsafe { (api.midi_new)(256, &mut parser) };
@@ -587,21 +582,12 @@ pub(crate) fn open_midi_input(id: &str, inbox: Inbox) -> Result<MidiInput, Devic
     owned.parser = std::ptr::null_mut();
     owned.read_fd = -1;
     owned.write_fd = -1;
-    Ok(MidiInput { api, seq, port, source_client, source_port, read_fd, write_fd, thread: Some(thread), flag })
+    Ok(MidiInput { api, seq, port, source_client, source_port, read_fd, write_fd, thread: Some(thread), status: state })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{endpoint_gone, is_input};
-
-    #[test]
-    fn an_input_port_can_be_read_and_subscribed() {
-        // seq.h: bit 0 is READ, bit 5 is SUBS_READ.
-        assert!(is_input((1 << 0) | (1 << 5)));
-        assert!(!is_input(1 << 0));
-        assert!(!is_input((1 << 1) | (1 << 6)));
-        assert!(!is_input(0));
-    }
+    use super::endpoint_gone;
 
     #[test]
     fn an_exit_on_the_announce_port_names_the_port() {

@@ -175,6 +175,175 @@ fn a_virtual_source_delivers_a_note_and_a_clock_then_stops() {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::{CString, c_void};
+
+    const UTF8: u32 = 0x0800_0100;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        pub(super) fn CFStringCreateWithCString(alloc: *const c_void, text: *const u8, encoding: u32) -> *const c_void;
+        pub(super) fn CFRelease(value: *const c_void);
+    }
+    #[link(name = "CoreMIDI", kind = "framework")]
+    unsafe extern "C" {
+        pub(super) static kMIDIPropertyOffline: *const c_void;
+        pub(super) fn MIDIClientCreate(name: *const c_void, notify: *mut c_void, refcon: *mut c_void, out_client: *mut u32) -> i32;
+        pub(super) fn MIDIClientDispose(client: u32) -> i32;
+        pub(super) fn MIDISourceCreate(client: u32, name: *const c_void, out_source: *mut u32) -> i32;
+        pub(super) fn MIDIEndpointDispose(endpoint: u32) -> i32;
+        pub(super) fn MIDIObjectSetIntegerProperty(object: u32, property: *const c_void, value: i32) -> i32;
+        pub(super) fn MIDIPacketListInit(list: *mut u8) -> *mut u8;
+        pub(super) fn MIDIPacketListAdd(list: *mut u8, list_size: usize, cur: *mut u8, time: u64, n_data: usize, data: *const u8) -> *mut u8;
+        pub(super) fn MIDIReceived(source: u32, list: *const u8) -> i32;
+        pub(super) fn mach_absolute_time() -> u64;
+    }
+
+    pub(super) fn virtual_source(label: &str) -> (u32, u32) {
+        let c_label = CString::new(label).unwrap();
+        // SAFETY: the C string and the outputs live for these calls. A null
+        // notify proc is allowed (MIDIServices.h). The string is released here.
+        unsafe {
+            let name = CFStringCreateWithCString(std::ptr::null(), c_label.as_ptr().cast(), UTF8);
+            assert!(!name.is_null());
+            let mut client = 0u32;
+            let status = MIDIClientCreate(name, std::ptr::null_mut(), std::ptr::null_mut(), &mut client);
+            assert_eq!(status, 0, "MIDIClientCreate {status}");
+            let mut source = 0u32;
+            let status = MIDISourceCreate(client, name, &mut source);
+            CFRelease(name);
+            assert_eq!(status, 0, "MIDISourceCreate {status}");
+            (client, source)
+        }
+    }
+
+    pub(super) fn send(source: u32, packets: &[&[u8]]) {
+        let mut storage = [0u8; 512];
+        // SAFETY: `storage` is a 512-byte packet list. Each added packet fits,
+        // and it stays alive until MIDIReceived returns.
+        unsafe {
+            let mut cursor = MIDIPacketListInit(storage.as_mut_ptr());
+            assert!(!cursor.is_null());
+            let now = mach_absolute_time();
+            for (index, packet) in packets.iter().enumerate() {
+                cursor = MIDIPacketListAdd(storage.as_mut_ptr(), storage.len(), cursor, now.wrapping_add(index as u64 + 1), packet.len(), packet.as_ptr());
+                assert!(!cursor.is_null());
+            }
+            let status = MIDIReceived(source, storage.as_ptr());
+            assert_eq!(status, 0, "MIDIReceived {status}");
+        }
+    }
+
+    pub(super) fn find(label: &str) -> Option<String> {
+        super::midi_inputs().ok()?.into_iter().find(|port| port.name == label).map(|port| port.id)
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "creates a virtual CoreMIDI source and sends no sound"]
+fn dropping_the_input_inside_its_callback_returns() {
+    let _ = midi_inputs().expect("CoreMIDI");
+    let label = format!("op-midi-drop-{}", std::process::id());
+    let (client, source) = mac::virtual_source(&label);
+    let port = wait_until(Duration::from_secs(2), || mac::find(&label).is_some());
+    assert!(port, "the virtual source was not listed");
+    let id = mac::find(&label).unwrap();
+
+    let hold = Arc::new(std::sync::Mutex::new(None));
+    let slot = Arc::clone(&hold);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let input = open_midi_input(&id, move |message| {
+        let n = seen.fetch_add(1, Ordering::AcqRel);
+        assert_eq!(n, 0, "a later message was delivered, {message:?}");
+        drop(slot.lock().expect("lock").take());
+    })
+    .unwrap();
+    *hold.lock().expect("lock") = Some(input);
+
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if finished.recv_timeout(Duration::from_secs(3)).is_err() {
+            eprintln!("drop inside the MIDI callback did not return");
+            std::process::exit(1);
+        }
+    });
+    // Two notes in one packet. The callback drops the input on the first.
+    mac::send(source, &[&[0x90, 0x3C, 0x40, 0x3E, 0x40]]);
+    assert!(wait_until(Duration::from_secs(2), || calls.load(Ordering::Acquire) == 1), "the callback did not run");
+    mac::send(source, &[&[0x90, 0x3C, 0x40]]);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(calls.load(Ordering::Acquire), 1, "the callback ran after the drop");
+    let _ = done.send(());
+    println!("virtual source: drop inside the callback returned, one message");
+    unsafe {
+        mac::MIDIEndpointDispose(source);
+        mac::MIDIClientDispose(client);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "creates a virtual CoreMIDI source and sends no sound"]
+fn an_offline_source_is_not_connected_and_cannot_be_opened() {
+    let _ = midi_inputs().expect("CoreMIDI");
+    let label = format!("op-midi-off-{}", std::process::id());
+    let (client, source) = mac::virtual_source(&label);
+    assert!(wait_until(Duration::from_secs(2), || mac::find(&label).is_some()), "the virtual source was not listed");
+    let id = mac::find(&label).unwrap();
+    let input = open_midi_input(&id, |_| {}).unwrap();
+    assert!(input.is_connected());
+    // SAFETY: `source` is the virtual source this test created.
+    // kMIDIPropertyOffline 1 means temporarily absent (MIDIServices.h).
+    let status = unsafe { mac::MIDIObjectSetIntegerProperty(source, mac::kMIDIPropertyOffline, 1) };
+    assert_eq!(status, 0, "MIDIObjectSetIntegerProperty {status}");
+    let gone = wait_until(Duration::from_secs(2), || !input.is_connected() && mac::find(&label).is_none());
+    let again = open_midi_input(&id, |_| {}).unwrap_err();
+    println!("virtual source: offline connected={} open={again:?}", input.is_connected());
+    assert!(gone, "an offline source stayed listed or connected");
+    assert!(matches!(again, DeviceError::UnknownDevice), "{again}");
+    drop(input);
+    unsafe {
+        mac::MIDIEndpointDispose(source);
+        mac::MIDIClientDispose(client);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "creates a virtual CoreMIDI source and sends no sound"]
+fn a_removed_source_is_gone_when_another_client_was_first() {
+    if std::env::var_os("OP_MIDI_OTHER_CLIENT_FIRST").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--nocapture", "a_removed_source_is_gone_when_another_client_was_first", "--exact"])
+            .env("OP_MIDI_OTHER_CLIENT_FIRST", "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{}\n{text}", String::from_utf8_lossy(&output.stderr));
+        let line = text.lines().find(|line| line.contains("other client first: removed=true")).expect(&text);
+        println!("{line}");
+        return;
+    }
+    // This process has no MIDI client yet. This one is first, and it has no
+    // run loop. The library client is created by the open below.
+    let label = format!("op-midi-first-{}", std::process::id());
+    let (client, source) = mac::virtual_source(&label);
+    assert!(wait_until(Duration::from_secs(2), || mac::find(&label).is_some()), "the virtual source was not listed");
+    let id = mac::find(&label).unwrap();
+    let input = open_midi_input(&id, |_| {}).unwrap();
+    unsafe { mac::MIDIEndpointDispose(source) };
+    let removed = wait_until(Duration::from_secs(2), || !input.is_connected());
+    let again = open_midi_input(&id, |_| {}).unwrap_err();
+    println!("other client first: removed={removed} open={again:?}");
+    assert!(removed, "disposing the source did not clear is_connected");
+    assert!(matches!(again, DeviceError::UnknownDevice), "{again}");
+    drop(input);
+    unsafe { mac::MIDIClientDispose(client) };
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "creates a virtual ALSA port and sends no sound"]

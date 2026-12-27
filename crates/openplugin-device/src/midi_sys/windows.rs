@@ -6,9 +6,9 @@
 
 use std::ffi::c_void;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::midi::{Inbox, Slot, data_len, unique_names};
+use crate::stream::Status;
 use crate::{DeviceError, MidiPort};
 
 const MIM_CLOSE: u32 = 0x3C2;
@@ -84,10 +84,9 @@ fn ports() -> Result<Vec<Listed>, DeviceError> {
         // SAFETY: `caps` is a MIDIINCAPSW of the size the header packs to 76.
         // The index is below the count just returned.
         let status = unsafe { midiInGetDevCapsW(index as usize, &mut caps, size_of::<MidiInCapsW>() as u32) };
+        // A device that disappears while the list is made is a gap, not an
+        // error. An empty list is a machine with no inputs.
         if status != 0 {
-            if names.is_empty() && index + 1 == count {
-                return Err(map_mm("midiInGetDevCapsW", status));
-            }
             continue;
         }
         let name = caps.name;
@@ -120,9 +119,6 @@ extern "system" fn callback(_handle: *mut c_void, message: u32, instance: usize,
 }
 
 fn release_slot(slot: *mut Slot) {
-    if slot.is_null() {
-        return;
-    }
     // SAFETY: `slot` came from Box::into_raw, and the callback is not in it:
     // open failed before the device was started, or Drop already closed it
     // and waited.
@@ -132,10 +128,23 @@ fn release_slot(slot: *mut Slot) {
     }
 }
 
+fn caps_name(device: usize) -> Result<String, DeviceError> {
+    let mut caps = MidiInCapsW { mid: 0, pid: 0, driver_version: 0, name: [0; 32], support: 0 };
+    // SAFETY: `caps` is a MIDIINCAPSW of the size the header packs to 76.
+    // `device` is an index or a handle from midiInOpen (mmeapi.h).
+    let status = unsafe { midiInGetDevCapsW(device, &mut caps, size_of::<MidiInCapsW>() as u32) };
+    if status != 0 {
+        return Err(map_mm("midiInGetDevCapsW", status));
+    }
+    let name = caps.name;
+    Ok(wide_name(&name))
+}
+
 pub(crate) struct MidiInput {
     handle: *mut c_void,
     slot: *mut Slot,
-    flag: Arc<AtomicBool>,
+    id: String,
+    status: Arc<Status>,
 }
 
 // SAFETY: the handle is only used from Drop, on this thread. The slot is
@@ -145,13 +154,17 @@ unsafe impl Send for MidiInput {}
 
 impl MidiInput {
     pub(crate) fn is_connected(&self) -> bool {
-        self.flag.load(Ordering::Acquire)
+        self.status.is_running() && ports().ok().is_some_and(|list| list.iter().any(|port| port.id == self.id))
     }
 }
 
 impl Drop for MidiInput {
     fn drop(&mut self) {
-        self.flag.store(false, Ordering::Release);
+        if self.status.runs_here() {
+            self.status.stop();
+            return;
+        }
+        self.status.stop();
         if !self.handle.is_null() {
             // SAFETY: `handle` was returned by midiInOpen and is stopped,
             // reset and closed here, and nowhere else. These calls are not
@@ -176,7 +189,7 @@ pub(crate) fn open_midi_input(id: &str, inbox: Inbox) -> Result<MidiInput, Devic
     let Some(found) = ports()?.into_iter().find(|port| port.id == id) else {
         return Err(DeviceError::UnknownDevice);
     };
-    let flag = inbox.flag();
+    let state = inbox.status();
     let slot = Box::into_raw(Box::new(Slot::new(inbox)));
     let mut handle = std::ptr::null_mut();
     // SAFETY: `handle` is a live output. The callback and `slot` stay valid
@@ -187,6 +200,23 @@ pub(crate) fn open_midi_input(id: &str, inbox: Inbox) -> Result<MidiInput, Devic
         release_slot(slot);
         return Err(map_mm("midiInOpen", status));
     }
+    // The index can change between the list and midiInOpen, and then another
+    // device is opened. The handle's name is the one that was opened.
+    let opened = match caps_name(handle as usize) {
+        Ok(name) => name,
+        Err(error) => {
+            unsafe { midiInClose(handle) };
+            release_slot(slot);
+            return Err(error);
+        }
+    };
+    if opened != found.name {
+        // SAFETY: `handle` was just opened and is not started. Closing it
+        // here is not the callback.
+        unsafe { midiInClose(handle) };
+        release_slot(slot);
+        return Err(DeviceError::UnknownDevice);
+    }
     // SAFETY: `handle` was just opened. On failure it is closed before the
     // slot is freed, so a callback still inside midiInOpen has returned.
     let status = unsafe { midiInStart(handle) };
@@ -195,12 +225,13 @@ pub(crate) fn open_midi_input(id: &str, inbox: Inbox) -> Result<MidiInput, Devic
         release_slot(slot);
         return Err(map_mm("midiInStart", status));
     }
-    Ok(MidiInput { handle, slot, flag })
+    Ok(MidiInput { handle, slot, id: found.id, status: state })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::short_message;
+    use super::{map_mm, short_message};
+    use crate::DeviceError;
 
     #[test]
     fn a_short_message_is_the_low_bytes_of_the_word() {
@@ -214,5 +245,14 @@ mod tests {
         // System exclusive is not a short message.
         assert!(short_message(0x0000_00F0).is_none());
         assert!(short_message(0x0000_00F4).is_none());
+    }
+
+    #[test]
+    fn winmm_codes_match_the_header() {
+        // mmeapi.h: MMSYSERR_BADDEVICEID 2, MMSYSERR_ALLOCATED 4, MMSYSERR_NODRIVER 6.
+        assert_eq!(map_mm("midiInOpen", 2), DeviceError::UnknownDevice);
+        assert_eq!(map_mm("midiInOpen", 6), DeviceError::UnknownDevice);
+        assert_eq!(map_mm("midiInOpen", 4), DeviceError::Busy);
+        assert_eq!(map_mm("midiInOpen", 1), DeviceError::Os { call: "midiInOpen", code: 1 });
     }
 }

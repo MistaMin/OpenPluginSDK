@@ -7,12 +7,11 @@
 //! message around it alone. An undefined status byte is dropped. System
 //! exclusive is not delivered.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(windows)]
 use std::sync::atomic::AtomicUsize;
 
+use crate::stream::Status;
 use crate::{DeviceError, midi_sys};
 
 /// The callback a platform calls with one message.
@@ -31,6 +30,10 @@ pub struct MidiPort {
 
 /// An open MIDI input. Dropping it disconnects the port. After the drop
 /// returns, the callback does not run again.
+///
+/// Drop it outside its own callback. From inside, the callback stops and is
+/// not called again, but the port stays open until the program ends: the MIDI
+/// thread cannot wait for itself.
 pub struct MidiInput {
     inner: midi_sys::MidiInput,
 }
@@ -62,6 +65,8 @@ pub fn midi_inputs() -> Result<Vec<MidiPort>, DeviceError> {
 /// only for the call. System exclusive is left out. The callback runs on the
 /// system's MIDI thread, so it must not allocate, lock or block. If it panics,
 /// [`MidiInput::is_connected`] turns `false` and it is not called again.
+/// Dropping the [`MidiInput`] from the callback does the same, and leaves the
+/// port open until the program ends.
 ///
 /// ```no_run
 /// use openplugin_device::open_midi_input;
@@ -73,8 +78,8 @@ pub fn midi_inputs() -> Result<Vec<MidiPort>, DeviceError> {
 /// # Ok::<(), openplugin_device::DeviceError>(())
 /// ```
 pub fn open_midi_input(id: &str, on_message: impl FnMut(&[u8]) + Send + 'static) -> Result<MidiInput, DeviceError> {
-    let connected = Arc::new(AtomicBool::new(true));
-    let inbox = Inbox::new(Box::new(on_message), Arc::clone(&connected));
+    let status = Arc::new(Status::new());
+    let inbox = Inbox::new(Box::new(on_message), Arc::clone(&status));
     Ok(MidiInput { inner: midi_sys::open_midi_input(id, inbox)? })
 }
 
@@ -113,89 +118,159 @@ pub(crate) fn unique_names(names: &[String]) -> Vec<String> {
 /// calls [`Inbox::push`] and never the callback itself.
 pub(crate) struct Inbox {
     callback: MidiCallback,
-    connected: Arc<AtomicBool>,
+    status: Arc<Status>,
     splitter: Splitter,
 }
 
 impl Inbox {
-    pub(crate) fn new(callback: MidiCallback, connected: Arc<AtomicBool>) -> Self {
-        Self { callback, connected, splitter: Splitter::new() }
+    pub(crate) fn new(callback: MidiCallback, status: Arc<Status>) -> Self {
+        Self { callback, status, splitter: Splitter::new() }
     }
 
-    pub(crate) fn flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.connected)
+    pub(crate) fn status(&self) -> Arc<Status> {
+        Arc::clone(&self.status)
     }
 
     #[cfg(any(target_os = "linux", test))]
     pub(crate) fn is_connected(&self) -> bool {
-        self.connected.load(Ordering::Acquire)
+        self.status.is_running()
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(crate) fn disconnect(&self) {
-        self.connected.store(false, Ordering::Release);
+        self.status.stop();
     }
 
-    /// Feed one packet. Does not allocate, lock or unwind.
+    /// Feed one packet. Does not allocate, lock or unwind. Once the input has
+    /// stopped, later messages in this packet are not delivered.
     pub(crate) fn push(&mut self, bytes: &[u8]) {
-        if !self.connected.load(Ordering::Acquire) {
+        if !self.status.is_running() {
             return;
         }
-        let Inbox { callback, connected, splitter } = self;
-        if catch_unwind(AssertUnwindSafe(|| splitter.push(bytes, callback))).is_err() {
-            connected.store(false, Ordering::Release);
-        }
+        let Inbox { callback, status, splitter } = self;
+        let mut rest = bytes;
+        status.run(
+            std::iter::from_fn(|| {
+                loop {
+                    let (&byte, tail) = rest.split_first()?;
+                    rest = tail;
+                    if let Some(message) = splitter.one(byte) {
+                        return Some(message);
+                    }
+                }
+            }),
+            |message| callback(message.as_slice()),
+        );
     }
 }
 
-/// Counts entries into the system callback so `Drop` can wait for it.
-#[cfg(any(target_os = "macos", windows))]
+impl Drop for Inbox {
+    fn drop(&mut self) {
+        // The callback may own the `MidiInput`. Free it while this thread is
+        // marked inside, so that drop does not wait for itself.
+        self.status.enter(|| self.callback = Box::new(|_| ()));
+    }
+}
+
+/// Counts entries into the Windows callback so `Drop` can wait for it.
+/// `midiInClose` does not promise that the callback has returned.
+/// The status lives here, not only in the inbox: `MIM_CLOSE` can arrive on
+/// another thread while a message is handled.
+#[cfg(windows)]
 pub(crate) struct Slot {
     entered: AtomicUsize,
+    status: Arc<Status>,
     inbox: std::cell::UnsafeCell<Inbox>,
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(windows)]
 impl Slot {
     pub(crate) fn new(inbox: Inbox) -> Self {
-        Self { entered: AtomicUsize::new(0), inbox: std::cell::UnsafeCell::new(inbox) }
+        let status = inbox.status();
+        Self { entered: AtomicUsize::new(0), status, inbox: std::cell::UnsafeCell::new(inbox) }
     }
 
     /// Count this system callback until the guard drops, including the work
     /// before [`Slot::push`]. Drop waits for that count.
     pub(crate) fn hold(&self) -> SlotHold<'_> {
-        self.entered.fetch_add(1, Ordering::AcqRel);
+        self.entered.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         SlotHold(self)
     }
 
     pub(crate) fn push(&self, bytes: &[u8]) {
-        // SAFETY: the system calls this slot from one callback at a time.
-        // Drop waits until `entered` is zero before freeing it, and does not
-        // touch the inbox until then. `hold` covers the rest of the callback.
+        // SAFETY: winmm calls this slot from one callback at a time. Drop
+        // waits until `entered` is zero before freeing it, and does not touch
+        // the inbox until then. `hold` covers the rest of the callback.
+        // `disconnect` does not borrow the inbox.
         unsafe { (*self.inbox.get()).push(bytes) };
     }
 
-    #[cfg(windows)]
     pub(crate) fn disconnect(&self) {
-        // SAFETY: same as [`Slot::push`]. This only stores an atomic.
-        unsafe { (*self.inbox.get()).disconnect() };
+        self.status.stop();
     }
 
     pub(crate) fn wait_until_idle(&self) {
-        while self.entered.load(Ordering::Acquire) != 0 {
+        while self.entered.load(std::sync::atomic::Ordering::Acquire) != 0 {
             std::thread::yield_now();
         }
     }
 }
 
 /// Decrements [`Slot`]'s callback count when the system callback returns.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(windows)]
 pub(crate) struct SlotHold<'a>(&'a Slot);
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(windows)]
 impl Drop for SlotHold<'_> {
     fn drop(&mut self) {
-        self.0.entered.fetch_sub(1, Ordering::Release);
+        self.0.entered.fetch_sub(1, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// `true` for `SND_SEQ_EVENT_SYSEX` (130, asequencer.h). Those bytes are not
+/// decoded: a long system exclusive does not fit the decode buffer, and a
+/// later piece would be read as running status.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn is_alsa_sysex(event_type: u8) -> bool {
+    event_type == 130
+}
+
+/// An input another program may subscribe to. `seq.h`: bit 0 is read, bit 5
+/// is subscribe-read, bit 7 is no-export ("routing not allowed").
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn is_alsa_input(capability: u32) -> bool {
+    const READ: u32 = 1 << 0;
+    const SUBS_READ: u32 = 1 << 5;
+    const NO_EXPORT: u32 = 1 << 7;
+    capability & NO_EXPORT == 0 && capability & (READ | SUBS_READ) == READ | SUBS_READ
+}
+
+/// `snd_seq_connect_from` errors. `ENOENT` and `ENODEV` are a missing port.
+/// The kernel also returns `EINVAL` (22) when the client or port is not there
+/// (`seq_clientmgr.c`).
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn alsa_connect_error(code: i32) -> DeviceError {
+    match -code {
+        2 | 19 | 22 => DeviceError::UnknownDevice,
+        1 | 13 => DeviceError::NotAllowed,
+        16 => DeviceError::Busy,
+        _ => DeviceError::Os { call: "snd_seq_connect_from", code },
+    }
+}
+
+/// One short message. `len` is 1, 2 or 3.
+struct Message {
+    len: u8,
+    data: [u8; 3],
+}
+
+impl Message {
+    fn single(status: u8) -> Self {
+        Self { len: 1, data: [status, 0, 0] }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        &self.data[..self.len as usize]
     }
 }
 
@@ -215,19 +290,19 @@ impl Splitter {
         Self { run: 0, current: 0, need: 0, have: 0, data: [0; 2], sysex: false }
     }
 
+    #[cfg(test)]
     fn push(&mut self, bytes: &[u8], emit: &mut dyn FnMut(&[u8])) {
         for &byte in bytes {
-            self.one(byte, emit);
+            if let Some(message) = self.one(byte) {
+                emit(message.as_slice());
+            }
         }
     }
 
-    fn one(&mut self, byte: u8, emit: &mut dyn FnMut(&[u8])) {
+    fn one(&mut self, byte: u8) -> Option<Message> {
         // Real-time messages are one byte and may sit inside another message.
         if byte >= 0xF8 {
-            if data_len(byte).is_some() {
-                emit(&[byte]);
-            }
-            return;
+            return data_len(byte).map(|_| Message::single(byte));
         }
         if byte >= 0x80 {
             self.sysex = false;
@@ -236,14 +311,11 @@ impl Splitter {
             self.run = 0;
             if byte == 0xF0 {
                 self.sysex = true;
-                return;
+                return None;
             }
-            let Some(extra) = data_len(byte) else {
-                return;
-            };
+            let extra = data_len(byte)?;
             if extra == 0 {
-                emit(&[byte]);
-                return;
+                return Some(Message::single(byte));
             }
             self.current = byte;
             self.need = extra;
@@ -251,15 +323,13 @@ impl Splitter {
             if byte < 0xF0 {
                 self.run = byte;
             }
-            return;
+            return None;
         }
         if self.sysex || (self.need == 0 && self.run == 0) {
-            return;
+            return None;
         }
         if self.need == 0 {
-            let Some(extra) = data_len(self.run) else {
-                return;
-            };
+            let extra = data_len(self.run)?;
             self.current = self.run;
             self.need = extra;
             self.have = 0;
@@ -269,26 +339,23 @@ impl Splitter {
         }
         self.have = self.have.saturating_add(1);
         if self.have < self.need {
-            return;
+            return None;
         }
-        self.emit_current(emit);
+        let message = self.finish();
         self.have = 0;
         self.need = 0;
+        Some(message)
     }
 
-    fn emit_current(&self, emit: &mut dyn FnMut(&[u8])) {
-        let extra = self.need as usize;
-        if extra > self.data.len() {
-            return;
+    fn finish(&self) -> Message {
+        let mut data = [self.current, 0, 0];
+        if self.need >= 1 {
+            data[1] = self.data[0];
         }
-        let mut msg = [0u8; 3];
-        msg[0] = self.current;
-        let mut i = 0;
-        while i < extra {
-            msg[i + 1] = self.data[i];
-            i += 1;
+        if self.need >= 2 {
+            data[2] = self.data[1];
         }
-        emit(&msg[..extra + 1]);
+        Message { len: self.need + 1, data }
     }
 }
 
@@ -411,7 +478,8 @@ mod tests {
 
     #[test]
     fn a_panic_in_the_callback_stops_it() {
-        let connected = Arc::new(AtomicBool::new(true));
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let status = Arc::new(Status::new());
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = Arc::clone(&calls);
         let mut inbox = Inbox::new(
@@ -420,12 +488,65 @@ mod tests {
                 assert_eq!(n, 1, "called after a panic");
                 panic!("the panic of this test");
             }),
-            Arc::clone(&connected),
+            Arc::clone(&status),
         );
-        inbox.push(&[0x90, 0x3C, 0x40]);
-        assert!(!connected.load(Ordering::Acquire));
+        inbox.push(&[0x90, 0x3C, 0x40, 0x3E, 0x40]);
+        assert!(!status.is_running());
         inbox.push(&[0x90, 0x3C, 0x40]);
         assert!(!inbox.is_connected());
         assert_eq!(calls.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn a_stop_inside_the_callback_drops_the_rest_of_the_packet() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let status = Arc::new(Status::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let flag = Arc::clone(&status);
+        let mut inbox = Inbox::new(
+            Box::new(move |message| {
+                seen.fetch_add(1, Ordering::AcqRel);
+                assert_eq!(message, &[0x90, 0x3C, 0x40]);
+                flag.stop();
+            }),
+            status,
+        );
+        // Two notes in one packet. Running status makes the second.
+        inbox.push(&[0x90, 0x3C, 0x40, 0x3E, 0x40]);
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn a_system_exclusive_event_does_not_reach_the_splitter() {
+        // asequencer.h: SND_SEQ_EVENT_SYSEX is 130. A later piece of a long
+        // one is bare data, and running status would play it as notes.
+        assert!(is_alsa_sysex(130));
+        assert!(!is_alsa_sysex(6));
+        let fragment = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0xF7];
+        assert_eq!(feed(&[&[0x90, 0x3C, 0x40], &fragment]).len(), 4);
+        let mut splitter = Splitter::new();
+        let mut out = Vec::new();
+        splitter.push(&[0x90, 0x3C, 0x40], &mut |message| out.push(message.to_vec()));
+        if !is_alsa_sysex(130) {
+            splitter.push(&fragment, &mut |message| out.push(message.to_vec()));
+        }
+        assert_eq!(out, vec![vec![0x90, 0x3C, 0x40]]);
+    }
+
+    #[test]
+    fn an_unexported_port_is_not_an_input_and_a_missing_port_is_unknown() {
+        // seq.h bit 7 is SND_SEQ_PORT_CAP_NO_EXPORT.
+        assert!(is_alsa_input((1 << 0) | (1 << 5)));
+        assert!(!is_alsa_input((1 << 0) | (1 << 5) | (1 << 7)));
+        assert!(!is_alsa_input(1 << 0));
+        // errno: ENOENT 2, ENODEV 19, EINVAL 22, EPERM 1, EACCES 13, EBUSY 16.
+        assert_eq!(alsa_connect_error(-2), DeviceError::UnknownDevice);
+        assert_eq!(alsa_connect_error(-19), DeviceError::UnknownDevice);
+        assert_eq!(alsa_connect_error(-22), DeviceError::UnknownDevice);
+        assert_eq!(alsa_connect_error(-1), DeviceError::NotAllowed);
+        assert_eq!(alsa_connect_error(-13), DeviceError::NotAllowed);
+        assert_eq!(alsa_connect_error(-16), DeviceError::Busy);
+        assert_eq!(alsa_connect_error(-5), DeviceError::Os { call: "snd_seq_connect_from", code: -5 });
     }
 }

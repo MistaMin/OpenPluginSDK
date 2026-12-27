@@ -37,11 +37,11 @@ assert!(input.is_connected()); // false: the device is gone, or the callback pan
 
 ## MIDI pitfalls
 
-- **A message is one to three bytes and starts with a status byte.** System exclusive is left out.
-- **The callback runs on the system's MIDI thread.** It must return, and it must not allocate, lock or block. Drop waits for it. A panic makes `is_connected` false, and the callback is not called again.
-- **macOS notices a source that CoreMIDI removes.** The client runs a run loop, which is what those notifications need. A source that stays listed and sends nothing is not noticed, and neither is an I/O error that does not remove the source.
-- **Windows has no virtual MIDI ports.** The id is the port's name, with a counter when two share a name, because the port number changes when a device is plugged in. A device that disappears is not always reported, so `is_connected` can stay true until the callback panics.
-- **A Linux id is the client name and the port name.** The client and port numbers change. A port that goes away is announced by the system client. A port that stays and sends nothing is not noticed.
+- **A message is one to three bytes and starts with a status byte.** System exclusive is left out, including a long one split across several events. It is not turned into notes.
+- **The callback runs on the system's MIDI thread.** It must return, and it must not allocate, lock or block. Drop the input from another thread and that drop waits until the callback has returned. Dropping it from inside the callback does not wait: the callback is not called again, and the port stays open until the program ends. A panic makes `is_connected` false, and the callback is not called again.
+- **macOS asks the source whether it is still there.** `is_connected` is false when the source is offline or gone, and opening that id is `UnknownDevice`. This does not depend on which MIDI client the program created first. A source that stays listed and sends nothing is not noticed. The client's run loop keeps the port list current.
+- **Windows has no virtual MIDI ports.** The id is the port's name, with a counter when two share a name, because the port number changes when a device is plugged in. `is_connected` is false when that id is no longer listed, or the callback panicked.
+- **A Linux id is the client name and the port name.** The client and port numbers change. A port that goes away is announced by the system client. A port that stays and sends nothing is not noticed. A port that does not allow routing is not listed.
 
 <!-- BEGIN:GENERATED api -->
 ### Crate root (`openplugin_device`)

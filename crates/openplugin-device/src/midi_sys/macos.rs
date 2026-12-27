@@ -2,23 +2,30 @@
 //!
 //! One client is created on a thread that then runs its run loop, and it is
 //! never disposed: disposing the last client can make the next
-//! `MIDIClientCreate` fail (MIDIServices.h). Removal notifications arrive on
-//! that run loop. The read proc does not take the map lock.
+//! `MIDIClientCreate` fail (MIDIServices.h). The run loop keeps the source
+//! list current. A notify proc would run on the run loop that was current
+//! when the first client in the process was created, so a lost source is
+//! read from `kMIDIPropertyOffline` instead.
 
 use std::ffi::{CStr, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
-use crate::midi::{Inbox, Slot};
+use crate::midi::Inbox;
+use crate::stream::Status;
 use crate::{DeviceError, MidiPort};
 
 const CF_STRING_UTF8: u32 = 0x0800_0100;
-const MSG_OBJECT_REMOVED: i32 = 3;
 const TYPE_SOURCE: i32 = 2;
 const TYPE_EXTERNAL_SOURCE: i32 = 0x12;
 const NOT_PERMITTED: i32 = -10844;
 const SERVER_START: i32 = -10839;
 const MESSAGE_SEND: i32 = -10838;
+/// `kMIDIUnknownProperty` (MIDIServices.h). The offline property may be absent.
+const UNKNOWN_PROPERTY: i32 = -10835;
+/// `kMIDIObjectNotFound`.
+const OBJECT_NOT_FOUND: i32 = -10842;
+/// `paramErr`. `MIDIPortConnectSource` returns this for a source that is gone.
+const PARAM_ERR: i32 = -50;
 /// `MIDIPacketListAdd` documents this as the largest list, in bytes.
 const MAX_LIST: usize = 65_536;
 
@@ -36,22 +43,6 @@ struct MidiPacketList {
     packet: MidiPacket,
 }
 
-#[repr(C)]
-struct MidiNotification {
-    message_id: i32,
-    message_size: u32,
-}
-
-#[repr(C)]
-struct MidiObjectAddRemove {
-    message_id: i32,
-    message_size: u32,
-    parent: u32,
-    parent_type: i32,
-    child: u32,
-    child_type: i32,
-}
-
 const _: () = {
     assert!(size_of::<MidiPacket>() == 268);
     assert!(align_of::<MidiPacket>() == 4);
@@ -59,10 +50,6 @@ const _: () = {
     assert!(std::mem::offset_of!(MidiPacket, data) == 10);
     assert!(size_of::<MidiPacketList>() == 272);
     assert!(std::mem::offset_of!(MidiPacketList, packet) == 4);
-    assert!(size_of::<MidiNotification>() == 8);
-    assert!(size_of::<MidiObjectAddRemove>() == 24);
-    assert!(std::mem::offset_of!(MidiObjectAddRemove, child) == 16);
-    assert!(std::mem::offset_of!(MidiObjectAddRemove, child_type) == 20);
 };
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -79,8 +66,9 @@ unsafe extern "C" {
     static kMIDIPropertyUniqueID: *const c_void;
     static kMIDIPropertyName: *const c_void;
     static kMIDIPropertyDisplayName: *const c_void;
+    static kMIDIPropertyOffline: *const c_void;
 
-    fn MIDIClientCreate(name: *const c_void, notify: Option<extern "C" fn(*const MidiNotification, *mut c_void)>, refcon: *mut c_void, out_client: *mut u32) -> i32;
+    fn MIDIClientCreate(name: *const c_void, notify: *mut c_void, refcon: *mut c_void, out_client: *mut u32) -> i32;
     fn MIDIInputPortCreate(
         client: u32,
         name: *const c_void,
@@ -106,24 +94,28 @@ fn map_status(call: &'static str, code: i32) -> DeviceError {
     }
 }
 
-fn watch() -> &'static Mutex<std::collections::BTreeMap<u32, Vec<Arc<AtomicBool>>>> {
-    static WATCH: OnceLock<Mutex<std::collections::BTreeMap<u32, Vec<Arc<AtomicBool>>>>> = OnceLock::new();
-    WATCH.get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))
-}
-
-fn lock_watch() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<u32, Vec<Arc<AtomicBool>>>> {
-    match watch().lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
+/// A removed source is `paramErr` or `kMIDIObjectNotFound`, not a generic
+/// system error.
+fn connect_source_error(code: i32) -> DeviceError {
+    if code == PARAM_ERR || code == OBJECT_NOT_FOUND {
+        DeviceError::UnknownDevice
+    } else {
+        map_status("MIDIPortConnectSource", code)
     }
 }
 
 fn client() -> Result<u32, DeviceError> {
-    static CLIENT: OnceLock<Result<u32, i32>> = OnceLock::new();
-    match CLIENT.get_or_init(start_client) {
-        Ok(id) => Ok(*id),
-        Err(code) => Err(map_status("MIDIClientCreate", *code)),
+    static CLIENT: Mutex<Option<u32>> = Mutex::new(None);
+    let mut guard = match CLIENT.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some(id) = *guard {
+        return Ok(id);
     }
+    let id = start_client().map_err(|code| map_status("MIDIClientCreate", code))?;
+    *guard = Some(id);
+    Ok(id)
 }
 
 fn start_client() -> Result<u32, i32> {
@@ -137,12 +129,13 @@ fn start_client() -> Result<u32, i32> {
             let _ = tx.send(Err(SERVER_START));
             return;
         }
-        // SAFETY: CFRunLoopGetCurrent makes this thread's run loop exist.
-        // MIDIServices.h calls the notify proc on the run loop that was
-        // current when MIDIClientCreate ran. `name` and `created` are valid.
+        // SAFETY: CFRunLoopGetCurrent makes this thread's run loop exist
+        // before the client is created, which is what keeps the source list
+        // current. A null notify proc is allowed (MIDIServices.h). `name` and
+        // `created` are valid.
         let status = unsafe {
             CFRunLoopGetCurrent();
-            MIDIClientCreate(name, Some(notify), std::ptr::null_mut(), &mut created)
+            MIDIClientCreate(name, std::ptr::null_mut(), std::ptr::null_mut(), &mut created)
         };
         // SAFETY: `name` was created above and not released yet.
         unsafe { CFRelease(name) };
@@ -161,38 +154,16 @@ fn start_client() -> Result<u32, i32> {
     rx.recv().unwrap_or(Err(SERVER_START))
 }
 
-extern "C" fn notify(message: *const MidiNotification, _refcon: *mut c_void) {
-    if message.is_null() {
-        return;
-    }
-    // SAFETY: CoreMIDI passes a MIDINotification of `message_size` bytes
-    // (MIDIServices.h). The add/remove struct is only read when the size
-    // covers it.
-    let head = unsafe { &*message };
-    if head.message_id != MSG_OBJECT_REMOVED || (head.message_size as usize) < size_of::<MidiObjectAddRemove>() {
-        return;
-    }
-    let note = unsafe { &*(message.cast::<MidiObjectAddRemove>()) };
-    if note.child_type != TYPE_SOURCE && note.child_type != TYPE_EXTERNAL_SOURCE {
-        return;
-    }
-    if let Some(flags) = lock_watch().get(&note.child) {
-        for flag in flags {
-            flag.store(false, Ordering::Release);
-        }
-    }
-}
-
 extern "C" fn read_proc(list: *const u8, refcon: *mut c_void, _source: *mut c_void) {
     if list.is_null() || refcon.is_null() {
         return;
     }
-    // SAFETY: `refcon` is the Slot given to MIDIInputPortCreate. Drop waits
-    // until this callback has returned before freeing it. CoreMIDI passes one
-    // valid packet list; MIDIPacketListAdd caps a list at 65536 bytes.
-    let slot = unsafe { &*refcon.cast::<Slot>() };
-    let _hold = slot.hold();
-    walk(list, MAX_LIST, &mut |bytes| slot.push(bytes));
+    // SAFETY: `refcon` is the Inbox given to MIDIInputPortCreate. CoreMIDI
+    // calls this one at a time, and MIDIPortDisconnectSource waits for a
+    // running call. Drop from inside the callback does not disconnect, so
+    // this inbox stays. The list is at most 65536 bytes.
+    let inbox = unsafe { &mut *refcon.cast::<Inbox>() };
+    walk(list, MAX_LIST, &mut |bytes| inbox.push(bytes));
 }
 
 /// The next packet, as `MIDIPacketNext` in MIDIServices.h. On ARM the packet
@@ -210,8 +181,8 @@ fn next_packet(at: usize, length: usize) -> Option<usize> {
     }
 }
 
-/// Deliver every packet whose bytes lie inside `len`. A length past that, or
-/// past 65536, stops the walk. Nothing is guessed.
+/// Deliver every packet whose bytes lie inside `len`. A length past that
+/// stops the walk. Nothing is guessed.
 fn walk(base: *const u8, len: usize, emit: &mut dyn FnMut(&[u8])) {
     if base.is_null() || len < 4 {
         return;
@@ -230,9 +201,6 @@ fn walk(base: *const u8, len: usize, emit: &mut dyn FnMut(&[u8])) {
         // checked to lie inside `len`. It is 4-byte aligned on ARM, so it is
         // read unaligned.
         let length = unsafe { std::ptr::read_unaligned(base.add(length_at).cast::<u16>()) } as usize;
-        if length > 65_536 {
-            return;
-        }
         let Some(data_end) = data_at.checked_add(length) else { return };
         if data_end > len {
             return;
@@ -294,56 +262,63 @@ fn unique_id(object: u32) -> Option<i32> {
     if status != 0 || value == 0 { None } else { Some(value) }
 }
 
-fn release_slot(slot: *mut Slot) {
-    if slot.is_null() {
-        return;
+/// `kMIDIPropertyOffline`: 1 means absent, 0 or an unknown property means
+/// present, and any other status means the object is gone (MIDIServices.h).
+fn source_present(source: u32) -> bool {
+    if source == 0 {
+        return false;
     }
-    // SAFETY: `slot` came from Box::into_raw. The read proc is not running:
-    // either the port was never connected, or the caller waited until the
-    // callback counter was zero.
-    unsafe {
-        (*slot).wait_until_idle();
-        drop(Box::from_raw(slot));
+    let mut value = 0i32;
+    // SAFETY: kMIDIPropertyOffline is the integer property of that name.
+    // `value` is a live i32.
+    let status = unsafe { MIDIObjectGetIntegerProperty(source, kMIDIPropertyOffline, &mut value) };
+    match status {
+        0 => value == 0,
+        UNKNOWN_PROPERTY => true,
+        _ => false,
     }
+}
+
+fn discard(inbox: *mut Inbox) {
+    // SAFETY: `inbox` came from Box::into_raw. The read proc is not using it:
+    // the port was never connected, or connecting it failed.
+    unsafe { drop(Box::from_raw(inbox)) };
 }
 
 pub(crate) struct MidiInput {
     port: u32,
     source: u32,
-    slot: *mut Slot,
-    flag: Arc<AtomicBool>,
+    inbox: *mut Inbox,
+    status: Arc<Status>,
 }
 
-// SAFETY: the slot is used by the CoreMIDI read proc and by Drop. Drop
-// disconnects the port and waits until the proc has returned. The port and
+// SAFETY: the inbox is used by the CoreMIDI read proc and by Drop. Drop from
+// another thread disconnects, which waits until the proc has returned, and
+// then frees the inbox. Drop from the proc does not free it. The port and
 // source ids are only used from Drop.
 unsafe impl Send for MidiInput {}
 
 impl MidiInput {
     pub(crate) fn is_connected(&self) -> bool {
-        self.flag.load(Ordering::Acquire)
+        self.status.is_running() && source_present(self.source)
     }
 }
 
 impl Drop for MidiInput {
     fn drop(&mut self) {
-        self.flag.store(false, Ordering::Release);
-        // SAFETY: `port` and `source` were returned by CoreMIDI and are
-        // disconnected and disposed on this path only.
+        if self.status.runs_here() {
+            self.status.stop();
+            return;
+        }
+        self.status.stop();
+        // SAFETY: `port` and `source` were returned by CoreMIDI. Disconnect
+        // waits for a running read proc, then the port is disposed and the
+        // inbox is freed. This thread is not the read proc.
         unsafe {
             MIDIPortDisconnectSource(self.port, self.source);
             MIDIPortDispose(self.port);
+            drop(Box::from_raw(self.inbox));
         }
-        let mut guard = lock_watch();
-        if let Some(flags) = guard.get_mut(&self.source) {
-            flags.retain(|flag| !Arc::ptr_eq(flag, &self.flag));
-            if flags.is_empty() {
-                guard.remove(&self.source);
-            }
-        }
-        drop(guard);
-        release_slot(self.slot);
-        self.slot = std::ptr::null_mut();
     }
 }
 
@@ -356,7 +331,7 @@ pub(crate) fn midi_inputs() -> Result<Vec<MidiPort>, DeviceError> {
     let mut seen = std::collections::BTreeSet::new();
     for index in 0..count {
         let source = unsafe { MIDIGetSource(index) };
-        if source == 0 {
+        if source == 0 || !source_present(source) {
             continue;
         }
         let Some(uid) = unique_id(source) else { continue };
@@ -380,49 +355,52 @@ pub(crate) fn open_midi_input(id: &str, inbox: Inbox) -> Result<MidiInput, Devic
     // SAFETY: `source` and `kind` are live outputs. A missing id is
     // kMIDIObjectNotFound, reported as UnknownDevice.
     let status = unsafe { MIDIObjectFindByUniqueID(uid, &mut source, &mut kind) };
-    if status != 0 || source == 0 || (kind != TYPE_SOURCE && kind != TYPE_EXTERNAL_SOURCE) {
+    if status != 0 || source == 0 || (kind != TYPE_SOURCE && kind != TYPE_EXTERNAL_SOURCE) || !source_present(source) {
         return Err(DeviceError::UnknownDevice);
     }
-    let flag = inbox.flag();
-    let slot = Box::into_raw(Box::new(Slot::new(inbox)));
+    let state = inbox.status();
+    let inbox = Box::into_raw(Box::new(inbox));
     let name = cf_string(c"openplugin-device");
     if name.is_null() {
-        release_slot(slot);
+        discard(inbox);
         return Err(DeviceError::NoSystem);
     }
     let mut port = 0u32;
     // SAFETY: `client` is the process client, `name` is a live string, and
-    // `slot` is the refCon the read proc casts back. `name` is released on
+    // `inbox` is the refCon the read proc casts back. `name` is released on
     // both paths below.
-    let status = unsafe { MIDIInputPortCreate(client, name, read_proc, slot.cast(), &mut port) };
+    let status = unsafe { MIDIInputPortCreate(client, name, read_proc, inbox.cast(), &mut port) };
     unsafe { CFRelease(name) };
     if status != 0 || port == 0 {
-        release_slot(slot);
+        discard(inbox);
         return Err(map_status("MIDIInputPortCreate", status));
     }
-    lock_watch().entry(source).or_default().push(Arc::clone(&flag));
     // SAFETY: `port` was just created and `source` was found above.
     let status = unsafe { MIDIPortConnectSource(port, source, std::ptr::null_mut()) };
     if status != 0 {
-        let mut guard = lock_watch();
-        if let Some(flags) = guard.get_mut(&source) {
-            flags.retain(|item| !Arc::ptr_eq(item, &flag));
-            if flags.is_empty() {
-                guard.remove(&source);
-            }
-        }
-        drop(guard);
         // SAFETY: `port` is the port just created and not yet returned.
         unsafe { MIDIPortDispose(port) };
-        release_slot(slot);
-        return Err(map_status("MIDIPortConnectSource", status));
+        discard(inbox);
+        return Err(connect_source_error(status));
     }
-    Ok(MidiInput { port, source, slot, flag })
+    Ok(MidiInput { port, source, inbox, status: state })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{next_packet, walk};
+    use super::{connect_source_error, next_packet, walk};
+    use crate::DeviceError;
+
+    #[test]
+    fn a_missing_source_is_unknown_and_a_refusal_stays_a_refusal() {
+        // MacErrors.h paramErr is -50. MIDIServices.h: kMIDIObjectNotFound
+        // -10842, kMIDINotPermitted -10844, kMIDIServerStartErr -10839.
+        assert_eq!(connect_source_error(-50), DeviceError::UnknownDevice);
+        assert_eq!(connect_source_error(-10842), DeviceError::UnknownDevice);
+        assert_eq!(connect_source_error(-10844), DeviceError::NotAllowed);
+        assert_eq!(connect_source_error(-10839), DeviceError::NoSystem);
+        assert_eq!(connect_source_error(-1), DeviceError::Os { call: "MIDIPortConnectSource", code: -1 });
+    }
 
     #[test]
     fn packet_next_matches_the_header() {

@@ -10,8 +10,9 @@
 //!   is called on the system's MIDI thread with the bytes of one packet. On an
 //!   error nothing is left open.
 //! - `MidiInput`: `Send`. Its `Drop` disconnects and waits until the MIDI
-//!   thread has left the callback. `is_connected` is false once the device is
-//!   gone or the callback panicked.
+//!   thread has left the callback, unless the drop runs on that thread: then
+//!   it does not wait. `is_connected` is false once the device is gone or the
+//!   callback panicked.
 
 #[cfg(target_os = "macos")]
 mod macos;
