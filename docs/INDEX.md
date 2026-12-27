@@ -38,7 +38,7 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 | [core-plugin](modules/core-plugin.md) | Plugin trait, descriptors, layouts, identity, state, session data, presets, foreign state | ~2950t |
 | [core-rt-midi](modules/core-rt-midi.md) | Plane/seqlock/SPSC/worker, smoothers, channels, MIDI/MPE/expression, MIDI files, ARA | ~2375t |
 | [core-editor](modules/core-editor.md) | Editor trait, EditorHost, damage, accessibility, gestures, keys | ~1414t |
-| [dsp-base-util](modules/dsp-base-util.md) | Rate, gain/pan/M-S, PCM, samples, dither, bypass, delay, windows, SIMD, surround | ~2305t |
+| [dsp-base-util](modules/dsp-base-util.md) | Rate, gain, PCM, samples, dither, bypass, dry/wet, lookup table, delay, windows, SIMD, surround | ~2588t |
 | [dsp-filters](modules/dsp-filters.md) | Biquad, SVF, matched EQ, Butterworth, crossover, FIR, resample, oversample | ~1772t |
 | [dsp-dynamics](modules/dsp-dynamics.md) | Envelopes, compressor/gate, limiter, clipper, de-esser, dyn EQ, multiband | ~1529t |
 | [dsp-metering](modules/dsp-metering.md) | True-peak, peak/RMS/VU, PPM, K-meter, scope, BS.1770/R128 loudness | ~1412t |
@@ -56,7 +56,7 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 
 ## Deep dives (open on demand only)
 
-- Current plan: [ROADMAP.md](ROADMAP.md). The 0.3 to 1.0 plan is in the archive below.
+- Current plan: [ROADMAP.md](ROADMAP.md).
 - Architecture & contracts: [ARCHITECTURE.md](ARCHITECTURE.md), [VERSIONING.md](VERSIONING.md), [PLATFORMS.md](PLATFORMS.md), [STABILITY.md](STABILITY.md), [PERFORMANCE.md](PERFORMANCE.md)
 - Formats & native shells: [FORMATS.md](FORMATS.md), [FORMAT_PARITY.md](FORMAT_PARITY.md), [SHELL.md](SHELL.md), [ARA.md](ARA.md), [BUILD.md](BUILD.md), [PUBLISHING.md](PUBLISHING.md), [CPP_BRIDGE.md](CPP_BRIDGE.md)
 - Editor & DRI details: [EDITOR.md](EDITOR.md), [DRI_GUIDE.md](DRI_GUIDE.md), [EXPRESSION.md](EXPRESSION.md), [SURROUND.md](SURROUND.md)

@@ -35,7 +35,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `isNonRealtime` | `Plugin::set_offline` | |
 | `getPlayHead()`, `AudioPlayHead::PositionInfo` | `Plugin::set_transport(&Transport)` | Called before each block; keep the fields you use |
 | `ScopedNoDenormals` | Nothing to write | Every entry flushes denormals around the audio calls (`Plugin::flush_denormals`) |
-| `dsp::ProcessSpec`, `dsp::IIR`, `dsp::DelayLine`, `dsp::Oversampling`, `SmoothedValue` | `openplugin::dsp`: `Biquad`, `Svf`, `ModDelay`, `MinPhaseHalfband`, `LinearPhaseOversampler`; `OnePole`, `SampleRamp` | Not drop-in equivalents: responses differ in detail. See [DSP_COOKBOOK.md](../DSP_COOKBOOK.md) and check with the null test |
+| `dsp::ProcessSpec`, `dsp::IIR`, `dsp::DelayLine`, `dsp::Oversampling`, `dsp::DryWetMixer`, `dsp::LookupTable`, `SmoothedValue` | `openplugin::dsp`: `Biquad`, `Svf`, `ModDelay`, `MinPhaseHalfband`, `LinearPhaseOversampler`, `DryWet`, `LookupTable`; `OnePole`, `SampleRamp` | Not drop-in equivalents: responses differ in detail. See [DSP_COOKBOOK.md](../DSP_COOKBOOK.md) and check with the null test |
 | `AudioFormatManager`, `AudioFormatReader` for WAV and AIFF | `openplugin_dsp::samples::decode` (feature `dsp-samples`) | The caller reads the file; `decode` does no file access. FLAC, Ogg and MP3 have no counterpart |
 
 ### Parameters
