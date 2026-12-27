@@ -4,11 +4,12 @@
 //! records. The unit is pinned to the device chosen at open, so a later change
 //! of the default device does not move the stream.
 
+use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::mem::{offset_of, size_of};
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::stream::{BuildInput, BuildOutput, InputSide, OutputSide, Status};
 use crate::{DeviceError, DeviceInfo, StreamFormat, StreamRequest};
@@ -32,6 +33,7 @@ const SEL_UID: u32 = four(b"uid ");
 const SEL_ALIVE: u32 = four(b"livn");
 const SEL_RATE: u32 = four(b"nsrt");
 const SEL_OVERLOAD: u32 = four(b"over");
+const SEL_STOPPED: u32 = four(b"stpd"); // kAudioDevicePropertyIOStoppedAbnormally
 const SEL_FRAMES: u32 = four(b"fsiz");
 const SEL_FRAME_RANGE: u32 = four(b"fsz#");
 const SEL_VARIABLE: u32 = four(b"vfsz");
@@ -262,15 +264,37 @@ fn interleaved_f32(sample_rate: f64, channels: u32) -> StreamDesc {
     }
 }
 
-/// The output unit keeps delivering `stream_rate` while it converts. Input
-/// delivers the device rate. A difference means the stream format is gone.
-fn rate_change_stops(stream_rate: f64, delivered_rate: f64) -> bool {
-    delivered_rate != stream_rate
+/// What a device notification does. The listener does not read the property:
+/// overload is sent from the I/O thread, and a read can take the HAL lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Notice {
+    Stop,
+    Glitch,
+    Ignore,
+}
+
+fn notification_effect(selector: u32) -> Notice {
+    match selector {
+        SEL_OVERLOAD => Notice::Glitch,
+        // Alive, nominal rate, or IO stopped outside the normal path.
+        // A rate change stops too: the listener cannot check that an output
+        // still delivers the stream's rate, so the caller opens a new stream.
+        SEL_ALIVE | SEL_RATE | SEL_STOPPED => Notice::Stop,
+        _ => Notice::Ignore,
+    }
 }
 
 /// `kAudioDevicePropertyDeviceIsAlive`: 0 means the device is unusable.
+#[cfg(test)]
 fn device_is_lost(alive: u32) -> bool {
     alive == 0
+}
+
+/// `true` when this release is the last stream that asked for a block size.
+/// The process has one buffer size, so an earlier stream must not put the old
+/// value back while another stream still holds it.
+fn restore_on_release(holders: u32) -> bool {
+    holders == 1
 }
 
 /// `kAudioDevicePropertyHogMode`: -1 means every process may use the device.
@@ -281,6 +305,31 @@ fn held_by_other(hog: i32, ours: i32) -> bool {
 /// AVAuthorizationStatus Restricted and Denied. Other values do not block.
 fn permission_blocks(status: isize) -> bool {
     status == AUTH_RESTRICTED || status == AUTH_DENIED
+}
+
+/// Samples to pull when `frames` fits in a buffer of `capacity_frames`.
+/// A block larger than the size told at open still fits when that buffer was
+/// sized to the device's maximum.
+fn pull_samples(frames: u32, channels: u16, capacity_frames: u32) -> Option<usize> {
+    if frames == 0 || capacity_frames == 0 || frames > capacity_frames {
+        return None;
+    }
+    let capacity = usize::try_from(capacity_frames).ok()?.checked_mul(usize::from(channels))?;
+    sample_count(frames, channels, capacity)
+}
+
+/// Whole frames in `byte_size`, in samples, and never past `capacity_samples`.
+/// `AudioUnitRender` writes the used byte count back into `AudioBuffer`.
+fn whole_frames(byte_size: u32, channels: u16, capacity_samples: usize) -> usize {
+    let frame_bytes = u32::from(channels).saturating_mul(4);
+    if frame_bytes == 0 {
+        return 0;
+    }
+    let frames = byte_size / frame_bytes;
+    let Some(samples) = usize::try_from(frames).ok().and_then(|count| count.checked_mul(usize::from(channels))) else {
+        return 0;
+    };
+    samples.min(capacity_samples)
 }
 
 /// Sample count for `frames` of interleaved `channels`, or `None` when it does
@@ -550,15 +599,12 @@ fn resolve_device(output: bool, request: &StreamRequest) -> Result<u32, DeviceEr
     if device == 0 { Err(DeviceError::NoDevice) } else { Ok(device) }
 }
 
-/// Listener context. It outlives `AudioObjectRemovePropertyListener`: removal
-/// can return while a call that already entered is still running.
+/// Listener context. Freed after `AudioObjectRemovePropertyListener` returns.
+/// The header does not say whether that call waits for a listener already
+/// running. A counter in this box cannot cover a call that has not entered yet.
 struct Shared {
     status: Arc<Status>,
-    inside: AtomicUsize,
     closed: AtomicBool,
-    /// Output converts, so a rate notification still delivers `stream_rate`.
-    converts: AtomicBool,
-    stream_rate: AtomicU64,
     heard: AtomicU32,
 }
 
@@ -568,6 +614,8 @@ struct Callback {
     samples: Vec<f32>,
     status: Arc<Status>,
     channels: u16,
+    /// Frames the pull buffer can hold. Unused for output.
+    capacity_frames: u32,
     unit: *mut c_void,
 }
 
@@ -579,7 +627,8 @@ struct Engine {
     direction: u32,
     /// Scope where `kAudioDevicePropertyNominalSampleRate` was read.
     rate_scope: u32,
-    saved_frames: Option<(u32, u32)>,
+    /// This stream is one holder of the process-wide block size.
+    holds_frame_size: bool,
     shared: Option<Box<Shared>>,
     callback: Option<Box<Callback>>,
 }
@@ -589,9 +638,8 @@ pub(crate) struct Stream {
 }
 
 // SAFETY: `AudioOutputUnitStop` on this thread returns after the last callback.
-// Listeners are removed and drained, or their box is leaked, before the callback
-// memory is freed. `Status` is only atomics. Moving the stream moves the boxes
-// and not the heap they point at.
+// Listeners are removed before the callback memory is freed. `Status` is only
+// atomics. Moving the stream moves the boxes and not the heap they point at.
 unsafe impl Send for Stream {}
 
 impl Drop for Stream {
@@ -620,22 +668,11 @@ impl Engine {
             unsafe { AudioOutputUnitStop(self.unit) };
             self.started = false;
         }
-        if let Some((scope, frames)) = self.saved_frames.take() {
-            let _ = write_u32(self.device, SEL_FRAMES, scope, frames);
+        if self.holds_frame_size {
+            release_block(self.device);
+            self.holds_frame_size = false;
         }
         self.remove_listeners();
-        if let Some(shared) = self.shared.as_ref() {
-            let mut spins = 0u32;
-            while shared.inside.load(Ordering::Acquire) != 0 {
-                std::thread::yield_now();
-                spins += 1;
-                if spins > 1_000_000 {
-                    // Still inside a listener. Keep the allocation so that call is not use-after-free.
-                    std::mem::forget(self.shared.take());
-                    break;
-                }
-            }
-        }
         if self.initialized && !self.unit.is_null() {
             // SAFETY: the unit was initialized and callbacks have stopped.
             unsafe { AudioUnitUninitialize(self.unit) };
@@ -661,7 +698,7 @@ impl Engine {
         let client = shared.as_ref() as *const Shared as *mut c_void;
         let heard = shared.heard.swap(0, Ordering::AcqRel);
         let rate_scope = self.rate_scope;
-        for (bit, selector, scope) in [(1u32, SEL_ALIVE, SCOPE_GLOBAL), (2, SEL_RATE, rate_scope), (4, SEL_OVERLOAD, SCOPE_GLOBAL)] {
+        for (bit, selector, scope) in [(1u32, SEL_ALIVE, SCOPE_GLOBAL), (2, SEL_RATE, rate_scope), (4, SEL_OVERLOAD, SCOPE_GLOBAL), (8, SEL_STOPPED, SCOPE_GLOBAL)] {
             if heard & bit == 0 {
                 continue;
             }
@@ -679,37 +716,20 @@ unsafe extern "C" fn device_changed(_object: u32, count: u32, addresses: *const 
     if client.is_null() || addresses.is_null() || count == 0 {
         return 0;
     }
-    // SAFETY: `client` is the Shared box registered with the listener, kept alive until after removal drains.
+    // SAFETY: `client` is the Shared box. It stays allocated until RemovePropertyListener has returned.
     let shared = unsafe { &*client.cast::<Shared>() };
-    shared.inside.fetch_add(1, Ordering::Acquire);
     if !shared.closed.load(Ordering::Acquire) {
         let count = (count as usize).min(16);
         // SAFETY: `count` is at most the HAL's length and at most 16. Each entry is an Address.
         let list = unsafe { std::slice::from_raw_parts(addresses, count) };
-        let stream = f64::from_bits(shared.stream_rate.load(Ordering::Acquire));
-        let converts = shared.converts.load(Ordering::Acquire);
         for heard in list {
-            match heard.selector {
-                SEL_OVERLOAD => shared.status.glitch(),
-                // DeviceIsAlive changed. It starts ready; 0 is the header's unusable value.
-                SEL_ALIVE => {
-                    if device_is_lost(0) {
-                        shared.status.stop();
-                    }
-                }
-                SEL_RATE => {
-                    // Output keeps converting, so the callback still gets `stream`.
-                    // Input delivers the device rate, which this notification says moved.
-                    let delivered = if converts { stream } else { f64::NAN };
-                    if rate_change_stops(stream, delivered) {
-                        shared.status.stop();
-                    }
-                }
-                _ => {}
+            match notification_effect(heard.selector) {
+                Notice::Glitch => shared.status.glitch(),
+                Notice::Stop => shared.status.stop(),
+                Notice::Ignore => {}
             }
         }
     }
-    shared.inside.fetch_sub(1, Ordering::Release);
     0
 }
 
@@ -784,10 +804,11 @@ unsafe extern "C" fn render_input(reference: *mut c_void, flags: *mut u32, time:
     if frames == 0 {
         return 0;
     }
-    let Some(samples) = sample_count(frames, callback.channels, callback.samples.len()) else {
+    let Some(samples) = pull_samples(frames, callback.channels, callback.capacity_frames) else {
         callback.status.stop();
         return ERR_TOO_MANY;
     };
+    callback.samples[..samples].fill(0.0);
     let pointer = callback.samples.as_mut_ptr();
     let mut list = AudioBufferList {
         number_buffers: 1,
@@ -799,7 +820,13 @@ unsafe extern "C" fn render_input(reference: *mut c_void, flags: *mut u32, time:
         callback.status.glitch();
         return status;
     }
-    // SAFETY: `AudioUnitRender` wrote `samples` f32s at `pointer`, which is inside `callback.samples`.
+    let written = list.buffers[0].data_byte_size;
+    let samples = whole_frames(written, callback.channels, samples);
+    if samples == 0 {
+        callback.status.glitch();
+        return 0;
+    }
+    // SAFETY: `samples` is whole frames, at most the bytes `AudioUnitRender` wrote, inside `callback.samples`.
     let slice = unsafe { std::slice::from_raw_parts(pointer, samples) };
     if let Some(input) = callback.input.as_mut() {
         input.deliver(slice);
@@ -854,31 +881,117 @@ fn frame_scope(device: u32, direction: u32) -> Result<u32, i32> {
     }
 }
 
-fn apply_block(engine: &mut Engine, requested: Option<u32>) -> Result<u32, DeviceError> {
+/// The one `kAudioDevicePropertyBufferFrameSize` of this process on one device.
+/// The first stream that changes it stores the previous value. Later streams
+/// only count as holders: a saved value per stream puts the wrong size back
+/// while another stream is still open. The previous value is written when the
+/// last holder closes.
+struct FrameHold {
+    holders: u32,
+    original: u32,
+    scope: u32,
+}
+
+static FRAME_HOLDS: Mutex<BTreeMap<u32, FrameHold>> = Mutex::new(BTreeMap::new());
+
+fn frame_holds() -> std::sync::MutexGuard<'static, BTreeMap<u32, FrameHold>> {
+    FRAME_HOLDS.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+fn claim_block(engine: &mut Engine, requested: Option<u32>) -> Result<u32, DeviceError> {
     let scope = frame_scope(engine.device, engine.direction).map_err(|code| device_error("AudioObjectGetPropertyData", code))?;
     let current = read_u32(engine.device, SEL_FRAMES, scope).map_err(|code| device_error("AudioObjectGetPropertyData", code))?;
     let Some(want) = requested else {
         return Ok(current);
     };
-    let range: ValueRange = read_pod(engine.device, SEL_FRAME_RANGE, scope).map_err(|code| device_error("AudioObjectGetPropertyData", code))?;
-    let frames = clamp_block(want, range.minimum, range.maximum).ok_or(DeviceError::FormatRefused)?;
-    if frames != current {
-        check("AudioObjectSetPropertyData", write_u32(engine.device, SEL_FRAMES, scope, frames))?;
-        engine.saved_frames = Some((scope, current));
+    let mut holds = frame_holds();
+    if let Some(hold) = holds.get_mut(&engine.device) {
+        // This program already chose the size. Do not write a second one.
+        hold.holders = hold.holders.saturating_add(1);
+        engine.holds_frame_size = true;
+        return Ok(current);
     }
-    Ok(frames)
+    // A missing range or a refused write leaves the device's own size.
+    let Ok(range) = read_pod::<ValueRange>(engine.device, SEL_FRAME_RANGE, scope) else {
+        return Ok(current);
+    };
+    let Some(frames) = clamp_block(want, range.minimum, range.maximum) else {
+        return Ok(current);
+    };
+    if frames != current && write_u32(engine.device, SEL_FRAMES, scope, frames) != 0 {
+        return Ok(current);
+    }
+    if frames != current {
+        holds.insert(engine.device, FrameHold { holders: 1, original: current, scope });
+        engine.holds_frame_size = true;
+        return Ok(frames);
+    }
+    Ok(current)
 }
 
-fn max_frames(unit: *mut c_void, device: u32, scope: u32, block: u32) -> Result<u32, DeviceError> {
+fn release_block(device: u32) {
+    let mut holds = frame_holds();
+    let last = holds.get(&device).is_some_and(|hold| restore_on_release(hold.holders));
+    if last {
+        if let Some(FrameHold { original, scope, .. }) = holds.remove(&device) {
+            // Still holding the map, so a new stream cannot save this write as its original.
+            let _ = write_u32(device, SEL_FRAMES, scope, original);
+        }
+    } else if let Some(hold) = holds.get_mut(&device) {
+        hold.holders = hold.holders.saturating_sub(1);
+    }
+}
+
+fn slice_limit(unit: *mut c_void, ceiling: u32) -> Result<u32, DeviceError> {
+    check("AudioUnitSetProperty", unit_set_u32(unit, PROP_MAX_FRAMES, AU_GLOBAL, 0, ceiling))?;
+    let value = unit_get_u32(unit, PROP_MAX_FRAMES, AU_GLOBAL, 0).map_err(|code| device_error("AudioUnitGetProperty", code))?;
+    if value == 0 { Err(DeviceError::FormatRefused) } else { Ok(value) }
+}
+
+/// Largest block the device may hand over: the inclusive range maximum, or the
+/// variable-size ceiling when that is larger.
+fn largest_block(device: u32, scope: u32, block: u32) -> u32 {
     let mut ceiling = block;
     if let Ok(largest) = read_u32(device, SEL_VARIABLE, scope) {
         if largest > ceiling {
             ceiling = largest;
         }
     }
-    check("AudioUnitSetProperty", unit_set_u32(unit, PROP_MAX_FRAMES, AU_GLOBAL, 0, ceiling))?;
-    let value = unit_get_u32(unit, PROP_MAX_FRAMES, AU_GLOBAL, 0).map_err(|code| device_error("AudioUnitGetProperty", code))?;
-    if value == 0 { Err(DeviceError::FormatRefused) } else { Ok(value) }
+    if let Ok(range) = read_pod::<ValueRange>(device, SEL_FRAME_RANGE, scope) {
+        if let Some(high) = clamp_block(u32::MAX, range.minimum, range.maximum) {
+            if high > ceiling {
+                ceiling = high;
+            }
+        }
+    }
+    ceiling
+}
+
+/// `(max_frames told to the caller, frames the input pull buffer can hold)`.
+/// Output reports the slice read back after setting it from the opening block.
+/// Input raises the slice to the device maximum so a later, larger block still
+/// renders, and still tells the caller the opening block.
+fn max_frames(unit: *mut c_void, device: u32, scope: u32, block: u32, output: bool) -> Result<(u32, u32), DeviceError> {
+    if output {
+        let mut ceiling = block;
+        if let Ok(largest) = read_u32(device, SEL_VARIABLE, scope) {
+            if largest > ceiling {
+                ceiling = largest;
+            }
+        }
+        return Ok((slice_limit(unit, ceiling)?, 0));
+    }
+    let ceiling = largest_block(device, scope, block);
+    let read_back = match slice_limit(unit, ceiling) {
+        Ok(value) => value,
+        Err(_) if ceiling != block => slice_limit(unit, block)?,
+        Err(error) => return Err(error),
+    };
+    let reported = block.min(read_back);
+    if reported == 0 {
+        return Err(DeviceError::FormatRefused);
+    }
+    Ok((reported, read_back))
 }
 
 fn listen(engine: &mut Engine, selector: u32, scope: u32, bit: u32) -> Result<(), DeviceError> {
@@ -898,6 +1011,8 @@ fn listen(engine: &mut Engine, selector: u32, scope: u32, bit: u32) -> Result<()
 struct Prepared {
     engine: Engine,
     format: StreamFormat,
+    /// Frames `render_input` can pull. Zero for an output.
+    capacity_frames: u32,
 }
 
 fn prepare(output: bool, request: &StreamRequest, status: Arc<Status>) -> Result<Prepared, DeviceError> {
@@ -915,12 +1030,20 @@ fn prepare(output: bool, request: &StreamRequest, status: Arc<Status>) -> Result
         }
     }
     let unit = new_unit()?;
-    let mut engine = Engine { unit, started: false, initialized: false, device, direction, rate_scope, saved_frames: None, shared: None, callback: None };
-    let frames = configure(&mut engine, output, sample_rate, channels, request.block_frames, status)?;
-    Ok(Prepared { engine, format: StreamFormat { sample_rate, channels, max_frames: frames } })
+    let mut engine = Engine { unit, started: false, initialized: false, device, direction, rate_scope, holds_frame_size: false, shared: None, callback: None };
+    let (frames, capacity_frames) = configure(&mut engine, output, device_rate, sample_rate, channels, request.block_frames, status)?;
+    Ok(Prepared { engine, format: StreamFormat { sample_rate, channels, max_frames: frames }, capacity_frames })
 }
 
-fn configure(engine: &mut Engine, output: bool, sample_rate: f64, channels: u16, block_frames: Option<u32>, status: Arc<Status>) -> Result<u32, DeviceError> {
+fn configure(
+    engine: &mut Engine,
+    output: bool,
+    device_rate: f64,
+    sample_rate: f64,
+    channels: u16,
+    block_frames: Option<u32>,
+    status: Arc<Status>,
+) -> Result<(u32, u32), DeviceError> {
     let unit = engine.unit;
     let device = engine.device;
     let direction = engine.direction;
@@ -930,21 +1053,21 @@ fn configure(engine: &mut Engine, output: bool, sample_rate: f64, channels: u16,
     let (scope, element) = if output { (AU_INPUT, 0) } else { (AU_OUTPUT, 1) };
     let desc = interleaved_f32(sample_rate, u32::from(channels));
     check("AudioUnitSetProperty", unit_set(unit, PROP_STREAM_FORMAT, scope, element, (&desc as *const StreamDesc).cast(), size_of::<StreamDesc>() as u32))?;
-    let block = apply_block(engine, block_frames)?;
-    let frames = max_frames(unit, device, direction, block)?;
-    engine.shared = Some(Box::new(Shared {
-        status,
-        inside: AtomicUsize::new(0),
-        closed: AtomicBool::new(false),
-        converts: AtomicBool::new(output),
-        stream_rate: AtomicU64::new(sample_rate.to_bits()),
-        heard: AtomicU32::new(0),
-    }));
+    let block = claim_block(engine, block_frames)?;
+    let (frames, capacity) = max_frames(unit, device, direction, block, output)?;
+    engine.shared = Some(Box::new(Shared { status, closed: AtomicBool::new(false), heard: AtomicU32::new(0) }));
     let rate_scope = engine.rate_scope;
     listen(engine, SEL_ALIVE, SCOPE_GLOBAL, 1)?;
     listen(engine, SEL_RATE, rate_scope, 2)?;
     listen(engine, SEL_OVERLOAD, SCOPE_GLOBAL, 4)?;
-    Ok(frames)
+    listen(engine, SEL_STOPPED, SCOPE_GLOBAL, 8)?;
+    // Read again now that the listener is in. A change before this was missed,
+    // and the listener does not read the property itself.
+    let now = read_f64(device, SEL_RATE, rate_scope).map_err(|_| DeviceError::UnknownDevice)?;
+    if now.to_bits() != device_rate.to_bits() {
+        return Err(DeviceError::FormatRefused);
+    }
+    Ok((frames, capacity))
 }
 
 fn store_callback(engine: &mut Engine, callback: Callback, proc: RenderProc, property: u32, scope: u32, element: u32) -> Result<(), DeviceError> {
@@ -968,19 +1091,27 @@ fn start(engine: &mut Engine) -> Result<(), DeviceError> {
 }
 
 pub(crate) fn open_output(request: &StreamRequest, status: Arc<Status>, build: BuildOutput<'_>) -> Result<(Stream, StreamFormat), DeviceError> {
-    let Prepared { mut engine, format } = prepare(true, request, Arc::clone(&status))?;
+    let Prepared { mut engine, format, .. } = prepare(true, request, Arc::clone(&status))?;
     let side = build(format);
-    let callback = Callback { output: Some(side), input: None, samples: Vec::new(), status, channels: format.channels, unit: engine.unit };
+    let callback = Callback { output: Some(side), input: None, samples: Vec::new(), status, channels: format.channels, capacity_frames: 0, unit: engine.unit };
     store_callback(&mut engine, callback, render_output, PROP_RENDER_CALLBACK, AU_INPUT, 0)?;
     start(&mut engine)?;
     Ok((Stream { engine }, format))
 }
 
 pub(crate) fn open_input(request: &StreamRequest, status: Arc<Status>, build: BuildInput<'_>) -> Result<(Stream, StreamFormat), DeviceError> {
-    let Prepared { mut engine, format } = prepare(false, request, Arc::clone(&status))?;
+    let Prepared { mut engine, format, capacity_frames } = prepare(false, request, Arc::clone(&status))?;
     let side = build(format);
-    let samples = sample_count(format.max_frames, format.channels, usize::MAX).ok_or(DeviceError::FormatRefused)?;
-    let callback = Callback { output: None, input: Some(side), samples: vec![0.0; samples], status, channels: format.channels, unit: engine.unit };
+    let samples = sample_count(capacity_frames, format.channels, usize::MAX).ok_or(DeviceError::FormatRefused)?;
+    let callback = Callback {
+        output: None,
+        input: Some(side),
+        samples: vec![0.0; samples],
+        status,
+        channels: format.channels,
+        capacity_frames,
+        unit: engine.unit,
+    };
     store_callback(&mut engine, callback, render_input, PROP_INPUT_CALLBACK, AU_GLOBAL, 0)?;
     start(&mut engine)?;
     Ok((Stream { engine }, format))
@@ -1050,14 +1181,50 @@ mod tests {
     }
 
     #[test]
-    fn a_rate_change_stops_only_when_the_delivered_rate_differs() {
-        // Output keeps converting, so the delivered rate is still the stream rate.
-        assert!(!rate_change_stops(44_100.0, 44_100.0));
-        assert!(rate_change_stops(44_100.0, 48_000.0));
-        // Input delivers the device rate. A changed device rate is not the stream format.
-        assert!(rate_change_stops(48_000.0, 44_100.0));
-        // An unknown delivered rate is not the stream format.
-        assert!(rate_change_stops(48_000.0, f64::NAN));
+    fn a_device_notification_stops_or_counts_a_glitch() {
+        // AudioHardware.h. The listener does not read the property: a nominal-rate
+        // change stops, because nothing here shows that an output still delivers
+        // its stream rate afterwards. 'stpd' is IO stopped outside the normal path.
+        assert_eq!(notification_effect(four(b"over")), Notice::Glitch);
+        assert_eq!(notification_effect(four(b"livn")), Notice::Stop);
+        assert_eq!(notification_effect(four(b"nsrt")), Notice::Stop);
+        assert_eq!(notification_effect(four(b"stpd")), Notice::Stop);
+        assert_eq!(notification_effect(four(b"fsiz")), Notice::Ignore);
+    }
+
+    #[test]
+    fn the_last_holder_restores_the_shared_block_size() {
+        // Two streams share one process value. Restoring while another holder
+        // remains would put the old size back under a stream that is still open.
+        assert!(!restore_on_release(2));
+        assert!(restore_on_release(1));
+        assert!(!restore_on_release(0));
+    }
+
+    #[test]
+    fn a_larger_block_arrives_in_slices_of_at_most_max_frames() {
+        // The opening told the caller 4 frames. A later block of 10 frames of
+        // stereo still fits a 4096-frame pull buffer and is handed on in slices
+        // of at most 4 frames (8 samples).
+        assert_eq!(pull_samples(1_000, 2, 4_096), Some(2_000));
+        assert_eq!(pull_samples(4_097, 2, 4_096), None);
+        let status = Arc::new(Status::new());
+        let (send, sizes) = std::sync::mpsc::channel();
+        let format = StreamFormat { sample_rate: 48_000.0, channels: 2, max_frames: 4 };
+        let mut side = InputSide::new(format, status, Box::new(move |input: &[f32]| send.send(input.len()).unwrap()));
+        side.deliver(&[0.0; 20]);
+        assert_eq!(sizes.try_iter().collect::<Vec<_>>(), [8, 8, 4]);
+    }
+
+    #[test]
+    fn a_short_render_keeps_only_the_bytes_the_unit_wrote() {
+        // Stereo f32 is 8 bytes a frame. 24 bytes is 3 frames, 6 samples.
+        assert_eq!(whole_frames(24, 2, 100), 6);
+        // More bytes than the pull buffer: keep only what the buffer holds.
+        assert_eq!(whole_frames(80, 2, 20), 20);
+        // 4 bytes is not a whole stereo frame, so none of it is delivered.
+        assert_eq!(whole_frames(4, 2, 20), 0);
+        assert_eq!(whole_frames(0, 2, 20), 0);
     }
 
     #[test]
