@@ -229,6 +229,10 @@ impl<'a> Cursor<'a> {
         self.pos >= self.data.len()
     }
 
+    fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.pos)
+    }
+
     fn u8(&mut self) -> Result<u8, MidiFileError> {
         let byte = *self.data.get(self.pos).ok_or(MidiFileError::Truncated)?;
         self.pos += 1;
@@ -270,8 +274,10 @@ impl<'a> Cursor<'a> {
 /// Reads a Standard MIDI File. Formats 0 and 1 are supported; format 2 is refused.
 ///
 /// Running status, unknown chunks, a header longer than six bytes, and the End
-/// of Track event are handled. A truncated file, a track without End of Track,
-/// a variable-length quantity over four bytes, and a data byte where a status
+/// of Track event are handled. After the declared number of tracks, a rest of
+/// fewer than 8 bytes is ignored as trailing stray bytes; 8 or more are read as
+/// another chunk. A truncated file, a track without End of Track, a
+/// variable-length quantity over four bytes, and a data byte where a status
 /// byte is needed are refused. Memory is bounded by the input length.
 pub fn read(bytes: &[u8]) -> Result<MidiFile, MidiFileError> {
     let mut cur = Cursor { data: bytes, pos: 0 };
@@ -292,13 +298,20 @@ pub fn read(bytes: &[u8]) -> Result<MidiFile, MidiFileError> {
         return Err(MidiFileError::UnsupportedFormat(format));
     }
     let division = Division::from_raw(raw_division).ok_or(MidiFileError::BadDivision)?;
+    let declared_tracks = usize::from(declared);
     let mut tracks = Vec::new();
     while !cur.is_empty() {
+        if tracks.len() >= declared_tracks && cur.remaining() < 8 {
+            break;
+        }
         let id = cur.bytes(4)?;
         let len = cur.u32()?;
         let len = usize::try_from(len).map_err(|_| MidiFileError::BadChunkLength)?;
         let body = cur.bytes(len).map_err(|_| MidiFileError::BadChunkLength)?;
         if id == b"MTrk" {
+            if tracks.len() >= declared_tracks {
+                return Err(MidiFileError::TrackCount { declared, found: tracks.len() + 1 });
+            }
             tracks.push(read_track(body)?);
         }
     }
@@ -727,6 +740,31 @@ mod tests {
         assert_eq!(read(&bytes).unwrap(), expected);
         let written = write(&expected).unwrap();
         assert_eq!(read(&written).unwrap(), expected);
+    }
+
+    #[test]
+    fn trailing_bytes_fewer_than_a_chunk_are_ignored_after_declared_tracks() {
+        let stray = [0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03];
+        for (bytes, expected) in [(FORMAT_0, expected_format_0()), (FORMAT_1, expected_format_1())] {
+            for count in [1, 3, 7] {
+                let mut with_stray = bytes.to_vec();
+                with_stray.extend_from_slice(&stray[..count]);
+                assert_eq!(read(&with_stray).unwrap(), expected, "{count} stray bytes");
+            }
+        }
+        // Eight or more bytes after the declared tracks are still a chunk.
+        let mut extra_track = FORMAT_0.to_vec();
+        extra_track.extend_from_slice(&FORMAT_0[14..]);
+        assert_eq!(read(&extra_track), Err(MidiFileError::TrackCount { declared: 1, found: 2 }));
+        let mut past_end = FORMAT_0.to_vec();
+        past_end.extend_from_slice(b"MTrk");
+        past_end.extend_from_slice(&100u32.to_be_bytes());
+        assert_eq!(read(&past_end), Err(MidiFileError::BadChunkLength));
+        // Before all declared tracks are read, stray bytes are not ignored.
+        assert_eq!(read(&FORMAT_1[..54]), Err(MidiFileError::TrackCount { declared: 2, found: 1 }));
+        let mut missing_with_stray = FORMAT_1[..54].to_vec();
+        missing_with_stray.extend_from_slice(&stray[..3]);
+        assert_eq!(read(&missing_with_stray), Err(MidiFileError::Truncated));
     }
 
     #[test]
