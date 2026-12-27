@@ -1,10 +1,9 @@
 //! The part of a stream that is the same on every system: its status, and the
 //! guard between the system's audio thread and the caller's callback.
 
-use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::{StreamFormat, sys};
 
@@ -65,20 +64,17 @@ impl std::fmt::Debug for Stream {
     }
 }
 
-thread_local! {
-    /// The status of the stream whose callback runs on this thread.
-    static RUNS_HERE: Cell<*const Status> = const { Cell::new(std::ptr::null()) };
-}
-
 /// Written by the audio thread, read by [`Stream`].
 pub(crate) struct Status {
     running: AtomicBool,
     glitches: AtomicU64,
+    /// The thread that runs or frees the callback now, 0 when none does.
+    inside: AtomicUsize,
 }
 
 impl Status {
     pub(crate) fn new() -> Self {
-        Self { running: AtomicBool::new(true), glitches: AtomicU64::new(0) }
+        Self { running: AtomicBool::new(true), glitches: AtomicU64::new(0), inside: AtomicUsize::new(0) }
     }
 
     pub(crate) fn is_running(&self) -> bool {
@@ -90,17 +86,24 @@ impl Status {
         self.running.store(false, Ordering::Release);
     }
 
-    /// Whether this thread is inside this stream's callback.
+    /// Whether this thread is inside this stream's callback. Relaxed is enough:
+    /// only this thread writes its own number.
     fn runs_here(&self) -> bool {
-        std::ptr::eq(RUNS_HERE.get(), self)
+        self.inside.load(Ordering::Relaxed) == sys::thread_number()
+    }
+
+    /// Run or free the callback in `work`.
+    fn enter<R>(&self, work: impl FnOnce() -> R) -> R {
+        self.inside.store(sys::thread_number(), Ordering::Relaxed);
+        let result = work();
+        self.inside.store(0, Ordering::Relaxed);
+        result
     }
 
     /// Hand `blocks` to the callback until the stream stops. A panic stops it
     /// and gives `false`.
     fn run<T>(&self, blocks: impl Iterator<Item = T>, callback: impl FnMut(T)) -> bool {
-        RUNS_HERE.set(self);
-        let done = catch_unwind(AssertUnwindSafe(|| blocks.take_while(|_| self.is_running()).for_each(callback))).is_ok();
-        RUNS_HERE.set(std::ptr::null());
+        let done = self.enter(|| catch_unwind(AssertUnwindSafe(|| blocks.take_while(|_| self.is_running()).for_each(callback))).is_ok());
         if !done {
             self.stop();
         }
@@ -154,6 +157,14 @@ impl OutputSide {
     }
 }
 
+/// A system's audio thread may free the callback, and with it the last owner of
+/// its own [`Stream`], whose drop must not wait for this thread.
+impl Drop for OutputSide {
+    fn drop(&mut self) {
+        self.status.enter(|| self.callback = Box::new(|_| ()));
+    }
+}
+
 /// The caller's input callback behind its guard.
 pub(crate) struct InputSide {
     callback: InputCallback,
@@ -173,6 +184,13 @@ impl InputSide {
             return;
         }
         self.status.run(input.chunks(self.max_samples), &mut self.callback);
+    }
+}
+
+/// As for [`OutputSide`].
+impl Drop for InputSide {
+    fn drop(&mut self) {
+        self.status.enter(|| self.callback = Box::new(|_| ()));
     }
 }
 
@@ -252,6 +270,23 @@ mod tests {
         let own = Arc::clone(&other);
         InputSide::new(FORMAT, Arc::clone(&other), Box::new(move |_| panic!("{}", own.runs_here()))).deliver(&[0.0; 8]);
         assert!(!other.runs_here() && !other.is_running());
+    }
+
+    #[test]
+    fn a_status_knows_when_its_callback_is_freed_on_this_thread() {
+        struct Own(Arc<Status>, std::sync::mpsc::Sender<bool>);
+        impl Drop for Own {
+            fn drop(&mut self) {
+                self.1.send(self.0.runs_here()).unwrap();
+            }
+        }
+        let status = Arc::new(Status::new());
+        let (send, freed_inside) = std::sync::mpsc::channel();
+        let (output, input) = (Own(Arc::clone(&status), send.clone()), Own(Arc::clone(&status), send));
+        drop(OutputSide::new(FORMAT, Arc::clone(&status), Box::new(move |_| assert!(output.0.is_running()))));
+        drop(InputSide::new(FORMAT, Arc::clone(&status), Box::new(move |_| assert!(input.0.is_running()))));
+        assert_eq!(freed_inside.try_iter().collect::<Vec<_>>(), [true, true]);
+        assert!(!status.runs_here());
     }
 
     #[test]
