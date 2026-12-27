@@ -1,6 +1,9 @@
 //! Runs the default output of this machine. It plays silence only. Ignored by
 //! default, because a build machine has no sound card:
 //! `cargo test -p openplugin-device --test hardware -- --ignored --test-threads=1`
+//!
+//! A microphone is opened only when `OPENPLUGIN_TEST_INPUT` holds a part of
+//! its name. The test keeps numbers and no sound.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -8,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use openplugin_device::{StreamFormat, StreamRequest, open_output, outputs};
+use openplugin_device::{Stream, StreamFormat, StreamRequest, inputs, open_input, open_output, outputs};
 
 thread_local!(static HEAP_CALLS: Cell<u64> = const { Cell::new(0) });
 
@@ -42,6 +45,25 @@ struct Seen {
     frames_before: AtomicU64,
 }
 
+impl Seen {
+    /// Called first in a callback, with the length of its buffer.
+    fn note(&self, zero: Instant, heap_at_start: &mut Option<u64>, format: StreamFormat, samples: usize) {
+        let now = zero.elapsed().as_nanos() as u64;
+        let heap = HEAP_CALLS.with(Cell::get);
+        self.heap_calls.store(heap - *heap_at_start.get_or_insert(heap), SeqCst);
+        let channels = usize::from(format.channels);
+        if samples == 0 || samples % channels != 0 || samples / channels > format.max_frames as usize {
+            self.broken_buffers.fetch_add(1, SeqCst);
+        }
+        let before = self.frames.fetch_add((samples / channels) as u64, SeqCst);
+        if self.calls.fetch_add(1, SeqCst) == 0 {
+            self.first.store(now, SeqCst);
+        }
+        self.latest.store(now, SeqCst);
+        self.frames_before.store(before, SeqCst);
+    }
+}
+
 /// Play silence and write down what the audio thread does. Atomics only: a
 /// `Mutex` may use the heap when it is first locked.
 fn run(request: &StreamRequest, time: Duration) -> (StreamFormat, Arc<Seen>, u64) {
@@ -51,24 +73,18 @@ fn run(request: &StreamRequest, time: Duration) -> (StreamFormat, Arc<Seen>, u64
     let stream = open_output(request, move |format| {
         let mut heap_at_start = None;
         move |out: &mut [f32]| {
-            let now = zero.elapsed().as_nanos() as u64;
-            let heap = HEAP_CALLS.with(Cell::get);
-            let start = *heap_at_start.get_or_insert(heap);
-            shared.heap_calls.store(heap - start, SeqCst);
-            let channels = usize::from(format.channels);
-            let whole = out.len() % channels == 0 && !out.is_empty() && out.len() / channels <= format.max_frames as usize;
-            if !whole || out.iter().any(|&sample| sample != 0.0) {
+            shared.note(zero, &mut heap_at_start, format, out.len());
+            if out.iter().any(|&sample| sample != 0.0) {
                 shared.broken_buffers.fetch_add(1, SeqCst);
             }
-            let before = shared.frames.fetch_add((out.len() / channels) as u64, SeqCst);
-            if shared.calls.fetch_add(1, SeqCst) == 0 {
-                shared.first.store(now, SeqCst);
-            }
-            shared.latest.store(now, SeqCst);
-            shared.frames_before.store(before, SeqCst);
         }
     })
     .unwrap();
+    let (format, glitches) = wait_and_drop(stream, &seen, time);
+    (format, seen, glitches)
+}
+
+fn wait_and_drop(stream: Stream, seen: &Seen, time: Duration) -> (StreamFormat, u64) {
     std::thread::sleep(time);
     assert!(stream.is_running());
     let format = stream.format();
@@ -77,7 +93,7 @@ fn run(request: &StreamRequest, time: Duration) -> (StreamFormat, Arc<Seen>, u64
     let calls = seen.calls.load(SeqCst);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(seen.calls.load(SeqCst), calls, "the callback ran after the stream was dropped");
-    (format, seen, glitches)
+    (format, glitches)
 }
 
 fn check(format: StreamFormat, seen: &Seen, glitches: u64) {
@@ -128,4 +144,86 @@ fn a_callback_that_panics_stops_the_stream_and_not_the_program() {
     let stream = open_output(&StreamRequest::default(), |_| |_: &mut [f32]| panic!("the panic of this test")).unwrap();
     std::thread::sleep(Duration::from_millis(500));
     assert!(!stream.is_running());
+}
+
+#[test]
+#[ignore = "opens the microphone that OPENPLUGIN_TEST_INPUT names"]
+fn the_named_input_hears_the_room() {
+    let Ok(part) = std::env::var("OPENPLUGIN_TEST_INPUT") else {
+        println!("OPENPLUGIN_TEST_INPUT is not set: no microphone was opened");
+        return;
+    };
+    let devices = inputs().unwrap();
+    println!("inputs: {devices:#?}");
+    let named: Vec<_> = devices.iter().filter(|device| device.name.contains(&part)).collect();
+    assert_eq!(named.len(), 1, "{part:?} must name one input");
+    println!("records from {:?}", named[0].name);
+
+    let seen = Arc::new(Seen::default());
+    let shared = Arc::clone(&seen);
+    let (send, levels) = std::sync::mpsc::channel();
+    let zero = Instant::now();
+    let request = StreamRequest { device: Some(named[0].id.clone()), ..Default::default() };
+    let stream = open_input(&request, move |format| {
+        let mut heap_at_start = None;
+        let mut level = Level { report: send, count: 0, zeros: 0, sum: 0.0, squares: 0.0, peak: 0.0 };
+        move |input: &[f32]| {
+            shared.note(zero, &mut heap_at_start, format, input.len());
+            level.add(input);
+        }
+    })
+    .unwrap();
+    let (format, glitches) = wait_and_drop(stream, &seen, Duration::from_secs(3));
+    check(format, &seen, glitches);
+
+    let (count, zeros, mean, deviation, peak) = levels.try_recv().expect("the stream did not free its callback");
+    let decibels = |level: f64| 20.0 * level.log10();
+    println!("noise {:.1} dBFS, peak {:.1} dBFS, mean {mean:.6}, {zeros} of {count} samples are exactly 0", decibels(deviation), decibels(peak));
+    // A microphone that is muted or blocked gives exact zeros or one constant value.
+    assert!(deviation > 1e-6, "the input is digital silence");
+    assert!(peak <= 1.0, "a sample is louder than full scale: {peak}");
+}
+
+/// Adds up what an input hears, and sends the numbers when the callback is freed.
+struct Level {
+    report: std::sync::mpsc::Sender<(u64, u64, f64, f64, f64)>,
+    count: u64,
+    zeros: u64,
+    sum: f64,
+    squares: f64,
+    peak: f64,
+}
+
+impl Level {
+    fn add(&mut self, input: &[f32]) {
+        for &sample in input {
+            let sample = f64::from(sample);
+            self.count += 1;
+            self.zeros += u64::from(sample == 0.0);
+            self.sum += sample;
+            self.squares += sample * sample;
+            self.peak = self.peak.max(sample.abs());
+        }
+    }
+}
+
+impl Drop for Level {
+    fn drop(&mut self) {
+        let count = self.count.max(1) as f64;
+        let mean = self.sum / count;
+        let deviation = (self.squares / count - mean * mean).max(0.0).sqrt();
+        let _ = self.report.send((self.count, self.zeros, mean, deviation, self.peak));
+    }
+}
+
+#[test]
+fn the_level_of_a_known_signal_is_right() {
+    let (report, levels) = std::sync::mpsc::channel();
+    let mut level = Level { report, count: 0, zeros: 0, sum: 0.0, squares: 0.0, peak: 0.0 };
+    level.add(&[0.5, -0.5, 0.5]);
+    level.add(&[-0.5, 0.0, 0.0]);
+    drop(level);
+    let (count, zeros, mean, deviation, peak) = levels.try_recv().unwrap();
+    assert_eq!((count, zeros, mean, peak), (6, 2, 0.0, 0.5));
+    assert!((deviation - (1.0f64 / 6.0).sqrt()).abs() < 1e-12);
 }
