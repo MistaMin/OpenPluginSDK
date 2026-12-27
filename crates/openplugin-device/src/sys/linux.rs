@@ -107,7 +107,12 @@ unsafe extern "C" {
     fn sched_get_priority_min(policy: i32) -> i32;
 }
 
-type SetHandler = unsafe extern "C" fn(unsafe extern "C" fn(*const c_char, i32, *const c_char, i32, *const c_char)) -> i32;
+/// `snd_local_error_handler_t` (error.h). The last argument is `va_list`,
+/// passed as a pointer. Rust 1.85 has no stable name for `va_list`, and this
+/// handler does not read it.
+type LocalHandler = unsafe extern "C" fn(*const c_char, i32, *const c_char, i32, *const c_char, *mut c_void);
+/// `snd_lib_error_set_local` returns the handler that was installed, or null.
+type SetLocalFn = unsafe extern "C" fn(Option<LocalHandler>) -> Option<LocalHandler>;
 type CardNextFn = unsafe extern "C" fn(*mut i32) -> i32;
 type CtlOpenFn = unsafe extern "C" fn(*mut *mut c_void, *const c_char, i32) -> i32;
 type CtlDevFn = unsafe extern "C" fn(*mut c_void, *mut i32) -> i32;
@@ -141,7 +146,7 @@ type PollReventsFn = unsafe extern "C" fn(*mut c_void, *mut PollFd, u32, *mut u1
 
 #[derive(Clone, Copy)]
 struct Alsa {
-    set_local: SetHandler,
+    set_local: SetLocalFn,
     card_next: CardNextFn,
     ctl_open: CtlOpenFn,
     ctl_close: PcmFn,
@@ -157,6 +162,7 @@ struct Alsa {
     info_set_subdevice: InfoSetU32Fn,
     info_set_stream: InfoSetStreamFn,
     ctl_pcm_info: ParamsFn,
+    pcm_info_name: CardStrFn,
     hint: HintFn,
     free_hint: FreeHintFn,
     get_hint: GetHintFn,
@@ -201,20 +207,40 @@ struct Alsa {
 
 fn library() -> Result<Alsa, DeviceError> {
     match ALSA.get_or_init(load_alsa) {
-        Some(alsa) => {
-            hush(*alsa);
-            Ok(*alsa)
-        }
+        Some(alsa) => Ok(*alsa),
         None => Err(DeviceError::NoSystem),
     }
 }
 
-/// `snd_lib_error_set_local` is this thread's handler. ALSA's default handler
-/// is the only one that reads it, so a handler the program installed stays.
+/// Installs the quiet handler and puts the previous one back when dropped.
+/// namehint.c saves and restores around one call the same way. The audio
+/// thread does not use this: that thread is ours and keeps the handler.
+struct Quiet {
+    alsa: Alsa,
+    previous: Option<LocalHandler>,
+}
+
+impl Quiet {
+    fn install(alsa: Alsa) -> Self {
+        // SAFETY: `quiet_alsa` matches `snd_local_error_handler_t`: file, line,
+        // function, err, format, and `va_list`. The list is not read.
+        let previous = unsafe { (alsa.set_local)(Some(quiet_alsa)) };
+        Self { alsa, previous }
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        // SAFETY: `previous` is the handler `snd_lib_error_set_local` returned
+        // on this thread, or null when there was none.
+        unsafe { (self.alsa.set_local)(self.previous) };
+    }
+}
+
+/// The audio thread is ours, so its handler stays until the thread ends.
 fn hush(alsa: Alsa) {
-    // SAFETY: `quiet_alsa` matches the fixed arguments of
-    // `snd_lib_error_handler_t` (error.h) and does not read the variadic tail.
-    unsafe { (alsa.set_local)(quiet_alsa) };
+    // SAFETY: same handler as `Quiet::install`, kept on this thread only.
+    unsafe { (alsa.set_local)(Some(quiet_alsa)) };
 }
 
 static ALSA: std::sync::OnceLock<Option<Alsa>> = std::sync::OnceLock::new();
@@ -243,6 +269,7 @@ fn load_alsa() -> Option<Alsa> {
         info_set_subdevice: sym(lib, c"snd_pcm_info_set_subdevice")?,
         info_set_stream: sym(lib, c"snd_pcm_info_set_stream")?,
         ctl_pcm_info: sym(lib, c"snd_ctl_pcm_info")?,
+        pcm_info_name: sym(lib, c"snd_pcm_info_get_name")?,
         hint: sym(lib, c"snd_device_name_hint")?,
         free_hint: sym(lib, c"snd_device_name_free_hint")?,
         get_hint: sym(lib, c"snd_device_name_get_hint")?,
@@ -301,9 +328,8 @@ fn sym<T: Copy>(lib: *mut c_void, name: &CStr) -> Option<T> {
     Some(unsafe { transmute_copy(&ptr) })
 }
 
-/// `snd_lib_error_handler_t` is variadic. The extra arguments stay with the
-/// caller on the System V ABI, and this handler does not read them.
-extern "C" fn quiet_alsa(_file: *const c_char, _line: i32, _function: *const c_char, _err: i32, _fmt: *const c_char) {}
+/// `snd_local_error_handler_t` (error.h). The last argument is `va_list`.
+extern "C" fn quiet_alsa(_file: *const c_char, _line: i32, _function: *const c_char, _err: i32, _fmt: *const c_char, _args: *mut c_void) {}
 
 fn last_errno() -> i32 {
     // SAFETY: `__errno_location` returns this thread's errno cell.
@@ -357,6 +383,11 @@ fn serves(ioid: Option<&str>, playback: bool) -> bool {
         Some("Input") => !playback,
         Some(_) => false,
     }
+}
+
+/// "card name, device name". The device name is `snd_pcm_info_get_name`.
+fn card_and_device(card: &str, device: &str) -> String {
+    if device.is_empty() { card.to_string() } else { format!("{card}, {device}") }
 }
 
 /// The first line of a hint `DESC`. That line carries the card's name.
@@ -616,6 +647,7 @@ pub(crate) fn inputs() -> Result<Vec<DeviceInfo>, DeviceError> {
 
 fn list_devices(playback: bool) -> Result<Vec<DeviceInfo>, DeviceError> {
     let alsa = library()?;
+    let _quiet = Quiet::install(alsa);
     let mut devices = Vec::new();
     // Cards come from the control interface. Hints on Arch do not list
     // `plughw`, and without a sound server they do not list `default` either.
@@ -683,7 +715,11 @@ fn add_one_card(alsa: Alsa, card: i32, playback: bool, devices: &mut Vec<DeviceI
             (alsa.ctl_pcm_info)(ctl, info) >= 0
         };
         if has {
-            push_device(alsa, format!("plughw:CARD={id},DEV={device}"), &label, playback, false, devices);
+            // SAFETY: `info` was just filled by `snd_ctl_pcm_info`. The name
+            // points into that object, which the guard still owns.
+            let pcm_name = copy_c(unsafe { (alsa.pcm_info_name)(info) });
+            let title = card_and_device(&label, &pcm_name);
+            push_device(alsa, format!("plughw:CARD={id},DEV={device}"), &title, playback, false, devices);
         }
     }
 }
@@ -909,6 +945,9 @@ struct Pending {
     alsa: Alsa,
     pcm: *mut c_void,
     stop_fd: i32,
+    playback: bool,
+    /// Restores the caller's error handler when the opening ends.
+    _quiet: Quiet,
     format: StreamFormat,
     sample_format: SampleFormat,
     period: usize,
@@ -931,6 +970,7 @@ impl Drop for Pending {
 impl Pending {
     fn open(request: &StreamRequest, playback: bool) -> Result<Self, DeviceError> {
         let alsa = library()?;
+        let quiet = Quiet::install(alsa);
         let default_device = request.device.is_none();
         let name = request.device.clone().unwrap_or_else(|| "default".to_string());
         let c_name = CString::new(name).map_err(|_| DeviceError::UnknownDevice)?;
@@ -968,6 +1008,8 @@ impl Pending {
             alsa,
             pcm,
             stop_fd,
+            playback,
+            _quiet: quiet,
             format: StreamFormat { sample_rate: f64::from(chosen.rate), channels: chosen.channels, max_frames: u32::try_from(chosen.period).unwrap_or(1) },
             sample_format: chosen.sample_format,
             period: chosen.period,
@@ -1028,7 +1070,10 @@ impl Pending {
         if unsafe { (self.alsa.state)(self.pcm) } == STATE_RUNNING {
             return Ok(());
         }
-        self.prefill(default_device)?;
+        // Silence fills a playback buffer. An input has nothing to write.
+        if self.playback {
+            self.prefill(default_device)?;
+        }
         if self.running_or_started(default_device)? {
             Ok(())
         } else {
@@ -1068,6 +1113,8 @@ impl Pending {
             float_buf: std::mem::take(&mut self.float_buf),
             i32_buf: std::mem::take(&mut self.i32_buf),
             i16_buf: std::mem::take(&mut self.i16_buf),
+            pending_left: 0,
+            lost_suspend: false,
             output,
             input,
         };
@@ -1257,6 +1304,10 @@ struct Io {
     float_buf: Vec<f32>,
     i32_buf: Vec<i32>,
     i16_buf: Vec<i16>,
+    /// Frames at the end of the rendered block the device has not accepted.
+    pending_left: usize,
+    /// One suspend is one glitch, however many times resume is retried.
+    lost_suspend: bool,
     output: Option<OutputSide>,
     input: Option<InputSide>,
 }
@@ -1315,8 +1366,13 @@ fn pump(run: &mut Running) {
                 }
             }
             Wake::Audio => match transfer(run) {
-                Wake::Audio => failures = 0,
-                Wake::Stop | Wake::Idle => break,
+                Wake::Audio => {
+                    failures = 0;
+                    run.io.lost_suspend = false;
+                }
+                Wake::Stop => break,
+                // A short write kept its tail. That is not one of the eight.
+                Wake::Idle => {}
                 Wake::Gone => {
                     run.status.stop();
                     break;
@@ -1341,8 +1397,9 @@ fn pump(run: &mut Running) {
     }
 }
 
-fn note_glitch(run: &Running, failures: &mut u32) -> bool {
+fn note_glitch(run: &mut Running, failures: &mut u32) -> bool {
     run.status.glitch();
+    drop_unwritten(run);
     if !recover(run, -EPIPE) {
         run.status.stop();
         return false;
@@ -1350,7 +1407,12 @@ fn note_glitch(run: &Running, failures: &mut u32) -> bool {
     !give_up(failures, &run.status)
 }
 
-fn note_suspend(run: &Running, failures: &mut u32) -> bool {
+fn note_suspend(run: &mut Running, failures: &mut u32) -> bool {
+    if !run.io.lost_suspend {
+        run.status.glitch();
+        run.io.lost_suspend = true;
+    }
+    drop_unwritten(run);
     match resume(run) {
         Wake::Stop => false,
         Wake::Gone => {
@@ -1363,6 +1425,11 @@ fn note_suspend(run: &Running, failures: &mut u32) -> bool {
         Wake::Idle => true,
         _ => !give_up(failures, &run.status),
     }
+}
+
+/// A prepare resets the ring, so the unwritten tail is dropped with the lost samples.
+fn drop_unwritten(run: &mut Running) {
+    run.io.pending_left = 0;
 }
 
 fn give_up(failures: &mut u32, status: &Status) -> bool {
@@ -1433,40 +1500,52 @@ fn transfer(run: &mut Running) -> Wake {
 }
 
 fn play(run: &mut Running) -> Wake {
-    let samples = run.io.period.saturating_mul(run.io.channels);
-    let period = run.io.period;
-    let bytes = frame_bytes(&run.io);
-    let format = run.io.sample_format;
-    {
-        let Io { output, float_buf, i32_buf, i16_buf, .. } = &mut run.io;
-        let Some(floats) = float_buf.get_mut(..samples) else {
-            return Wake::Retry;
-        };
-        if let Some(side) = output.as_mut() {
-            side.render(floats);
-        }
-        match format {
-            SampleFormat::Float => {}
-            SampleFormat::S32 => {
-                let Some(dst) = i32_buf.get_mut(..samples) else {
-                    return Wake::Retry;
-                };
-                convert_f32_to_i32(floats, dst);
-            }
-            SampleFormat::S16 => {
-                let Some(dst) = i16_buf.get_mut(..samples) else {
-                    return Wake::Retry;
-                };
-                convert_f32_to_i16(floats, dst);
-            }
+    // The tail of the last block goes out before a new one is rendered.
+    if run.io.pending_left > 0 {
+        match write_pending(run) {
+            Sent::Done => {}
+            Sent::Later => return wait_for_space(run),
+            Sent::Err(code) => return classify(code),
         }
     }
-    let ptr: *const u8 = match format {
-        SampleFormat::Float => run.io.float_buf.as_ptr().cast(),
-        SampleFormat::S32 => run.io.i32_buf.as_ptr().cast(),
-        SampleFormat::S16 => run.io.i16_buf.as_ptr().cast(),
+    if !render_block(run) {
+        return Wake::Retry;
+    }
+    run.io.pending_left = run.io.period;
+    match write_pending(run) {
+        Sent::Done => Wake::Audio,
+        Sent::Later => wait_for_space(run),
+        Sent::Err(code) => classify(code),
+    }
+}
+
+fn render_block(run: &mut Running) -> bool {
+    let samples = run.io.period.saturating_mul(run.io.channels);
+    let format = run.io.sample_format;
+    let Io { output, float_buf, i32_buf, i16_buf, .. } = &mut run.io;
+    let Some(floats) = float_buf.get_mut(..samples) else {
+        return false;
     };
-    classify(write_frames(run, ptr, period, bytes))
+    if let Some(side) = output.as_mut() {
+        side.render(floats);
+    }
+    match format {
+        SampleFormat::Float => true,
+        SampleFormat::S32 => {
+            let Some(dst) = i32_buf.get_mut(..samples) else {
+                return false;
+            };
+            convert_f32_to_i32(floats, dst);
+            true
+        }
+        SampleFormat::S16 => {
+            let Some(dst) = i16_buf.get_mut(..samples) else {
+                return false;
+            };
+            convert_f32_to_i16(floats, dst);
+            true
+        }
+    }
 }
 
 fn capture(run: &mut Running) -> Wake {
@@ -1527,33 +1606,48 @@ fn frame_bytes(io: &Io) -> usize {
     io.channels.saturating_mul(bytes_per_sample(io.sample_format))
 }
 
-fn write_frames(run: &Running, data: *const u8, frames: usize, frame_bytes: usize) -> isize {
-    let mut done = 0usize;
-    while done < frames {
-        let step = done.saturating_mul(frame_bytes);
-        // SAFETY: `data` covers `frames` frames of `frame_bytes` bytes, and
-        // `done` stays below `frames`. `pcm` belongs to this thread.
-        let wrote = unsafe { (run.alsa.writei)(run.pcm, data.add(step).cast(), frames - done) };
+enum Sent {
+    Done,
+    /// `snd_pcm_writei` returned 0 or `-EAGAIN`. The tail stays for the next wake.
+    Later,
+    Err(isize),
+}
+
+fn write_pending(run: &mut Running) -> Sent {
+    let bytes = frame_bytes(&run.io);
+    let ptr: *const u8 = match run.io.sample_format {
+        SampleFormat::Float => run.io.float_buf.as_ptr().cast(),
+        SampleFormat::S32 => run.io.i32_buf.as_ptr().cast(),
+        SampleFormat::S16 => run.io.i16_buf.as_ptr().cast(),
+    };
+    while run.io.pending_left > 0 {
+        let done = run.io.period - run.io.pending_left;
+        let step = done.saturating_mul(bytes);
+        // SAFETY: the rendered block is `period` frames. `done` is how many of
+        // them the device already accepted, so the rest starts inside the block.
+        let wrote = unsafe { (run.alsa.writei)(run.pcm, ptr.add(step).cast(), run.io.pending_left) };
+        if wrote == 0 || wrote == -(EAGAIN as isize) {
+            return Sent::Later;
+        }
         if wrote < 0 {
-            // `-EAGAIN` after this block was rendered: the device took none or
-            // only a part, and the rest is not written. Those samples are late.
-            if wrote == -(EAGAIN as isize) {
-                run.status.glitch();
-                if done > 0 {
-                    return isize::try_from(done).unwrap_or(wrote);
-                }
-            }
-            return wrote;
+            return Sent::Err(wrote);
         }
-        let Ok(wrote) = usize::try_from(wrote) else {
-            return -(EAGAIN as isize);
-        };
-        if wrote == 0 || wrote > frames - done {
-            return -(EAGAIN as isize);
+        let n = wrote as usize;
+        if n > run.io.pending_left {
+            return Sent::Later;
         }
-        done += wrote;
+        run.io.pending_left -= n;
     }
-    isize::try_from(done).unwrap_or(0)
+    Sent::Done
+}
+
+/// One millisecond on the stop descriptor. The PCM poll is already ready, so
+/// waiting on it would spin. 0 and `-EAGAIN` are not a glitch and not a failure.
+fn wait_for_space(run: &Running) -> Wake {
+    let mut slot = PollFd { fd: run.stop_fd, events: POLLIN, revents: 0 };
+    // SAFETY: one pollfd, the stop eventfd this thread owns. Timeout is 1 ms.
+    let _ = unsafe { poll(&mut slot, 1, 1) };
+    if slot.revents & POLLIN != 0 { Wake::Stop } else { Wake::Idle }
 }
 
 fn read_frames(run: &Running, data: *mut u8, frames: usize, frame_bytes: usize) -> isize {
@@ -1732,39 +1826,6 @@ mod tests {
     }
 
     #[test]
-    fn an_input_is_started_again_after_a_prepare() {
-        // A prepared capture collects nothing, so poll never becomes ready.
-        assert!(capture_needs_start(false));
-        assert!(!capture_needs_start(true));
-    }
-
-    #[test]
-    fn no_events_is_idle() {
-        // pcm.c: poll may return with an empty set of events. Poll again.
-        assert!(matches!(poll_wake(0, true), Wake::Idle));
-        assert!(matches!(poll_wake(0, false), Wake::Idle));
-        assert!(matches!(poll_wake(POLLOUT as u16, true), Wake::Audio));
-        assert!(matches!(poll_wake(POLLIN as u16, false), Wake::Audio));
-        assert!(matches!(poll_wake(POLLIN as u16, true), Wake::Retry));
-    }
-
-    #[test]
-    fn a_resume_that_is_not_ready_is_not_counted() {
-        // errno-base.h: EAGAIN is 11. pcm.c: the hardware is probably still suspended.
-        assert!(!resume_again_counts(-11));
-        assert!(resume_again_counts(0));
-        assert!(resume_again_counts(-ENOSYS));
-    }
-
-    #[test]
-    fn the_start_threshold_is_whole_blocks() {
-        // 1640 frames is not a multiple of a 480-frame block. Three blocks is 1440.
-        assert_eq!(start_threshold(1640, 480), 1440);
-        assert_eq!(start_threshold(1440, 480), 1440);
-        assert_eq!(start_threshold(960, 480), 960);
-    }
-
-    #[test]
     fn hints_contribute_only_sound_servers() {
         assert!(hint_server("pipewire"));
         assert!(hint_server("pulse"));
@@ -1774,6 +1835,12 @@ mod tests {
         assert!(!hint_server("plughw:CARD=PCH,DEV=0"));
         assert!(!hint_server("front:CARD=PCH,DEV=0"));
         assert!(!hint_server("null"));
+    }
+
+    #[test]
+    fn a_card_device_is_named_card_then_device() {
+        assert_eq!(card_and_device("HDA Intel PCH", "HDMI 0"), "HDA Intel PCH, HDMI 0");
+        assert_eq!(card_and_device("HDA Intel PCH", ""), "HDA Intel PCH");
     }
 
     #[test]
@@ -1841,5 +1908,467 @@ mod tests {
         let mut floats = [9.0f32; 2];
         convert_i16_to_f32(&[0, -32_768], &mut floats);
         assert_eq!(floats, [0.0, -1.0]);
+    }
+
+    /// One device the function pointers in [`Alsa`] drive. `pump` runs on this thread.
+    struct Dev {
+        state: i32,
+        threshold: usize,
+        filled: usize,
+        samples: Vec<f32>,
+        writes: u32,
+        starts: u32,
+        short: bool,
+        rest_pending: bool,
+        rest_is_again: bool,
+        empty_left: u32,
+        suspended: bool,
+        resume_left: i32,
+        xrun_left: u32,
+        fail_start_once: bool,
+        free_on_close: bool,
+        playback: bool,
+        polls: u32,
+        stop_fd: i32,
+        ready_fd: i32,
+    }
+
+    impl Dev {
+        fn new(state: i32) -> Self {
+            Self {
+                state,
+                threshold: 0,
+                filled: 0,
+                samples: Vec::new(),
+                writes: 0,
+                starts: 0,
+                short: false,
+                rest_pending: false,
+                rest_is_again: false,
+                empty_left: 0,
+                suspended: false,
+                resume_left: 0,
+                xrun_left: 0,
+                fail_start_once: false,
+                free_on_close: false,
+                playback: false,
+                polls: 0,
+                stop_fd: -1,
+                ready_fd: -1,
+            }
+        }
+    }
+
+    fn dead<T: Copy>() -> T {
+        unsafe extern "C" fn unused() {}
+        let unused: unsafe extern "C" fn() = unused;
+        assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<usize>());
+        // SAFETY: every `Alsa` field is a function pointer. The test never calls these.
+        unsafe { std::mem::transmute_copy(&unused) }
+    }
+
+    fn dev(pcm: *mut std::ffi::c_void) -> &'static mut Dev {
+        // SAFETY: `pcm` is the `Box<Dev>` this test leaked for the call.
+        unsafe { &mut *(pcm as *mut Dev) }
+    }
+
+    unsafe extern "C" fn fake_set_local(_: Option<LocalHandler>) -> Option<LocalHandler> {
+        None
+    }
+
+    unsafe extern "C" fn fake_malloc(out: *mut *mut std::ffi::c_void) -> i32 {
+        // SAFETY: `out` is ALSA's malloc result slot, used here as a non-null token.
+        unsafe { *out = std::ptr::dangling_mut::<std::ffi::c_void>() };
+        0
+    }
+
+    unsafe extern "C" fn fake_free(_: *mut std::ffi::c_void) {}
+
+    unsafe extern "C" fn fake_ok2(_: *mut std::ffi::c_void, _: *mut std::ffi::c_void) -> i32 {
+        0
+    }
+
+    unsafe extern "C" fn fake_set_avail(_: *mut std::ffi::c_void, _: *mut std::ffi::c_void, _: usize) -> i32 {
+        0
+    }
+
+    unsafe extern "C" fn fake_set_start(pcm: *mut std::ffi::c_void, _: *mut std::ffi::c_void, frames: usize) -> i32 {
+        dev(pcm).threshold = frames;
+        0
+    }
+
+    unsafe extern "C" fn fake_prepare(pcm: *mut std::ffi::c_void) -> i32 {
+        dev(pcm).state = STATE_PREPARED;
+        0
+    }
+
+    unsafe extern "C" fn fake_recover(pcm: *mut std::ffi::c_void, _: i32, _: i32) -> i32 {
+        dev(pcm).state = STATE_PREPARED;
+        0
+    }
+
+    unsafe extern "C" fn fake_start(pcm: *mut std::ffi::c_void) -> i32 {
+        let device = dev(pcm);
+        device.starts += 1;
+        if device.fail_start_once {
+            device.fail_start_once = false;
+            device.state = STATE_XRUN;
+            return -EPIPE;
+        }
+        device.state = STATE_RUNNING;
+        0
+    }
+
+    unsafe extern "C" fn fake_state(pcm: *mut std::ffi::c_void) -> i32 {
+        dev(pcm).state
+    }
+
+    unsafe extern "C" fn fake_resume(pcm: *mut std::ffi::c_void) -> i32 {
+        let device = dev(pcm);
+        if device.resume_left > 0 {
+            device.resume_left -= 1;
+            return -EAGAIN;
+        }
+        device.suspended = false;
+        device.state = STATE_RUNNING;
+        0
+    }
+
+    unsafe extern "C" fn fake_drop(_: *mut std::ffi::c_void) -> i32 {
+        0
+    }
+
+    unsafe extern "C" fn fake_close(pcm: *mut std::ffi::c_void) -> i32 {
+        if !pcm.is_null() && dev(pcm).free_on_close {
+            // SAFETY: `pcm` is the box `silence_only_on_playback` leaked, freed once.
+            unsafe { drop(Box::from_raw(pcm as *mut Dev)) };
+        }
+        0
+    }
+
+    fn take(device: &mut Dev, data: *const std::ffi::c_void, frames: usize) {
+        device.writes += 1;
+        device.filled += frames;
+        // SAFETY: `data` is `frames` of f32, one channel, from this test's buffer.
+        unsafe {
+            for i in 0..frames {
+                device.samples.push(*data.cast::<f32>().add(i));
+            }
+        }
+        if device.threshold > 0 && device.filled >= device.threshold {
+            device.state = STATE_RUNNING;
+        }
+    }
+
+    unsafe extern "C" fn fake_writei(pcm: *mut std::ffi::c_void, data: *const std::ffi::c_void, frames: usize) -> isize {
+        let device = dev(pcm);
+        if device.rest_pending {
+            device.rest_pending = false;
+            let again = device.rest_is_again;
+            device.rest_is_again = !device.rest_is_again;
+            return if again { -(EAGAIN as isize) } else { 0 };
+        }
+        if device.short && frames > 1 {
+            let n = frames - 1;
+            take(device, data, n);
+            device.rest_pending = true;
+            return n as isize;
+        }
+        take(device, data, frames);
+        frames as isize
+    }
+
+    unsafe extern "C" fn fake_readi(pcm: *mut std::ffi::c_void, data: *mut std::ffi::c_void, frames: usize) -> isize {
+        let device = dev(pcm);
+        if device.state != STATE_RUNNING {
+            return -(EPIPE as isize);
+        }
+        // SAFETY: the capture buffer is `frames` of f32, one channel.
+        unsafe { std::ptr::write_bytes(data, 0, frames.saturating_mul(4)) };
+        device.filled += frames;
+        frames as isize
+    }
+
+    fn poke(fd: i32) {
+        let one = 1u64;
+        // SAFETY: `fd` is the eventfd this test created.
+        unsafe {
+            let _ = write(fd, (&one as *const u64).cast(), std::mem::size_of::<u64>());
+        }
+    }
+
+    unsafe extern "C" fn fake_poll_fill(pcm: *mut std::ffi::c_void, fds: *mut PollFd, _: u32) -> i32 {
+        let ready = dev(pcm).ready_fd;
+        // SAFETY: `fds` has room for the one descriptor this test reports.
+        unsafe { *fds = PollFd { fd: ready, events: POLLIN, revents: 0 } };
+        1
+    }
+
+    unsafe extern "C" fn fake_poll_revents(pcm: *mut std::ffi::c_void, _: *mut PollFd, _: u32, revents: *mut u16) -> i32 {
+        let device = dev(pcm);
+        device.polls += 1;
+        let events = if device.polls > 4_000 {
+            poke(device.stop_fd);
+            0
+        } else if device.empty_left > 0 {
+            device.empty_left -= 1;
+            0
+        } else if device.suspended {
+            device.state = STATE_SUSPENDED;
+            (POLLERR as u16) | (POLLHUP as u16)
+        } else if device.xrun_left > 0 {
+            device.xrun_left -= 1;
+            device.state = STATE_XRUN;
+            POLLERR as u16
+        } else if device.playback {
+            POLLOUT as u16
+        } else {
+            POLLIN as u16
+        };
+        // SAFETY: `revents` is the slot `wait` just passed in.
+        unsafe { *revents = events };
+        0
+    }
+
+    fn test_alsa() -> Alsa {
+        Alsa {
+            set_local: fake_set_local,
+            card_next: dead(),
+            ctl_open: dead(),
+            ctl_close: dead(),
+            card_info_malloc: dead(),
+            card_info_free: dead(),
+            card_info: dead(),
+            card_id: dead(),
+            card_name: dead(),
+            pcm_next: dead(),
+            pcm_info_malloc: dead(),
+            pcm_info_free: dead(),
+            info_set_device: dead(),
+            info_set_subdevice: dead(),
+            info_set_stream: dead(),
+            ctl_pcm_info: dead(),
+            pcm_info_name: dead(),
+            hint: dead(),
+            free_hint: dead(),
+            get_hint: dead(),
+            open: dead(),
+            close: fake_close,
+            drop: fake_drop,
+            hw_malloc: dead(),
+            hw_free: dead(),
+            hw_any: dead(),
+            hw_install: dead(),
+            set_access: dead(),
+            test_format: dead(),
+            set_format: dead(),
+            set_channels: dead(),
+            set_rate: dead(),
+            set_resample: dead(),
+            channels_min: dead(),
+            channels_max: dead(),
+            rate_min: dead(),
+            rate_max: dead(),
+            set_period_near: dead(),
+            set_periods_near: dead(),
+            get_period: dead(),
+            get_buffer: dead(),
+            sw_malloc: fake_malloc,
+            sw_free: fake_free,
+            sw_current: fake_ok2,
+            sw_install: fake_ok2,
+            set_avail_min: fake_set_avail,
+            set_start_threshold: fake_set_start,
+            prepare: fake_prepare,
+            start: fake_start,
+            writei: fake_writei,
+            readi: fake_readi,
+            recover: fake_recover,
+            resume: fake_resume,
+            state: fake_state,
+            poll_count: dead(),
+            poll_fill: fake_poll_fill,
+            poll_revents: fake_poll_revents,
+        }
+    }
+
+    struct Out {
+        dev: Box<Dev>,
+        calls: usize,
+        glitches: u64,
+        running: bool,
+    }
+
+    fn drive(mut device: Dev, playback: bool, period: usize, stop_after: usize) -> Out {
+        let stop_fd = unsafe { eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK) };
+        let ready_fd = unsafe { eventfd(1, EFD_CLOEXEC | EFD_NONBLOCK) };
+        assert!(stop_fd >= 0 && ready_fd >= 0);
+        device.stop_fd = stop_fd;
+        device.ready_fd = ready_fd;
+        device.playback = playback;
+        let pcm = Box::into_raw(Box::new(device));
+        let status = std::sync::Arc::new(Status::new());
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seq = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let format = StreamFormat { sample_rate: 48_000.0, channels: 1, max_frames: u32::try_from(period).unwrap_or(1) };
+        let watched = crate::Stream::new(Stream { thread: None, stop_fd: -1 }, format, std::sync::Arc::clone(&status));
+        let (output, input) = if playback {
+            let status_cb = std::sync::Arc::clone(&status);
+            let calls_cb = std::sync::Arc::clone(&calls);
+            let seq_cb = std::sync::Arc::clone(&seq);
+            (
+                Some(OutputSide::new(
+                    format,
+                    std::sync::Arc::clone(&status),
+                    Box::new(move |out: &mut [f32]| {
+                        let n = calls_cb.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        for sample in out {
+                            *sample = seq_cb.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as f32;
+                        }
+                        if n + 1 >= stop_after {
+                            status_cb.stop();
+                        }
+                    }),
+                )),
+                None,
+            )
+        } else {
+            let status_cb = std::sync::Arc::clone(&status);
+            let calls_cb = std::sync::Arc::clone(&calls);
+            (
+                None,
+                Some(InputSide::new(
+                    format,
+                    std::sync::Arc::clone(&status),
+                    Box::new(move |_| {
+                        let n = calls_cb.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if n + 1 >= stop_after {
+                            status_cb.stop();
+                        }
+                    }),
+                )),
+            )
+        };
+        let mut run = Running {
+            alsa: test_alsa(),
+            pcm: pcm as *mut std::ffi::c_void,
+            stop_fd,
+            slots: vec![PollFd { fd: -1, events: 0, revents: 0 }, PollFd { fd: stop_fd, events: POLLIN, revents: 0 }],
+            io: Io {
+                playback,
+                channels: 1,
+                period,
+                sample_format: SampleFormat::Float,
+                float_buf: vec![0.0; period],
+                i32_buf: Vec::new(),
+                i16_buf: Vec::new(),
+                pending_left: 0,
+                lost_suspend: false,
+                output,
+                input,
+            },
+            status: std::sync::Arc::clone(&status),
+        };
+        pump(&mut run);
+        drop(run);
+        let out = Out {
+            dev: unsafe { Box::from_raw(pcm) },
+            calls: calls.load(std::sync::atomic::Ordering::Relaxed),
+            glitches: watched.glitches(),
+            running: watched.is_running(),
+        };
+        unsafe {
+            let _ = close(stop_fd);
+            let _ = close(ready_fd);
+        }
+        out
+    }
+
+    fn silence_writes(playback: bool) -> u32 {
+        let mut device = Dev::new(STATE_PREPARED);
+        device.fail_start_once = true;
+        device.free_on_close = true;
+        let pcm = Box::into_raw(Box::new(device));
+        let alsa = test_alsa();
+        let pending = Pending {
+            alsa,
+            pcm: pcm as *mut std::ffi::c_void,
+            stop_fd: -1,
+            playback,
+            _quiet: Quiet { alsa, previous: None },
+            format: StreamFormat { sample_rate: 48_000.0, channels: 1, max_frames: 32 },
+            sample_format: SampleFormat::Float,
+            period: 32,
+            channels: 1,
+            buffer_frames: 32,
+            slots: Vec::new(),
+            float_buf: vec![0.0; 32],
+            i32_buf: Vec::new(),
+            i16_buf: Vec::new(),
+        };
+        pending.start(false).unwrap();
+        let writes = dev(pcm as *mut std::ffi::c_void).writes;
+        drop(pending);
+        writes
+    }
+
+    #[test]
+    fn the_pump_keeps_the_reviewed_rules() {
+        let playback_threshold = {
+            let pcm = Box::into_raw(Box::new(Dev::new(STATE_PREPARED)));
+            install_sw(test_alsa(), pcm as *mut std::ffi::c_void, 480, 1640, true, false).unwrap();
+            let threshold = dev(pcm as *mut std::ffi::c_void).threshold;
+            unsafe { drop(Box::from_raw(pcm)) };
+            threshold
+        };
+        let capture_threshold = {
+            let pcm = Box::into_raw(Box::new(Dev::new(STATE_PREPARED)));
+            install_sw(test_alsa(), pcm as *mut std::ffi::c_void, 480, 1640, false, false).unwrap();
+            let threshold = dev(pcm as *mut std::ffi::c_void).threshold;
+            unsafe { drop(Box::from_raw(pcm)) };
+            threshold
+        };
+        // 1640 is not a multiple of 480. Three blocks is 1440. Capture starts at one frame.
+        assert_eq!(playback_threshold, 1440);
+        assert_eq!(capture_threshold, 1);
+
+        let mut started = Dev::new(STATE_PREPARED);
+        started.threshold = playback_threshold;
+        let started = drive(started, true, 480, 3);
+        assert_eq!(started.dev.state, STATE_RUNNING);
+        assert_eq!(started.calls, 3);
+
+        let mut short = Dev::new(STATE_RUNNING);
+        short.short = true;
+        let short = drive(short, true, 128, 11);
+        assert_eq!(short.calls, 11);
+        assert!(short.dev.samples.len() >= 1_280);
+        assert!(short.dev.samples.iter().take(1_280).enumerate().all(|(i, sample)| *sample == i as f32));
+        assert_eq!(short.glitches, 0);
+
+        for playback in [true, false] {
+            let mut empty = Dev::new(STATE_RUNNING);
+            empty.empty_left = 9;
+            let empty = drive(empty, playback, 32, 1);
+            assert_eq!(empty.calls, 1, "playback={playback}");
+            assert_eq!(empty.glitches, 0, "playback={playback}");
+
+            let mut suspended = Dev::new(STATE_SUSPENDED);
+            suspended.suspended = true;
+            suspended.resume_left = 9;
+            let suspended = drive(suspended, playback, 32, 1);
+            assert_eq!(suspended.calls, 1, "playback={playback}");
+            assert_eq!(suspended.glitches, 1, "playback={playback}");
+            assert!(!suspended.running, "playback={playback}");
+        }
+
+        let mut xrun = Dev::new(STATE_RUNNING);
+        xrun.xrun_left = 1;
+        let xrun = drive(xrun, false, 32, 1);
+        assert_eq!(xrun.calls, 1);
+        assert!(xrun.dev.starts >= 1);
+
+        assert_eq!(silence_writes(true), 1);
+        assert_eq!(silence_writes(false), 0);
     }
 }
