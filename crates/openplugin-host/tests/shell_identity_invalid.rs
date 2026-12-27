@@ -75,7 +75,7 @@ fn the_shell_answers_with_the_derived_identifiers() {
     let mut info = unsafe { std::mem::zeroed::<OpShellInfo>() };
     assert_eq!(unsafe { shell::write_info::<BadIds>(&mut info) }, 1);
     // The ids derived from "com.opengrid.test.ids" and the vendor "Test".
-    let hex = |bytes: &[u8; 16]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+    let hex = |bytes: &[u8; 16]| format!("{:032X}", u128::from_be_bytes(*bytes));
     assert_eq!(hex(&info.processor_cid), "D9E711154263CF6DC16772469D72CC99");
     assert_eq!(hex(&info.controller_cid), "50AE5FFBE4FF063C128A80A81FFBEA9E");
     assert_eq!(

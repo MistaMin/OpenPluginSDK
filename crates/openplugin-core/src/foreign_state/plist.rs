@@ -199,7 +199,7 @@ pub fn parse_binary(data: &[u8], limits: &Limits) -> Result<Value> {
     b.object(top as usize, 0, data)
 }
 
-impl<'a> Bin<'a> {
+impl Bin<'_> {
     fn err(&self, kind: ErrorKind, at: usize, what: &'static str) -> ForeignError {
         ForeignError::new(kind, at, what)
     }

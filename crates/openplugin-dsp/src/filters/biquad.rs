@@ -1113,8 +1113,7 @@ fn cascade_mono_lanes<const N: usize>(bands: [&mut Biquad; N], buf: &mut [f32]) 
     let n = buf.len();
     let buf = &mut buf[..n];
     let mut lanes = MonoLanes::<N>::new();
-    for k in 0..N {
-        let b = &*bands[k];
+    for (k, b) in bands.iter().enumerate() {
         lanes.b0[k] = b.b0;
         lanes.b1[k] = b.b1;
         lanes.b2[k] = b.b2;
@@ -1147,8 +1146,7 @@ fn cascade_mono_lanes<const N: usize>(bands: [&mut Biquad; N], buf: &mut [f32]) 
             }
         }
     }
-    for k in 0..N {
-        let b = &mut *bands[k];
+    for (k, b) in bands.into_iter().enumerate() {
         b.x1 = lanes.x1[k];
         b.x2 = lanes.x2[k];
         b.y1 = lanes.y1[k];

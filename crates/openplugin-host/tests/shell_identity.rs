@@ -59,7 +59,7 @@ impl Plugin for Ids {
 }
 
 fn hex(bytes: &[u8; 16]) -> String {
-    bytes.iter().map(|b| format!("{b:02X}")).collect()
+    format!("{:032X}", u128::from_be_bytes(*bytes))
 }
 
 fn aax_id(index: u32, cap: usize) -> (usize, String) {

@@ -1125,14 +1125,14 @@ impl<'a, P: Plugin, F: Fn() -> P> Suite<'a, P, F> {
         }
     }
 
-    fn open<'s>(
-        &'s mut self,
+    fn open(
+        &mut self,
         label: String,
         rate: f32,
         max_block: usize,
         layout: Option<IoConfig>,
         offline: bool,
-    ) -> Option<Session<'s, P>> {
+    ) -> Option<Session<'_, P>> {
         let make = self.make;
         let made: &dyn Fn() -> P = &|| make();
         self.sessions += 1;

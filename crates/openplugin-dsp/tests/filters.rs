@@ -467,11 +467,11 @@ fn crossover_band_sum_is_flat() {
                     assert_eq!(xo.bands(), bands);
                     let mut per_band = vec![vec![0.0f64; n]; bands];
                     let mut sum = vec![0.0f64; n];
-                    for i in 0..n {
+                    for (i, total) in sum.iter_mut().enumerate() {
                         let out = xo.process_sample(if i == 0 { 1.0 } else { 0.0 });
                         for b in 0..bands {
                             per_band[b][i] = f64::from(out[b]);
-                            sum[i] += f64::from(out[b]);
+                            *total += f64::from(out[b]);
                         }
                         for v in &out[bands..MAX_BANDS] {
                             assert_eq!(*v, 0.0);

@@ -362,6 +362,8 @@ impl Mat {
                 self.t.get_unchecked(base + k * self.rows..base + k * self.rows + n)
             });
             let xc: [f32; 8] = x[c..c + 8].try_into().unwrap();
+            // Clippy 1.85 asks for an iterator over `out`, which compiles to a longer loop.
+            #[allow(clippy::needless_range_loop)]
             for r in 0..n {
                 let mut o = out[r];
                 o += w[0][r] * xc[0];

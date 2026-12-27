@@ -26,7 +26,7 @@ struct Golden {
 }
 
 fn hex(bytes: &[u8; 16]) -> String {
-    bytes.iter().map(|b| format!("{b:02X}")).collect()
+    format!("{:032X}", u128::from_be_bytes(*bytes))
 }
 
 fn check_defaults<P: Plugin + Default + 'static>(golden: &Golden) {

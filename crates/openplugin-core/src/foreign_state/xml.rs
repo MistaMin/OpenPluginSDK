@@ -128,7 +128,7 @@ fn xml_char_ok(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')
 }
 
-impl<'a> Parser<'a> {
+impl Parser<'_> {
     fn err(&self, kind: ErrorKind, what: &'static str) -> ForeignError {
         ForeignError::new(kind, self.pos + self.bom, what)
     }

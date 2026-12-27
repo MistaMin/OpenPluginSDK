@@ -1178,8 +1178,8 @@ impl FdnReverb {
             let zz = F4::load(&y[i..]).add(inj).flush(1.0e-20, 1.0e18);
             zz.store(&mut z[i..]);
         }
-        for i in 0..N {
-            self.lines[i].push(z[i]);
+        for (line, &v) in self.lines.iter_mut().zip(&z) {
+            line.push(v);
         }
         (wl, wr)
     }
@@ -1406,9 +1406,9 @@ mod tests {
                 }
             }
         }
-        for i in 0..n {
+        for (i, &v) in y[..n].iter().enumerate() {
             let inj = f.in_l[i] * pl + f.in_r[i] * pr;
-            f.lines[i].push(crate::reverb_common::flush(y[i] + inj));
+            f.lines[i].push(crate::reverb_common::flush(v + inj));
         }
         let (ol, or) = (wl + el, wr + er);
         if !(ol.is_finite() && or.is_finite()) {

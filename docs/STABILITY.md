@@ -474,7 +474,7 @@ Fix, one condition after the update:
 if !low.is_finite() || low.abs() < 1e-20 { low = 0.0; }
 ```
 
-Proof: [`example_design_editor_conforms`](../crates/openplugin-testing/tests/examples.rs) runs the
+Proof: [`example_design_editor_conforms`](../crates/openplugin-testing/tests/examples_design_editor.rs) runs the
 example through the kit; the old code is reproduced by `ToneFilter { guard: false }` in
 [`kernels.rs`](../examples/perf_guide/src/kernels.rs) and
 `the_unguarded_tone_filter_fails_the_kit_where_it_failed_in_the_example` in

@@ -5,7 +5,6 @@
 //! `accessibilityValue`, `accessibilityFrame` and the `accessibilityPerform...`
 //! calls, with the gestures that reach the editor's host recorded.
 
-#![cfg(target_os = "macos")]
 #![allow(unsafe_code, dead_code)]
 
 use openplugin::core::{Editor, EditorHost, Gesture};

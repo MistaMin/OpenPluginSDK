@@ -250,10 +250,10 @@ impl Plugin for Split {
         (id == "level").then_some(self.level)
     }
     fn note_on_channel(&mut self, _: usize, _: u8, _: u8, _: u8) {
-        self.probe.notes.store(self.probe.notes.load(Ordering::SeqCst) << 2 | 1, Ordering::SeqCst);
+        self.probe.notes.store((self.probe.notes.load(Ordering::SeqCst) << 2) | 1, Ordering::SeqCst);
     }
     fn note_off(&mut self, _: usize, _: u8) {
-        self.probe.notes.store(self.probe.notes.load(Ordering::SeqCst) << 2 | 2, Ordering::SeqCst);
+        self.probe.notes.store((self.probe.notes.load(Ordering::SeqCst) << 2) | 2, Ordering::SeqCst);
     }
     fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
         for channel in io.iter_mut() {

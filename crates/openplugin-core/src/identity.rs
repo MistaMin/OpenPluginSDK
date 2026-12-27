@@ -423,7 +423,7 @@ const fn hex16(text: &str) -> Option<[u8; 16]> {
         let (Some(high), Some(low)) = (hex_digit(bytes[2 * i]), hex_digit(bytes[2 * i + 1])) else {
             return None;
         };
-        out[i] = high << 4 | low;
+        out[i] = (high << 4) | low;
         i += 1;
     }
     Some(out)

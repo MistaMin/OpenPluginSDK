@@ -6,8 +6,9 @@
 //! cargo run --release -p openplugin-testing --example bench_examples -- gain --baseline before.json
 //! ```
 //!
-//! The first argument is `gain`, `editor`, `design` or `console_eq`; the rest are the flags of
+//! The first argument is `gain` or `console_eq`; the rest are the flags of
 //! [`openplugin_testing::bench::cli`]. Exit code 1 means a case is slower than the baseline.
+//! `bench_editor` and `bench_design_editor` run the other two (see `tests/examples.rs`).
 
 #![allow(dead_code, unused_imports)]
 
@@ -24,11 +25,9 @@ fn main() -> ExitCode {
     let rest: Vec<String> = args.collect();
     match which.as_str() {
         "gain" => openplugin_testing::bench::cli(gain::GainPlugin::default, rest),
-        "editor" => openplugin_testing::bench::cli(example_editor::EditorGain::default, rest),
-        "design" => openplugin_testing::bench::cli(example_design_editor::DesignDemo::default, rest),
         "console_eq" => openplugin_testing::bench::cli(console_eq::ConsoleEqPlugin::default, rest),
         _ => {
-            eprintln!("usage: bench_examples gain|editor|design|console_eq [--json] [--out FILE] [--baseline FILE] [--tolerance 0.25] [--quick] [--filter TEXT] [--iterations N]");
+            eprintln!("usage: bench_examples gain|console_eq [--json] [--out FILE] [--baseline FILE] [--tolerance 0.25] [--quick] [--filter TEXT] [--iterations N]");
             ExitCode::from(2)
         }
     }

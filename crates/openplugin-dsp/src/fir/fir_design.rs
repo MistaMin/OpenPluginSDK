@@ -298,8 +298,8 @@ pub(crate) fn design_kaiser_f64(
     atten_db: f64,
     transition_hz: f64,
 ) -> Result<Vec<f64>, FirError> {
-    if !(atten_db.is_finite() && atten_db > 0.0 && transition_hz.is_finite() && transition_hz > 0.0)
-        || !(sample_rate.is_finite() && sample_rate > 0.0)
+    if !(atten_db.is_finite() && atten_db > 0.0 && transition_hz.is_finite() && transition_hz > 0.0
+        && sample_rate.is_finite() && sample_rate > 0.0)
     {
         return Err(FirError::BadSpec);
     }
