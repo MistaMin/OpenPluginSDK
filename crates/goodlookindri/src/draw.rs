@@ -87,9 +87,7 @@ pub fn lit_preset_for(code: &str) -> Option<&'static str> {
 }
 
 /// Sprite of a lit knob: a preset by its own code, else the model of the catalogue style.
-fn lit_sprite(code: &str, r: f32, angle: f32, accent: Color) -> Option<Arc<Sprite>> {
-    let scale = f32::from_bits(SCALE.load(Ordering::Relaxed));
-    let floor = Color(FLOOR.load(Ordering::Relaxed));
+fn lit_sprite(code: &str, r: f32, angle: f32, accent: Color, scale: f32, floor: Color) -> Option<Arc<Sprite>> {
     let (cache, rig) = (KnobCache::global(), Rig::studio());
     if crate::knob3d::PRESETS.contains(&code) {
         return cache.get_preset(code, &rig, r * scale, angle, accent, floor);
@@ -195,6 +193,12 @@ fn sprite_image(sprite: &Arc<Sprite>) -> Arc<Image> {
 
 /// Draw in a chosen tier; explicit style prefixes take precedence.
 pub fn knob_named_mode(scene: &mut Scene, style: &str, c: Point, r: f32, angle: f32, accent: Color, dark_marks: bool, mode: KnobMode) {
+    knob_named_on(scene, style, c, r, angle, accent, dark_marks, mode, Color(FLOOR.load(Ordering::Relaxed)));
+}
+
+/// [`knob_named_mode`] for a knob on a panel of colour `floor`, whatever [`set_knob_floor`] was given last.
+/// A caller that knows its panel uses this: the process-wide floor can be set by another thread at any time.
+pub fn knob_named_on(scene: &mut Scene, style: &str, c: Point, r: f32, angle: f32, accent: Color, dark_marks: bool, mode: KnobMode, floor: Color) {
     let (explicit, code) = design::parse_style(style);
     let mode = if explicit == KnobMode::Classic { mode } else { explicit };
     if mode == KnobMode::Flat {
@@ -202,8 +206,9 @@ pub fn knob_named_mode(scene: &mut Scene, style: &str, c: Point, r: f32, angle: 
         return;
     }
     if mode == KnobMode::Lit {
-        if let Some(sprite) = lit_sprite(code, r, angle, accent) {
-            let scale = f32::from_bits(SCALE.load(Ordering::Relaxed));
+        // Read once: the sprite is placed at the scale it was made for.
+        let scale = f32::from_bits(SCALE.load(Ordering::Relaxed));
+        if let Some(sprite) = lit_sprite(code, r, angle, accent, scale, floor) {
             draw_lit_scale(scene, code, c, r, dark_marks);
             let img = sprite_image(&sprite);
             let dest = Rect::new(c.x - sprite.origin.0 / scale, c.y - sprite.origin.1 / scale, sprite.w as f32 / scale, sprite.h as f32 / scale);
