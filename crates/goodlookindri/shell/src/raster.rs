@@ -56,7 +56,7 @@ impl Fill {
         for (k, run) in run.chunks_mut(64).enumerate() {
             let ts = &mut ts[..run.len()];
             for (j, t) in ts.iter_mut().enumerate() { *t = at(x + k * 64 + j); }
-            piece_run(run, ts, cov, Blend::Over, &piece);
+            piece_run(run, ts, &[cov], Blend::Over, &piece);
         }
     }
 }
@@ -79,7 +79,8 @@ fn seg_dist(px: f32, py: f32, a: Point, b: Point) -> f32 {
     let (vx, vy) = (b.x - a.x, b.y - a.y);
     let (wx, wy) = (px - a.x, py - a.y);
     let l2 = vx * vx + vy * vy;
-    let t = if l2 > 0.0 { ((wx * vx + wy * vy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    // A point has v = 0 and so t = 0, whatever it is divided by.
+    let t = ((wx * vx + wy * vy) / if l2 > 0.0 { l2 } else { 1.0 }).clamp(0.0, 1.0);
     let (dx, dy) = (wx - vx * t, wy - vy * t);
     (dx * dx + dy * dy).sqrt()
 }
@@ -105,27 +106,84 @@ fn poly_signed(pts: &[Point], px: f32, py: f32) -> f32 {
     if inside { -d } else { d }
 }
 
-/// The segments of a polyline, for a walk down the rows: each row looks only at those that can reach it.
-struct Edges { all: Vec<(f64, f64, Point, Point)>, live: usize, next: usize }
+/// A segment that reaches `reach` past its line, for a walk down the rows.
+#[derive(Clone, Copy)]
+struct Seg { a: Point, b: Point, reach: f64, top: f64, bottom: f64, left: f64, right: f64, slope: f64, half: f64, far: bool }
+
+impl Seg {
+    fn new(a: Point, b: Point, reach: f64) -> Seg {
+        let (ax, ay, bx, by) = (a.x as f64, a.y as f64, b.x as f64, b.y as f64);
+        let (vx, vy) = (bx - ax, by - ay);
+        // Past 65536 the rounding of `seg_dist` can exceed AA_GUARD, so there the pixels to measure are found exactly.
+        let far = [ax, ay, bx, by, reach].iter().any(|v| v.abs() > (EXACT / 64.0) as f64);
+        Seg { a, b, reach, top: ay.min(by) - reach, bottom: ay.max(by) + reach, left: ax.min(bx) - reach, right: ax.max(bx) + reach, slope: vx / vy, half: reach * (vx * vx + vy * vy).sqrt() / vy.abs(), far }
+    }
+    /// Columns of `x0..x1` that hold every pixel of row `py` within reach: the box of the segment cut by the band around its
+    /// line. For a level line the band has no ends: they come out infinite or NaN, and the box is left.
+    #[inline(always)]
+    fn span(&self, py: f32, x0: usize, x1: usize) -> (usize, usize) {
+        let py = py as f64;
+        if self.far {
+            let span = capsule_row_span(self.a.x as f64, self.a.y as f64, self.b.x as f64, self.b.y as f64, self.reach, py);
+            return span.and_then(|(l, h)| int_x_range(l - 0.01, h + 0.01, x0, x1)).map_or((x1, x1), |(l, h)| (l, h + 1));
+        }
+        let mid = self.a.x as f64 + (py - self.a.y as f64) * self.slope;
+        let (l, h) = (mid - self.half, mid + self.half);
+        let (l, h) = (if l > self.left { l } else { self.left }, if h < self.right { h } else { self.right });
+        (((l - 0.5) as i32).max(x0 as i32) as usize, ((h + 0.5) as i32).clamp(0, x1 as i32) as usize)
+    }
+    /// The distances of a block of pixels from column `x`.
+    #[inline(always)]
+    fn dists(&self, x: usize, py: f32) -> Lanes { lanes(x, |px| seg_dist(px, py, self.a, self.b)) }
+}
+
+/// The segments of a polyline: each row looks only at those that can reach it.
+struct Edges { all: Vec<Seg>, live: usize, next: usize }
 
 impl Edges {
     /// The first `count` segments, each reaching `reach` past its ends; the last one goes back to the first point.
     fn new(pts: &[Point], count: usize, reach: f64) -> Edges {
-        let ring = pts.iter().zip(pts[1..].iter().chain(&pts[..1])).take(count);
-        let mut all: Vec<_> = ring.map(|(&a, &b)| (a.y.min(b.y) as f64 - reach, a.y.max(b.y) as f64 + reach, a, b)).collect();
-        all.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut all: Vec<_> = pts.iter().zip(pts[1..].iter().chain(&pts[..1])).take(count).map(|(&a, &b)| Seg::new(a, b, reach)).collect();
+        all.sort_unstable_by(|a, b| a.top.total_cmp(&b.top));
         Edges { all, live: 0, next: 0 }
     }
     /// The segments that reach row `py`, which must not be above the row of the last call. They are kept at the front of `all`.
-    fn at(&mut self, py: f64) -> &[(f64, f64, Point, Point)] {
+    fn at(&mut self, py: f64) -> &[Seg] {
         let mut n = 0;
         for i in (0..self.live).chain(self.next..self.all.len()) {
-            if self.all[i].0 > py { break; }
+            if self.all[i].top > py { break; }
             self.next = self.next.max(i + 1);
-            if self.all[i].1 >= py { self.all[n] = self.all[i]; n += 1; }
+            if self.all[i].bottom >= py { self.all[n] = self.all[i]; n += 1; }
         }
         self.live = n;
         &self.all[..n]
+    }
+}
+
+/// Pixels measured and blended at once: the width of the vector registers of the default targets.
+const LANES: usize = 4;
+type Lanes = [f32; LANES];
+/// `KEEP[n]` has all bits set in the first `n` of a block.
+const KEEP: [[u32; LANES]; LANES + 1] = [[0, 0, 0, 0], [!0, 0, 0, 0], [!0, !0, 0, 0], [!0, !0, !0, 0], [!0; LANES]];
+
+/// `f` of the centres of the pixels from column `x`.
+#[inline(always)]
+fn lanes(x: usize, f: impl Fn(f32) -> f32) -> Lanes {
+    let mut out = [0.0; LANES];
+    for (i, o) in out.iter_mut().enumerate() { *o = f((x as i32 + i as i32) as f32 + 0.5); }
+    out
+}
+
+/// Lowers `near`, which starts at column `x0`, to the distances of the pixels `l..h` from `seg`. It must be a block longer than the row.
+#[inline(always)]
+fn nearer(near: &mut [f32], x0: usize, seg: &Seg, py: f32, l: usize, h: usize) {
+    let mut x = l;
+    while x < h {
+        let (d, near) = (seg.dists(x, py), &mut near[x - x0..x - x0 + LANES]);
+        // Past the row the distance becomes NaN, which is below nothing.
+        let d: [_; LANES] = std::array::from_fn(|i| f32::from_bits(d[i].to_bits() | !KEEP[(h - x).min(LANES)][i]));
+        for (n, d) in near.iter_mut().zip(d) { *n = if d < *n { d } else { *n }; }
+        x += LANES;
     }
 }
 
@@ -140,6 +198,15 @@ impl Sdf {
     }
     fn dist(&self, px: f32, py: f32) -> f32 {
         if self.ellipse { sd_ellipse(px, py, self.cx, self.cy, self.hx, self.hy) } else { sd_round(px, py, self.cx, self.cy, self.hx, self.hy, self.r) }
+    }
+    /// The coverage of a block of pixels from column `x`: a smoothstep over the feather `f`, or an anti-aliased edge up to `f` = 1. A NaN is 0.
+    #[inline(always)]
+    fn cover(&self, x: usize, py: f32, f: f32) -> Lanes {
+        // Each choice is made for the whole block, so that the pixels go through every step side by side.
+        let mut v = if self.ellipse { lanes(x, |px| sd_ellipse(px, py, self.cx, self.cy, self.hx, self.hy)) } else { lanes(x, |px| sd_round(px, py, self.cx, self.cy, self.hx, self.hy, self.r)) };
+        if f > 1.0 { for v in &mut v { *v = smooth(-*v / f); } } else { for v in &mut v { *v = (0.5 - *v).clamp(0.0, 1.0); } }
+        for v in &mut v { *v = if *v > 0.0 { *v } else { 0.0 }; }
+        v
     }
     fn bb(&self, pad: f32) -> [f32; 4] { [self.cx - self.hx - pad, self.cy - self.hy - pad, self.cx + self.hx + pad, self.cy + self.hy + pad] }
     /// The corner radius as `sd_round` clamps it.
@@ -235,6 +302,110 @@ impl Shader {
             }
         }
         (stops.at(t), n, true)
+    }
+}
+
+impl Shader {
+    /// The gradient positions of the pixels from column `x`, as [`Shader::at`] computes them. Those of a conic gradient are
+    /// estimates instead; the result is how far off one can be, else 0.
+    #[inline(always)]
+    fn positions(&self, x: usize, py: f32, ts: &mut [f32]) -> f32 {
+        let px = |j: usize| (x as i32 + j as i32) as f32 + 0.5;
+        match *self {
+            Shader::Solid(_) => {}
+            Shader::Linear { ox, oy, dx, dy, .. } => {
+                let k = (py - oy) * dy;
+                for (j, t) in ts.iter_mut().enumerate() { *t = (px(j) - ox) * dx + k; }
+            }
+            Shader::Radial { fx, fy, irx, iry, ex, ey, a, .. } => {
+                let qy = (py - fy) * iry;
+                let (qyey, qy2) = (qy * ey, qy * qy);
+                for (j, t) in ts.iter_mut().enumerate() {
+                    let qx = (px(j) - fx) * irx;
+                    let de = qx * ex + qyey;
+                    *t = (de - (de * de - a * (qx * qx + qy2)).max(0.0).sqrt()) / a;
+                }
+            }
+            Shader::Conic { cx, cy, start, .. } => {
+                let start = start as f64 / std::f32::consts::TAU as f64;
+                let (dy, from) = (py - cy, (start - start.round()) as f32);
+                for (j, t) in ts.iter_mut().enumerate() {
+                    let t0 = turns(dy, px(j) - cx) - from;
+                    *t = if t0 < 0.0 { t0 + 1.0 } else { t0 };
+                }
+                // `atan2` and `turns` are each off by a few units in the last place, under 2e-7 together; the exact way also
+                // rounds the angle after taking `start` off. The rest is margin.
+                return 1.0e-6 + start.abs() as f32 * 2.0e-7;
+            }
+        }
+        0.0
+    }
+}
+
+/// `atan2(y, x)` in turns, without a branch or a call (Abramowitz and Stegun 4.4.49, error under 2e-8 rad before rounding).
+/// NaN where both are zero.
+#[inline(always)]
+fn turns(y: f32, x: f32) -> f32 {
+    let (ax, ay) = (x.abs(), y.abs());
+    let steep = ax < ay;
+    let z = if steep { ax / ay } else { ay / ax };
+    let q = z * z;
+    let p = 1.0 + q * (-0.333_331_45 + q * (0.199_935_5 + q * (-0.142_089 + q * (0.106_562_64 + q * (-0.075_289_64 + q * (0.042_909_61 + q * (-0.016_165_737 + q * 0.002_866_225_7)))))));
+    let t = z * p * (0.5 * std::f32::consts::FRAC_1_PI);
+    let t = if steep { 0.25 - t } else { t };
+    let t = if x < 0.0 { 0.5 - t } else { t };
+    if y < 0.0 { -t } else { t }
+}
+
+/// Pixels a gradient paints at once.
+const CHUNK: usize = 64;
+
+/// A gradient cut at its stops: `pieces[i]` holds the positions up to `end[i]`.
+struct Ramp { end: [f32; 7], pieces: [Piece; 7] }
+
+impl Ramp {
+    fn new(shader: &Shader) -> Ramp {
+        let mut p = Ramp { end: [f32::INFINITY; 7], pieces: [Piece { from: 0.0, span: 1.0, a: [0.0; 4], b: [0.0; 4] }; 7] };
+        if let Shader::Linear { stops, .. } | Shader::Radial { stops, .. } | Shader::Conic { stops, .. } = shader {
+            let n = stops.len();
+            let one = |c: Color| Piece { from: 0.0, span: 1.0, a: channels(c), b: channels(c) };
+            p.end[0] = stops.get(0).0;
+            p.pieces[0] = one(stops.first());
+            for i in 1..n {
+                let ((p0, c0), (p1, c1)) = (stops.get(i - 1), stops.get(i));
+                p.end[i] = p1;
+                p.pieces[i] = Piece { from: p0, span: p1 - p0, a: channels(c0), b: channels(c1) };
+            }
+            p.pieces[n] = one(stops.last());
+        }
+        p
+    }
+    /// [`compose`] of the pixels of `run`, at most [`CHUNK`] from column `x`, with the colours of `shader` at the coverages `cov`,
+    /// one per pixel or a single one for all.
+    fn paint(&self, shader: &Shader, run: &mut [u32], x: usize, py: f32, cov: &[f32], mode: Blend) {
+        let mut ts = [0.0f32; CHUNK];
+        let ts = &mut ts[..run.len()];
+        let off = shader.positions(x, py, ts);
+        let mut i = 0;
+        // One stretch of pixels per piece. As in `Stops::at`, a NaN belongs to the first one.
+        while i < ts.len() {
+            let p = self.end.iter().position(|&end| !(ts[i] > end)).unwrap_or(0);
+            let (from, to) = (if p > 0 { self.end[p - 1] } else { f32::NEG_INFINITY }, self.end[p]);
+            let out = |t: f32| (t > to) | ((p > 0) & !(t > from));
+            let rest = &ts[i..];
+            // Eight at a time as far as that goes.
+            let n = 8 * rest.chunks_exact(8).take_while(|ts| !ts.iter().fold(false, |any, &t| any | out(t))).count();
+            let n = n + rest[n..].iter().position(|&t| out(t)).unwrap_or(rest.len() - n);
+            let (run, ts, cov) = (&mut run[i..i + n], &mut ts[i..i + n], if cov.len() == 1 { cov } else { &cov[i..i + n] });
+            if off > 0.0 {
+                self.pieces[p].paint_sure(run, ts, cov, mode, (from.max(0.0), to.min(1.0), off), |j| shader.at((x + i + j) as f32 + 0.5, py));
+            } else {
+                // One colour, wherever the pixels are in it, and now no NaN.
+                if p == 0 { ts.fill(0.0); }
+                piece_run(run, ts, cov, mode, &self.pieces[p]);
+            }
+            i += n;
+        }
     }
 }
 
@@ -336,6 +507,28 @@ fn clip_factor(clips: &[Clip], no_clip: bool, px: f32, py: f32) -> f32 {
         if dx > c.hx - r - margin || dy > c.hy - r - margin { inside = false; }
     }
     if inside { 1.0 } else { clip_coverage(clips, px, py) }
+}
+
+/// The clips over a shape, for a walk down its rows. `cov` is the clip function of a pixel.
+struct RowClip<F> { cov: F, no_clip: bool, cols: (usize, usize) }
+
+impl<F: Fn(f32, f32) -> f32> RowClip<F> {
+    fn new(clips: &[Clip], (x0, y0, x1, y1): (usize, usize, usize, usize), cov: F) -> Self {
+        let no_clip = clips_cover(clips, x0, y0, x1, y1);
+        RowClip { cov, no_clip, cols: if no_clip { (0, usize::MAX) } else { clip_columns(clips, x0, x1).unwrap_or((0, 0)) } }
+    }
+    /// The columns of row `py` that no clip touches.
+    #[inline(always)]
+    fn row(&self, py: f32) -> (usize, usize) {
+        if self.no_clip || (self.cols.0 < self.cols.1 && (self.cov)(self.cols.0 as f32 + 0.5, py) == 1.0) { self.cols } else { (0, 0) }
+    }
+    /// The coverages `cov` of the block at column `x`, times those of the clips. `clear` is [`RowClip::row`] of the row.
+    #[inline(always)]
+    fn apply(&self, clear: (usize, usize), x: usize, py: f32, mut cov: Lanes) -> Lanes {
+        if x >= clear.0 && x < clear.1.saturating_sub(LANES - 1) { return cov; }
+        for (i, c) in cov.iter_mut().enumerate() { if *c > 0.0 { *c *= (self.cov)((x as i32 + i as i32) as f32 + 0.5, py); } }
+        cov
+    }
 }
 
 impl Framebuffer {
@@ -475,6 +668,24 @@ impl Framebuffer {
         }
     }
 
+    /// Lays `color` over the pixels `l..h` of row `y`, a block at a time, with the coverage `cover` gives for the block at a column.
+    #[inline(always)]
+    fn cover_row(&mut self, y: usize, l: usize, h: usize, color: Color, mode: Blend, mut cover: impl FnMut(usize) -> Lanes) {
+        let mut next = l;
+        while next < h {
+            let x = next;
+            next += LANES;
+            let mut cov = cover(x);
+            for (c, k) in cov.iter_mut().zip(&KEEP[(h - x).min(LANES)]) { *c = f32::from_bits(c.to_bits() & k); }
+            if cov == [0.0; LANES] { continue; }
+            // A block may reach past the row, with coverage zero there; only at the end of the frame it is done pixel by pixel.
+            let rest = &mut self.pixels[y * self.width + x..];
+            if let Some(run) = rest.first_chunk_mut() { cover_run(run, color, &cov, mode); } else {
+                for (dst, c) in rest.iter_mut().zip(cov) { if c > 0.0 { compose(dst, color, c, mode); } }
+            }
+        }
+    }
+
     /// Visits every pixel centre in `bb` (plus one pixel) that the clips do not hide entirely,
     /// with the clip coverage there.
     fn shade<F: FnMut(&mut u32, f32, f32, f32)>(&mut self, clips: &[Clip], bb: [f32; 4], mut f: F) {
@@ -494,18 +705,29 @@ impl Framebuffer {
     #[inline(never)] // inlined into replay, this cost the knob pages about 1% more instructions
     fn fill_rows(&mut self, clips: &[Clip], sh: &Sdf, f: f32, shader: &Shader, mode: Blend) {
         let (x0, y0, x1, y1) = self.area(clips, sh.bb(0.0));
-        let lim = if f > 1.0 { 0.0 } else { 0.5 };
-        let short = f.is_nan() || x1 - x0 < ROW_MIN || y1 - y0 < ROW_MIN; // the span search costs more than it skips on pictures this small
-        for y in y0..y1 {
-            let py = y as f32 + 0.5;
-            let (l, h) = if short { (x0, x1) } else { fill_span(sh, py, lim, x0, x1) };
-            for x in l..h {
-                let px = x as f32 + 0.5;
-                let cc = clip_coverage(clips, px, py);
-                if cc <= 0.0 { continue; }
+        // The plain pass: a NaN has no span, and an area this narrow costs less this way (measured).
+        if f.is_nan() || x1 - x0 <= if let Shader::Solid(_) = shader { 5 } else { 8 } {
+            return self.shade(clips, sh.bb(0.0), |dst, px, py, cc| {
                 let d = sh.dist(px, py);
                 let cov = if f > 1.0 { smooth(-d / f) } else { (0.5 - d).clamp(0.0, 1.0) } * cc;
-                if cov > 0.0 { compose(&mut self.pixels[y * self.width + x], shader.at(px, py), cov, mode); }
+                if cov > 0.0 { compose(dst, shader.at(px, py), cov, mode); }
+            });
+        }
+        let lim = if f > 1.0 { 0.0 } else { 0.5 };
+        let clip = RowClip::new(clips, (x0, y0, x1, y1), |px, py| clip_coverage(clips, px, py));
+        let ramp = Ramp::new(shader);
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let (l, h) = fill_span(sh, py, lim, x0, x1);
+            let clear = clip.row(py);
+            let cover = |x| clip.apply(clear, x, py, sh.cover(x, py, f));
+            if let Shader::Solid(col) = *shader { self.cover_row(y, l, h, col, mode, cover); continue; }
+            for x in (l..h).step_by(CHUNK) {
+                let n = CHUNK.min(h - x);
+                let mut cov = [0.0; CHUNK];
+                for i in (0..n).step_by(LANES) { cov[i..i + LANES].copy_from_slice(&cover(x + i)); }
+                let even = cov[1..n].iter().fold(true, |even, &c| even & (c == cov[0]));
+                ramp.paint(shader, &mut self.pixels[y * self.width + x..][..n], x, py, &cov[..if even { 1 } else { n }], mode);
             }
         }
     }
@@ -612,7 +834,6 @@ impl Framebuffer {
     }
 
     fn shade_round(&mut self, clips: &[Clip], sh: &Sdf, shader: &Shader, mode: Blend) {
-        const CHUNK: usize = 64;
         const SHORT: usize = 16;
         const SMALL: usize = 24;
         if let Shader::Solid(col) = *shader {
@@ -639,63 +860,8 @@ impl Framebuffer {
             self.round_rows(clips, self.area(clips, sh.bb(0.0)), sh, None, |run, x, py, cov| short_ctx.run(run, x, py, cov));
             return;
         }
-        // The gradient cut at its stops: `pieces[i]` holds the positions up to `end[i]`. Built only when the first long run needs it.
-        struct Prep { end: [f32; 7], pieces: [Piece; 7] }
-        impl Prep {
-            fn new(shader: &Shader) -> Prep {
-                let mut p = Prep { end: [f32::INFINITY; 7], pieces: [Piece { from: 0.0, span: 1.0, a: [0.0; 4], b: [0.0; 4] }; 7] };
-                if let Shader::Linear { stops, .. } | Shader::Radial { stops, .. } | Shader::Conic { stops, .. } = shader {
-                    let n = stops.len();
-                    let one = |c: Color| Piece { from: 0.0, span: 1.0, a: channels(c), b: channels(c) };
-                    p.end[0] = stops.get(0).0;
-                    p.pieces[0] = one(stops.first());
-                    for i in 1..n {
-                        let ((p0, c0), (p1, c1)) = (stops.get(i - 1), stops.get(i));
-                        p.end[i] = p1;
-                        p.pieces[i] = Piece { from: p0, span: p1 - p0, a: channels(c0), b: channels(c1) };
-                    }
-                    p.pieces[n] = one(stops.last());
-                }
-                p
-            }
-        }
-        fn long_run(run: &mut [u32], x: usize, py: f32, cov: f32, shader: &Shader, mode: Blend, prep: &Prep) {
-            let mut ts = [0.0f32; CHUNK];
-            for (k, mut chunk) in run.chunks_mut(CHUNK).enumerate() {
-                let x0 = (x + k * CHUNK) as i32;
-                let mut ts = &mut ts[..chunk.len()];
-                let px = |j: usize| (x0 + j as i32) as f32 + 0.5;
-                match *shader {
-                    Shader::Linear { ox, oy, dx, dy, .. } => {
-                        let k = (py - oy) * dy;
-                        for (j, t) in ts.iter_mut().enumerate() { *t = (px(j) - ox) * dx + k; }
-                    }
-                    Shader::Radial { fx, fy, irx, iry, ex, ey, a, .. } => {
-                        let qy = (py - fy) * iry;
-                        let (qyey, qy2) = (qy * ey, qy * qy);
-                        for (j, t) in ts.iter_mut().enumerate() {
-                            let qx = (px(j) - fx) * irx;
-                            let de = qx * ex + qyey;
-                            *t = (de - (de * de - a * (qx * qx + qy2)).max(0.0).sqrt()) / a;
-                        }
-                    }
-                    Shader::Conic { cx, cy, start, .. } => {
-                        for (j, t) in ts.iter_mut().enumerate() { *t = ((py - cy).atan2(px(j) - cx) - start).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU; }
-                    }
-                    Shader::Solid(_) => unreachable!(),
-                }
-                // One stretch of pixels per piece. As in `Stops::at`, a NaN belongs to the first one.
-                while let Some(&t) = ts.first() {
-                    let p = prep.end.iter().position(|&end| !(t > end)).unwrap_or(0);
-                    let n = ts.iter().position(|&t| t > prep.end[p] || (p > 0 && !(t > prep.end[p - 1]))).unwrap_or(ts.len());
-                    let (now, later) = std::mem::take(&mut chunk).split_at_mut(n);
-                    let (t, rest) = std::mem::take(&mut ts).split_at_mut(n);
-                    piece_run(now, t, cov, mode, &prep.pieces[p]);
-                    (chunk, ts) = (later, rest);
-                }
-            }
-        }
-        let mut prep: Option<Prep> = None;
+        // Built only when the first long run needs it.
+        let mut ramp: Option<Ramp> = None;
         self.round_rows(clips, self.area(clips, sh.bb(0.0)), sh, None, |run, x, py, cov| {
             if let [dst] = run {
                 let px = x as f32 + 0.5;
@@ -730,8 +896,8 @@ impl Framebuffer {
                     }
                 }
             }
-            let prep = prep.get_or_insert_with(|| Prep::new(shader));
-            long_run(run, x, py, cov, shader, mode, prep);
+            let ramp = ramp.get_or_insert_with(|| Ramp::new(shader));
+            for (k, run) in run.chunks_mut(CHUNK).enumerate() { ramp.paint(shader, run, x + k * CHUNK, py, &[cov], mode); }
         });
     }
 
@@ -848,6 +1014,7 @@ impl Framebuffer {
         if cov == 1.0 && col.a() == 255 { *dst = col.0 & 0x00ff_ffff; } else { blend(dst, col, cov); }
     }
 
+    #[inline(never)] // as `fill_rows`
     fn paint_fill_ellipse(&mut self, clips: &[Clip], r: Rect, fill: &Fill) {
         let (x, y, w, h) = (r.x, r.y, r.w, r.h);
         let (a, b) = (w * 0.5, h * 0.5);
@@ -961,6 +1128,7 @@ impl Framebuffer {
         }
     }
 
+    #[inline(never)] // as `fill_rows`
     fn paint_line(&mut self, clips: &[Clip], a: Point, b: Point, hw: f32, color: Color) {
         let bb = bounds(&[a, b]);
         let bx = [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw];
@@ -969,6 +1137,19 @@ impl Framebuffer {
             return;
         }
         let (x0, y0, x1, y1) = self.area(clips, bx);
+        let seg = Seg::new(a, b, hw as f64 + 0.5 + AA_GUARD);
+        // Measured: filling the inside of an opaque line pays from about 3 pixels of width, and is all the loop below has over this one.
+        if !seg.far && (hw <= 1.5 || color.a() < 255) {
+            // The two differ under a clip without an end. A box a few pixels wide is drawn as `draw` does it.
+            let clip = RowClip::new(clips, (x0, y0, x1, y1), |px, py| if x1 - x0 <= 8 { clip_coverage(clips, px, py) } else { clip_factor(clips, false, px, py) });
+            for y in y0..y1 {
+                let py = y as f32 + 0.5;
+                let (l, h) = seg.span(py, x0, x1);
+                let clear = clip.row(py);
+                self.cover_row(y, l, h, color, Blend::Over, |x| clip.apply(clear, x, py, seg.dists(x, py).map(|d| (0.5 - (d - hw)).clamp(0.0, 1.0))));
+            }
+            return;
+        }
         // In a box a few pixels wide, measuring every pixel costs less than the row spans below.
         if x1 - x0 <= 8 {
             self.draw(clips, bx, |px, py| seg_dist(px, py, a, b) - hw, &Fill::Solid(color));
@@ -1004,6 +1185,7 @@ impl Framebuffer {
     }
 
     /// Each segment is measured only at the pixels it can reach, a subset of what `poly_dist` measures.
+    #[inline(never)] // as `fill_rows`
     fn paint_polyline(&mut self, clips: &[Clip], pts: &[Point], closed: bool, hw: f32, color: Color) {
         let bb = bounds(pts);
         let bx = [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw];
@@ -1012,25 +1194,24 @@ impl Framebuffer {
             return;
         }
         let (x0, y0, x1, y1) = self.area(clips, bx);
-        let no_clip = clips_cover(clips, x0, y0, x1, y1);
-        let reach = hw as f64 + 0.5 + AA_GUARD;
+        let clip = RowClip::new(clips, (x0, y0, x1, y1), |px, py| clip_factor(clips, false, px, py));
         let last = if closed { pts.len() } else { pts.len() - 1 };
-        let mut edges = Edges::new(pts, last, reach);
-        let mut near = vec![f32::MAX; x1.saturating_sub(x0)];
-        for yy in y0..y1 {
-            let py = yy as f32 + 0.5;
-            let pyf = py as f64;
+        let mut edges = Edges::new(pts, last, hw as f64 + 0.5 + AA_GUARD);
+        let mut near = vec![f32::MAX; x1 - x0 + LANES];
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
             let (mut lo, mut hi) = (x1, x0);
-            for &(_, _, a, b) in edges.at(pyf) {
-                let Some((l, h)) = capsule_row_span(a.x as f64, a.y as f64, b.x as f64, b.y as f64, reach, pyf) else { continue; };
-                let Some((l, h)) = int_x_range(l - 0.01, h + 0.01, x0, x1) else { continue; };
-                for xx in l..=h { near[xx - x0] = near[xx - x0].min(seg_dist(xx as f32 + 0.5, py, a, b)); }
-                (lo, hi) = (lo.min(l), hi.max(h + 1));
+            for seg in edges.at(py as f64) {
+                let (l, h) = seg.span(py, x0, x1);
+                nearer(&mut near, x0, seg, py, l, h);
+                if l < h { (lo, hi) = (lo.min(l), hi.max(h)); }
             }
-            for xx in lo..hi {
-                let cov = (0.5 - (std::mem::replace(&mut near[xx - x0], f32::MAX) - hw)).clamp(0.0, 1.0);
-                if cov > 0.0 { self.paint_solid(clips, no_clip, xx, yy, cov, color); }
-            }
+            if lo >= hi { continue; }
+            let clear = clip.row(py);
+            self.cover_row(y, lo, hi, color, Blend::Over, |x| {
+                let near: &mut Lanes = (&mut near[x - x0..x - x0 + LANES]).try_into().unwrap();
+                clip.apply(clear, x, py, std::mem::replace(near, [f32::MAX; LANES]).map(|d| (0.5 - (d - hw)).clamp(0.0, 1.0)))
+            });
         }
     }
 
@@ -1052,20 +1233,19 @@ impl Framebuffer {
     fn poly_rows<const RUNS: bool>(&mut self, clips: &[Clip], pts: &[Point], [x0, y0, x1, y1]: [usize; 4], no_clip: bool, fill: &Fill) {
         let reach = 0.5 + AA_GUARD;
         let mut edges = Edges::new(pts, pts.len(), reach);
-        let mut near = vec![f32::MAX; x1 - x0];
+        let mut near = vec![f32::MAX; x1 - x0 + LANES];
         let mut cross: Vec<f32> = Vec::new();
         for yy in y0..y1 {
             let py = yy as f32 + 0.5;
-            let pyf = py as f64;
             cross.clear();
             let (mut lo, mut hi) = (x1, x0);
             // The edge as `poly_dist` walks it; its crossing as `poly_signed` computes it, from the later point.
-            for &(_, _, p, q) in edges.at(pyf) {
+            for seg in edges.at(py as f64) {
+                let (p, q) = (seg.a, seg.b);
                 if (q.y > py) != (p.y > py) { cross.push((p.x - q.x) * (py - q.y) / (p.y - q.y) + q.x); }
-                let Some((l, h)) = capsule_row_span(p.x as f64, p.y as f64, q.x as f64, q.y as f64, reach, pyf) else { continue; };
-                let Some((l, h)) = int_x_range(l - 0.01, h + 0.01, x0, x1) else { continue; };
-                for xx in l..=h { near[xx - x0] = near[xx - x0].min(seg_dist(xx as f32 + 0.5, py, p, q)); }
-                (lo, hi) = (lo.min(l), hi.max(h + 1));
+                let (l, h) = seg.span(py, x0, x1);
+                nearer(&mut near, x0, seg, py, l, h);
+                if l < h { (lo, hi) = (lo.min(l), hi.max(h)); }
             }
             cross.sort_by(f32::total_cmp);
             // Left of the first crossing and right of the last one a pixel is outside, so the run only reaches past them.
@@ -1219,25 +1399,76 @@ fn apply_run(run: &mut [u32], col: Color, cov: f32, mode: Blend) {
     }
 }
 
+/// [`compose`] of one colour into a block of pixels, each with its own coverage.
+#[inline(always)]
+fn cover_run(run: &mut [u32; LANES], col: Color, cov: &Lanes, mode: Blend) {
+    let (alpha, [r, g, b, _]) = (col.alpha_f(), channels(col));
+    macro_rules! blend_all { ($f:expr) => {
+        for (dst, c) in run.iter_mut().zip(cov) {
+            let (a, v) = (alpha * c, *dst);
+            let ch = |s: f32, at: u32| nearest($f(s, ((v >> at) & 255) as i32 as f32, a)) << at;
+            let new = ch(r, 16) | ch(g, 8) | ch(b, 0);
+            *dst = if a > 0.0 { new } else { v };
+        }
+    } }
+    match mode {
+        Blend::Over => blend_all!(|s: f32, d: f32, a: f32| d + (s - d) * a),
+        Blend::Add => blend_all!(|s: f32, d: f32, a: f32| (d + s * a).min(255.0)),
+        Blend::Screen => blend_all!(|s: f32, d: f32, a: f32| (d + (255.0 - d) * s / 255.0 * a).min(255.0)),
+    }
+}
+
 /// A gradient between two stops: colour `a` at position `from`, `b` at `from + span`, channels `[r, g, b, a]`.
 #[derive(Clone, Copy)]
 struct Piece { from: f32, span: f32, a: [f32; 4], b: [f32; 4] }
 
-/// [`compose`] of the pixels of `run` at the positions `ts` of one piece of a gradient. No position may be NaN unless the piece
-/// has one colour. No branch in the loops, so that they vectorise.
-fn piece_run(run: &mut [u32], ts: &[f32], cov: f32, mode: Blend, &Piece { from, span, a, b }: &Piece) {
+impl Piece {
+    /// [`piece_run`] at positions that are estimates, each up to `off` from the exact one. Where that leaves the colour open, the
+    /// pixel gets the colour `exact` gives for its index: where the position is that close to an end of the piece (`from`, `to`),
+    /// or a channel that close to the middle of two values. Everywhere else the exact position is in this piece too and rounds
+    /// to the same colour.
+    fn paint_sure(&self, run: &mut [u32], ts: &[f32], cov: &[f32], mode: Blend, (from, to, off): (f32, f32, f32), exact: impl Fn(usize) -> Color) {
+        let Piece { from: p0, span, a, b } = *self;
+        let widest = a.iter().zip(&b).fold(0.0f32, |w, (a, b)| w.max((a - b).abs()));
+        // How far a channel can be from its middle: the slope times `off`, and the rounding of the interpolation (under 1e-4 at 255).
+        let far = 0.5 - (widest / span * off + 2.0e-4);
+        let mut open = [false; CHUNK];
+        for (open, &t) in open.iter_mut().zip(ts) {
+            let u = ((t - p0) / span).clamp(0.0, 1.0);
+            let sure = |c: usize| {
+                let v = a[c] * (1.0 - u) + b[c] * u;
+                // Adding 2^23 rounds to a whole number.
+                (v - ((v + 8_388_608.0) - 8_388_608.0)).abs() < far
+            };
+            *open = !((t - from > off) & (to - t > off) & sure(0) & sure(1) & sure(2) & sure(3));
+        }
+        let mut fixed = [(0, 0); CHUNK];
+        let mut n = 0;
+        for (k, eight) in open.chunks(8).enumerate() {
+            if eight == [false; 8] { continue; }
+            for j in (k * 8..k * 8 + 8).filter(|&j| open[j]) {
+                let mut dst = run[j];
+                let cov = if let [cov] = *cov { cov } else { cov[j] };
+                if cov > 0.0 { compose(&mut dst, exact(j), cov, mode); }
+                fixed[n] = (j, dst);
+                n += 1;
+            }
+        }
+        piece_run(run, ts, cov, mode, self);
+        for &(j, dst) in &fixed[..n] { run[j] = dst; }
+    }
+}
+
+/// [`compose`] of the pixels of `run` at the positions `ts` of one piece of a gradient, at the coverages `cov`: one per pixel or a
+/// single one for all. No position may be NaN. No branch in the loops, so that they vectorise.
+fn piece_run(run: &mut [u32], ts: &[f32], cov: &[f32], mode: Blend, &Piece { from, span, a, b }: &Piece) {
     if a[3] == 0.0 && b[3] == 0.0 { return; }
-    if a == b { return apply_run(run, Color::rgba(a[0] as u32, a[1] as u32, a[2] as u32, a[3] as u32), cov, mode); }
     let colour = |t: f32| {
         let t = ((t - from) / span).clamp(0.0, 1.0);
         std::array::from_fn::<u32, 4, _>(|c| nearest(a[c] * (1.0 - t) + b[c] * t))
     };
-    if mode == Blend::Over && cov == 1.0 && a[3] == 255.0 && b[3] == 255.0 {
-        for (dst, &t) in run.iter_mut().zip(ts) { let [r, g, b, _] = colour(t); *dst = (r << 16) | (g << 8) | b; }
-        return;
-    }
-    macro_rules! blend_all { ($f:expr) => {
-        for (dst, &t) in run.iter_mut().zip(ts) {
+    macro_rules! blend_all { ($cov:expr, $f:expr) => {
+        for ((dst, &t), cov) in run.iter_mut().zip(ts).zip($cov) {
             let ([r, g, b, alpha], v) = (colour(t), *dst);
             let a = alpha as i32 as f32 / 255.0 * cov;
             let ch = |s: u32, at: u32| nearest($f(s as i32 as f32, ((v >> at) & 255) as i32 as f32, a)) << at;
@@ -1246,11 +1477,18 @@ fn piece_run(run: &mut [u32], ts: &[f32], cov: f32, mode: Blend, &Piece { from, 
             *dst = top | ch(r, 16) | ch(g, 8) | ch(b, 0);
         }
     } }
-    match mode {
-        Blend::Over => blend_all!(|s: f32, d: f32, a: f32| d + (s - d) * a),
-        Blend::Add => blend_all!(|s: f32, d: f32, a: f32| (d + s * a).min(255.0)),
-        Blend::Screen => blend_all!(|s: f32, d: f32, a: f32| (d + (255.0 - d) * s / 255.0 * a).min(255.0)),
+    macro_rules! blend_mode { ($cov:expr) => { match mode {
+        Blend::Over => blend_all!($cov, |s: f32, d: f32, a: f32| d + (s - d) * a),
+        Blend::Add => blend_all!($cov, |s: f32, d: f32, a: f32| (d + s * a).min(255.0)),
+        Blend::Screen => blend_all!($cov, |s: f32, d: f32, a: f32| (d + (255.0 - d) * s / 255.0 * a).min(255.0)),
+    } } }
+    let &[cov] = cov else { return blend_mode!(cov) };
+    if a == b { return apply_run(run, Color::rgba(a[0] as u32, a[1] as u32, a[2] as u32, a[3] as u32), cov, mode); }
+    if mode == Blend::Over && cov == 1.0 && a[3] == 255.0 && b[3] == 255.0 {
+        for (dst, &t) in run.iter_mut().zip(ts) { let [r, g, b, _] = colour(t); *dst = (r << 16) | (g << 8) | b; }
+        return;
     }
+    blend_mode!(std::iter::repeat(cov))
 }
 
 /// [`blend`] of one colour into a run of pixels: the same formula, with the alpha worked out once for the run.
@@ -1325,8 +1563,8 @@ fn cut_z(alpha: f32) -> f32 {
     z
 }
 
-/// A shadow whose area is narrower than this, or a fill whose area is narrower or shorter, takes the plain pass: there the row
-/// code's set-up costs more than it saves (measured on one-pixel-wide pictures).
+/// A shadow whose area is narrower than this takes the plain pass: there the row code's set-up costs more than it saves
+/// (measured on one-pixel-wide pictures).
 const ROW_MIN: usize = 16;
 
 /// `erfc` of each shadow argument in `arg`, in place. An argument of `z` or more becomes 0: that pixel moves each channel by
@@ -2696,5 +2934,152 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Random numbers for the tests below (xorshift).
+    struct Rnd(u64);
+    impl Rnd {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn in_range(&mut self, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * ((self.next() >> 40) as f32 / (1u64 << 24) as f32) }
+        fn pick<T: Copy>(&mut self, of: &[T]) -> T { of[(self.next() >> 20) as usize % of.len()] }
+        /// A frame of noise from one pixel up, so that blocks of pixels meet its right edge and its last row.
+        fn frame(&mut self) -> Framebuffer {
+            let mut fb = Framebuffer::new(self.in_range(1.0, 70.0) as usize, self.in_range(1.0, 50.0) as usize);
+            for p in &mut fb.pixels { *p = self.next() as u32 & 0x00ff_ffff; }
+            fb
+        }
+        /// Up to two clips: over a part of the frame, all of it, or without an end.
+        fn clips(&mut self) -> Vec<(Rect, f32)> {
+            (0..self.pick(&[0, 0, 1, 2])).map(|_| {
+                let part = Rect::new(self.in_range(-10.0, 30.0), self.in_range(-10.0, 20.0), self.in_range(0.0, 60.0), self.in_range(0.0, 50.0));
+                let r = self.pick(&[part, part, Rect::new(-9.0, -9.0, 200.0, 200.0), Rect::new(part.x, part.y, f32::INFINITY, 40.0)]);
+                (r, self.pick(&[0.0, 3.5, 30.0]))
+            }).collect()
+        }
+    }
+
+    /// Draws `cmd` over noise and compares each byte with `slow`, the drawing of every pixel alone.
+    fn same_as_plain(rnd: &mut Rnd, clips: Vec<(Rect, f32)>, cmd: Cmd, slow: impl FnOnce(&mut Framebuffer, &[Clip], f32)) {
+        let (mut fast, s) = (rnd.frame(), rnd.pick(&[1.0f32, 1.0, 1.5, 2.0]));
+        let mut want = Framebuffer::new(fast.width, fast.height);
+        want.pixels.copy_from_slice(&fast.pixels);
+        let mut sc = Scene::new();
+        for &(r, k) in &clips { sc.clip_round(r, k); }
+        sc.cmds.push(cmd.clone());
+        fast.replay(&sc, s);
+        slow(&mut want, &clips.iter().map(|&(r, k)| clip_of(r, k, s)).collect::<Vec<_>>(), s);
+        let differ = fast.pixels.iter().zip(&want.pixels).filter(|(a, b)| a != b).count();
+        assert_eq!(differ, 0, "{differ} pixels differ: {cmd:?} scale {s} clips {clips:?} frame {}x{}", fast.width, fast.height);
+    }
+
+    #[test]
+    fn random_fills_equal_the_plain_pixels() {
+        let mut rnd = Rnd(0x9e37_79b9_7f4a_7c15);
+        for k in 0..6000 {
+            let big = rnd.pick(&[6.0, 30.0, 90.0]);
+            let mut r = Rect::new(rnd.in_range(-20.0, 40.0), rnd.in_range(-20.0, 30.0), rnd.in_range(0.0, big), rnd.in_range(0.0, big));
+            if k % 3 == 0 { r = Rect::new(r.x.round(), r.y.round(), r.w.round(), r.h.round()); }
+            if k % 51 == 0 { r.w = 1e6; }
+            let radius = rnd.pick(&[0.0, 2.5, 50.0]);
+            let shape = if k % 2 == 0 { Shape::Ellipse(r) } else { Shape::Round(r, radius) };
+            let stops: Vec<(f32, Color)> = (0..1 + k % 5).map(|_| {
+                let alpha = rnd.pick(&[0u32, 255, 255, 90]);
+                (rnd.pick(&[0.0, 0.25, 0.5, 0.5, 0.8, 1.0]), Color(alpha << 24 | rnd.next() as u32 & 0x00ff_ffff))
+            }).collect();
+            let mut sorted = stops.clone();
+            sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let stops = Stops::new(if k % 20 == 0 { &stops } else { &sorted });
+            // A centre in the middle of a pixel has no angle there.
+            let on_pixel = Point::new(r.x.round() + 5.5, r.y.round() + 4.5);
+            let anywhere = Point::new(rnd.in_range(-50.0, 90.0), rnd.in_range(-50.0, 90.0));
+            let center = rnd.pick(&[r.center(), on_pixel, anywhere]);
+            let paints = [
+                Paint::Solid(stops.first()),
+                // Without an angle every position is NaN.
+                Paint::Linear { stops, angle: if k % 17 == 0 { f32::NAN } else { rnd.in_range(-4.0, 4.0) } },
+                Paint::Radial { stops, center, rx: rnd.in_range(0.0, 60.0), ry: rnd.in_range(0.0, 60.0), focus: r.center() },
+                Paint::Conic { stops, center, start: rnd.in_range(-9.0, 9.0) },
+                Paint::Conic { stops, center, start: rnd.pick(&[0.0, std::f32::consts::PI, -std::f32::consts::FRAC_PI_2, 1000.0]) },
+            ];
+            let (paint, blend) = (rnd.pick(&paints), rnd.pick(&[Blend::Over, Blend::Add, Blend::Screen]));
+            let feather = rnd.pick(&[0.0, 0.0, 0.8, 1.5, 4.0, 13.0, 60.0, f32::INFINITY, f32::NAN]);
+            let clips = rnd.clips();
+            same_as_plain(&mut rnd, clips, Cmd::Fill { shape, paint, feather, blend }, |fb, clips, s| {
+                let (sh, f) = (Sdf::new(shape, s), feather * s);
+                let shader = Shader::new(&paint, &sh, s);
+                plain(fb, clips, sh.bb(0.0), |dst, px, py, cc| {
+                    let d = sh.dist(px, py);
+                    let cov = if f > 1.0 { smooth(-d / f) } else { (0.5 - d).clamp(0.0, 1.0) } * cc;
+                    if cov > 0.0 { compose(dst, shader.at(px, py), cov, blend); }
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn random_lines_equal_the_plain_pixels() {
+        fn dist(px: f32, py: f32, a: Point, b: Point) -> f32 {
+            let (vx, vy, wx, wy) = (b.x - a.x, b.y - a.y, px - a.x, py - a.y);
+            let l2 = vx * vx + vy * vy;
+            let t = if l2 > 0.0 { ((wx * vx + wy * vy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            let (dx, dy) = (wx - vx * t, wy - vy * t);
+            (dx * dx + dy * dy).sqrt()
+        }
+        let mut rnd = Rnd(0x2545_f491_4f6c_dd1d);
+        for k in 0..6000 {
+            // Mostly steps of any length and direction, some level, upright or without a length, and some points far out.
+            let mut at = Point::new(rnd.in_range(-10.0, 70.0), rnd.in_range(-10.0, 50.0));
+            let reach = rnd.pick(&[0.01, 3.0, 12.0, 60.0]);
+            let pts: Vec<Point> = (0..if k % 2 == 0 { 2 } else { 2 + k % 11 }).map(|_| {
+                let far = if rnd.next() % 97 == 0 { rnd.pick(&[1e3, 6.5e4, 7e4, 4e6]) } else { reach };
+                let step = Point::new(rnd.in_range(-far, far), rnd.in_range(-far, far));
+                let (x, y) = rnd.pick(&[(1.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1e-4), (1e-4, 1.0), (0.0, 0.0)]);
+                at = Point::new(at.x + step.x * x, at.y + step.y * y);
+                if k % 3 == 0 { at = Point::new(at.x.round(), at.y.round()); }
+                at
+            }).collect();
+            let color = Color(rnd.pick(&[0xffu32, 0x80, 0x01, 0x00]) << 24 | rnd.next() as u32 & 0x00ff_ffff);
+            let (width, closed) = (rnd.pick(&[0.0, 1.0, 1.5, 4.0, 15.9, 16.0, 16.1, 30.0]), k % 4 == 1);
+            let cmd = if k % 2 == 0 { Cmd::Line { a: pts[0], b: pts[1], color, width } } else { Cmd::StrokePoly { pts: pts.clone(), color, width, closed } };
+            // `clip_factor` hides a line under a clip without an end; that is not measured here.
+            let clips = rnd.clips().into_iter().filter(|c| c.0.w.is_finite()).collect();
+            same_as_plain(&mut rnd, clips, cmd, |fb, clips, s| {
+                let pts: Vec<Point> = pts.iter().map(|p| p.mul(s)).collect();
+                let (bb, hw) = (bounds(&pts), (width * s).max(1.0) * 0.5);
+                let segs = pts.iter().zip(pts[1..].iter().chain(&pts[..1])).take(if closed { pts.len() } else { pts.len() - 1 });
+                plain_draw(fb, clips, [bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw], |px, py| segs.clone().map(|(&a, &b)| dist(px, py, a, b)).fold(f32::MAX, f32::min) - hw, &Fill::Solid(color));
+            });
+        }
+    }
+
+    /// The colours of a conic gradient rest on this: an estimate is never as far from the position `atan2` gives as
+    /// `positions` says. The platform's `atan2` is part of the check.
+    #[test]
+    fn conic_estimates_stay_well_within_their_bound() {
+        let mut rnd = Rnd(0x1234_5678_9abc_def1);
+        let stops = Stops::even(&[Color(0xff000000), Color(0xffffffff)]);
+        let mut worst = 0.0f32;
+        for k in 0..20_000 {
+            let reach = rnd.pick(&[1.0, 40.0, 3000.0, 1e6]);
+            let (cx, cy, x, py) = (rnd.in_range(-reach, reach), rnd.in_range(-reach, reach), (k * 7) % 4000, (k % 3000) as f32 + 0.5);
+            let (cx, cy) = if k % 5 == 0 { (cx.round() + 0.5, cy.round() + 0.5) } else { (cx, cy) };
+            let turn = rnd.pick(&[0.0, 3.2, 10.0, 1000.0]);
+            let start = rnd.in_range(-turn, turn);
+            let mut ts = [0.0f32; CHUNK];
+            let off = Shader::Conic { stops, cx, cy, start }.positions(x, py, &mut ts);
+            for (j, t) in ts.into_iter().enumerate() {
+                let px = (x + j) as f32 + 0.5;
+                if (px, py) == (cx, cy) { assert!(t.is_nan()); continue; }
+                let exact = ((py - cy).atan2(px - cx) - start).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+                let d = (t - exact).abs();
+                worst = worst.max(d.min(1.0 - d) / off);
+            }
+        }
+        assert!(worst < 0.5, "an estimate is off by {worst} of its bound");
     }
 }
