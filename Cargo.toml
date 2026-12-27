@@ -49,7 +49,6 @@ openplugin-dsp = { path = "crates/openplugin-dsp", version = "1.0.0-beta.2" }
 openplugin-dri = { path = "crates/openplugin-dri", version = "1.0.0-beta.2" }
 openplugin-targets = { path = "crates/openplugin-targets", version = "1.0.0-beta.2" }
 openplugin-host = { path = "crates/openplugin-host", version = "1.0.0-beta.2" }
-openplugin-device = { path = "crates/openplugin-device", version = "1.0.0-beta.2" }
 openplugin-testing = { path = "crates/openplugin-testing", version = "1.0.0-beta.2" }
 openplugin = { path = "crates/openplugin", version = "1.0.0-beta.2" }
 # GoodLookin DRI lives in the tree (git subtree of MistaMin/GoodLookinDri) and

@@ -75,6 +75,9 @@ impl Status {
     }
 }
 
+type OutputCallback = Box<dyn FnMut(&mut [f32]) + Send>;
+type InputCallback = Box<dyn FnMut(&[f32]) + Send>;
+
 /// Makes the callback side once the format is final. Called exactly once, off
 /// the audio thread, before the device starts.
 pub(crate) type BuildOutput<'a> = Box<dyn FnOnce(StreamFormat) -> OutputSide + 'a>;
@@ -84,13 +87,13 @@ pub(crate) type BuildInput<'a> = Box<dyn FnOnce(StreamFormat) -> InputSide + 'a>
 /// The caller's output callback behind its guard. A platform file calls
 /// [`OutputSide::render`] and never the callback itself.
 pub(crate) struct OutputSide {
-    callback: Box<dyn FnMut(&mut [f32]) + Send>,
+    callback: OutputCallback,
     status: Arc<Status>,
     max_samples: usize,
 }
 
 impl OutputSide {
-    pub(crate) fn new(format: StreamFormat, status: Arc<Status>, callback: Box<dyn FnMut(&mut [f32]) + Send>) -> Self {
+    pub(crate) fn new(format: StreamFormat, status: Arc<Status>, callback: OutputCallback) -> Self {
         Self { callback, status, max_samples: max_samples(format) }
     }
 
@@ -118,13 +121,13 @@ impl OutputSide {
 
 /// The caller's input callback behind its guard.
 pub(crate) struct InputSide {
-    callback: Box<dyn FnMut(&[f32]) + Send>,
+    callback: InputCallback,
     status: Arc<Status>,
     max_samples: usize,
 }
 
 impl InputSide {
-    pub(crate) fn new(format: StreamFormat, status: Arc<Status>, callback: Box<dyn FnMut(&[f32]) + Send>) -> Self {
+    pub(crate) fn new(format: StreamFormat, status: Arc<Status>, callback: InputCallback) -> Self {
         Self { callback, status, max_samples: max_samples(format) }
     }
 
