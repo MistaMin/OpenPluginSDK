@@ -24,6 +24,7 @@ const ALL_CRATES: &[&str] = &[
     "openplugin-dri",
     "openplugin-targets",
     "openplugin-host",
+    "openplugin-device",
     "openplugin-testing",
     "openplugin-port",
 ];
@@ -275,6 +276,15 @@ const PAGES: &[PageSpec] = &[
         page: "host",
         crate_dir: "openplugin-host",
         summary: "In-process HostSession, parameter plane, gated state, rendering",
+        include_root: true,
+        modules: &[],
+        include_all_pub_mods: false,
+        extract_macro_exports: false,
+    },
+    PageSpec {
+        page: "device",
+        crate_dir: "openplugin-device",
+        summary: "Audio devices: list, play, record",
         include_root: true,
         modules: &[],
         include_all_pub_mods: false,

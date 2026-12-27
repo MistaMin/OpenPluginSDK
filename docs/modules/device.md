@@ -1,0 +1,38 @@
+# `openplugin-device`: Audio devices of the machine
+
+## Purpose
+
+Lists the machine's audio devices and runs one for a standalone plugin: CoreAudio on macOS, WASAPI on Windows, ALSA on Linux. The system calls are declared by hand in `src/sys/`; the crate has no dependencies, and no other SDK crate depends on it.
+
+## Example
+
+```rust
+use openplugin_device::{open_output, StreamRequest};
+
+let stream = open_output(&StreamRequest::default(), |format| {
+    let mut player = MyPlayer::new(format.sample_rate, format.max_frames); // may allocate
+    move |out: &mut [f32]| player.fill(out) // audio thread: must not
+})?;
+assert!(stream.is_running()); // false: device gone, open a new stream
+```
+
+## Pitfalls
+
+- **The format comes from the device.** `build` gets it before the first block. `block_frames` is a wish; size buffers from `StreamFormat::max_frames`, and expect a different number of frames in each callback.
+- **An input and an output are two streams with two clocks.** Joining them needs a queue.
+- **Dropping the `Stream` stops the sound.** Keep it.
+- **Recording needs the user's permission** on macOS; `open_input` asks, `inputs` does not.
+
+<!-- BEGIN:GENERATED api -->
+### Crate root (`openplugin_device`)
+
+- `DeviceInfo` (struct) — One audio device, as `outputs` or `inputs` lists it
+- `StreamRequest` (struct) — What to open
+- `StreamFormat` (struct) — What a stream really runs at
+- `DeviceError` (enum) — Why a device call failed
+- `outputs` (fn) — The devices that play, the default one first
+- `inputs` (fn) — The devices that record, the default one first
+- `open_output` (fn) — Open a device for playing and start it
+- `open_input` (fn) — Open a device for recording and start it
+- `Stream` (struct) — An open stream
+<!-- END:GENERATED -->
