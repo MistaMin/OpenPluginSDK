@@ -15,14 +15,7 @@ static PARAMS: [ParamInfo; 3] = [
     ParamInfo::new("c", "C", 0.0, 1.0, 0.0, Unit::None).with_aax_id("an-id-of-more-than-thirty-one-characters"),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.test.ids",
-    "Bad Ids",
-    "Test",
-    "1.0.0",
-    Category::Utility,
-    &PARAMS,
-);
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.ids", "Bad Ids", "Test", "1.0.0", Category::Utility, &PARAMS);
 
 #[derive(Default)]
 struct BadIds;
@@ -78,10 +71,7 @@ fn the_shell_answers_with_the_derived_identifiers() {
     let hex = |bytes: &[u8; 16]| format!("{:032X}", u128::from_be_bytes(*bytes));
     assert_eq!(hex(&info.processor_cid), "D9E711154263CF6DC16772469D72CC99");
     assert_eq!(hex(&info.controller_cid), "50AE5FFBE4FF063C128A80A81FFBEA9E");
-    assert_eq!(
-        (info.manufacturer_id, info.product_id, info.plugin_id_mono, info.plugin_id_stereo),
-        (0x3BA5_E82E, 0xBAAE_7832, 0x3531_E7F9, 0xFB7F_AE70)
-    );
+    assert_eq!((info.manufacturer_id, info.product_id, info.plugin_id_mono, info.plugin_id_stereo), (0x3BA5_E82E, 0xBAAE_7832, 0x3531_E7F9, 0xFB7F_AE70));
     for format in [shell::HOST_VST3, shell::HOST_AU] {
         assert_eq!([0, 1, 2].map(|index| shell::param_host_id::<BadIds>(format, index)), [0, 1, 2]);
     }

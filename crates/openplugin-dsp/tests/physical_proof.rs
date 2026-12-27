@@ -8,8 +8,8 @@
 
 use core::f64::consts::PI;
 use openplugin_dsp::{
-    hz_from_midi, mode_ratios, stiff_partial_hz, BoreEnd, Exciter, ModalBank, ModalPreset,
-    PluckedString, PresetSettings, Strike, Tuning, WaveguideBore, WaveguideString, MEMBRANE_ZEROS,
+    hz_from_midi, mode_ratios, stiff_partial_hz, BoreEnd, Exciter, ModalBank, ModalPreset, PluckedString, PresetSettings, Strike, Tuning, WaveguideBore, WaveguideString,
+    MEMBRANE_ZEROS,
 };
 
 const RATES: [f32; 4] = [44_100.0, 48_000.0, 96_000.0, 192_000.0];
@@ -201,9 +201,7 @@ fn stiffness_bends_partials_to_the_stiff_string_formula() {
                 worst = worst.max(cents(m, want).abs());
                 worst_unbent = worst_unbent.max(cents(want, k as f64 * f1).abs());
             }
-            table.push_str(&format!(
-                "B={b:e}, {sections} sections: worst partial error {worst:.2} cents (the formula moves partial 8 by {worst_unbent:.1})\n"
-            ));
+            table.push_str(&format!("B={b:e}, {sections} sections: worst partial error {worst:.2} cents (the formula moves partial 8 by {worst_unbent:.1})\n"));
             if (sections == 8 && b <= 1e-3) || (sections == 4 && b <= 4e-4) {
                 fails.push(worst);
             }
@@ -231,8 +229,7 @@ fn karplus_strong_pick_position_notches_partials() {
         s.pluck(1.0);
         let len = 9600;
         let sig = render_ks(&mut s, len + 200);
-        let mags: Vec<f64> =
-            (1..=7).map(|k| dft_mag(&sig, 0, len, s.partial_frequency(k), f64::from(fs))).collect();
+        let mags: Vec<f64> = (1..=7).map(|k| dft_mag(&sig, 0, len, s.partial_frequency(k), f64::from(fs))).collect();
         // Relative to its neighbours, partial 5 is far down.
         let neighbours = 0.5 * (mags[3] + mags[5]);
         let drop = 20.0 * (mags[4] / neighbours).log10();
@@ -267,7 +264,7 @@ fn waveguide_ratio_check(label: &str, fs: f32, expect_db_tol: f64) {
     }
     // Partials 5 and 10 are the pluck notches; 20/7 is not an integer, so the
     // pickup adds none below 20.
-    let drop5 = 20.0 * (mags[4] / mags[0] / (1.0 / 25.0) ).log10();
+    let drop5 = 20.0 * (mags[4] / mags[0] / (1.0 / 25.0)).log10();
     let drop10 = 20.0 * (mags[9] / mags[0] / (1.0 / 100.0)).log10();
     println!("{label}: spectral shape within {worst:.3} dB of sin(pi k b) sin(pi k q)/k^2; notches at 5 and 10: {drop5:.1}, {drop10:.1} dB");
     assert!(worst < expect_db_tol);
@@ -506,16 +503,13 @@ fn check_bank(name: &str, fs: f32, preset: ModalPreset, settings: &PresetSetting
         let m = refine(&sig, 0, len, f, 15.0, f64::from(fs));
         // Neighbouring modes within the window's main lobe disturb the peak;
         // only judge modes that are alone.
-        let gap = |width_hz: f64| {
-            (0..n).filter(|&j| j != i).all(|j| (f64::from(bank.mode_frequency(j)) - f).abs() > width_hz)
-        };
+        let gap = |width_hz: f64| (0..n).filter(|&j| j != i).all(|j| (f64::from(bank.mode_frequency(j)) - f).abs() > width_hz);
         if gap(40.0) {
             worst_f = worst_f.max(cents(m, f).abs());
         }
         // Decay: about 12 blocks over the first 25 dB, at least 4 periods long.
         let want_t = f64::from(settings.t60) * (f64::from(settings.f1) / f).powf(f64::from(settings.decay_tilt));
-        let block = ((want_t * f64::from(fs) * 25.0 / 60.0 / 12.0) as usize)
-            .clamp((4.0 * f64::from(fs) / f) as usize, 8000);
+        let block = ((want_t * f64::from(fs) * 25.0 / 60.0 / 12.0) as usize).clamp((4.0 * f64::from(fs) / f) as usize, 8000);
         if gap(4.0 * f64::from(fs) / block as f64) && want_t > 0.15 && want_t * 0.6 < secs {
             let got = t60_of(&sig, f, f64::from(fs), 0, block, 25.0);
             let err = (got / want_t - 1.0).abs();

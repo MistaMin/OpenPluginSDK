@@ -16,16 +16,9 @@ static PARAMS: [ParamInfo; 3] = [
     ParamInfo::new("engine", "Engine", 0.0, 1.0, 0.0, Unit::Toggle),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.test.reverb",
-    "Test Reverb",
-    "OpenGrid",
-    "1.0.0-beta.2",
-    Category::Reverb,
-    &PARAMS,
-)
-.with_url("https://github.com/MistaMin/OpenPluginSDK")
-.with_email("contact@mistamin.com");
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.reverb", "Test Reverb", "OpenGrid", "1.0.0-beta.2", Category::Reverb, &PARAMS)
+    .with_url("https://github.com/MistaMin/OpenPluginSDK")
+    .with_email("contact@mistamin.com");
 
 struct TestReverb {
     fdn: FdnReverb,
@@ -37,13 +30,7 @@ struct TestReverb {
 
 impl TestReverb {
     fn new() -> Self {
-        Self {
-            fdn: FdnReverb::new(48_000.0, 8),
-            plate: PlateReverb::new(48_000.0),
-            plate_engine: false,
-            decay: 2.0,
-            freeze: false,
-        }
+        Self { fdn: FdnReverb::new(48_000.0, 8), plate: PlateReverb::new(48_000.0), plate_engine: false, decay: 2.0, freeze: false }
     }
 }
 
@@ -95,11 +82,7 @@ impl Plugin for TestReverb {
             }
             [m] => {
                 for s in &mut m[..frames] {
-                    let (a, b) = if self.plate_engine {
-                        self.plate.process_frame(*s, *s)
-                    } else {
-                        self.fdn.process_frame(*s, *s)
-                    };
+                    let (a, b) = if self.plate_engine { self.plate.process_frame(*s, *s) } else { self.fdn.process_frame(*s, *s) };
                     *s = 0.5 * (a + b);
                 }
             }

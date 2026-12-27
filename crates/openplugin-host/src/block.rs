@@ -197,12 +197,8 @@ fn valid_event(event: &OpEvent, frames: usize) -> bool {
         return false;
     }
     match event.kind {
-        EVENT_NOTE_ON | EVENT_NOTE_OFF => {
-            event.channel < 16 && event.note < 128 && event.velocity < 128
-        }
-        EVENT_NOTE_ON_ID | EVENT_NOTE_OFF_ID => {
-            event.channel < 16 && event.note < 128 && event.velocity < 128 && event_note_id(event).is_some()
-        }
+        EVENT_NOTE_ON | EVENT_NOTE_OFF => event.channel < 16 && event.note < 128 && event.velocity < 128,
+        EVENT_NOTE_ON_ID | EVENT_NOTE_OFF_ID => event.channel < 16 && event.note < 128 && event.velocity < 128 && event_note_id(event).is_some(),
         EVENT_NOTE_EXPRESSION => {
             event_note_id(event).is_some()
                 && Expression::from_id(i64::from(event.midi[0])).is_some()
@@ -210,9 +206,7 @@ fn valid_event(event: &OpEvent, frames: usize) -> bool {
                 && (event.note < 128 || event.note == NOTE_ANY)
                 && event.value.is_finite()
         }
-        EVENT_MIDI => {
-            event.midi[0] & 0x80 != 0 && event.midi[1] < 0x80 && event.midi[2] < 0x80
-        }
+        EVENT_MIDI => event.midi[0] & 0x80 != 0 && event.midi[1] < 0x80 && event.midi[2] < 0x80,
         EVENT_PARAM_PLAIN | EVENT_PARAM_NORMALIZED => event.value.is_finite(),
         _ => false,
     }
@@ -281,11 +275,7 @@ impl HostSession {
                 }
             }
             match event.kind {
-                EVENT_NOTE_ON => {
-                    audio
-                        .inner
-                        .note_on_channel(0, event.channel, event.note, event.velocity)
-                }
+                EVENT_NOTE_ON => audio.inner.note_on_channel(0, event.channel, event.note, event.velocity),
                 EVENT_NOTE_OFF => audio.inner.note_off(0, event.note),
                 EVENT_NOTE_ON_ID | EVENT_NOTE_OFF_ID => {
                     let id = event_note_id(&event).unwrap_or(-1);
@@ -308,16 +298,9 @@ impl HostSession {
                     audio.inner.note_expression(0, note, expression, value);
                 }
                 EVENT_MIDI => match event.midi[0] & 0xF0 {
-                    0x90 => audio.inner.note_on_channel(
-                        0,
-                        event.midi[0] & 0x0F,
-                        event.midi[1],
-                        event.midi[2],
-                    ),
+                    0x90 => audio.inner.note_on_channel(0, event.midi[0] & 0x0F, event.midi[1], event.midi[2]),
                     0x80 => audio.inner.note_off(0, event.midi[1]),
-                    _ => audio
-                        .inner
-                        .midi(0, [event.midi[0], event.midi[1], event.midi[2]]),
+                    _ => audio.inner.midi(0, [event.midi[0], event.midi[1], event.midi[2]]),
                 },
                 EVENT_PARAM_PLAIN => {
                     self.store_host(event.index as usize, event.value);
@@ -354,12 +337,7 @@ impl HostSession {
         }
         audio.cursor.pull(&self.plane, audio.inner.as_mut());
         {
-            let Audio {
-                inner,
-                buffers,
-                sidechain,
-                ..
-            } = &mut *audio;
+            let Audio { inner, buffers, sidechain, .. } = &mut *audio;
             let side_arg = openplugin_core::Channels::new(sidechain);
             let side_arg = (side && !side_arg.is_empty()).then_some(&*side_arg);
             inner.process_buses(&mut openplugin_core::ChannelsMut::new(&mut buffers[..channels]), side_arg, n);
@@ -371,10 +349,7 @@ impl HostSession {
             let Some((time, data)) = audio.inner.pull_midi() else { break };
             if audio.midi_out.len() < MAX_MIDI_OUT {
                 let offset = (start as u32).saturating_add(time.min(n.saturating_sub(1) as u32));
-                audio.midi_out.push(OpMidiEvent {
-                    offset,
-                    data: [data[0], data[1], data[2], 0],
-                });
+                audio.midi_out.push(OpMidiEvent { offset, data: [data[0], data[1], data[2], 0] });
             } else {
                 self.midi_dropped.fetch_add(1, Ordering::Relaxed);
             }
@@ -479,9 +454,7 @@ impl HostSession {
             }
         }
 
-        let side = args.sidechain_channels > 0
-            && audio.side_channels > 0
-            && !args.sidechain.is_null();
+        let side = args.sidechain_channels > 0 && audio.side_channels > 0 && !args.sidechain.is_null();
         let total = audio.events.len();
         let mut cursor = 0usize;
         let mut next = 0usize;
@@ -562,10 +535,8 @@ impl HostSession {
             }
             audio.cursor.invalidate();
             audio.cursor.pull(&self.plane, audio.inner.as_mut());
-            self.latency
-                .store(audio.inner.latency() as u32, Ordering::Release);
-            self.declared_max_latency
-                .store(crate::declared_max(audio.inner.as_ref()), Ordering::Release);
+            self.latency.store(audio.inner.latency() as u32, Ordering::Release);
+            self.declared_max_latency.store(crate::declared_max(audio.inner.as_ref()), Ordering::Release);
             true
         })
         .unwrap_or(false)
@@ -578,13 +549,6 @@ impl HostSession {
 
     /// The layout in force, for a caller that wants its channel counts.
     pub fn layout(&self) -> Option<IoConfig> {
-        self.with_exclusive(|audio| {
-            audio
-                .inner
-                .supported_layouts()
-                .get(audio.layout_index as usize)
-                .copied()
-        })
-        .flatten()
+        self.with_exclusive(|audio| audio.inner.supported_layouts().get(audio.layout_index as usize).copied()).flatten()
     }
 }

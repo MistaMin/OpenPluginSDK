@@ -279,7 +279,13 @@ fn cli_exit_codes() {
     assert_eq!(bad.status.code(), Some(1), "{}", String::from_utf8_lossy(&bad.stdout));
     assert!(String::from_utf8_lossy(&bad.stdout).contains("FAIL"));
     // A missing port: exit 3.
-    let missing = std::process::Command::new(helper()).args(["null"]).arg(&a).arg(dir.join("missing.clap")).args(["--format", "clap"]).output().unwrap();
+    let missing = std::process::Command::new(helper())
+        .args(["null"])
+        .arg(&a)
+        .arg(dir.join("missing.clap"))
+        .args(["--format", "clap"])
+        .output()
+        .unwrap();
     assert_eq!(missing.status.code(), Some(3));
     // Bad usage: exit 2.
     assert_eq!(std::process::Command::new(helper()).args(["null", "--bogus"]).status().unwrap().code(), Some(2));

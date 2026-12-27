@@ -5,9 +5,7 @@ use std::rc::Rc;
 
 use goodlookindri::scene::Rect;
 use openplugin_core::editor::{DamageRect, Gesture, Key, Modifiers};
-use openplugin_core::{
-    Category, Editor, EditorHost, MeterFrame, ParamFlags, ParamInfo, PluginInfo, Taper, Unit,
-};
+use openplugin_core::{Category, Editor, EditorHost, MeterFrame, ParamFlags, ParamInfo, PluginInfo, Taper, Unit};
 
 use super::editor::PanelEditor;
 use super::page::{Content, Kind, Page};
@@ -21,45 +19,22 @@ fn table(count: usize) -> &'static PluginInfo {
     let params: Vec<ParamInfo> = (0..count)
         .map(|i| {
             let id = leak(format!("p{i}"));
-            let long = &[
-                "Soft",
-                "Medium long",
-                "Hard",
-                "Vintage",
-                "Modern",
-                "Broken",
-                "Off",
-            ];
+            let long = &["Soft", "Medium long", "Hard", "Vintage", "Modern", "Broken", "Off"];
             let p = match i % 8 {
                 0 => ParamInfo::new(id, "Drive", 0.0, 100.0, 30.0, Unit::Percent),
                 1 => ParamInfo::new(id, "Gain", -24.0, 24.0, 0.0, Unit::Db),
-                2 => ParamInfo::new(id, "Cutoff frequency", 20.0, 20_000.0, 900.0, Unit::Hz)
-                    .with_taper(Taper::Log),
+                2 => ParamInfo::new(id, "Cutoff frequency", 20.0, 20_000.0, 900.0, Unit::Hz).with_taper(Taper::Log),
                 3 => ParamInfo::new(id, "Air", 0.0, 1.0, 0.0, Unit::Toggle),
-                4 => ParamInfo::new(id, "Slope", 0.0, 2.0, 1.0, Unit::Choice)
-                    .with_choices(&["12", "24", "48"]),
+                4 => ParamInfo::new(id, "Slope", 0.0, 2.0, 1.0, Unit::Choice).with_choices(&["12", "24", "48"]),
                 5 => ParamInfo::new(id, "Style", 0.0, 6.0, 1.0, Unit::Choice).with_choices(long),
-                6 => ParamInfo::new(id, "Reset", 0.0, 1.0, 0.0, Unit::Toggle)
-                    .with_flags(ParamFlags::MOMENTARY),
-                _ => ParamInfo::new(id, "Tempo", 20.0, 300.0, 120.0, Unit::None)
-                    .with_flags(ParamFlags::READ_ONLY),
+                6 => ParamInfo::new(id, "Reset", 0.0, 1.0, 0.0, Unit::Toggle).with_flags(ParamFlags::MOMENTARY),
+                _ => ParamInfo::new(id, "Tempo", 20.0, 300.0, 120.0, Unit::None).with_flags(ParamFlags::READ_ONLY),
             };
-            if i % 3 == 0 {
-                p
-            } else {
-                p.with_group(["Filter", "Filter/Env", "Tone", "Out"][i % 4])
-            }
+            if i % 3 == 0 { p } else { p.with_group(["Filter", "Filter/Env", "Tone", "Out"][i % 4]) }
         })
         .collect();
     let params: &'static [ParamInfo] = Box::leak(params.into_boxed_slice());
-    Box::leak(Box::new(PluginInfo::new(
-        "com.example.table",
-        "Table",
-        "Example",
-        "1.0.0",
-        Category::Other,
-        params,
-    )))
+    Box::leak(Box::new(PluginInfo::new("com.example.table", "Table", "Example", "1.0.0", Category::Other, params)))
 }
 
 fn laid_out(panel: &Panel) -> Page {
@@ -67,17 +42,11 @@ fn laid_out(panel: &Panel) -> Page {
 }
 
 fn share(a: Rect, b: Rect) -> bool {
-    a.x < b.right() - 0.01
-        && b.x < a.right() - 0.01
-        && a.y < b.bottom() - 0.01
-        && b.y < a.bottom() - 0.01
+    a.x < b.right() - 0.01 && b.x < a.right() - 0.01 && a.y < b.bottom() - 0.01 && b.y < a.bottom() - 0.01
 }
 
 fn full(panel: Panel) -> Panel {
-    panel
-        .left([Meter::input().trim("p1")])
-        .right([Meter::reduction(), Meter::output()])
-        .graph(Graph::transfer(|_, x| x))
+    panel.left([Meter::input().trim("p1")]).right([Meter::reduction(), Meter::output()]).graph(Graph::transfer(|_, x| x))
 }
 
 #[test]
@@ -95,26 +64,13 @@ fn no_two_cells_meet_and_every_parameter_has_one() {
             assert_eq!(seen, (0..count).collect::<Vec<_>>(), "{count}");
             let whole = Rect::new(0.0, 0.0, page.w, page.h);
             let blocks = page.graphs.iter().chain(&page.meters);
-            let cards: Vec<Rect> = page
-                .cards
-                .iter()
-                .map(|c| c.0)
-                .chain(blocks.copied())
-                .collect();
+            let cards: Vec<Rect> = page.cards.iter().map(|c| c.0).chain(blocks.copied()).collect();
             for (i, a) in cards.iter().enumerate() {
                 assert!(a.right() <= whole.w - 12.0 + 0.01 && a.bottom() <= whole.h - 12.0 + 0.01);
-                assert!(
-                    cards[i + 1..].iter().all(|b| !share(*a, *b)),
-                    "{count}: {a:?}"
-                );
+                assert!(cards[i + 1..].iter().all(|b| !share(*a, *b)), "{count}: {a:?}");
             }
             for (i, a) in page.cells.iter().enumerate() {
-                let inside = cards.iter().any(|c| {
-                    a.rect.x >= c.x
-                        && a.rect.right() <= c.right()
-                        && a.rect.y >= c.y
-                        && a.rect.bottom() <= c.bottom()
-                });
+                let inside = cards.iter().any(|c| a.rect.x >= c.x && a.rect.right() <= c.right() && a.rect.y >= c.y && a.rect.bottom() <= c.bottom());
                 assert!(inside, "{count}: {a:?}");
                 for b in &page.cells[i + 1..] {
                     assert!(!share(a.rect, b.rect), "{count}: {a:?} {b:?}");
@@ -131,29 +87,16 @@ fn the_pages_of_the_design() {
         (page.w, page.h)
     };
     static GAIN: [ParamInfo; 1] = [ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db)];
-    static INFO: PluginInfo = PluginInfo::new(
-        "com.example.gain",
-        "Gain",
-        "Example",
-        "1.0.0",
-        Category::Utility,
-        &GAIN,
-    );
-    let gain = Panel::new(&INFO)
-        .left([Meter::input()])
-        .right([Meter::output()]);
+    static INFO: PluginInfo = PluginInfo::new("com.example.gain", "Gain", "Example", "1.0.0", Category::Utility, &GAIN);
+    let gain = Panel::new(&INFO).left([Meter::input()]).right([Meter::output()]);
     assert_eq!(size(&gain), (464.0, 284.0));
     let page = laid_out(&gain);
-    assert_eq!(
-        page.cells[0].rect.h, 120.0,
-        "the only section has large knobs"
-    );
+    assert_eq!(page.cells[0].rect.h, 120.0, "the only section has large knobs");
     assert_eq!(page.cells[0].kind, Kind::Knob { from: 0.5 });
 }
 
 static KINDS: [ParamInfo; 9] = [
-    ParamInfo::new("tempo", "Tempo", 20.0, 300.0, 120.0, Unit::None)
-        .with_flags(ParamFlags::READ_ONLY),
+    ParamInfo::new("tempo", "Tempo", 20.0, 300.0, 120.0, Unit::None).with_flags(ParamFlags::READ_ONLY),
     ParamInfo::new("tap", "Tap", 0.0, 1.0, 0.0, Unit::Toggle).with_flags(ParamFlags::MOMENTARY),
     ParamInfo::new("bypass", "Bypass", 0.0, 1.0, 0.0, Unit::Toggle).with_flags(ParamFlags::BYPASS),
     ParamInfo::new("air", "Air", 0.0, 1.0, 0.0, Unit::Toggle),
@@ -170,14 +113,7 @@ static KINDS: [ParamInfo; 9] = [
     ParamInfo::new("level", "Level", -60.0, 12.0, 0.0, Unit::Db),
     ParamInfo::new("threshold", "Threshold", -60.0, 0.0, -18.0, Unit::Db),
 ];
-static KINDS_INFO: PluginInfo = PluginInfo::new(
-    "com.example.kinds",
-    "Kinds",
-    "Example",
-    "1.0.0",
-    Category::Other,
-    &KINDS,
-);
+static KINDS_INFO: PluginInfo = PluginInfo::new("com.example.kinds", "Kinds", "Example", "1.0.0", Category::Other, &KINDS);
 
 #[test]
 fn each_parameter_gets_the_control_that_fits_it() {
@@ -191,10 +127,7 @@ fn each_parameter_gets_the_control_that_fits_it() {
     assert_eq!(kind("tap"), Kind::Button);
     assert_eq!(kind("bypass"), Kind::Switch);
     assert_eq!(kind("air"), Kind::Switch);
-    assert_eq!(
-        kind("mode"),
-        Kind::Segments(vec!["Peak".into(), "RMS".into()])
-    );
+    assert_eq!(kind("mode"), Kind::Segments(vec!["Peak".into(), "RMS".into()]));
     assert_eq!(kind("style"), Kind::Field { arrows: true });
     assert_eq!(kind("pan"), Kind::Knob { from: 0.5 });
     assert_eq!(kind("level"), Kind::Knob { from: 60.0 / 72.0 });
@@ -207,24 +140,15 @@ fn each_parameter_gets_the_control_that_fits_it() {
 #[test]
 fn wrong_and_double_ids_are_told_and_nothing_is_lost() {
     record::start();
-    let panel = Panel::new(&KINDS_INFO)
-        .left([Meter::input().trim("pan")])
-        .section("Main", &["treshold", "level", "pan", "level"])
-        .hide("style");
+    let panel = Panel::new(&KINDS_INFO).left([Meter::input().trim("pan")]).section("Main", &["treshold", "level", "pan", "level"]).hide("style");
     let page = laid_out(&panel);
     let tape = record::stop();
     let texts: Vec<&str> = tape.notes.iter().map(|n| n.text.as_str()).collect();
     assert!(tape.notes.iter().all(|n| n.kind == FindingKind::BadId));
     assert_eq!(texts.len(), 3, "{texts:?}");
     assert!(texts[0].starts_with("Section \"Main\" names \"treshold\", but the plugin has no such parameter. Its ids are: tempo, tap,"));
-    assert_eq!(
-        texts[1],
-        "\"level\" is used twice: in section \"Main\" and in section \"Main\". Remove one."
-    );
-    assert_eq!(
-        texts[2],
-        "\"pan\" is used twice: in section \"Main\" and under the IN meter. Remove one."
-    );
+    assert_eq!(texts[1], "\"level\" is used twice: in section \"Main\" and in section \"Main\". Remove one.");
+    assert_eq!(texts[2], "\"pan\" is used twice: in section \"Main\" and under the IN meter. Remove one.");
     assert_eq!(tape.hidden, ["style"]);
     assert_eq!(page.missing[0].label, "no parameter \"treshold\"");
     assert_eq!(page.cards.last().map(|c| c.1.as_str()), Some("MORE"));
@@ -257,12 +181,7 @@ fn every_control_answers_where_it_is_seen() {
             let first = log.borrow().first().copied();
             let param = cell.param.expect("known");
             let fixed = info.params[param].flags.contains(ParamFlags::READ_ONLY);
-            assert_eq!(
-                first,
-                (!fixed).then_some(Gesture::Begin(param as u32)),
-                "{z} {}",
-                node.label
-            );
+            assert_eq!(first, (!fixed).then_some(Gesture::Begin(param as u32)), "{z} {}", node.label);
         }
     }
 }
@@ -273,10 +192,7 @@ fn typing_opens_over_the_value_at_the_size_of_the_view() {
     let (w, h) = editor.size();
     editor.resize(w * 2, h * 2);
     let nodes = editor.accessibility_nodes();
-    let node = nodes
-        .iter()
-        .find(|n| n.label == "Threshold")
-        .expect("shown");
+    let node = nodes.iter().find(|n| n.label == "Threshold").expect("shown");
     let r = node.rect;
     editor.mouse_down(r.x + 5.0, r.y + 5.0, 2);
     let edit = editor.take_text_edit().expect("a double-click types");
@@ -300,9 +216,7 @@ fn lively(theme: Theme) -> Panel {
         .theme(theme)
         .left([Meter::input().trim("pan")])
         .right([Meter::reduction()])
-        .graph(Graph::transfer(|v, x| {
-            x.min(v.get("threshold")) + v.get("level") * 0.5
-        }))
+        .graph(Graph::transfer(|v, x| x.min(v.get("threshold")) + v.get("level") * 0.5))
         .section("Main", &["threshold", "level", "mode"])
 }
 
@@ -330,14 +244,7 @@ fn partial_equals_full(theme: Theme) {
             3 => editor.mouse_up(x, y),
             4 => editor.wheel(x, y, random(5) as f32 - 2.0),
             5 => {
-                let key = [
-                    Key::Tab,
-                    Key::Up,
-                    Key::Down,
-                    Key::End,
-                    Key::Space,
-                    Key::Escape,
-                ];
+                let key = [Key::Tab, Key::Up, Key::Down, Key::End, Key::Space, Key::Escape];
                 let key = key[random(6) as usize];
                 editor.key_down(key, Modifiers::NONE);
                 editor.key_up(key, Modifiers::NONE);
@@ -394,10 +301,7 @@ fn an_editor_at_rest_repaints_nothing() {
     let rects: Vec<DamageRect> = editor.damage().expect("a part");
     let (w, h) = editor.size();
     let area: f32 = rects.iter().map(|r| r.w * r.h).sum();
-    assert!(
-        !rects.is_empty() && area < 0.7 * (w * h) as f32,
-        "{rects:?}"
-    );
+    assert!(!rects.is_empty() && area < 0.7 * (w * h) as f32, "{rects:?}");
 }
 
 #[test]
@@ -429,10 +333,7 @@ fn a_level_falls_24_db_a_second_at_any_rate() {
 
 #[test]
 fn a_straight_transfer_lies_on_the_diagonal_and_a_gap_breaks_the_line() {
-    let values = Values {
-        info: &KINDS_INFO,
-        now: KINDS.iter().map(|p| p.default).collect(),
-    };
+    let values = Values { info: &KINDS_INFO, now: KINDS.iter().map(|p| p.default).collect() };
     let plot = Rect::new(30.0, 40.0, 300.0, 200.0);
     let lines = Graph::transfer(|_, x| x).lines(plot, &values);
     assert_eq!(lines.len(), 1);
@@ -450,14 +351,8 @@ fn a_straight_transfer_lies_on_the_diagonal_and_a_gap_breaks_the_line() {
 #[test]
 fn an_unknown_id_in_a_graph_is_told_once() {
     record::start();
-    let values = Values {
-        info: &KINDS_INFO,
-        now: vec![1.0; KINDS.len()],
-    };
-    assert_eq!(
-        (values.get("pan"), values.get("pam"), values.get("pam")),
-        (1.0, 0.0, 0.0)
-    );
+    let values = Values { info: &KINDS_INFO, now: vec![1.0; KINDS.len()] };
+    assert_eq!((values.get("pan"), values.get("pam"), values.get("pam")), (1.0, 0.0, 0.0));
     let notes = record::stop().notes;
     assert_eq!(notes.len(), 1);
     assert!(notes[0].text.starts_with("The graph asks for \"pam\", but"));

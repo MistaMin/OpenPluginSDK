@@ -15,9 +15,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use openplugin_core::{
-    decode_params, decode_session, encode_params, encode_session, restore_params, Category,
-    ParamInfo, Plugin, PluginInfo, Unit, SESSION_MAGIC, SESSION_VERSION, SNAPSHOT_MAGIC,
-    SNAPSHOT_VERSION,
+    decode_params, decode_session, encode_params, encode_session, restore_params, Category, ParamInfo, Plugin, PluginInfo, Unit, SESSION_MAGIC, SESSION_VERSION,
+    SNAPSHOT_MAGIC, SNAPSHOT_VERSION,
 };
 
 /// Deterministic corpus seed, `0x4F50_5344` ("OPSD"). Every generator in this
@@ -99,14 +98,7 @@ static PARAMS: [ParamInfo; 4] = [
 
 const DEFAULT_VALUES: [f32; PARAM_COUNT] = [0.0, 1_000.0, 50.0, 0.0];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.example.state_hostile_input",
-    "State Hostile Input",
-    "Test",
-    "1.0.0",
-    Category::Utility,
-    &PARAMS,
-)
+static INFO: PluginInfo = PluginInfo::new("com.example.state_hostile_input", "State Hostile Input", "Test", "1.0.0", Category::Utility, &PARAMS)
     .with_url("https://example.com")
     .with_email("test@example.com");
 
@@ -176,19 +168,11 @@ type Snapshot = ([f32; PARAM_COUNT], usize, usize);
 
 impl TestPlugin {
     fn new() -> Self {
-        Self {
-            values: DEFAULT_VALUES,
-            set_calls: 0,
-            index_calls: 0,
-        }
+        Self { values: DEFAULT_VALUES, set_calls: 0, index_calls: 0 }
     }
 
     fn with_values(values: [f32; PARAM_COUNT]) -> Self {
-        Self {
-            values,
-            set_calls: 0,
-            index_calls: 0,
-        }
+        Self { values, set_calls: 0, index_calls: 0 }
     }
 
     fn values(&self) -> [f32; PARAM_COUNT] {
@@ -228,10 +212,7 @@ impl Plugin for TestPlugin {
     }
 
     fn param(&self, id: &str) -> Option<f32> {
-        PARAMS
-            .iter()
-            .position(|param| param.id == id)
-            .map(|index| self.values[index])
+        PARAMS.iter().position(|param| param.id == id).map(|index| self.values[index])
     }
 
     fn process(&mut self, _io: &mut [&mut [f32]], _frames: usize) {}
@@ -319,46 +300,19 @@ fn mutate(rng: &mut Lcg, base: &[u8]) -> Vec<u8> {
 /// Panic unless every decoded value is finite, inside its descriptor range and
 /// already clamped, and the vector has exactly one value per parameter.
 fn assert_decoded_values(values: &[f32], context: &str) {
-    assert_eq!(
-        values.len(),
-        PARAM_COUNT,
-        "{context}: decoded length must match the descriptor"
-    );
+    assert_eq!(values.len(), PARAM_COUNT, "{context}: decoded length must match the descriptor");
     for (index, value) in values.iter().enumerate() {
         let param = &PARAMS[index];
-        assert!(
-            value.is_finite(),
-            "{context}: {} decoded the non-finite {value}",
-            param.id
-        );
-        assert!(
-            (param.min..=param.max).contains(value),
-            "{context}: {} decoded {value}, outside {}..={}",
-            param.id,
-            param.min,
-            param.max
-        );
-        assert_eq!(
-            *value,
-            param.clamp(*value),
-            "{context}: {} decoded an unclamped {value}",
-            param.id
-        );
+        assert!(value.is_finite(), "{context}: {} decoded the non-finite {value}", param.id);
+        assert!((param.min..=param.max).contains(value), "{context}: {} decoded {value}, outside {}..={}", param.id, param.min, param.max);
+        assert_eq!(*value, param.clamp(*value), "{context}: {} decoded an unclamped {value}", param.id);
     }
 }
 
 /// A failed document must not change a value or call a setter.
 fn assert_untouched(plugin: &TestPlugin, before: Snapshot, context: &str) {
-    assert_eq!(
-        plugin.snapshot(),
-        before,
-        "{context}: a rejected document changed the live plugin"
-    );
-    assert_eq!(
-        plugin.set_calls + plugin.index_calls,
-        0,
-        "{context}: a rejected document called a parameter setter"
-    );
+    assert_eq!(plugin.snapshot(), before, "{context}: a rejected document changed the live plugin");
+    assert_eq!(plugin.set_calls + plugin.index_calls, 0, "{context}: a rejected document called a parameter setter");
 }
 
 /// Headers and short inputs that must all be rejected by both decoders.
@@ -370,12 +324,7 @@ fn hostile_documents() -> Vec<(Vec<u8>, &'static str)> {
     let mut rng = Lcg::new(SEED ^ 0x0000_0001);
     let mut cases = Vec::new();
     let values = valid_values();
-    let valid_plane = plane_bytes(
-        SNAPSHOT_MAGIC,
-        SNAPSHOT_VERSION,
-        PARAM_COUNT as u16,
-        &values,
-    );
+    let valid_plane = plane_bytes(SNAPSHOT_MAGIC, SNAPSHOT_VERSION, PARAM_COUNT as u16, &values);
 
     // Empty and 1..=8 byte inputs: too short for either magic plus header.
     for len in 0..=8 {
@@ -391,10 +340,7 @@ fn hostile_documents() -> Vec<(Vec<u8>, &'static str)> {
 
     // Wrong OPST version.
     for version in [0, SNAPSHOT_VERSION + 1, u16::MAX] {
-        cases.push((
-            plane_bytes(SNAPSHOT_MAGIC, version, PARAM_COUNT as u16, &values),
-            "wrong OPST version",
-        ));
+        cases.push((plane_bytes(SNAPSHOT_MAGIC, version, PARAM_COUNT as u16, &values), "wrong OPST version"));
     }
 
     // Wrong parameter count, including the largest count a u16 can declare. A
@@ -402,15 +348,9 @@ fn hostile_documents() -> Vec<(Vec<u8>, &'static str)> {
     // (tests/state_keyed.rs).
     for count in [0u16, 5, 6] {
         let short = vec![0.0; count as usize];
-        cases.push((
-            plane_bytes(SNAPSHOT_MAGIC, SNAPSHOT_VERSION, count, &short),
-            "wrong OPST parameter count",
-        ));
+        cases.push((plane_bytes(SNAPSHOT_MAGIC, SNAPSHOT_VERSION, count, &short), "wrong OPST parameter count"));
     }
-    cases.push((
-        plane_bytes(SNAPSHOT_MAGIC, SNAPSHOT_VERSION, u16::MAX, &[]),
-        "declared parameter count",
-    ));
+    cases.push((plane_bytes(SNAPSHOT_MAGIC, SNAPSHOT_VERSION, u16::MAX, &[]), "declared parameter count"));
 
     // Truncated value arrays: one byte, one value and half a value short.
     for cut in [1, 4, 8] {
@@ -443,16 +383,7 @@ fn hostile_documents() -> Vec<(Vec<u8>, &'static str)> {
     }
 
     // Header-only OPCH: the declared plane length has no plane bytes behind it.
-    let plane_lengths = [
-        0u32,
-        1,
-        7,
-        8,
-        0x8000_0000,
-        u32::MAX - 13,
-        u32::MAX - 9,
-        u32::MAX,
-    ];
+    let plane_lengths = [0u32, 1, 7, 8, 0x8000_0000, u32::MAX - 13, u32::MAX - 9, u32::MAX];
     for plane_len in plane_lengths {
         cases.push((session_header(plane_len), "OPCH header only"));
     }
@@ -497,20 +428,12 @@ fn hostile_documents() -> Vec<(Vec<u8>, &'static str)> {
     // A correct envelope around a plane carrying NaN.
     let mut nan_values = values;
     nan_values[1] = f32::NAN;
-    let nan_plane = plane_bytes(
-        SNAPSHOT_MAGIC,
-        SNAPSHOT_VERSION,
-        PARAM_COUNT as u16,
-        &nan_values,
-    );
+    let nan_plane = plane_bytes(SNAPSHOT_MAGIC, SNAPSHOT_VERSION, PARAM_COUNT as u16, &nan_values);
     cases.push((session_bytes(&nan_plane, &chunk), "OPCH plane with NaN"));
 
     // A correct envelope around a plane with the wrong parameter count.
     let wrong_count_plane = plane_bytes(SNAPSHOT_MAGIC, SNAPSHOT_VERSION, 5, &[0.0; 5]);
-    cases.push((
-        session_bytes(&wrong_count_plane, &chunk),
-        "OPCH plane with wrong count",
-    ));
+    cases.push((session_bytes(&wrong_count_plane, &chunk), "OPCH plane with wrong count"));
 
     // OPCH magic mutated after the first byte.
     let mut bad_magic = valid_session.clone();
@@ -518,10 +441,7 @@ fn hostile_documents() -> Vec<(Vec<u8>, &'static str)> {
     cases.push((bad_magic, "wrong OPCH magic"));
 
     // A plane that is itself one byte short inside a correct envelope.
-    cases.push((
-        session_bytes(&valid_plane[..valid_plane.len() - 1], &chunk),
-        "truncated OPCH plane",
-    ));
+    cases.push((session_bytes(&valid_plane[..valid_plane.len() - 1], &chunk), "truncated OPCH plane"));
 
     cases
 }
@@ -531,60 +451,29 @@ fn hostile_headers_are_rejected_without_unbounded_allocation() {
     // Prove the instrument is live before trusting its zero readings below.
     let (probe, probed) = allocated_bytes(|| vec![0u8; 4_096]);
     assert_eq!(probe.len(), 4_096);
-    assert!(
-        probed >= 4_096,
-        "the allocation counter missed a 4096-byte allocation"
-    );
+    assert!(probed >= 4_096, "the allocation counter missed a 4096-byte allocation");
 
     let cases = hostile_documents();
-    assert!(
-        cases.len() >= 50,
-        "the hostile corpus shrank to {} inputs",
-        cases.len()
-    );
+    assert!(cases.len() >= 50, "the hostile corpus shrank to {} inputs", cases.len());
 
     let mut plugin = TestPlugin::new();
     let untouched = plugin.snapshot();
 
     for (bytes, context) in &cases {
         let (params, allocated) = allocated_bytes(|| decode_params(&INFO, bytes));
-        assert!(
-            params.is_none(),
-            "{context}: decode_params accepted {} bytes",
-            bytes.len()
-        );
-        assert!(
-            allocated < ALLOCATION_LIMIT,
-            "{context}: decode_params allocated {allocated} bytes from a {} byte input",
-            bytes.len()
-        );
+        assert!(params.is_none(), "{context}: decode_params accepted {} bytes", bytes.len());
+        assert!(allocated < ALLOCATION_LIMIT, "{context}: decode_params allocated {allocated} bytes from a {} byte input", bytes.len());
 
         let (session, allocated) = allocated_bytes(|| decode_session(&INFO, bytes));
-        assert!(
-            session.is_none(),
-            "{context}: decode_session accepted {} bytes",
-            bytes.len()
-        );
-        assert!(
-            allocated < ALLOCATION_LIMIT,
-            "{context}: decode_session allocated {allocated} bytes from a {} byte input",
-            bytes.len()
-        );
+        assert!(session.is_none(), "{context}: decode_session accepted {} bytes", bytes.len());
+        assert!(allocated < ALLOCATION_LIMIT, "{context}: decode_session allocated {allocated} bytes from a {} byte input", bytes.len());
 
         let before = plugin.snapshot();
-        assert!(
-            !plugin.load_state(bytes),
-            "{context}: the plugin load path accepted {} bytes",
-            bytes.len()
-        );
+        assert!(!plugin.load_state(bytes), "{context}: the plugin load path accepted {} bytes", bytes.len());
         assert_untouched(&plugin, before, context);
     }
 
-    assert_eq!(
-        plugin.snapshot(),
-        untouched,
-        "hostile documents changed the long-lived plugin"
-    );
+    assert_eq!(plugin.snapshot(), untouched, "hostile documents changed the long-lived plugin");
 }
 
 #[test]
@@ -592,36 +481,17 @@ fn nan_inf_and_out_of_range_payloads_are_rejected_or_clamped() {
     // Non-finite payloads are rejected, never clamped to anything.
     let mut plugin = TestPlugin::new();
     let untouched = plugin.snapshot();
-    let non_finite = [
-        f32::NAN,
-        -f32::NAN,
-        f32::INFINITY,
-        f32::NEG_INFINITY,
-        f32::from_bits(0x7F80_0001),
-        f32::from_bits(0xFFC0_1234),
-    ];
+    let non_finite = [f32::NAN, -f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::from_bits(0x7F80_0001), f32::from_bits(0xFFC0_1234)];
     let mut rejected = 0;
     for bad in non_finite {
         for index in 0..PARAM_COUNT {
             let mut raw = valid_values();
             raw[index] = bad;
             let blob = plane_bytes(SNAPSHOT_MAGIC, SNAPSHOT_VERSION, PARAM_COUNT as u16, &raw);
-            assert!(
-                decode_params(&INFO, &blob).is_none(),
-                "decode_params accepted {} at index {index}",
-                bad
-            );
-            assert!(
-                decode_session(&INFO, &blob).is_none(),
-                "decode_session accepted {} at index {index}",
-                bad
-            );
+            assert!(decode_params(&INFO, &blob).is_none(), "decode_params accepted {} at index {index}", bad);
+            assert!(decode_session(&INFO, &blob).is_none(), "decode_session accepted {} at index {index}", bad);
             let chunk = encode_chunk(&raw);
-            assert!(
-                !plugin.load_state(&chunk),
-                "the plugin load path accepted {} at index {index}",
-                bad
-            );
+            assert!(!plugin.load_state(&chunk), "the plugin load path accepted {} at index {index}", bad);
             assert_untouched(&plugin, untouched, "non-finite payload");
             rejected += 1;
         }
@@ -629,20 +499,9 @@ fn nan_inf_and_out_of_range_payloads_are_rejected_or_clamped() {
     assert_eq!(rejected, non_finite.len() * PARAM_COUNT);
 
     // Encoding sanitises hostile values instead of writing them.
-    let encoded = encode_params(
-        &INFO,
-        &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX],
-    );
+    let encoded = encode_params(&INFO, &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX]);
     let decoded = decode_params(&INFO, &encoded).expect("encoded hostiles decode");
-    assert_eq!(
-        decoded,
-        vec![
-            PARAMS[0].default,
-            PARAMS[1].max,
-            PARAMS[2].min,
-            PARAMS[3].max
-        ]
-    );
+    assert_eq!(decoded, vec![PARAMS[0].default, PARAMS[1].max, PARAMS[2].min, PARAMS[3].max]);
 
     // Finite extremes and values far outside every range decode clamped.
     let extremes = [
@@ -688,10 +547,7 @@ fn nan_inf_and_out_of_range_payloads_are_rejected_or_clamped() {
     let mut plugin = TestPlugin::new();
     assert!(plugin.load_state(&chunk));
     assert_decoded_values(&plugin.values(), "extreme chunk");
-    assert_eq!(
-        plugin.values(),
-        clamped(&[f32::MAX, f32::MIN, f32::from_bits(1), 1e30])
-    );
+    assert_eq!(plugin.values(), clamped(&[f32::MAX, f32::MIN, f32::from_bits(1), 1e30]));
 }
 
 #[test]
@@ -718,10 +574,7 @@ fn byte_mutations_never_panic_and_keep_values_valid() {
 
         if let Some(session) = decode_session(&INFO, &mutated) {
             assert_decoded_values(&session.values, &format!("session mutation {iteration}"));
-            assert!(
-                session.chunk.len() <= mutated.len(),
-                "session mutation {iteration}: chunk grew past its document"
-            );
+            assert!(session.chunk.len() <= mutated.len(), "session mutation {iteration}: chunk grew past its document");
             decoded_sessions += 1;
         }
 
@@ -729,14 +582,8 @@ fn byte_mutations_never_panic_and_keep_values_valid() {
         let before = plugin.snapshot();
         if plugin.load_state(&mutated) {
             assert_decoded_values(&plugin.values(), &format!("load mutation {iteration}"));
-            assert_eq!(
-                plugin.index_calls, PARAM_COUNT,
-                "load mutation {iteration}: a successful load applies every parameter"
-            );
-            assert_eq!(
-                plugin.set_calls, 0,
-                "load mutation {iteration}: the index path applies a document"
-            );
+            assert_eq!(plugin.index_calls, PARAM_COUNT, "load mutation {iteration}: a successful load applies every parameter");
+            assert_eq!(plugin.set_calls, 0, "load mutation {iteration}: the index path applies a document");
             loaded += 1;
         } else {
             assert_untouched(&plugin, before, &format!("load mutation {iteration}"));
@@ -744,18 +591,9 @@ fn byte_mutations_never_panic_and_keep_values_valid() {
         }
     }
 
-    assert!(
-        decoded_planes > 0,
-        "the corpus never produced a decodable plane mutation"
-    );
-    assert!(
-        decoded_sessions > 0,
-        "the corpus never produced a decodable session mutation"
-    );
-    assert!(
-        loaded > 0,
-        "the corpus never produced a loadable document mutation"
-    );
+    assert!(decoded_planes > 0, "the corpus never produced a decodable plane mutation");
+    assert!(decoded_sessions > 0, "the corpus never produced a decodable session mutation");
+    assert!(loaded > 0, "the corpus never produced a loadable document mutation");
     assert!(rejected_loads > 0, "the corpus never rejected a mutation");
 }
 
@@ -785,11 +623,7 @@ fn restore_params_is_all_or_nothing() {
     bad[3] = f32::NEG_INFINITY;
     assert!(!restore_params(&mut plugin, &bad));
     assert_untouched(&plugin, before, "negative infinity restore");
-    assert_eq!(
-        plugin.set_calls + plugin.index_calls,
-        0,
-        "a rejected vector must not call any setter"
-    );
+    assert_eq!(plugin.set_calls + plugin.index_calls, 0, "a rejected vector must not call any setter");
 
     // A valid vector applies every value through the index path, clamped.
     let out_of_range = [-1_000.0, 1_000_000.0, f32::MAX, -1.0];
@@ -831,10 +665,7 @@ fn plugin_load_state_rejects_random_and_corrupt_chunks() {
             assert_untouched(&plugin, before, "random load");
         }
     }
-    assert_eq!(
-        random_accepted, 0,
-        "random buffers must not decode as a plugin document"
-    );
+    assert_eq!(random_accepted, 0, "random buffers must not decode as a plugin document");
 
     // Targeted corruptions of the plugin's own chunk.
     let valid_chunk = encode_chunk(&valid_values());
@@ -850,26 +681,17 @@ fn plugin_load_state_rejects_random_and_corrupt_chunks() {
     let mut wrong_count = valid_chunk.clone();
     wrong_count[6..8].copy_from_slice(&3u16.to_le_bytes());
     corrupt.push(("wrong chunk count", wrong_count));
-    corrupt.push((
-        "truncated chunk",
-        valid_chunk[..valid_chunk.len() - 1].to_vec(),
-    ));
+    corrupt.push(("truncated chunk", valid_chunk[..valid_chunk.len() - 1].to_vec()));
     let mut extra = valid_chunk.clone();
     extra.push(0);
     corrupt.push(("extra chunk byte", extra));
     corrupt.push(("NaN in chunk", encode_chunk(&[f32::NAN, 440.0, 25.0, 1.0])));
-    corrupt.push((
-        "infinity in chunk",
-        encode_chunk(&[f32::INFINITY, 440.0, 25.0, 1.0]),
-    ));
+    corrupt.push(("infinity in chunk", encode_chunk(&[f32::INFINITY, 440.0, 25.0, 1.0])));
 
     let mut plugin = TestPlugin::new();
     let before = plugin.snapshot();
     for (context, bytes) in &corrupt {
-        assert!(
-            !plugin.load_state(bytes),
-            "{context}: accepted by load_state"
-        );
+        assert!(!plugin.load_state(bytes), "{context}: accepted by load_state");
         assert_untouched(&plugin, before, context);
     }
 
@@ -933,8 +755,7 @@ fn valid_state_round_trips_exactly() {
     assert!(bare.chunk.is_empty());
 
     // An OPCH envelope with an empty chunk is valid too.
-    let empty = decode_session(&INFO, &encode_session(&INFO, &values, &[]))
-        .expect("empty chunk session decodes");
+    let empty = decode_session(&INFO, &encode_session(&INFO, &values, &[])).expect("empty chunk session decodes");
     assert_eq!(empty.values, values.to_vec());
     assert!(empty.chunk.is_empty());
 
@@ -950,8 +771,7 @@ fn valid_state_round_trips_exactly() {
     assert_eq!(target.set_calls, 0);
 
     // The plugin chunk inside an OPCH envelope loads through the same path.
-    let session = decode_session(&INFO, &encode_session(&INFO, &values, &saved))
-        .expect("plugin chunk session decodes");
+    let session = decode_session(&INFO, &encode_session(&INFO, &values, &saved)).expect("plugin chunk session decodes");
     let mut plugin = TestPlugin::new();
     assert!(plugin.load_state(&session.chunk));
     assert_eq!(plugin.values(), values);

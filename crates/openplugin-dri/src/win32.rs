@@ -2546,7 +2546,20 @@ pub mod testing {
     pub fn parent_window(title: &str, x: i32, y: i32, width: u32, height: u32) -> Hwnd {
         unsafe {
             // WS_EX_TOPMOST | WS_EX_NOACTIVATE: on top, so the screen shows it, without taking the keyboard.
-            let hwnd = CreateWindowExW(0x0008 | 0x0800_0000, wide("STATIC").as_ptr(), wide(title).as_ptr(), WS_POPUP | WS_CLIPCHILDREN, x, y, width as i32, height as i32, null_mut(), null_mut(), null_mut(), null_mut());
+            let hwnd = CreateWindowExW(
+                0x0008 | 0x0800_0000,
+                wide("STATIC").as_ptr(),
+                wide(title).as_ptr(),
+                WS_POPUP | WS_CLIPCHILDREN,
+                x,
+                y,
+                width as i32,
+                height as i32,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            );
             if !hwnd.is_null() {
                 // Twice: a process started hidden has its first show command replaced. SW_SHOWNOACTIVATE.
                 ShowWindow(hwnd, 4);
@@ -2685,7 +2698,9 @@ pub mod testing {
                 return None;
             }
             // SRCCOPY | CAPTUREBLT
-            let out = grab(rc.right - rc.left, rc.bottom - rc.top, |dc| BitBlt(dc, 0, 0, rc.right - rc.left, rc.bottom - rc.top, screen, rc.left, rc.top, 0x00CC_0020 | 0x4000_0000) != 0);
+            let out = grab(rc.right - rc.left, rc.bottom - rc.top, |dc| {
+                BitBlt(dc, 0, 0, rc.right - rc.left, rc.bottom - rc.top, screen, rc.left, rc.top, 0x00CC_0020 | 0x4000_0000) != 0
+            });
             ReleaseDC(null_mut(), screen);
             out
         }

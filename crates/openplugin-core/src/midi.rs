@@ -33,11 +33,7 @@ impl U7 {
     /// assert_eq!(U7::try_new(128), None);
     /// ```
     pub const fn try_new(value: u8) -> Option<Self> {
-        if value < 0x80 {
-            Some(Self(value))
-        } else {
-            None
-        }
+        if value < 0x80 { Some(Self(value)) } else { None }
     }
 
     /// The value, 0..=127.
@@ -60,11 +56,7 @@ impl Channel {
     /// assert!(Channel::try_new(16).is_none());
     /// ```
     pub const fn try_new(index: u8) -> Option<Self> {
-        if index < 16 {
-            Some(Self(index))
-        } else {
-            None
-        }
+        if index < 16 { Some(Self(index)) } else { None }
     }
 
     /// 0-based index, 0..=15: the low nibble of the status byte.
@@ -270,47 +262,19 @@ fn decode(status: u8, input: &[u8], at: usize) -> Result<(Message<'_>, usize), M
     match status & 0xF0 {
         0x80 => {
             let (note, velocity, len) = pair(input, at)?;
-            Ok((
-                Message::NoteOff {
-                    channel,
-                    note,
-                    velocity,
-                },
-                len,
-            ))
+            Ok((Message::NoteOff { channel, note, velocity }, len))
         }
         0x90 => {
             let (note, velocity, len) = pair(input, at)?;
-            Ok((
-                Message::NoteOn {
-                    channel,
-                    note,
-                    velocity,
-                },
-                len,
-            ))
+            Ok((Message::NoteOn { channel, note, velocity }, len))
         }
         0xA0 => {
             let (note, pressure, len) = pair(input, at)?;
-            Ok((
-                Message::PolyPressure {
-                    channel,
-                    note,
-                    pressure,
-                },
-                len,
-            ))
+            Ok((Message::PolyPressure { channel, note, pressure }, len))
         }
         0xB0 => {
             let (controller, value, len) = pair(input, at)?;
-            Ok((
-                Message::ControlChange {
-                    channel,
-                    controller,
-                    value,
-                },
-                len,
-            ))
+            Ok((Message::ControlChange { channel, controller, value }, len))
         }
         0xC0 => {
             let (program, len) = one(input, at)?;
@@ -350,10 +314,7 @@ fn decode(status: u8, input: &[u8], at: usize) -> Result<(Message<'_>, usize), M
 
 fn decode_sysex(input: &[u8], at: usize) -> Result<(Message<'_>, usize), MidiError> {
     let rest = input.get(at..).ok_or(MidiError::UnclosedSysEx)?;
-    let end = rest
-        .iter()
-        .position(|byte| *byte == 0xF7)
-        .ok_or(MidiError::UnclosedSysEx)?;
+    let end = rest.iter().position(|byte| *byte == 0xF7).ok_or(MidiError::UnclosedSysEx)?;
     if rest[..end].iter().any(|byte| *byte >= 0x80) {
         return Err(MidiError::BadData);
     }
@@ -379,33 +340,13 @@ impl Message<'_> {
     /// Returns `None` when `out` is shorter than the message.
     pub fn write_bytes(&self, out: &mut [u8]) -> Option<usize> {
         let bytes = match *self {
-            Message::NoteOff {
-                channel,
-                note,
-                velocity,
-            } => [0x80 | channel.index(), note, velocity],
-            Message::NoteOn {
-                channel,
-                note,
-                velocity,
-            } => [0x90 | channel.index(), note, velocity],
-            Message::PolyPressure {
-                channel,
-                note,
-                pressure,
-            } => [0xA0 | channel.index(), note, pressure],
-            Message::ControlChange {
-                channel,
-                controller,
-                value,
-            } => [0xB0 | channel.index(), controller, value],
+            Message::NoteOff { channel, note, velocity } => [0x80 | channel.index(), note, velocity],
+            Message::NoteOn { channel, note, velocity } => [0x90 | channel.index(), note, velocity],
+            Message::PolyPressure { channel, note, pressure } => [0xA0 | channel.index(), note, pressure],
+            Message::ControlChange { channel, controller, value } => [0xB0 | channel.index(), controller, value],
             Message::ProgramChange { channel, program } => [0xC0 | channel.index(), program, 0],
             Message::ChannelPressure { channel, pressure } => [0xD0 | channel.index(), pressure, 0],
-            Message::PitchBend { channel, value } => [
-                0xE0 | channel.index(),
-                (value & 0x7F) as u8,
-                (value >> 7) as u8,
-            ],
+            Message::PitchBend { channel, value } => [0xE0 | channel.index(), (value & 0x7F) as u8, (value >> 7) as u8],
             Message::QuarterFrame { data } => [0xF1, data, 0],
             Message::SongPosition { beats } => [0xF2, (beats & 0x7F) as u8, (beats >> 7) as u8],
             Message::SongSelect { song } => [0xF3, song, 0],
@@ -439,10 +380,7 @@ impl Message<'_> {
 
 fn wire_len(message: Message<'_>) -> usize {
     match message {
-        Message::ProgramChange { .. }
-        | Message::ChannelPressure { .. }
-        | Message::QuarterFrame { .. }
-        | Message::SongSelect { .. } => 2,
+        Message::ProgramChange { .. } | Message::ChannelPressure { .. } | Message::QuarterFrame { .. } | Message::SongSelect { .. } => 2,
         Message::Undefined(_)
         | Message::TuneRequest
         | Message::TimingClock
@@ -481,38 +419,17 @@ mod tests {
         let mut parser = Parser::new();
         let bytes = [0x90, 60, 0, 62, 100, 0xF8, 64, 40];
         let (first, n) = parser.pull(&bytes).unwrap().unwrap();
-        assert_eq!(
-            first,
-            Message::NoteOn {
-                channel: Channel(0),
-                note: 60,
-                velocity: 0
-            }
-        );
+        assert_eq!(first, Message::NoteOn { channel: Channel(0), note: 60, velocity: 0 });
         assert_eq!(n, 3);
         let (second, n) = parser.pull(&bytes[3..]).unwrap().unwrap();
-        assert_eq!(
-            second,
-            Message::NoteOn {
-                channel: Channel(0),
-                note: 62,
-                velocity: 100
-            }
-        );
+        assert_eq!(second, Message::NoteOn { channel: Channel(0), note: 62, velocity: 100 });
         assert_eq!(n, 2);
         let (clock, n) = parser.pull(&bytes[5..]).unwrap().unwrap();
         assert_eq!(clock, Message::TimingClock);
         assert_eq!(n, 1);
         assert_eq!(parser.running_status(), Some(0x90));
         let (third, _) = parser.pull(&bytes[6..]).unwrap().unwrap();
-        assert_eq!(
-            third,
-            Message::NoteOn {
-                channel: Channel(0),
-                note: 64,
-                velocity: 40
-            }
-        );
+        assert_eq!(third, Message::NoteOn { channel: Channel(0), note: 64, velocity: 40 });
     }
 
     #[test]
@@ -521,13 +438,7 @@ mod tests {
         let bend = [0xE0, 0x00, 0x40];
         let (message, n) = parser.pull(&bend).unwrap().unwrap();
         assert_eq!(n, 3);
-        assert_eq!(
-            message,
-            Message::PitchBend {
-                channel: Channel(0),
-                value: PITCH_BEND_CENTER
-            }
-        );
+        assert_eq!(message, Message::PitchBend { channel: Channel(0), value: PITCH_BEND_CENTER });
         let mut out = [0u8; 3];
         assert_eq!(message.write_bytes(&mut out), Some(3));
         assert_eq!(out, bend);

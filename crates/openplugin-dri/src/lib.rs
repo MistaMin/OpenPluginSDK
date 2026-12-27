@@ -51,10 +51,7 @@ pub use canvas::{DrawCmd, DrawList};
 /// or `Flat`. A tier GoodLookin adds shows up here.
 pub use goodlookindri::draw::KnobMode as KnobTier;
 pub use render::{Repaint, SceneCanvas};
-pub use controls::{
-    draw_faceplate, draw_fader, draw_knob, draw_pan_knob, draw_slider, draw_vu_meter, fader_db_to_pos,
-    fader_pos_to_db, knob_angle,
-};
+pub use controls::{draw_faceplate, draw_fader, draw_knob, draw_pan_knob, draw_slider, draw_vu_meter, fader_db_to_pos, fader_pos_to_db, knob_angle};
 /// The drawing library, for building scenes of your own. Its version is part of the
 /// SDK's API: a breaking GoodLookin DRI release is a breaking SDK release.
 pub use goodlookindri;

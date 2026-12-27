@@ -350,9 +350,7 @@ impl Engine {
         } else {
             let advance = |k: usize, sh: &Shared, c: &Core| -> f32 {
                 let wk = w1 * k as f64;
-                let dphi = princarg(
-                    f64::from(sh.phase[k]) - f64::from(c.prev_phase[k]) - wk * ha,
-                );
+                let dphi = princarg(f64::from(sh.phase[k]) - f64::from(c.prev_phase[k]) - wk * ha);
                 let winst = wk + dphi / ha;
                 princarg(f64::from(c.psi[k]) + winst * hs) as f32
             };
@@ -630,11 +628,7 @@ impl PitchShifter {
             for (k, r) in row.iter_mut().enumerate() {
                 let x = (k as f64 - (HALF as f64 - 1.0)) - f;
                 let t = x / HALF as f64;
-                let w = if t.abs() < 1.0 {
-                    crate::windows::bessel_i0(beta * (1.0 - t * t).sqrt()) / i0b
-                } else {
-                    0.0
-                };
+                let w = if t.abs() < 1.0 { crate::windows::bessel_i0(beta * (1.0 - t * t).sqrt()) / i0b } else { 0.0 };
                 let a = 2.0 * fc * x;
                 let s = if a.abs() < 1e-12 { 1.0 } else { (PI * a).sin() / (PI * a) };
                 *r = 2.0 * fc * s * w;

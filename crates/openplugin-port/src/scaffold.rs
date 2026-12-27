@@ -89,7 +89,11 @@ pub fn crate_name(m: &Manifest) -> String {
     while s.ends_with('-') {
         s.pop();
     }
-    if s.is_empty() || s.as_bytes()[0].is_ascii_digit() { format!("port-{s}").trim_end_matches('-').to_string() } else { s }
+    if s.is_empty() || s.as_bytes()[0].is_ascii_digit() {
+        format!("port-{s}").trim_end_matches('-').to_string()
+    } else {
+        s
+    }
 }
 
 fn valid_crate_name(name: &str) -> bool {
@@ -170,7 +174,9 @@ fn without_shell_bypass(m: &Manifest) -> Manifest {
         let before = m.plugin.params.len();
         m.plugin.params.retain(|p| !(p.id == VST3_BYPASS_PARAM_ID && p.has_flag("bypass")));
         if m.plugin.params.len() != before {
-            m.plugin.warnings.push(format!("the VST3 bypass parameter (id {VST3_BYPASS_PARAM_ID:#010X}) is left out of the table: the SDK's VST3 shell adds it under the same id"));
+            m.plugin
+                .warnings
+                .push(format!("the VST3 bypass parameter (id {VST3_BYPASS_PARAM_ID:#010X}) is left out of the table: the SDK's VST3 shell adds it under the same id"));
         }
     }
     m
@@ -229,18 +235,44 @@ fn readme(m: &Manifest, name: &str) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "# {name}");
     let _ = writeln!(s);
-    let _ = writeln!(s, "The OpenPluginSDK port of \"{}\"{}, started by `{}` from the {} scan of `{}`.", p.name, if p.vendor.is_empty() { String::new() } else { format!(" by {}", p.vendor) }, m.tool, m.source.format, m.source.path);
+    let _ = writeln!(
+        s,
+        "The OpenPluginSDK port of \"{}\"{}, started by `{}` from the {} scan of `{}`.",
+        p.name,
+        if p.vendor.is_empty() { String::new() } else { format!(" by {}", p.vendor) },
+        m.tool,
+        m.source.format,
+        m.source.path
+    );
     let _ = writeln!(s);
     let _ = writeln!(s, "| File | What it holds |");
     let _ = writeln!(s, "|---|---|");
-    let _ = writeln!(s, "| `src/params.rs` | The parameter table and `PluginInfo` inferred from the scan, with every guess explained; each parameter is pinned to the original's id where that is not its position (`openplugin::core::identity`). |");
-    let _ = writeln!(s, "| `src/lib.rs` | The plugin: parameter storage, state, the original's VST3 class ids and Audio Unit and AAX codes where the scan read them, and a `process` that passes the input through until the DSP is written. |");
-    let _ = writeln!(s, "| `src/state_import.rs` | The stub that reads the original's saved state (`openplugin_core::foreign_state`), with the map from the original's parameter ids to the port's. |");
-    let _ = writeln!(s, "| `tests/null.rs` | The null test: renders the original and this port through the same input with `openplugin-port null` and fails when they differ. |");
+    let _ = writeln!(
+        s,
+        "| `src/params.rs` | The parameter table and `PluginInfo` inferred from the scan, with every guess explained; each parameter is pinned to the original's id where that is not its position (`openplugin::core::identity`). |"
+    );
+    let _ = writeln!(
+        s,
+        "| `src/lib.rs` | The plugin: parameter storage, state, the original's VST3 class ids and Audio Unit and AAX codes where the scan read them, and a `process` that passes the input through until the DSP is written. |"
+    );
+    let _ = writeln!(
+        s,
+        "| `src/state_import.rs` | The stub that reads the original's saved state (`openplugin_core::foreign_state`), with the map from the original's parameter ids to the port's. |"
+    );
+    let _ = writeln!(
+        s,
+        "| `tests/null.rs` | The null test: renders the original and this port through the same input with `openplugin-port null` and fails when they differ. |"
+    );
     let _ = writeln!(s);
-    let _ = writeln!(s, "`cargo test` runs the null test. It needs the `openplugin-port` tool (`OPENPLUGIN_PORT` names it; otherwise the one that wrote this crate, then `openplugin-port` on `PATH`) and the original plugin (`OPENPLUGIN_PORT_ORIGINAL` names it; otherwise the path it was scanned from).");
+    let _ = writeln!(
+        s,
+        "`cargo test` runs the null test. It needs the `openplugin-port` tool (`OPENPLUGIN_PORT` names it; otherwise the one that wrote this crate, then `openplugin-port` on `PATH`) and the original plugin (`OPENPLUGIN_PORT_ORIGINAL` names it; otherwise the path it was scanned from)."
+    );
     let _ = writeln!(s);
-    let _ = writeln!(s, "What is left: search for `TODO(porting`. In order: the DSP in `process` (the null test then proves it), the original's state format in `src/state_import.rs` (run `openplugin-port capture` on the original for test data), the identity lines in `src/params.rs`, and the automation in `tests/null.rs`. See `docs/PORTING.md` in the SDK.");
+    let _ = writeln!(
+        s,
+        "What is left: search for `TODO(porting`. In order: the DSP in `process` (the null test then proves it), the original's state format in `src/state_import.rs` (run `openplugin-port capture` on the original for test data), the identity lines in `src/params.rs`, and the automation in `tests/null.rs`. See `docs/PORTING.md` in the SDK."
+    );
     s
 }
 
@@ -385,10 +417,16 @@ fn lib_rs(m: &Manifest, ty: &str) -> String {
             let _ = writeln!(s, "    }}");
         }
         None if p.ids.au.is_some() => {
-            let _ = writeln!(s, "    // TODO(porting): the original's Audio Unit codes are not four printable characters each (see src/params.rs); pass them to the build by hand.");
+            let _ = writeln!(
+                s,
+                "    // TODO(porting): the original's Audio Unit codes are not four printable characters each (see src/params.rs); pass them to the build by hand."
+            );
         }
         None => {
-            let _ = writeln!(s, "    // TODO(porting): no Audio Unit codes in the scan. If the original ships as an Audio Unit, scan its .component and pin them with `fn au_ids`.");
+            let _ = writeln!(
+                s,
+                "    // TODO(porting): no Audio Unit codes in the scan. If the original ships as an Audio Unit, scan its .component and pin them with `fn au_ids`."
+            );
         }
     }
     let _ = writeln!(s);
@@ -400,10 +438,16 @@ fn lib_rs(m: &Manifest, ty: &str) -> String {
             let _ = writeln!(s, "    }}");
         }
         None if p.ids.aax.is_some() => {
-            let _ = writeln!(s, "    // TODO(porting): the original's AAX ids are in src/params.rs, but not as four-character mono and stereo types; write `fn aax_ids` by hand.");
+            let _ = writeln!(
+                s,
+                "    // TODO(porting): the original's AAX ids are in src/params.rs, but not as four-character mono and stereo types; write `fn aax_ids` by hand."
+            );
         }
         None => {
-            let _ = writeln!(s, "    // TODO(porting): no AAX ids in the scan. If the original ships as AAX, pin its ids with `fn aax_ids` (Pro Tools finds sessions by them).");
+            let _ = writeln!(
+                s,
+                "    // TODO(porting): no AAX ids in the scan. If the original ships as AAX, pin its ids with `fn aax_ids` (Pro Tools finds sessions by them)."
+            );
         }
     }
     let _ = writeln!(s);
@@ -502,7 +546,11 @@ fn state_import_rs(m: &Manifest, inferred: &[snippet::Inferred]) -> String {
     let _ = writeln!(s, "use crate::PARAMS;");
     let _ = writeln!(s);
     let _ = writeln!(s, "/// The formats the port reads besides its own, tried in order.");
-    let _ = writeln!(s, "pub static FORMATS: [StateFormat; 1] = [StateFormat {{ name: {:?}, detect: original_detect, decode: original_decode }}];", format!("{} (original)", p.name));
+    let _ = writeln!(
+        s,
+        "pub static FORMATS: [StateFormat; 1] = [StateFormat {{ name: {:?}, detect: original_detect, decode: original_decode }}];",
+        format!("{} (original)", p.name)
+    );
     let _ = writeln!(s);
     let _ = writeln!(s, "/// `Some(version)` when `data` is a state the original wrote. Look at the front only");
     let _ = writeln!(s, "/// (a magic, a version field, a root element).");
@@ -580,7 +628,12 @@ fn null_rs(m: &Manifest, lib: &str, opts: &NewOptions) -> String {
     let _ = writeln!(s, "const ORIGINAL: &str = {:?};", m.source.path);
     let _ = writeln!(s, "const ORIGINAL_FORMAT: &str = {:?};", m.source.format);
     if m.source.count > 1 {
-        let _ = writeln!(s, "// TODO(porting): the original's bundle holds {} plugins and this port is number {}; the null test renders the bundle's first.", m.source.count, m.source.index + 1);
+        let _ = writeln!(
+            s,
+            "// TODO(porting): the original's bundle holds {} plugins and this port is number {}; the null test renders the bundle's first.",
+            m.source.count,
+            m.source.index + 1
+        );
     }
     let _ = writeln!(s, "/// The `openplugin-port` that generated this crate.");
     let _ = writeln!(s, "const TOOL: &str = {:?};", opts.tool.display().to_string());
@@ -590,7 +643,14 @@ fn null_rs(m: &Manifest, lib: &str, opts: &NewOptions) -> String {
     let _ = writeln!(s, "const INPUTS: &[&str] = &[\"sweep:1\", \"noise:1\", \"impulses:1\"];");
     let _ = writeln!(s, "/// Largest sample difference allowed.");
     let _ = writeln!(s, "const TOLERANCE: &str = \"1e-6\";");
-    let example: Vec<String> = p.params.iter().filter(|x| !x.has_flag("read_only")).take(2).enumerate().map(|(i, x)| format!("{}:{}={}", i * 4800, x.name, x.default)).collect();
+    let example: Vec<String> = p
+        .params
+        .iter()
+        .filter(|x| !x.has_flag("read_only"))
+        .take(2)
+        .enumerate()
+        .map(|(i, x)| format!("{}:{}={}", i * 4800, x.name, x.default))
+        .collect();
     let _ = writeln!(s, "/// Parameter moves for both plugins, as `frame:param=value` (the original's names or ids,");
     let _ = writeln!(s, "/// plain values), separated by commas; empty compares at the defaults.");
     if !example.is_empty() {
@@ -676,7 +736,10 @@ fn null_rs(m: &Manifest, lib: &str, opts: &NewOptions) -> String {
     let _ = writeln!(s, "        let out = null.output().unwrap_or_else(|e| panic!(\"cannot run {{}}: {{e}} (set OPENPLUGIN_PORT)\", tool.display()));");
     let _ = writeln!(s, "        let report = String::from_utf8_lossy(&out.stdout);");
     let _ = writeln!(s, "        println!(\"input {{input}}:\\n{{report}}\");");
-    let _ = writeln!(s, "        assert!(out.status.success(), \"input {{input}}: the port does not null against the original ({{}})\\n{{report}}{{}}\", out.status, String::from_utf8_lossy(&out.stderr));");
+    let _ = writeln!(
+        s,
+        "        assert!(out.status.success(), \"input {{input}}: the port does not null against the original ({{}})\\n{{report}}{{}}\", out.status, String::from_utf8_lossy(&out.stderr));"
+    );
     let _ = writeln!(s, "    }}");
     let _ = writeln!(s, "}}");
     s
@@ -723,8 +786,18 @@ mod tests {
     fn the_vst3_shells_own_bypass_is_left_out() {
         let mut m = named("Gain");
         m.source.format = "vst3".into();
-        let param = |id: u32, name: &str, flags: &[&str]| crate::manifest::Param { id, name: name.into(), max: 1.0, flags: flags.iter().map(|f| f.to_string()).collect(), ..Default::default() };
-        m.plugin.params = vec![param(0, "Gain", &["automatable"]), param(VST3_BYPASS_PARAM_ID, "Bypass", &["automatable", "bypass"]), param(7, "Mute", &["bypass"])];
+        let param = |id: u32, name: &str, flags: &[&str]| crate::manifest::Param {
+            id,
+            name: name.into(),
+            max: 1.0,
+            flags: flags.iter().map(|f| f.to_string()).collect(),
+            ..Default::default()
+        };
+        m.plugin.params = vec![
+            param(0, "Gain", &["automatable"]),
+            param(VST3_BYPASS_PARAM_ID, "Bypass", &["automatable", "bypass"]),
+            param(7, "Mute", &["bypass"]),
+        ];
         let opts = NewOptions { sdk: SdkSource::Version("0.4.0".into()), crate_name: None, tool: PathBuf::from("openplugin-port") };
         let files = generate(&m, &opts).unwrap();
         let params = &files.iter().find(|f| f.path == "src/params.rs").unwrap().text;
@@ -737,7 +810,12 @@ mod tests {
     fn an_aax_original_gets_an_ignored_null_test_and_its_ids_pinned() {
         let mut m = named("Verb");
         m.source.format = "aax".into();
-        m.plugin.ids.aax = Some(crate::manifest::AaxIds { manufacturer: "Acme".into(), product: "Verb".into(), plugin_ids: vec!["VbM1".into(), "VbS1".into()], found_in: "page-table".into() });
+        m.plugin.ids.aax = Some(crate::manifest::AaxIds {
+            manufacturer: "Acme".into(),
+            product: "Verb".into(),
+            plugin_ids: vec!["VbM1".into(), "VbS1".into()],
+            found_in: "page-table".into(),
+        });
         let opts = NewOptions { sdk: SdkSource::Version("0.4.0".into()), crate_name: None, tool: PathBuf::from("openplugin-port") };
         let files = generate(&m, &opts).unwrap();
         let get = |p: &str| files.iter().find(|f| f.path == p).unwrap().text.clone();

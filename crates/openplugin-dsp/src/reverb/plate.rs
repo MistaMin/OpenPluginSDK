@@ -335,8 +335,7 @@ impl PlateReverb {
         let fs = effective_rate(sample_rate);
         let left = Tank::new(&LEFT, fs);
         let right = Tank::new(&RIGHT, fs);
-        let ring_time_s =
-            (left.lengths().iter().sum::<usize>() + right.lengths().iter().sum::<usize>()) as f32 / fs;
+        let ring_time_s = (left.lengths().iter().sum::<usize>() + right.lengths().iter().sum::<usize>()) as f32 / fs;
         let mk = |t: &[PlateTap; 7]| {
             let mut out = *t;
             for e in &mut out {
@@ -419,12 +418,7 @@ impl PlateReverb {
     /// The delay lengths and output taps in use, in samples at the real rate.
     pub fn geometry(&self) -> PlateGeometry {
         PlateGeometry {
-            input_diffusers: [
-                self.input_ap[0].len,
-                self.input_ap[1].len,
-                self.input_ap[2].len,
-                self.input_ap[3].len,
-            ],
+            input_diffusers: [self.input_ap[0].len, self.input_ap[1].len, self.input_ap[2].len, self.input_ap[3].len],
             left: self.left.lengths(),
             right: self.right.lengths(),
             excursion: self.excursion,
@@ -438,9 +432,7 @@ impl PlateReverb {
     pub fn set_rt60(&mut self, seconds: f32) {
         if seconds.is_finite() {
             self.rt60 = seconds.clamp(PLATE_RT60_RANGE.0, PLATE_RT60_RANGE.1);
-            self.decay_set = 10f32
-                .powf(-3.0 * PLATE_DECAY_CALIBRATION * self.ring_time_s / (4.0 * self.rt60))
-                .min(PLATE_MAX_DECAY);
+            self.decay_set = 10f32.powf(-3.0 * PLATE_DECAY_CALIBRATION * self.ring_time_s / (4.0 * self.rt60)).min(PLATE_MAX_DECAY);
             self.refresh();
         }
     }
@@ -457,8 +449,7 @@ impl PlateReverb {
         if decay.is_finite() {
             self.decay_set = decay.clamp(0.0, PLATE_MAX_DECAY);
             self.rt60 = if self.decay_set > 0.0 {
-                (-3.0 * PLATE_DECAY_CALIBRATION * self.ring_time_s / (4.0 * self.decay_set.log10()))
-                    .clamp(0.0, PLATE_RT60_RANGE.1)
+                (-3.0 * PLATE_DECAY_CALIBRATION * self.ring_time_s / (4.0 * self.decay_set.log10())).clamp(0.0, PLATE_RT60_RANGE.1)
             } else {
                 0.0
             };

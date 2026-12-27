@@ -32,14 +32,10 @@ fn rejection_and_passband_against_spec() {
             .map(|i| stop_edge + (over / 2.0 - stop_edge) * i as f64 / 2000.0)
             .map(|f| fir_magnitude_db(h, f / over))
             .fold(f64::MIN, f64::max);
-        let ripple = (0..=1000)
-            .map(|i| pass * i as f64 / 1000.0)
-            .map(|f| (fir_magnitude_db(h, f / over)).abs())
-            .fold(0.0, f64::max);
+        let ripple = (0..=1000).map(|i| pass * i as f64 / 1000.0).map(|f| (fir_magnitude_db(h, f / over)).abs()).fold(0.0, f64::max);
         let gd_dc = hb.group_delay_base_samples(100.0, FS);
         let gd_edge = hb.group_delay_base_samples(pass, FS);
-        let linear_gd =
-            (kaiser_taps(atten, FS - 2.0 * pass, over) as f64 - 1.0) / 2.0 / 2.0;
+        let linear_gd = (kaiser_taps(atten, FS - 2.0 * pass, over) as f64 - 1.0) / 2.0 / 2.0;
         println!(
             "halfband {pass} Hz / {atten} dB: {} taps, stopband {stop:.1} dB, passband ripple {ripple:.6} dB, group delay {gd_dc:.2}..{gd_edge:.2} base samples (linear-phase equivalent {linear_gd:.1})",
             h.len()

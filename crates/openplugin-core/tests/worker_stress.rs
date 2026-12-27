@@ -23,10 +23,7 @@ struct Table {
 
 impl Table {
     fn new(version: u32) -> Self {
-        Self {
-            version,
-            data: vec![version; 256],
-        }
+        Self { version, data: vec![version; 256] }
     }
 }
 

@@ -51,10 +51,7 @@ impl Default for ResidualAdaa1 {
 impl ResidualAdaa1 {
     /// A processor with cleared state. Does not allocate.
     pub fn new() -> Self {
-        Self {
-            x_prev: 0.0,
-            allpass_state: 0.0,
-        }
+        Self { x_prev: 0.0, allpass_state: 0.0 }
     }
 
     /// Clears the previous-sample and all-pass state, as after silence. Call it
@@ -110,11 +107,7 @@ impl ResidualAdaa1 {
 
         // Compression blending weight: w = c^8 / (c^8 + 0.3^8)
         let f_val = (k * x).tanh();
-        let c = if lin_in.abs() > 1e-6 {
-            (1.0 - f_val / lin_in).abs().clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let c = if lin_in.abs() > 1e-6 { (1.0 - f_val / lin_in).abs().clamp(0.0, 1.0) } else { 0.0 };
         let c8 = c.powi(8);
         let w = c8 / (c8 + 0.3_f32.powi(8));
 
@@ -238,11 +231,7 @@ impl Adaa2Taylor {
 #[inline]
 fn q1_clip(u: f64) -> f64 {
     let au = u.abs();
-    if au <= 1.0 {
-        0.75 * u * u - 0.125 * u.powi(4)
-    } else {
-        au - 0.375
-    }
+    if au <= 1.0 { 0.75 * u * u - 0.125 * u.powi(4) } else { au - 0.375 }
 }
 
 #[inline]
@@ -262,11 +251,7 @@ fn evaluate_j(a: f64, b: f64) -> f64 {
     if d.abs() < 1e-4 {
         // Taylor expansion about b to eliminate 0/0 cancellation
         let mid = (a + 2.0 * b) / 3.0;
-        let q_val = if mid.abs() <= 1.0 {
-            1.5 * (mid - mid.powi(3) / 3.0)
-        } else {
-            mid.signum()
-        };
+        let q_val = if mid.abs() <= 1.0 { 1.5 * (mid - mid.powi(3) / 3.0) } else { mid.signum() };
         let q_d2 = if b.abs() <= 1.0 { -3.0 * b } else { 0.0 };
         0.5 * q_val + q_d2 * d * d / 72.0
     } else {

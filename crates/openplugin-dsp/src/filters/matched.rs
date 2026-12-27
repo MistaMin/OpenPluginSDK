@@ -223,11 +223,7 @@ fn design(kind: MatchedKind, fs: f64, f0: f64, q: f64, gain_db: f64) -> Coeffici
 impl MatchedBiquad {
     /// A pass-through filter until configured.
     pub fn new() -> Self {
-        Self {
-            b: [1.0, 0.0, 0.0],
-            a: [0.0, 0.0],
-            z: [0.0; 2],
-        }
+        Self { b: [1.0, 0.0, 0.0], a: [0.0, 0.0], z: [0.0; 2] }
     }
 
     /// Clears the state; keeps the coefficients.

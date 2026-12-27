@@ -223,13 +223,7 @@ impl Drop for StateHold<'_> {
 
 impl PluginGate {
     pub const fn new() -> Self {
-        Self {
-            word: AtomicU32::new(0),
-            rhythm: Rhythm::new(),
-            offline: AtomicBool::new(false),
-            dry: AtomicU64::new(0),
-            waited: AtomicU64::new(0),
-        }
+        Self { word: AtomicU32::new(0), rhythm: Rhythm::new(), offline: AtomicBool::new(false), dry: AtomicU64::new(0), waited: AtomicU64::new(0) }
     }
 
     /// Whether the host renders offline (not in real time): then a block waits for a state call
@@ -303,9 +297,7 @@ impl PluginGate {
             if held_too_long || now - start >= AUDIO_SPIN + budget {
                 // One last attempt at a free plugin, then the block is skipped.
                 let word = self.word.load(Ordering::Acquire);
-                if word & (AUDIO | STATE) == 0
-                    && self.word.compare_exchange(word, word | AUDIO, Ordering::Acquire, Ordering::Relaxed).is_ok()
-                {
+                if word & (AUDIO | STATE) == 0 && self.word.compare_exchange(word, word | AUDIO, Ordering::Acquire, Ordering::Relaxed).is_ok() {
                     return Some(self.block_hold());
                 }
                 self.dry.fetch_add(1, Ordering::Relaxed);
@@ -343,10 +335,7 @@ impl PluginGate {
     fn wait_for_good_moment(&self, start: Instant, wait: Duration) {
         EPOCH.get_or_init(Instant::now);
         let limit = GAP_WAIT.min(wait / 2);
-        while !self.offline.load(Ordering::Acquire)
-            && (self.word.load(Ordering::Acquire) & AUDIO != 0 || !self.rhythm.good_moment())
-            && start.elapsed() < limit
-        {
+        while !self.offline.load(Ordering::Acquire) && (self.word.load(Ordering::Acquire) & AUDIO != 0 || !self.rhythm.good_moment()) && start.elapsed() < limit {
             // Asleep, not spinning: a thread that has used the processor for milliseconds is the
             // first to lose it, and would then lose it while it holds the plugin. In a gap too
             // short to sleep in, it looks again as soon as it can.
@@ -374,9 +363,7 @@ impl PluginGate {
             let word = self.word.load(Ordering::Acquire);
             // A gap (or, once announced, the block in flight has ended): take the plugin. A lost
             // compare-exchange goes on to the deadlines below like a block in flight.
-            if word & AUDIO == 0
-                && self.word.compare_exchange(word, (word & !WANT) | STATE, Ordering::AcqRel, Ordering::Relaxed).is_ok()
-            {
+            if word & AUDIO == 0 && self.word.compare_exchange(word, (word & !WANT) | STATE, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
                 return Some(StateHold(&self.word));
             }
             let waited = start.elapsed();
@@ -452,32 +439,36 @@ mod tests {
             let entered = std::thread::scope(|scope| {
                 scope
                     .spawn(|| {
-                        AT_LOOK.with(|hook| hook.set(Some(|word: &AtomicU32, start: Instant| {
-                            let late = start.elapsed();
-                            match PHASE.load(Ordering::Relaxed) {
-                                0 => {
-                                    word.store(0, Ordering::Release);
-                                    PHASE.store(1, Ordering::Relaxed);
+                        AT_LOOK.with(|hook| {
+                            hook.set(Some(|word: &AtomicU32, start: Instant| {
+                                let late = start.elapsed();
+                                match PHASE.load(Ordering::Relaxed) {
+                                    0 => {
+                                        word.store(0, Ordering::Release);
+                                        PHASE.store(1, Ordering::Relaxed);
+                                    }
+                                    2 if late >= AUDIO_SPIN / 2 => {
+                                        // Too late for a take in the soft bit's turn: not this round.
+                                        let take = if late < AUDIO_SPIN { STATE } else { 0 };
+                                        word.store(take, Ordering::Release);
+                                        PHASE.store(if take == STATE { 3 } else { 5 }, Ordering::Relaxed);
+                                    }
+                                    3 if late >= AUDIO_SPIN * 5 / 4 => {
+                                        word.store(0, Ordering::Release);
+                                        PHASE.store(4, Ordering::Relaxed);
+                                    }
+                                    _ => {}
                                 }
-                                2 if late >= AUDIO_SPIN / 2 => {
-                                    // Too late for a take in the soft bit's turn: not this round.
-                                    let take = if late < AUDIO_SPIN { STATE } else { 0 };
-                                    word.store(take, Ordering::Release);
-                                    PHASE.store(if take == STATE { 3 } else { 5 }, Ordering::Relaxed);
+                            }))
+                        });
+                        BEFORE_EXCHANGE.with(|hook| {
+                            hook.set(Some(|word: &AtomicU32| {
+                                if PHASE.load(Ordering::Relaxed) == 1 {
+                                    word.fetch_or(WANT, Ordering::AcqRel);
+                                    PHASE.store(2, Ordering::Relaxed);
                                 }
-                                3 if late >= AUDIO_SPIN * 5 / 4 => {
-                                    word.store(0, Ordering::Release);
-                                    PHASE.store(4, Ordering::Relaxed);
-                                }
-                                _ => {}
-                            }
-                        })));
-                        BEFORE_EXCHANGE.with(|hook| hook.set(Some(|word: &AtomicU32| {
-                            if PHASE.load(Ordering::Relaxed) == 1 {
-                                word.fetch_or(WANT, Ordering::AcqRel);
-                                PHASE.store(2, Ordering::Relaxed);
-                            }
-                        })));
+                            }))
+                        });
                         let entered = gate.enter_block().map(|_hold| ());
                         AT_LOOK.with(|hook| hook.set(None));
                         BEFORE_EXCHANGE.with(|hook| hook.set(None));
@@ -517,11 +508,13 @@ mod tests {
         let (entered, waited) = std::thread::scope(|scope| {
             scope
                 .spawn(|| {
-                    BEFORE_EXCHANGE.with(|hook| hook.set(Some(|word: &AtomicU32| {
-                        if FLIPS.fetch_add(1, Ordering::Relaxed) < CAP {
-                            word.fetch_xor(WANT, Ordering::AcqRel);
-                        }
-                    })));
+                    BEFORE_EXCHANGE.with(|hook| {
+                        hook.set(Some(|word: &AtomicU32| {
+                            if FLIPS.fetch_add(1, Ordering::Relaxed) < CAP {
+                                word.fetch_xor(WANT, Ordering::AcqRel);
+                            }
+                        }))
+                    });
                     let start = Instant::now();
                     let entered = gate.enter_block().map(|_hold| ());
                     BEFORE_EXCHANGE.with(|hook| hook.set(None));
@@ -725,9 +718,7 @@ mod tests {
             let entering = AtomicBool::new(false);
             let ((processed, start), call) = std::thread::scope(|scope| {
                 let block = scope.spawn(|| {
-                    AT_LOOK.with(|hook| {
-                        hook.set(Some(|_: &AtomicU32, start: Instant| BLOCK_START.with(|cell| cell.set(Some(start)))))
-                    });
+                    AT_LOOK.with(|hook| hook.set(Some(|_: &AtomicU32, start: Instant| BLOCK_START.with(|cell| cell.set(Some(start))))));
                     entering.store(true, Ordering::Release);
                     (gate.enter_block().is_some(), BLOCK_START.with(Cell::get))
                 });

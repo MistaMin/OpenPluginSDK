@@ -89,11 +89,7 @@ fn measured<T>(shape: &str, body: impl FnOnce() -> T) -> T {
     ARMED.store(false, Ordering::SeqCst);
     let allocations = ALLOCATIONS.load(Ordering::SeqCst);
     let frees = FREES.load(Ordering::SeqCst);
-    assert_eq!(
-        (allocations, frees),
-        (0, 0),
-        "{shape}: {allocations} allocations and {frees} frees in the armed block"
-    );
+    assert_eq!((allocations, frees), (0, 0), "{shape}: {allocations} allocations and {frees} frees in the armed block");
     value
 }
 
@@ -109,10 +105,7 @@ fn assert_allocator_counts() {
     drop(probe);
     let freed = FREES.load(Ordering::SeqCst);
     ARMED.store(false, Ordering::SeqCst);
-    assert!(
-        allocated >= 1,
-        "the counting allocator missed an allocation"
-    );
+    assert!(allocated >= 1, "the counting allocator missed an allocation");
     assert!(freed >= 1, "the counting allocator missed a free");
 }
 
@@ -120,21 +113,11 @@ fn db_to_linear(db: f32) -> f32 {
     10f32.powf(db / 20.0)
 }
 
-static PARAMS: [ParamInfo; 2] = [
-    ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db),
-    ParamInfo::new("on", "On", 0.0, 1.0, 1.0, Unit::Toggle),
-];
+static PARAMS: [ParamInfo; 2] = [ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db), ParamInfo::new("on", "On", 0.0, 1.0, 1.0, Unit::Toggle)];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.example.lv2-no-alloc",
-    "LV2 No Alloc",
-    "Test",
-    "0.1.0",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://example.com")
-.with_email("a@b.c");
+static INFO: PluginInfo = PluginInfo::new("com.example.lv2-no-alloc", "LV2 No Alloc", "Test", "0.1.0", Category::Utility, &PARAMS)
+    .with_url("https://example.com")
+    .with_email("a@b.c");
 
 /// Gain in dB plus an on/off toggle. Neither `prepare`, `reset`, `set_param`
 /// nor `process` allocates.
@@ -147,12 +130,7 @@ struct GainToggle {
 
 impl Default for GainToggle {
     fn default() -> Self {
-        Self {
-            gain_db: 0.0,
-            linear: 1.0,
-            on: true,
-            blocks: 0,
-        }
+        Self { gain_db: 0.0, linear: 1.0, on: true, blocks: 0 }
     }
 }
 
@@ -219,8 +197,7 @@ fn lv2_descriptor_run_does_not_allocate() {
     // Instantiate, the port buffers and the control values all exist before
     // the allocator is armed. The descriptor is live, its sample rate is
     // finite, and this host passes no bundle path or features.
-    let instance =
-        (descriptor.instantiate)(descriptor, 48_000.0, std::ptr::null(), std::ptr::null());
+    let instance = (descriptor.instantiate)(descriptor, 48_000.0, std::ptr::null(), std::ptr::null());
     assert!(!instance.is_null(), "instantiate returned null");
 
     let mut in_l = [0.25f32; 512];
@@ -248,16 +225,8 @@ fn lv2_descriptor_run_does_not_allocate() {
         black_box(out_l[511]);
         black_box(out_r[511]);
     });
-    assert!(
-        (out_l[0] - 0.25 * loud).abs() < 1e-6,
-        "stereo 512 left: {}",
-        out_l[0]
-    );
-    assert!(
-        (out_r[511] - 0.5 * loud).abs() < 1e-6,
-        "stereo 512 right: {}",
-        out_r[511]
-    );
+    assert!((out_l[0] - 0.25 * loud).abs() < 1e-6, "stereo 512 left: {}", out_l[0]);
+    assert!((out_r[511] - 0.5 * loud).abs() < 1e-6, "stereo 512 right: {}", out_r[511]);
 
     // Stereo, 1 frame.
     out_l[0] = -1.0;
@@ -269,16 +238,8 @@ fn lv2_descriptor_run_does_not_allocate() {
         black_box(out_l[0]);
         black_box(out_r[0]);
     });
-    assert!(
-        (out_l[0] - 0.25 * loud).abs() < 1e-6,
-        "stereo 1 left: {}",
-        out_l[0]
-    );
-    assert!(
-        (out_r[0] - 0.5 * loud).abs() < 1e-6,
-        "stereo 1 right: {}",
-        out_r[0]
-    );
+    assert!((out_l[0] - 0.25 * loud).abs() < 1e-6, "stereo 1 left: {}", out_l[0]);
+    assert!((out_r[0] - 0.5 * loud).abs() < 1e-6, "stereo 1 right: {}", out_r[0]);
 
     // Mono: ports 1 and 3 (in right, out right) stay unconnected.
     (descriptor.connect_port)(instance, 1, std::ptr::null_mut());
@@ -291,15 +252,8 @@ fn lv2_descriptor_run_does_not_allocate() {
         (descriptor.deactivate)(instance);
         black_box(out_l[511]);
     });
-    assert!(
-        (out_l[0] - 0.25 * loud).abs() < 1e-6,
-        "mono 512 left: {}",
-        out_l[0]
-    );
-    assert_eq!(
-        out_r[511], -7.0,
-        "mono 512 wrote the unconnected right output"
-    );
+    assert!((out_l[0] - 0.25 * loud).abs() < 1e-6, "mono 512 left: {}", out_l[0]);
+    assert_eq!(out_r[511], -7.0, "mono 512 wrote the unconnected right output");
 
     out_l[0] = -1.0;
     measured("mono 1 frame", || {
@@ -308,11 +262,7 @@ fn lv2_descriptor_run_does_not_allocate() {
         (descriptor.deactivate)(instance);
         black_box(out_l[0]);
     });
-    assert!(
-        (out_l[0] - 0.25 * loud).abs() < 1e-6,
-        "mono 1 left: {}",
-        out_l[0]
-    );
+    assert!((out_l[0] - 0.25 * loud).abs() < 1e-6, "mono 1 left: {}", out_l[0]);
 
     // Stereo again, with the control value changed between two runs in one
     // armed section: 0 dB then -6 dB.
@@ -329,16 +279,8 @@ fn lv2_descriptor_run_does_not_allocate() {
         black_box(out_r[511]);
     });
     let expected = 0.25 * db_to_linear(-6.0);
-    assert!(
-        (out_l[0] - expected).abs() < 1e-5,
-        "changed gain left: {}",
-        out_l[0]
-    );
-    assert!(
-        (out_r[511] - 0.5 * db_to_linear(-6.0)).abs() < 1e-5,
-        "changed gain right: {}",
-        out_r[511]
-    );
+    assert!((out_l[0] - expected).abs() < 1e-5, "changed gain left: {}", out_l[0]);
+    assert!((out_r[511] - 0.5 * db_to_linear(-6.0)).abs() < 1e-5, "changed gain right: {}", out_r[511]);
 
     // Mono, with the toggle turned off between two runs: the second run is
     // silent.

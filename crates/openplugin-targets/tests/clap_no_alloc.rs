@@ -101,33 +101,17 @@ fn assert_allocator_counts() {
     ARMED.store(false, Ordering::SeqCst);
     let allocations = ALLOCATIONS.load(Ordering::SeqCst);
     let deallocations = DEALLOCATIONS.load(Ordering::SeqCst);
-    assert!(
-        allocations >= 1,
-        "the counting allocator did not see the probe allocation"
-    );
-    assert!(
-        deallocations >= 1,
-        "the counting allocator did not see the probe deallocation"
-    );
+    assert!(allocations >= 1, "the counting allocator did not see the probe allocation");
+    assert!(deallocations >= 1, "the counting allocator did not see the probe deallocation");
     ALLOCATIONS.store(0, Ordering::SeqCst);
     DEALLOCATIONS.store(0, Ordering::SeqCst);
 }
 
-static PARAMS: [ParamInfo; 2] = [
-    ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db),
-    ParamInfo::new("mute", "Mute", 0.0, 1.0, 0.0, Unit::Toggle),
-];
+static PARAMS: [ParamInfo; 2] = [ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db), ParamInfo::new("mute", "Mute", 0.0, 1.0, 0.0, Unit::Toggle)];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.test.clap-no-alloc",
-    "CLAP No Alloc",
-    "OpenGrid",
-    "0.3.0-beta",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://github.com/MistaMin/OpenPluginSDK")
-.with_email("contact@mistamin.com");
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.clap-no-alloc", "CLAP No Alloc", "OpenGrid", "0.3.0-beta", Category::Utility, &PARAMS)
+    .with_url("https://github.com/MistaMin/OpenPluginSDK")
+    .with_email("contact@mistamin.com");
 
 /// A gain and a toggle. Both setter paths clamp, so the measured blocks also
 /// cover the clamped parameter plane feeding `set_param_index`.
@@ -139,11 +123,7 @@ struct GainToggle {
 
 impl Default for GainToggle {
     fn default() -> Self {
-        Self {
-            db: 0.0,
-            linear: 1.0,
-            muted: false,
-        }
+        Self { db: 0.0, linear: 1.0, muted: false }
     }
 }
 
@@ -212,54 +192,12 @@ const BLOCKS: [BlockSpec; 7] = [
         param_events: true,
         editor_gestures: 3,
     },
-    BlockSpec {
-        label: "mono/1/separate",
-        channels: 1,
-        frames: 1,
-        in_place: false,
-        param_events: false,
-        editor_gestures: 0,
-    },
-    BlockSpec {
-        label: "mono/512/separate",
-        channels: 1,
-        frames: 512,
-        in_place: false,
-        param_events: false,
-        editor_gestures: 0,
-    },
-    BlockSpec {
-        label: "stereo/1/separate",
-        channels: 2,
-        frames: 1,
-        in_place: false,
-        param_events: false,
-        editor_gestures: 0,
-    },
-    BlockSpec {
-        label: "stereo/512/separate",
-        channels: 2,
-        frames: 512,
-        in_place: false,
-        param_events: false,
-        editor_gestures: 0,
-    },
-    BlockSpec {
-        label: "mono/512/in-place",
-        channels: 1,
-        frames: 512,
-        in_place: true,
-        param_events: false,
-        editor_gestures: 0,
-    },
-    BlockSpec {
-        label: "stereo/512/in-place",
-        channels: 2,
-        frames: 512,
-        in_place: true,
-        param_events: false,
-        editor_gestures: 0,
-    },
+    BlockSpec { label: "mono/1/separate", channels: 1, frames: 1, in_place: false, param_events: false, editor_gestures: 0 },
+    BlockSpec { label: "mono/512/separate", channels: 1, frames: 512, in_place: false, param_events: false, editor_gestures: 0 },
+    BlockSpec { label: "stereo/1/separate", channels: 2, frames: 1, in_place: false, param_events: false, editor_gestures: 0 },
+    BlockSpec { label: "stereo/512/separate", channels: 2, frames: 512, in_place: false, param_events: false, editor_gestures: 0 },
+    BlockSpec { label: "mono/512/in-place", channels: 1, frames: 512, in_place: true, param_events: false, editor_gestures: 0 },
+    BlockSpec { label: "stereo/512/in-place", channels: 2, frames: 512, in_place: true, param_events: false, editor_gestures: 0 },
 ];
 
 /// Host audio storage. Boxed so the channel pointers stay valid when the
@@ -309,13 +247,7 @@ impl InputEvents {
     fn new() -> Box<Self> {
         let mut events = Box::new(Self {
             value: clap_event_param_value {
-                header: clap_event_header {
-                    size: std::mem::size_of::<clap_event_param_value>() as u32,
-                    time: 256,
-                    space_id: 0,
-                    type_: EVENT_PARAM_VALUE,
-                    flags: 0,
-                },
+                header: clap_event_header { size: std::mem::size_of::<clap_event_param_value>() as u32, time: 256, space_id: 0, type_: EVENT_PARAM_VALUE, flags: 0 },
                 param_id: 0,
                 cookie: std::ptr::null_mut(),
                 note_id: -1,
@@ -359,16 +291,9 @@ unsafe extern "C" fn input_events_size(list: *const clap_input_events) -> u32 {
     events.headers.len() as u32
 }
 
-unsafe extern "C" fn input_events_get(
-    list: *const clap_input_events,
-    index: u32,
-) -> *const clap_event_header {
+unsafe extern "C" fn input_events_get(list: *const clap_input_events, index: u32) -> *const clap_event_header {
     let events = unsafe { &*((*list).ctx as *const InputEvents) };
-    events
-        .headers
-        .get(index as usize)
-        .copied()
-        .unwrap_or(std::ptr::null())
+    events.headers.get(index as usize).copied().unwrap_or(std::ptr::null())
 }
 
 /// Counts the events the adapter pushes to the host without allocating.
@@ -379,17 +304,11 @@ struct OutputSink {
 
 impl OutputSink {
     fn new() -> Box<Self> {
-        Box::new(Self {
-            count: 0,
-            kinds: [0; 8],
-        })
+        Box::new(Self { count: 0, kinds: [0; 8] })
     }
 }
 
-unsafe extern "C" fn push_output_event(
-    list: *const clap_output_events,
-    event: *const clap_event_header,
-) -> bool {
+unsafe extern "C" fn push_output_event(list: *const clap_output_events, event: *const clap_event_header) -> bool {
     let sink = unsafe { &mut *((*list).ctx as *mut OutputSink) };
     if sink.count < sink.kinds.len() {
         sink.kinds[sink.count] = unsafe { (*event).type_ };
@@ -417,11 +336,7 @@ impl Block {
             frames: spec.frames,
             in_place: spec.in_place,
             storage: BlockStorage::new(),
-            events: if spec.param_events {
-                Some(InputEvents::new())
-            } else {
-                None
-            },
+            events: if spec.param_events { Some(InputEvents::new()) } else { None },
             sink: OutputSink::new(),
             expected_gesture_events: spec.editor_gestures,
         }
@@ -433,44 +348,21 @@ impl Block {
 unsafe fn process_block(plugin: *const clap_plugin, block: &mut Block, steady_time: i64) -> i32 {
     let storage = &mut *block.storage;
     let (input_data, output_data) = if block.in_place {
-        (
-            storage.in_place_ptrs.as_mut_ptr(),
-            storage.in_place_ptrs.as_mut_ptr(),
-        )
+        (storage.in_place_ptrs.as_mut_ptr(), storage.in_place_ptrs.as_mut_ptr())
     } else {
-        (
-            storage.input_ptrs.as_mut_ptr(),
-            storage.output_ptrs.as_mut_ptr(),
-        )
+        (storage.input_ptrs.as_mut_ptr(), storage.output_ptrs.as_mut_ptr())
     };
-    let input = clap_audio_buffer {
-        data32: input_data,
-        data64: std::ptr::null_mut(),
-        channel_count: block.channels,
-        latency: 0,
-        constant_mask: 0,
-    };
-    let mut output = clap_audio_buffer {
-        data32: output_data,
-        data64: std::ptr::null_mut(),
-        channel_count: block.channels,
-        latency: 0,
-        constant_mask: 0,
-    };
+    let input = clap_audio_buffer { data32: input_data, data64: std::ptr::null_mut(), channel_count: block.channels, latency: 0, constant_mask: 0 };
+    let mut output = clap_audio_buffer { data32: output_data, data64: std::ptr::null_mut(), channel_count: block.channels, latency: 0, constant_mask: 0 };
 
     let input_events = block.events.as_mut().map(|events| clap_input_events {
         ctx: &mut **events as *mut InputEvents as *mut c_void,
         size: Some(input_events_size),
         get: Some(input_events_get),
     });
-    let in_events = input_events
-        .as_ref()
-        .map_or(std::ptr::null(), |list| list as *const clap_input_events);
+    let in_events = input_events.as_ref().map_or(std::ptr::null(), |list| list as *const clap_input_events);
 
-    let output_events = clap_output_events {
-        ctx: &mut *block.sink as *mut OutputSink as *mut c_void,
-        try_push: Some(push_output_event),
-    };
+    let output_events = clap_output_events { ctx: &mut *block.sink as *mut OutputSink as *mut c_void, try_push: Some(push_output_event) };
     let process = clap_process {
         steady_time,
         frames_count: block.frames,
@@ -497,10 +389,7 @@ fn clap_process_does_not_allocate() {
     let mut adapter = ClapAdapter::new(GainToggle::default());
     let host = adapter.editor_host().expect("CLAP editor host");
     let plugin = adapter.as_plugin();
-    assert!(
-        adapter.activate(48_000.0, 1, MAX_BLOCK as u32),
-        "activate refused 48 kHz / 512 frames"
-    );
+    assert!(adapter.activate(48_000.0, 1, MAX_BLOCK as u32), "activate refused 48 kHz / 512 frames");
 
     let mut blocks: Vec<Block> = BLOCKS.iter().map(Block::new).collect();
 
@@ -523,10 +412,7 @@ fn clap_process_does_not_allocate() {
         let deallocations_before = DEALLOCATIONS.load(Ordering::SeqCst);
         return_codes[index] = unsafe { process_block(plugin, block, steady_time) };
         std::hint::black_box(return_codes[index]);
-        deltas[index] = (
-            ALLOCATIONS.load(Ordering::SeqCst) - allocations_before,
-            DEALLOCATIONS.load(Ordering::SeqCst) - deallocations_before,
-        );
+        deltas[index] = (ALLOCATIONS.load(Ordering::SeqCst) - allocations_before, DEALLOCATIONS.load(Ordering::SeqCst) - deallocations_before);
         steady_time += i64::from(block.frames);
     }
     ARMED.store(false, Ordering::SeqCst);
@@ -535,54 +421,30 @@ fn clap_process_does_not_allocate() {
 
     // ---- assertions (outside the armed section, so a failure can format) ----
     for (index, block) in blocks.iter().enumerate() {
+        assert_eq!(return_codes[index], PROCESS_CONTINUE, "process returned {} for block {}", return_codes[index], block.label);
         assert_eq!(
-            return_codes[index], PROCESS_CONTINUE,
-            "process returned {} for block {}",
-            return_codes[index], block.label
-        );
-        assert_eq!(
-            deltas[index], (0, 0),
+            deltas[index],
+            (0, 0),
             "block {} allocated {} and freed {} (channels {}, frames {}, in_place {}, input_events {}); \
              CLAP process must not allocate",
-            block.label, deltas[index].0, deltas[index].1, block.channels, block.frames, block.in_place,
+            block.label,
+            deltas[index].0,
+            deltas[index].1,
+            block.channels,
+            block.frames,
+            block.in_place,
             block.events.is_some()
         );
     }
-    assert_eq!(
-        total_allocations,
-        0,
-        "CLAP process allocated {} times over {} blocks",
-        total_allocations,
-        blocks.len()
-    );
-    assert_eq!(
-        total_deallocations,
-        0,
-        "CLAP process freed {} times over {} blocks",
-        total_deallocations,
-        blocks.len()
-    );
+    assert_eq!(total_allocations, 0, "CLAP process allocated {} times over {} blocks", total_allocations, blocks.len());
+    assert_eq!(total_deallocations, 0, "CLAP process freed {} times over {} blocks", total_deallocations, blocks.len());
 
     // The event block really reached the plane/cursor and the gesture path.
-    assert_eq!(
-        blocks[0].sink.count, 3,
-        "the host should receive begin, value and end for the editor gesture"
-    );
-    assert_eq!(
-        blocks[0].sink.kinds[..3],
-        [
-            EVENT_PARAM_GESTURE_BEGIN,
-            EVENT_PARAM_VALUE,
-            EVENT_PARAM_GESTURE_END
-        ]
-    );
+    assert_eq!(blocks[0].sink.count, 3, "the host should receive begin, value and end for the editor gesture");
+    assert_eq!(blocks[0].sink.kinds[..3], [EVENT_PARAM_GESTURE_BEGIN, EVENT_PARAM_VALUE, EVENT_PARAM_GESTURE_END]);
     assert_eq!(blocks[0].sink.count, blocks[0].expected_gesture_events);
     for block in &blocks[1..] {
-        assert_eq!(
-            block.sink.count, block.expected_gesture_events,
-            "block {} pushed {} events to the host",
-            block.label, block.sink.count
-        );
+        assert_eq!(block.sink.count, block.expected_gesture_events, "block {} pushed {} events to the host", block.label, block.sink.count);
     }
 
     // The gesture's +6 dB is applied at sample 0 and the host's -6 dB event

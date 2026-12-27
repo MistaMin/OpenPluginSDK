@@ -14,30 +14,89 @@
 //! `op_shell_save_state` / `op_shell_load_state` for the whole plugin state.
 
 pub use openplugin_host::shell::{
-    kind, layout_count, layout_selected, midi_dropped, midi_out, note_ports, process_events,
-    set_layout, set_offline, set_track_info, track_info_from_abi, write_layout, OpLayout, OpMidiEvent, OpProcess,
-    create, destroy, editor_state, get_normalized, get_plain, latency, load_state, param_format, param_group, param_parse, process,
-    reset, save_state, set_normalized, set_plain, tail_seconds, to_normalized, to_plain, trace, write_info,
-    write_param, OpParamDesc, OpShellInfo, ShellInstance, ABI, PARAM_AUTOMATABLE,
-    PARAM_DISCRETE, PARAM_LOG, STATE_MAX, STATE_OK, STATE_TOO_SMALL,
+    kind,
+    layout_count,
+    layout_selected,
+    midi_dropped,
+    midi_out,
+    note_ports,
+    process_events,
+    set_layout,
+    set_offline,
+    set_track_info,
+    track_info_from_abi,
+    write_layout,
+    OpLayout,
+    OpMidiEvent,
+    OpProcess,
+    create,
+    destroy,
+    editor_state,
+    get_normalized,
+    get_plain,
+    latency,
+    load_state,
+    param_format,
+    param_group,
+    param_parse,
+    process,
+    reset,
+    save_state,
+    set_normalized,
+    set_plain,
+    tail_seconds,
+    to_normalized,
+    to_plain,
+    trace,
+    write_info,
+    write_param,
+    OpParamDesc,
+    OpShellInfo,
+    ShellInstance,
+    ABI,
+    PARAM_AUTOMATABLE,
+    PARAM_DISCRETE,
+    PARAM_LOG,
+    STATE_MAX,
+    STATE_OK,
+    STATE_TOO_SMALL,
     // ABI 6: telling the host about changes.
-    take_changes, CHANGE_LATENCY, CHANGE_PARAM_INFO,
+    take_changes,
+    CHANGE_LATENCY,
+    CHANGE_PARAM_INFO,
     // ABI 7: per-note expression.
-    expression_format, expression_info, expression_parse, expressions, OpExpressionInfo,
+    expression_format,
+    expression_info,
+    expression_parse,
+    expressions,
+    OpExpressionInfo,
     // ABI 8: identity pins.
-    au_code, identity, param_aax_id, param_host_id,
+    au_code,
+    identity,
+    param_aax_id,
+    param_host_id,
     // ABI 9: the instance's own parameter table, and its largest latency.
-    instance_param, instance_param_format, instance_param_parse, latency_now, max_latency,
+    instance_param,
+    instance_param_format,
+    instance_param_parse,
+    latency_now,
+    max_latency,
     // The parameter table, for the editor bridge's host values.
     params,
     // ABI 10: states the plugin replaces.
-    foreign_kinds, load_foreign_state,
+    foreign_kinds,
+    load_foreign_state,
     // ABI 11: the instance's ARA link.
     set_ara_link,
     // ABI 13: an engine prepared once, with its state and values.
-    create_unprepared, prepare,
+    create_unprepared,
+    prepare,
     // ABI 12: the instance's session data.
-    session_data_attach, session_data_compose, session_data_free, session_data_new, session_data_take_changed,
+    session_data_attach,
+    session_data_compose,
+    session_data_free,
+    session_data_new,
+    session_data_take_changed,
 };
 /// ABI 11: the ARA calls `export_shell!` exports as `op_ara_*`.
 pub use openplugin_host::ara;
@@ -228,15 +287,7 @@ pub mod editor {
     ///
     /// # Safety
     /// Every pointer is null or writable.
-    pub unsafe fn size_range(
-        factory: EditorFactory,
-        min_w: *mut u32,
-        min_h: *mut u32,
-        max_w: *mut u32,
-        max_h: *mut u32,
-        aspect_w: *mut u32,
-        aspect_h: *mut u32,
-    ) -> u32 {
+    pub unsafe fn size_range(factory: EditorFactory, min_w: *mut u32, min_h: *mut u32, max_w: *mut u32, max_h: *mut u32, aspect_w: *mut u32, aspect_h: *mut u32) -> u32 {
         static RANGE: OnceLock<Option<openplugin_core::editor::SizeRange>> = OnceLock::new();
         let Some(r) = *RANGE.get_or_init(|| factory(EditorHost::detached()).map(|e| e.size_range())) else { return 0 };
         let (aw, ah) = r.aspect_ratio().unwrap_or((0, 0));
@@ -533,10 +584,9 @@ pub mod editor {
         use crate::shell;
         use openplugin_core::{Category, Frame, MeterFrame, Plugin, PluginInfo};
 
-        static INFO: PluginInfo =
-            PluginInfo::new("com.opengrid.test.levels", "Levels", "OpenGrid", "0.0.1", Category::Dynamics, &[])
-                .with_url("https://github.com/MistaMin/OpenPluginSDK")
-                .with_email("contact@mistamin.com");
+        static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.levels", "Levels", "OpenGrid", "0.0.1", Category::Dynamics, &[])
+            .with_url("https://github.com/MistaMin/OpenPluginSDK")
+            .with_email("contact@mistamin.com");
 
         /// Reduces by what its first sample says, in dB.
         #[derive(Default)]
@@ -674,14 +724,7 @@ macro_rules! __export_shell_editor {
 
         #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_editor_size_range(
-            min_w: *mut u32,
-            min_h: *mut u32,
-            max_w: *mut u32,
-            max_h: *mut u32,
-            aspect_w: *mut u32,
-            aspect_h: *mut u32,
-        ) -> u32 {
+        pub unsafe extern "C" fn op_editor_size_range(min_w: *mut u32, min_h: *mut u32, max_w: *mut u32, max_h: *mut u32, aspect_w: *mut u32, aspect_h: *mut u32) -> u32 {
             unsafe { $crate::shell::editor::size_range($editor, min_w, min_h, max_w, max_h, aspect_w, aspect_h) }
         }
 
@@ -725,12 +768,7 @@ macro_rules! __export_shell_editor {
 
         #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_editor_set_track_info(
-            editor: *mut ::std::ffi::c_void,
-            name: *const ::std::ffi::c_char,
-            rgba: u32,
-            flags: u32,
-        ) {
+        pub unsafe extern "C" fn op_editor_set_track_info(editor: *mut ::std::ffi::c_void, name: *const ::std::ffi::c_char, rgba: u32, flags: u32) {
             unsafe { $crate::shell::editor::set_track_info(editor, name, rgba, flags) }
         }
 
@@ -738,7 +776,9 @@ macro_rules! __export_shell_editor {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn op_editor_set_scale(editor: *mut ::std::ffi::c_void, scale: f64) -> u32 {
             #[allow(unused_unsafe)]
-            unsafe { $crate::shell::editor::set_scale(editor, scale) }
+            unsafe {
+                $crate::shell::editor::set_scale(editor, scale)
+            }
         }
 
         #[cfg(any(windows, target_os = "linux"))]
@@ -784,9 +824,7 @@ macro_rules! __export_shell_editor {
 #[macro_export]
 macro_rules! __export_shell_editor {
     ($plugin:ty, $editor:path) => {
-        ::core::compile_error!(
-            "enable the `editor` feature on openplugin-targets (or `dri` on openplugin) to export an editor"
-        );
+        ::core::compile_error!("enable the `editor` feature on openplugin-targets (or `dri` on openplugin) to export an editor");
     };
 }
 
@@ -849,12 +887,7 @@ macro_rules! export_shell {
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_set_track_info(
-            instance: *mut ::std::ffi::c_void,
-            name: *const ::std::ffi::c_char,
-            rgba: u32,
-            flags: u32,
-        ) -> u32 {
+        pub unsafe extern "C" fn op_shell_set_track_info(instance: *mut ::std::ffi::c_void, name: *const ::std::ffi::c_char, rgba: u32, flags: u32) -> u32 {
             unsafe { $crate::shell::set_track_info(instance as *mut $crate::shell::ShellInstance, name, rgba, flags) }
         }
 
@@ -876,38 +909,22 @@ macro_rules! export_shell {
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_expression_format(
-            id: u32,
-            value: f64,
-            buf: *mut ::std::ffi::c_char,
-            cap: usize,
-        ) -> usize {
+        pub unsafe extern "C" fn op_shell_expression_format(id: u32, value: f64, buf: *mut ::std::ffi::c_char, cap: usize) -> usize {
             unsafe { $crate::shell::expression_format(id, value, buf as *mut u8, cap) }
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_expression_parse(
-            id: u32,
-            text: *const ::std::ffi::c_char,
-            out: *mut f64,
-        ) -> i32 {
+        pub unsafe extern "C" fn op_shell_expression_parse(id: u32, text: *const ::std::ffi::c_char, out: *mut f64) -> i32 {
             unsafe { $crate::shell::expression_parse(id, text, out) }
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_process_events(
-            instance: *mut ::std::ffi::c_void,
-            args: *const $crate::shell::OpProcess,
-        ) -> u32 {
+        pub unsafe extern "C" fn op_shell_process_events(instance: *mut ::std::ffi::c_void, args: *const $crate::shell::OpProcess) -> u32 {
             unsafe { $crate::shell::process_events(instance as *mut $crate::shell::ShellInstance, args) }
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_midi_out(
-            instance: *mut ::std::ffi::c_void,
-            out: *mut $crate::shell::OpMidiEvent,
-            capacity: u32,
-        ) -> u32 {
+        pub unsafe extern "C" fn op_shell_midi_out(instance: *mut ::std::ffi::c_void, out: *mut $crate::shell::OpMidiEvent, capacity: u32) -> u32 {
             unsafe { $crate::shell::midi_out(instance as *mut $crate::shell::ShellInstance, out, capacity) }
         }
 
@@ -927,10 +944,7 @@ macro_rules! export_shell {
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_param(
-            index: u32,
-            out: *mut $crate::shell::OpParamDesc,
-        ) -> u32 {
+        pub unsafe extern "C" fn op_shell_param(index: u32, out: *mut $crate::shell::OpParamDesc) -> u32 {
             unsafe { $crate::shell::write_param::<$plugin>(index, out) }
         }
 
@@ -945,31 +959,18 @@ macro_rules! export_shell {
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_param_format(
-            index: u32,
-            plain: f64,
-            buf: *mut ::std::ffi::c_char,
-            cap: usize,
-        ) -> usize {
+        pub unsafe extern "C" fn op_shell_param_format(index: u32, plain: f64, buf: *mut ::std::ffi::c_char, cap: usize) -> usize {
             unsafe { $crate::shell::param_format::<$plugin>(index, plain, buf as *mut u8, cap) }
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_param_parse(
-            index: u32,
-            text: *const ::std::ffi::c_char,
-            out_plain: *mut f64,
-        ) -> i32 {
+        pub unsafe extern "C" fn op_shell_param_parse(index: u32, text: *const ::std::ffi::c_char, out_plain: *mut f64) -> i32 {
             unsafe { $crate::shell::param_parse::<$plugin>(index, text, out_plain) }
         }
 
         // ---- ABI 5: parameter groups ----
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_param_group(
-            index: u32,
-            buf: *mut ::std::ffi::c_char,
-            cap: usize,
-        ) -> usize {
+        pub unsafe extern "C" fn op_shell_param_group(index: u32, buf: *mut ::std::ffi::c_char, cap: usize) -> usize {
             unsafe { $crate::shell::param_group::<$plugin>(index, buf as *mut u8, cap) }
         }
 
@@ -985,11 +986,7 @@ macro_rules! export_shell {
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_param_aax_id(
-            index: u32,
-            buf: *mut ::std::ffi::c_char,
-            cap: usize,
-        ) -> usize {
+        pub unsafe extern "C" fn op_shell_param_aax_id(index: u32, buf: *mut ::std::ffi::c_char, cap: usize) -> usize {
             unsafe { $crate::shell::param_aax_id::<$plugin>(index, buf as *mut u8, cap) }
         }
 
@@ -1000,11 +997,7 @@ macro_rules! export_shell {
 
         // ---- ABI 9: the instance's own parameter table, and its largest latency ----
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_instance_param(
-            instance: *const ::std::ffi::c_void,
-            index: u32,
-            out: *mut $crate::shell::OpParamDesc,
-        ) -> u32 {
+        pub unsafe extern "C" fn op_shell_instance_param(instance: *const ::std::ffi::c_void, index: u32, out: *mut $crate::shell::OpParamDesc) -> u32 {
             unsafe { $crate::shell::instance_param::<$plugin>(instance as *const $crate::shell::ShellInstance, index, out) }
         }
 
@@ -1016,15 +1009,7 @@ macro_rules! export_shell {
             buf: *mut ::std::ffi::c_char,
             cap: usize,
         ) -> usize {
-            unsafe {
-                $crate::shell::instance_param_format::<$plugin>(
-                    instance as *const $crate::shell::ShellInstance,
-                    index,
-                    plain,
-                    buf as *mut u8,
-                    cap,
-                )
-            }
+            unsafe { $crate::shell::instance_param_format::<$plugin>(instance as *const $crate::shell::ShellInstance, index, plain, buf as *mut u8, cap) }
         }
 
         #[unsafe(no_mangle)]
@@ -1034,14 +1019,7 @@ macro_rules! export_shell {
             text: *const ::std::ffi::c_char,
             out_plain: *mut f64,
         ) -> i32 {
-            unsafe {
-                $crate::shell::instance_param_parse::<$plugin>(
-                    instance as *const $crate::shell::ShellInstance,
-                    index,
-                    text,
-                    out_plain,
-                )
-            }
+            unsafe { $crate::shell::instance_param_parse::<$plugin>(instance as *const $crate::shell::ShellInstance, index, text, out_plain) }
         }
 
         #[unsafe(no_mangle)]
@@ -1086,14 +1064,7 @@ macro_rules! export_shell {
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_ara_link_assign(
-            link: u64,
-            role: u32,
-            regions: *const u64,
-            region_count: usize,
-            sequences: *const u64,
-            sequence_count: usize,
-        ) {
+        pub unsafe extern "C" fn op_ara_link_assign(link: u64, role: u32, regions: *const u64, region_count: usize, sequences: *const u64, sequence_count: usize) {
             unsafe { $crate::shell::ara::link_assign(link, role, regions, region_count, sequences, sequence_count) }
         }
 
@@ -1137,10 +1108,7 @@ macro_rules! export_shell {
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_session_data_attach(
-            instance: *mut ::std::ffi::c_void,
-            data: *const ::std::ffi::c_void,
-        ) -> u32 {
+        pub unsafe extern "C" fn op_shell_session_data_attach(instance: *mut ::std::ffi::c_void, data: *const ::std::ffi::c_void) -> u32 {
             unsafe { $crate::shell::session_data_attach(instance as *mut $crate::shell::ShellInstance, data) }
         }
 
@@ -1162,24 +1130,14 @@ macro_rules! export_shell {
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_create(
-            sample_rate: f64,
-            max_block: u32,
-            channels: u32,
-        ) -> *mut ::std::ffi::c_void {
-            $crate::shell::create::<$plugin>(sample_rate, max_block, channels)
-                as *mut ::std::ffi::c_void
+        pub unsafe extern "C" fn op_shell_create(sample_rate: f64, max_block: u32, channels: u32) -> *mut ::std::ffi::c_void {
+            $crate::shell::create::<$plugin>(sample_rate, max_block, channels) as *mut ::std::ffi::c_void
         }
 
         // ABI 13: an engine prepared once, with its state and values.
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_create_unprepared(
-            sample_rate: f64,
-            max_block: u32,
-            channels: u32,
-        ) -> *mut ::std::ffi::c_void {
-            $crate::shell::create_unprepared::<$plugin>(sample_rate, max_block, channels)
-                as *mut ::std::ffi::c_void
+        pub unsafe extern "C" fn op_shell_create_unprepared(sample_rate: f64, max_block: u32, channels: u32) -> *mut ::std::ffi::c_void {
+            $crate::shell::create_unprepared::<$plugin>(sample_rate, max_block, channels) as *mut ::std::ffi::c_void
         }
 
         #[unsafe(no_mangle)]
@@ -1203,81 +1161,38 @@ macro_rules! export_shell {
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_set_plain(
-            instance: *mut ::std::ffi::c_void,
-            index: u32,
-            plain: f32,
-        ) -> u32 {
+        pub unsafe extern "C" fn op_shell_set_plain(instance: *mut ::std::ffi::c_void, index: u32, plain: f32) -> u32 {
             $crate::shell::set_plain(instance as *mut $crate::shell::ShellInstance, index, plain)
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_get_plain(
-            instance: *const ::std::ffi::c_void,
-            index: u32,
-        ) -> f32 {
+        pub unsafe extern "C" fn op_shell_get_plain(instance: *const ::std::ffi::c_void, index: u32) -> f32 {
             $crate::shell::get_plain(instance as *const $crate::shell::ShellInstance, index)
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_set_normalized(
-            instance: *mut ::std::ffi::c_void,
-            index: u32,
-            normalized: f32,
-        ) -> u32 {
-            $crate::shell::set_normalized(
-                instance as *mut $crate::shell::ShellInstance,
-                index,
-                normalized,
-            )
+        pub unsafe extern "C" fn op_shell_set_normalized(instance: *mut ::std::ffi::c_void, index: u32, normalized: f32) -> u32 {
+            $crate::shell::set_normalized(instance as *mut $crate::shell::ShellInstance, index, normalized)
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_get_normalized(
-            instance: *const ::std::ffi::c_void,
-            index: u32,
-        ) -> f32 {
+        pub unsafe extern "C" fn op_shell_get_normalized(instance: *const ::std::ffi::c_void, index: u32) -> f32 {
             $crate::shell::get_normalized(instance as *const $crate::shell::ShellInstance, index)
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_save_state(
-            instance: *mut ::std::ffi::c_void,
-            out: *mut u8,
-            capacity: u32,
-            needed: *mut u32,
-        ) -> u32 {
-            unsafe {
-                $crate::shell::save_state(
-                    instance as *mut $crate::shell::ShellInstance,
-                    out,
-                    capacity,
-                    needed,
-                )
-            }
+        pub unsafe extern "C" fn op_shell_save_state(instance: *mut ::std::ffi::c_void, out: *mut u8, capacity: u32, needed: *mut u32) -> u32 {
+            unsafe { $crate::shell::save_state(instance as *mut $crate::shell::ShellInstance, out, capacity, needed) }
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_load_state(
-            instance: *mut ::std::ffi::c_void,
-            data: *const u8,
-            length: u32,
-        ) -> u32 {
-            unsafe {
-                $crate::shell::load_state(instance as *mut $crate::shell::ShellInstance, data, length)
-            }
+        pub unsafe extern "C" fn op_shell_load_state(instance: *mut ::std::ffi::c_void, data: *const u8, length: u32) -> u32 {
+            unsafe { $crate::shell::load_state(instance as *mut $crate::shell::ShellInstance, data, length) }
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_shell_load_foreign_state(
-            instance: *mut ::std::ffi::c_void,
-            kind: u32,
-            data: *const u8,
-            length: u32,
-        ) -> u32 {
-            unsafe {
-                $crate::shell::load_foreign_state(instance as *mut $crate::shell::ShellInstance, kind, data, length)
-            }
+        pub unsafe extern "C" fn op_shell_load_foreign_state(instance: *mut ::std::ffi::c_void, kind: u32, data: *const u8, length: u32) -> u32 {
+            unsafe { $crate::shell::load_foreign_state(instance as *mut $crate::shell::ShellInstance, kind, data, length) }
         }
 
         #[unsafe(no_mangle)]
@@ -1289,14 +1204,7 @@ macro_rules! export_shell {
             out_right: *mut f32,
             frames: u32,
         ) -> u32 {
-            $crate::shell::process(
-                instance as *mut $crate::shell::ShellInstance,
-                in_left,
-                in_right,
-                out_left,
-                out_right,
-                frames,
-            )
+            $crate::shell::process(instance as *mut $crate::shell::ShellInstance, in_left, in_right, out_left, out_right, frames)
         }
     };
 }
@@ -1326,14 +1234,7 @@ macro_rules! export_ara {
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn op_ara_analyze(
-            _id: *const ::std::ffi::c_char,
-            _channels: u32,
-            _frames: u64,
-            _sample_rate: f64,
-            _data: *const *const f32,
-        ) {
-        }
+        pub unsafe extern "C" fn op_ara_analyze(_id: *const ::std::ffi::c_char, _channels: u32, _frames: u64, _sample_rate: f64, _data: *const *const f32) {}
 
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn op_ara_select(_ids: *const *const ::std::ffi::c_char, _count: u32) {}

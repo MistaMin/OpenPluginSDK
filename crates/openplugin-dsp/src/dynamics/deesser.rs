@@ -288,12 +288,10 @@ impl DeEsser {
                 } else {
                     match self.mode {
                         DeEssMode::WideBand => x * g,
-                        DeEssMode::SplitBand => {
-                            match self.detect {
-                                DeEssDetect::BandPass => x + (g - 1.0) * bp,
-                                DeEssDetect::HighPass => lo + g * hi,
-                            }
-                        }
+                        DeEssMode::SplitBand => match self.detect {
+                            DeEssDetect::BandPass => x + (g - 1.0) * bp,
+                            DeEssDetect::HighPass => lo + g * hi,
+                        },
                     }
                 };
                 channels[c][i] = if y.is_finite() { y } else { 0.0 };

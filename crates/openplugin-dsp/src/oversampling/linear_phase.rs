@@ -88,11 +88,7 @@ pub struct LinearPhaseOversampler {
 impl LinearPhaseOversampler {
     /// `factor` is 1, 2, 4 or 8. `channels` is 1 to 8. `max_block` is the largest
     /// host block `process` will accept.
-    pub fn prepare(
-        factor: usize,
-        channels: usize,
-        max_block: usize,
-    ) -> Result<Self, OversampleError> {
+    pub fn prepare(factor: usize, channels: usize, max_block: usize) -> Result<Self, OversampleError> {
         if ![1, 2, 4, 8].contains(&factor) {
             return Err(OversampleError::Factor);
         }
@@ -103,15 +99,7 @@ impl LinearPhaseOversampler {
             return Err(OversampleError::BlockSize);
         }
         let taps = coefficients(factor)?;
-        let phases: Vec<Vec<f64>> = (0..factor)
-            .map(|phase| {
-                taps.iter()
-                    .skip(phase)
-                    .step_by(factor)
-                    .map(|tap| tap * factor as f64)
-                    .collect()
-            })
-            .collect();
+        let phases: Vec<Vec<f64>> = (0..factor).map(|phase| taps.iter().skip(phase).step_by(factor).map(|tap| tap * factor as f64).collect()).collect();
         // Tap k meets the sample k steps back from phase 0 of the current frame: phase 0 of frame
         // q back when k = q * factor, else phase factor - r of frame q + 1 back (k = q * factor + r).
         let down_offsets: Vec<usize> = (0..taps.len())
@@ -148,11 +136,7 @@ impl LinearPhaseOversampler {
     /// Latency at the host rate in samples: 64 at 2x, 4x and 8x, 0 at 1x. Report it
     /// and delay any dry path by it.
     pub fn latency_samples(&self) -> usize {
-        if self.factor == 1 {
-            0
-        } else {
-            (self.taps.len() - 1) / self.factor
-        }
+        if self.factor == 1 { 0 } else { (self.taps.len() - 1) / self.factor }
     }
 
     /// Clears the filter history. Does not allocate.
@@ -167,12 +151,7 @@ impl LinearPhaseOversampler {
     /// Planar input and output. Every channel must have the same length, and
     /// that length must be at most the prepared block. `processor` sees one
     /// sample of every channel at the internal rate.
-    pub fn process<F: FnMut(&mut [f32])>(
-        &mut self,
-        input: &[&[f32]],
-        output: &mut [&mut [f32]],
-        mut processor: F,
-    ) -> Result<(), OversampleError> {
+    pub fn process<F: FnMut(&mut [f32])>(&mut self, input: &[&[f32]], output: &mut [&mut [f32]], mut processor: F) -> Result<(), OversampleError> {
         if input.len() != self.channels || output.len() != self.channels {
             return Err(OversampleError::BufferShape);
         }
@@ -180,9 +159,7 @@ impl LinearPhaseOversampler {
         if frames > self.max_block {
             return Err(OversampleError::BlockSize);
         }
-        if input.iter().any(|channel| channel.len() != frames)
-            || output.iter().any(|channel| channel.len() != frames)
-        {
+        if input.iter().any(|channel| channel.len() != frames) || output.iter().any(|channel| channel.len() != frames) {
             return Err(OversampleError::BufferShape);
         }
         if self.factor == 1 {
@@ -224,15 +201,7 @@ impl LinearPhaseOversampler {
 
     /// Frames `start..start + n` of the block. The up side of every frame runs first, so the
     /// processor sees the same frames in the same order as one frame at a time would give it.
-    fn chunk<F: FnMut(&mut [f32])>(
-        &mut self,
-        input: &[&[f32]],
-        output: &mut [&mut [f32]],
-        start: usize,
-        n: usize,
-        use_avx: bool,
-        processor: &mut F,
-    ) {
+    fn chunk<F: FnMut(&mut [f32])>(&mut self, input: &[&[f32]], output: &mut [&mut [f32]], start: usize, n: usize, use_avx: bool, processor: &mut F) {
         let (factor, pos) = (self.factor, self.position);
         let vector = n >= VECTOR_MIN;
         for (c, source) in input.iter().enumerate() {
@@ -301,13 +270,7 @@ impl LinearPhaseOversampler {
 
 /// `sum taps[k] * window[offsets[k] + j]`, each product added in tap order from 0.0. The scalar form of
 /// `sum_group`: its fallback uses it on targets without the lanes, and the tests use it.
-#[cfg(any(
-    test,
-    not(any(
-        all(target_arch = "aarch64", target_feature = "neon"),
-        all(target_arch = "x86_64", target_feature = "sse2")
-    ))
-))]
+#[cfg(any(test, not(any(all(target_arch = "aarch64", target_feature = "neon"), all(target_arch = "x86_64", target_feature = "sse2")))))]
 fn sum_at(taps: &[f64], offsets: &[usize], window: &[f64], j: usize) -> f64 {
     let mut sum = 0.0;
     for (&tap, &offset) in taps.iter().zip(offsets) {
@@ -384,10 +347,7 @@ fn sum_group(use_avx: bool, taps: &[f64], offsets: &[usize], reach: usize, win: 
             unsafe { group_sse2(taps, offsets, win.as_ptr(), out.as_mut_ptr()) };
         }
     }
-    #[cfg(not(any(
-        all(target_arch = "aarch64", target_feature = "neon"),
-        all(target_arch = "x86_64", target_feature = "sse2")
-    )))]
+    #[cfg(not(any(all(target_arch = "aarch64", target_feature = "neon"), all(target_arch = "x86_64", target_feature = "sse2"))))]
     {
         let _ = use_avx;
         for (i, slot) in out[..GROUP].iter_mut().enumerate() {
@@ -509,11 +469,7 @@ fn coefficients(factor: usize) -> Result<Vec<f64>, OversampleError> {
     let mut coeffs: Vec<f64> = (0..=order)
         .map(|i| {
             let x = i as f64 - order as f64 / 2.0;
-            let sinc = if x == 0.0 {
-                2.0 * cutoff
-            } else {
-                (2.0 * PI * cutoff * x).sin() / (PI * x)
-            };
+            let sinc = if x == 0.0 { 2.0 * cutoff } else { (2.0 * PI * cutoff * x).sin() / (PI * x) };
             let phase = 2.0 * PI * i as f64 / order as f64;
             sinc * (0.42 - 0.5 * phase.cos() + 0.08 * (2.0 * phase).cos())
         })
@@ -534,13 +490,7 @@ mod tests {
         let mut output = vec![0.0; input.len()];
         let mut start = 0;
         for &count in blocks {
-            oversampler
-                .process(
-                    &[&input[start..start + count]],
-                    &mut [&mut output[start..start + count]],
-                    |_| {},
-                )
-                .unwrap();
+            oversampler.process(&[&input[start..start + count]], &mut [&mut output[start..start + count]], |_| {}).unwrap();
             start += count;
         }
         assert_eq!(start, input.len());
@@ -560,12 +510,7 @@ mod tests {
             let mut impulse = vec![0.0; 512];
             impulse[0] = 1.0;
             let response = run(factor, &impulse, &[512]);
-            let peak = response
-                .iter()
-                .enumerate()
-                .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
-                .unwrap()
-                .0;
+            let peak = response.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0;
             let oversampler = LinearPhaseOversampler::prepare(factor, 1, 512).unwrap();
             assert_eq!(peak, oversampler.latency_samples());
             if factor != 1 {
@@ -579,12 +524,8 @@ mod tests {
     fn reference(factor: usize, input: &[f32], drive: f32) -> Vec<f32> {
         let taps = coefficients(factor).unwrap();
         let n = taps.len();
-        let ring_sum = |ring: &[f64], position: usize| -> f64 {
-            taps.iter()
-                .enumerate()
-                .map(|(k, tap)| tap * ring[(position + n - k) % n])
-                .fold(0.0, |sum, term| sum + term)
-        };
+        let ring_sum =
+            |ring: &[f64], position: usize| -> f64 { taps.iter().enumerate().map(|(k, tap)| tap * ring[(position + n - k) % n]).fold(0.0, |sum, term| sum + term) };
         let (mut up, mut down, mut position) = (vec![0.0; n], vec![0.0; n], 0);
         let mut output = Vec::new();
         for &x in input {
@@ -702,9 +643,7 @@ mod tests {
         let reset_at: usize = blocks[..8].iter().sum();
         for factor in [2, 4, 8] {
             for channels in [3, 8] {
-                let inputs: Vec<Vec<f32>> = (0..channels)
-                    .map(|c| (0..total).map(|i| (i as f32 * (0.0731 + 0.0113 * c as f32)).sin() * 0.9).collect())
-                    .collect();
+                let inputs: Vec<Vec<f32>> = (0..channels).map(|c| (0..total).map(|i| (i as f32 * (0.0731 + 0.0113 * c as f32)).sin() * 0.9).collect()).collect();
                 let mut oversampler = LinearPhaseOversampler::prepare(factor, channels, 128).unwrap();
                 let mut got: Vec<Vec<f32>> = vec![Vec::new(); channels];
                 let mut start = 0;
@@ -728,15 +667,9 @@ mod tests {
                     start += count;
                 }
                 for (c, input) in inputs.iter().enumerate() {
-                    let want: Vec<f32> = reference(factor, &input[..reset_at], 3.0)
-                        .into_iter()
-                        .chain(reference(factor, &input[reset_at..total], 3.0))
-                        .collect();
+                    let want: Vec<f32> = reference(factor, &input[..reset_at], 3.0).into_iter().chain(reference(factor, &input[reset_at..total], 3.0)).collect();
                     assert_eq!(got[c].len(), want.len());
-                    assert!(
-                        got[c].iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()),
-                        "factor {factor}, {channels} channels, channel {c}"
-                    );
+                    assert!(got[c].iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()), "factor {factor}, {channels} channels, channel {c}");
                 }
             }
         }
@@ -747,15 +680,9 @@ mod tests {
         let mut oversampler = LinearPhaseOversampler::prepare(2, 1, 8).unwrap();
         let input = [0.5f32; 4];
         let mut output = [0.0f32; 4];
-        assert_eq!(
-            oversampler.process(&[&input], &mut [&mut output], |_| {}),
-            Ok(())
-        );
+        assert_eq!(oversampler.process(&[&input], &mut [&mut output], |_| {}), Ok(()));
         let position = oversampler.position;
-        assert_eq!(
-            oversampler.process(&[&input, &input], &mut [&mut output], |_| {}),
-            Err(OversampleError::BufferShape)
-        );
+        assert_eq!(oversampler.process(&[&input, &input], &mut [&mut output], |_| {}), Err(OversampleError::BufferShape));
         assert_eq!(oversampler.position, position);
         for factor in [0, 3, 16] {
             assert_eq!(LinearPhaseOversampler::prepare(factor, 1, 8).err(), Some(OversampleError::Factor));

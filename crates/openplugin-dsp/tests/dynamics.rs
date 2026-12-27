@@ -2,9 +2,7 @@
 //! hysteresis, linked detection, the sidechain hook, and the limiter's ceiling
 //! (checked with an independent 16x interpolator).
 
-use openplugin_dsp::{
-    Detection, Dynamics, DynamicsMode, DynamicsParams, GainComputer, Limiter, Link, Smoothing, Topology,
-};
+use openplugin_dsp::{Detection, Dynamics, DynamicsMode, DynamicsParams, GainComputer, Limiter, Link, Smoothing, Topology};
 
 const FS: f32 = 48_000.0;
 
@@ -408,16 +406,17 @@ fn test_signals() -> Vec<(&'static str, Vec<f32>)> {
     let len: usize = 24_000;
     let mut sigs: Vec<(&'static str, Vec<f32>)> = Vec::new();
     // fs/4 sine at 45 degrees: sample peak 0.707 * A, true peak A.
-    sigs.push((
-        "fs/4 at 45 deg",
-        (0..len).map(|n| 1.6 * (std::f32::consts::FRAC_PI_2 * n as f32 + std::f32::consts::FRAC_PI_4).sin()).collect(),
-    ));
+    sigs.push(("fs/4 at 45 deg", (0..len).map(|n| 1.6 * (std::f32::consts::FRAC_PI_2 * n as f32 + std::f32::consts::FRAC_PI_4).sin()).collect()));
     sigs.push((
         "fs/4 burst",
         (0..len)
             .map(|n| {
                 let on = (n / 2400) % 2 == 0;
-                if on { 2.0 * (std::f32::consts::FRAC_PI_2 * n as f32 + std::f32::consts::FRAC_PI_4).sin() } else { 0.05 }
+                if on {
+                    2.0 * (std::f32::consts::FRAC_PI_2 * n as f32 + std::f32::consts::FRAC_PI_4).sin()
+                } else {
+                    0.05
+                }
             })
             .collect(),
     ));
@@ -443,9 +442,7 @@ fn test_signals() -> Vec<(&'static str, Vec<f32>)> {
             0.8 * sinc * (0.5 + 0.5 * (std::f64::consts::PI * k as f64 / 51.0).cos())
         })
         .collect();
-    let filtered: Vec<f32> = (0..len)
-        .map(|n| kernel.iter().enumerate().map(|(j, h)| h * white[n + j] as f64).sum::<f64>() as f32)
-        .collect();
+    let filtered: Vec<f32> = (0..len).map(|n| kernel.iter().enumerate().map(|(j, h)| h * white[n + j] as f64).sum::<f64>() as f32).collect();
     let top = filtered.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     sigs.push(("noise to 0.4 fs", filtered.iter().map(|v| 1.8 * v / top).collect()));
     sigs.push((
@@ -492,9 +489,7 @@ fn limiter_true_peak_never_exceeds_the_ceiling() {
 
 #[test]
 fn intersample_peak_is_caught_where_a_sample_peak_limiter_fails() {
-    let input: Vec<f32> = (0..24_000)
-        .map(|n| 1.0 * (std::f32::consts::FRAC_PI_2 * n as f32 + std::f32::consts::FRAC_PI_4).sin())
-        .collect(); // sample peak 0.707, true peak 1.0
+    let input: Vec<f32> = (0..24_000).map(|n| 1.0 * (std::f32::consts::FRAC_PI_2 * n as f32 + std::f32::consts::FRAC_PI_4).sin()).collect(); // sample peak 0.707, true peak 1.0
     let ceiling_db = -3.0;
     let ceiling = 10f64.powf(ceiling_db / 20.0); // 0.708: sample peak just at ceiling
     let mut sample_lim = Limiter::prepare(FS, 1, 1.0, 50.0);
@@ -560,8 +555,9 @@ fn limiter_gain_moves_smoothly() {
     // A loud burst in quiet material: the gain falls and recovers without steps.
     let lookahead_ms = 2.0;
     let l = (FS * 0.002) as usize;
-    let input: Vec<f32> =
-        (0..20_000).map(|n| if (5000..5400).contains(&n) { 3.0 * (n as f32 * 0.2).sin() } else { 0.2 * (n as f32 * 0.05).sin() }).collect();
+    let input: Vec<f32> = (0..20_000)
+        .map(|n| if (5000..5400).contains(&n) { 3.0 * (n as f32 * 0.2).sin() } else { 0.2 * (n as f32 * 0.05).sin() })
+        .collect();
     let (out, latency) = run_limiter(&input, -1.0, lookahead_ms, 80.0);
     let mut prev: Option<f32> = None;
     let mut max_step = 0.0f32;

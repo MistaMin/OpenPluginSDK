@@ -191,7 +191,11 @@ impl EditorView {
             }
             return;
         }
-        let reply = self.conn.get_property(true, self.window, e.property, AtomEnum::ANY, 0, MAX_TEXT_LONGS).ok().and_then(|cookie| cookie.reply().ok());
+        let reply = self
+            .conn
+            .get_property(true, self.window, e.property, AtomEnum::ANY, 0, MAX_TEXT_LONGS)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok());
         let text = reply.filter(|r| r.format == 8 && r.type_ != self.clip.incr && r.bytes_after == 0).map(|r| {
             if pending.target == self.clip.utf8 {
                 String::from_utf8_lossy(&r.value).into_owned()

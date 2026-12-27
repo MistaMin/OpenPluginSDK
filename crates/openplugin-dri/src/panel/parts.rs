@@ -13,11 +13,7 @@ pub(super) fn damage(r: Rect) -> DamageRect {
 }
 
 /// The control that answers for a cell.
-pub(super) fn control(
-    cell: &Cell,
-    param: usize,
-    info: &'static openplugin_core::ParamInfo,
-) -> Control {
+pub(super) fn control(cell: &Cell, param: usize, info: &'static openplugin_core::ParamInfo) -> Control {
     // A press on the name of a row of keys must not choose one: only the keys answer there.
     let r = match cell.kind {
         Kind::Segments(_) => cell.body(),
@@ -70,20 +66,12 @@ pub(super) fn draw(theme: &Theme, s: &mut Scene, cell: &Cell, c: &Control, keys:
                 let at = Point::new(r.x + 10.0, r.center().y);
                 s.text(at, value, theme.on_inset(), BODY, false);
                 // One up, one down: the value is dragged, scrolled or typed. No list opens.
-                let ink = if theme.plate.is_empty() {
-                    theme.dim
-                } else {
-                    theme.on_inset().with_alpha(0.6)
-                };
+                let ink = if theme.plate.is_empty() { theme.dim } else { theme.on_inset().with_alpha(0.6) };
                 let m = Point::new(r.right() - 12.0, r.center().y);
                 for up in [-1.0, 1.0] {
                     let tip = m.y + up * 6.0;
                     let foot = m.y + up * 2.5;
-                    let arrow = vec![
-                        Point::new(m.x - 3.5, foot),
-                        Point::new(m.x, tip),
-                        Point::new(m.x + 3.5, foot),
-                    ];
+                    let arrow = vec![Point::new(m.x - 3.5, foot), Point::new(m.x, tip), Point::new(m.x + 3.5, foot)];
                     s.stroke_poly(arrow, ink, 1.5, false);
                 }
             }
@@ -92,11 +80,7 @@ pub(super) fn draw(theme: &Theme, s: &mut Scene, cell: &Cell, c: &Control, keys:
 }
 
 fn name_above(theme: &Theme, s: &mut Scene, cell: &Cell) {
-    let ink = if theme.plate.is_empty() {
-        theme.dim
-    } else {
-        theme.text
-    };
+    let ink = if theme.plate.is_empty() { theme.dim } else { theme.text };
     // Hardware keys stand in a frame that is higher than the keys.
     let framed = !theme.plate.is_empty() && matches!(cell.kind, Kind::Segments(_));
     let at = Point::new(cell.rect.x, cell.rect.y + if framed { 4.0 } else { 8.0 });
@@ -108,11 +92,5 @@ pub(super) fn draw_missing(theme: &Theme, s: &mut Scene, cell: &Cell) {
     let r = cell.rect;
     s.fill_round(r, 6.0, theme.inset, theme.inset, true);
     s.stroke_round(r.reduced(0.5, 0.5), 5.5, theme.hot, 1.0);
-    s.text(
-        r.center(),
-        cell.label.as_str(),
-        theme.on_inset(),
-        LABEL,
-        true,
-    );
+    s.text(r.center(), cell.label.as_str(), theme.on_inset(), LABEL, true);
 }

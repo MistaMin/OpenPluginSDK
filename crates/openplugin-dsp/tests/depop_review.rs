@@ -13,10 +13,7 @@ const S: f64 = SR as f64;
 // ---- helpers (the same signals as tests/depop_proof.rs) ----
 
 fn params(mode: DepopMode) -> DepopParams {
-    DepopParams {
-        mode,
-        ..DepopParams::default()
-    }
+    DepopParams { mode, ..DepopParams::default() }
 }
 
 fn run(p: DepopParams, input: &[f32]) -> (Depop, Vec<f32>) {
@@ -70,25 +67,12 @@ fn reduction(input: &[f32], out: &[f32], range: std::ops::Range<usize>) -> f64 {
 }
 
 fn music(seconds: usize) -> Vec<f32> {
-    const PARTS: &[(f64, f64)] = &[
-        (55.0, 0.05),
-        (110.0, 0.04),
-        (220.0, 0.08),
-        (277.2, 0.06),
-        (329.6, 0.06),
-        (659.3, 0.04),
-        (1318.5, 0.025),
-        (2637.0, 0.012),
-    ];
+    const PARTS: &[(f64, f64)] = &[(55.0, 0.05), (110.0, 0.04), (220.0, 0.08), (277.2, 0.06), (329.6, 0.06), (659.3, 0.04), (1318.5, 0.025), (2637.0, 0.012)];
     (0..seconds * SR)
         .map(|n| {
             let t = n as f64 / S;
             let swell = 0.8 + 0.2 * (TAU * 0.4 * t).sin();
-            (swell
-                * PARTS
-                    .iter()
-                    .map(|(f, a)| a * (TAU * f * t + f).sin())
-                    .sum::<f64>()) as f32
+            (swell * PARTS.iter().map(|(f, a)| a * (TAU * f * t + f).sin()).sum::<f64>()) as f32
         })
         .collect()
 }
@@ -145,15 +129,10 @@ fn a_pop_on_one_channel_with_a_loud_other_channel() {
     let n = 2 * SR;
     let mut left = vec![0.0f32; n];
     thump(&mut left, SR, 0.8);
-    let right: Vec<f32> = (0..n)
-        .map(|i| (2.0 * (TAU * 2000.0 * i as f64 / S).sin()) as f32)
-        .collect();
+    let right: Vec<f32> = (0..n).map(|i| (2.0 * (TAU * 2000.0 * i as f64 / S).sin()) as f32).collect();
     let (d, out, other) = stereo(params(DepopMode::Thump), &left, &right);
     let down = reduction(&left, &out, 0..n);
-    println!(
-        "left pop, right tone at 2.0: {} events, pop {down:.1} dB down",
-        d.events()
-    );
+    println!("left pop, right tone at 2.0: {} events, pop {down:.1} dB down", d.events());
     assert_eq!(d.events(), 1);
     assert!(down > 10.0);
     assert_eq!(other, right);
@@ -164,9 +143,7 @@ fn an_event_leaves_the_other_channel_alone() {
     let n = 2 * SR;
     let mut left = vec![0.0f32; n];
     thump(&mut left, SR, 0.8);
-    let right: Vec<f32> = (0..n)
-        .map(|i| (0.02 * (TAU * 55.0 * i as f64 / S).sin()) as f32)
-        .collect();
+    let right: Vec<f32> = (0..n).map(|i| (0.02 * (TAU * 55.0 * i as f64 / S).sin()) as f32).collect();
     let (d, _, out) = stereo(params(DepopMode::Thump), &left, &right);
     assert_eq!(d.events(), 1);
     assert_eq!(out, right);
@@ -184,16 +161,9 @@ fn a_second_pop_inside_an_open_event_is_removed_like_the_first() {
             let (d, out) = run(params(mode), &input);
             let first = reduction(&input, &out, SR..SR + gap);
             let second = reduction(&input, &out, SR + gap..SR + gap + SR / 5);
-            println!(
-                "{mode:?}, two pops {} ms apart: {} events, {first:.1} and {second:.1} dB down",
-                gap * 1000 / SR,
-                d.events()
-            );
+            println!("{mode:?}, two pops {} ms apart: {} events, {first:.1} and {second:.1} dB down", gap * 1000 / SR, d.events());
             assert!(first > 10.0);
-            assert!(
-                second > first - 3.0,
-                "the second pop was not removed like the first"
-            );
+            assert!(second > first - 3.0, "the second pop was not removed like the first");
         }
     }
 }
@@ -246,10 +216,7 @@ fn a_thump_at_22_05_48_and_384_khz() {
         thump_at(&mut input, rate as usize, 0.8, rate);
         let (d, out) = run_at(params(DepopMode::Thump), &input, rate);
         let down = reduction(&input, &out, 0..input.len());
-        println!(
-            "{rate} Hz: latency {}, thump {down:.1} dB down",
-            d.latency()
-        );
+        println!("{rate} Hz: latency {}, thump {down:.1} dB down", d.latency());
         assert_eq!(d.events(), 1, "{rate} Hz");
         down
     });
@@ -279,14 +246,7 @@ fn reset_clears_the_state() {
 #[test]
 fn hostile_input_stays_finite() {
     let mut d = Depop::new(SR as f32, 1);
-    let values = [
-        f32::NAN,
-        f32::INFINITY,
-        f32::NEG_INFINITY,
-        1e30,
-        -1e30,
-        f32::from_bits(1),
-    ];
+    let values = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e30, -1e30, f32::from_bits(1)];
     let mut buf = vec![0.0f32; 2 * SR];
     for (i, sample) in buf.iter_mut().enumerate() {
         if i % 97 == 0 {
@@ -303,9 +263,7 @@ fn puff(into: &mut [f32], at: usize, level: f64) {
     for n in 0..SR / 5 {
         let t = n as f64 / S;
         let envelope = (1.0 - (-t / 0.004).exp()) * (-t / 0.025).exp();
-        let body = (TAU * 38.0 * t).sin()
-            + 0.6 * (TAU * 63.0 * t + 1.0).sin()
-            + 0.4 * (TAU * 87.0 * t + 2.0).sin();
+        let body = (TAU * 38.0 * t).sin() + 0.6 * (TAU * 63.0 * t + 1.0).sin() + 0.4 * (TAU * 87.0 * t + 2.0).sin();
         if let Some(sample) = into.get_mut(at + n) {
             *sample += (level * envelope * body) as f32;
         }
@@ -317,10 +275,8 @@ fn puff(into: &mut [f32], at: usize, level: f64) {
 #[test]
 fn an_overlap_of_the_two_modes_makes_no_click() {
     type Pop = fn(&mut [f32], usize, f64);
-    let cases: [(DepopMode, Pop, DepopMode, Pop, usize); 2] = [
-        (DepopMode::Plosive, puff, DepopMode::Thump, thump, SR / 10),
-        (DepopMode::Thump, thump, DepopMode::Plosive, puff, SR / 5),
-    ];
+    let cases: [(DepopMode, Pop, DepopMode, Pop, usize); 2] =
+        [(DepopMode::Plosive, puff, DepopMode::Thump, thump, SR / 10), (DepopMode::Thump, thump, DepopMode::Plosive, puff, SR / 5)];
     for (mode, pop, then_mode, then_pop, later) in cases {
         let mut input = vec![0.0f32; 3 * SR];
         pop(&mut input, SR, 0.5);
@@ -339,22 +295,14 @@ fn an_overlap_of_the_two_modes_makes_no_click() {
         let step = |x: &[f32], onsets: bool| {
             x.windows(2)
                 .enumerate()
-                .filter(|(i, _)| {
-                    onsets
-                        || ![SR, SR + later]
-                            .iter()
-                            .any(|&at| (at - 96..at + 144).contains(i))
-                })
+                .filter(|(i, _)| onsets || ![SR, SR + later].iter().any(|&at| (at - 96..at + 144).contains(i)))
                 .map(|(_, w)| (w[1] - w[0]).abs())
                 .fold(0.0f32, f32::max)
         };
         for onsets in [true, false] {
             let (got, was) = (step(&out, onsets), step(&input, onsets));
             println!("{mode:?} then {then_mode:?}, onsets {onsets}: step {got:.4}, input {was:.4}");
-            assert!(
-                got <= 1.1 * was,
-                "the mode overlap clicked: {got:.4} against {was:.4}"
-            );
+            assert!(got <= 1.1 * was, "the mode overlap clicked: {got:.4} against {was:.4}");
         }
     }
 }
@@ -374,9 +322,5 @@ fn cost_of_ten_seconds() {
         d.process(&mut [lm, rm]);
     }
     let elapsed = start.elapsed().as_secs_f64();
-    println!(
-        "ten stereo seconds processed in {:.3} s: {:.2} % of one core",
-        elapsed,
-        100.0 * elapsed / 10.0
-    );
+    println!("ten stereo seconds processed in {:.3} s: {:.2} % of one core", elapsed, 100.0 * elapsed / 10.0);
 }

@@ -18,14 +18,29 @@ use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SpectrumStyle { Standard, Multicolour, Bars, Spectrogram }
+pub enum SpectrumStyle {
+    Standard,
+    Multicolour,
+    Bars,
+    Spectrogram,
+}
 
 impl SpectrumStyle {
     pub fn code(self) -> &'static str {
-        match self { Self::Multicolour => "multi", Self::Bars => "bars", Self::Spectrogram => "gram", Self::Standard => "standard" }
+        match self {
+            Self::Multicolour => "multi",
+            Self::Bars => "bars",
+            Self::Spectrogram => "gram",
+            Self::Standard => "standard",
+        }
     }
     pub fn from_code(c: &str) -> Self {
-        match c { "multi" => Self::Multicolour, "bars" => Self::Bars, "gram" => Self::Spectrogram, _ => Self::Standard }
+        match c {
+            "multi" => Self::Multicolour,
+            "bars" => Self::Bars,
+            "gram" => Self::Spectrogram,
+            _ => Self::Standard,
+        }
     }
 }
 
@@ -46,10 +61,20 @@ pub enum SpectrumPalette {
 impl SpectrumPalette {
     pub const ALL: [SpectrumPalette; 4] = [Self::Accent, Self::Amber, Self::Cyan, Self::Range];
     pub fn code(self) -> &'static str {
-        match self { Self::Accent => "accent", Self::Amber => "amber", Self::Cyan => "cyan", Self::Range => "range" }
+        match self {
+            Self::Accent => "accent",
+            Self::Amber => "amber",
+            Self::Cyan => "cyan",
+            Self::Range => "range",
+        }
     }
     pub fn from_code(c: &str) -> Self {
-        match c { "amber" => Self::Amber, "cyan" => Self::Cyan, "range" => Self::Range, _ => Self::Accent }
+        match c {
+            "amber" => Self::Amber,
+            "cyan" => Self::Cyan,
+            "range" => Self::Range,
+            _ => Self::Accent,
+        }
     }
 }
 
@@ -88,9 +113,23 @@ pub struct SpectrumSettings {
 impl Default for SpectrumSettings {
     fn default() -> Self {
         Self {
-            on: true, size_index: 3, style: SpectrumStyle::Standard, use_output: true, tilt: 3.0, fall: 24.0, opacity: 0.85, peak_hold: true,
-            smoothing: 0, spectrogram_map: 0, standard: 0xff8fe0c0, range: spectrum::DEFAULT_COLOURS,
-            palette: SpectrumPalette::Accent, frame: true, grid: true, labels: true, bloom: 1.0,
+            on: true,
+            size_index: 3,
+            style: SpectrumStyle::Standard,
+            use_output: true,
+            tilt: 3.0,
+            fall: 24.0,
+            opacity: 0.85,
+            peak_hold: true,
+            smoothing: 0,
+            spectrogram_map: 0,
+            standard: 0xff8fe0c0,
+            range: spectrum::DEFAULT_COLOURS,
+            palette: SpectrumPalette::Accent,
+            frame: true,
+            grid: true,
+            labels: true,
+            bloom: 1.0,
         }
     }
 }
@@ -99,12 +138,26 @@ impl SpectrumSettings {
     /// The 18 GoodLookinUI fields, then `palette,flags,bloom` only when one of those differs from
     /// its default (flags: 1 frame, 2 grid, 4 labels).
     pub fn to_string(&self) -> String {
-        let mut s = format!("{},{},{},{},{},{},{},{},{:x}",
-            if self.on { 1 } else { 0 }, self.size_index, self.style.code(), if self.use_output { 1 } else { 0 },
-            self.tilt, self.fall, self.opacity, if self.peak_hold { 1 } else { 0 }, self.standard);
-        for c in self.range { s.push(','); s.push_str(&format!("{c:x}")); }
-        s.push(','); s.push_str(&self.smoothing.to_string());
-        s.push(','); s.push_str(&self.spectrogram_map.to_string());
+        let mut s = format!(
+            "{},{},{},{},{},{},{},{},{:x}",
+            if self.on { 1 } else { 0 },
+            self.size_index,
+            self.style.code(),
+            if self.use_output { 1 } else { 0 },
+            self.tilt,
+            self.fall,
+            self.opacity,
+            if self.peak_hold { 1 } else { 0 },
+            self.standard
+        );
+        for c in self.range {
+            s.push(',');
+            s.push_str(&format!("{c:x}"));
+        }
+        s.push(',');
+        s.push_str(&self.smoothing.to_string());
+        s.push(',');
+        s.push_str(&self.spectrogram_map.to_string());
         let d = Self::default();
         if self.palette != d.palette || self.frame != d.frame || self.grid != d.grid || self.labels != d.labels || self.bloom != d.bloom {
             let flags = self.frame as i32 | (self.grid as i32) << 1 | (self.labels as i32) << 2;
@@ -116,7 +169,9 @@ impl SpectrumSettings {
     pub fn from_string(text: &str) -> Self {
         let mut d = Self::default();
         let t: Vec<&str> = text.split(',').collect();
-        if t.len() != 16 && t.len() != 18 && t.len() != 21 { return d; }
+        if t.len() != 16 && t.len() != 18 && t.len() != 21 {
+            return d;
+        }
         d.on = t[0] != "0";
         d.size_index = t[1].parse::<i32>().unwrap_or(0).clamp(0, spectrum::FFT_SIZES.len() as i32 - 1);
         d.style = SpectrumStyle::from_code(t[2]);
@@ -126,7 +181,9 @@ impl SpectrumSettings {
         d.opacity = t[6].parse::<f32>().unwrap_or(d.opacity).clamp(0.1, 1.0);
         d.peak_hold = t[7] != "0";
         d.standard = 0xff00_0000 | u32::from_str_radix(t[8], 16).unwrap_or(0);
-        for i in 0..7 { d.range[i] = 0xff00_0000 | u32::from_str_radix(t[9 + i], 16).unwrap_or(0); }
+        for i in 0..7 {
+            d.range[i] = 0xff00_0000 | u32::from_str_radix(t[9 + i], 16).unwrap_or(0);
+        }
         if t.len() >= 18 {
             d.smoothing = t[16].parse::<i32>().unwrap_or(0).clamp(0, 48);
             d.spectrogram_map = t[17].parse::<i32>().unwrap_or(0).clamp(0, MAP_ICE);
@@ -178,10 +235,44 @@ impl SpectrumSettings {
 /// Perceptual spectrogram ramp: `map` is [`MAP_INFERNO`], [`MAP_MAGMA`] or [`MAP_ICE`]
 /// (anything else is inferno), `v` the level 0..255. Opaque straight `0xAARRGGBB`.
 pub fn colour_map(map: i32, v: u8) -> u32 {
-    const INFERNO: [[u8; 3]; 9] = [[0, 0, 4], [31, 12, 72], [85, 15, 109], [136, 34, 106], [186, 54, 85], [227, 89, 51], [249, 140, 10], [249, 201, 50], [252, 255, 164]];
-    const MAGMA: [[u8; 3]; 9] = [[0, 0, 4], [28, 16, 68], [79, 18, 123], [129, 37, 129], [181, 54, 122], [229, 80, 100], [251, 135, 97], [254, 194, 135], [252, 253, 191]];
-    const ICE: [[u8; 3]; 9] = [[1, 3, 8], [6, 18, 44], [10, 38, 84], [14, 66, 120], [20, 100, 152], [34, 140, 178], [62, 184, 200], [140, 228, 222], [236, 255, 246]];
-    let tab = match map { MAP_MAGMA => &MAGMA, MAP_ICE => &ICE, _ => &INFERNO };
+    const INFERNO: [[u8; 3]; 9] = [
+        [0, 0, 4],
+        [31, 12, 72],
+        [85, 15, 109],
+        [136, 34, 106],
+        [186, 54, 85],
+        [227, 89, 51],
+        [249, 140, 10],
+        [249, 201, 50],
+        [252, 255, 164],
+    ];
+    const MAGMA: [[u8; 3]; 9] = [
+        [0, 0, 4],
+        [28, 16, 68],
+        [79, 18, 123],
+        [129, 37, 129],
+        [181, 54, 122],
+        [229, 80, 100],
+        [251, 135, 97],
+        [254, 194, 135],
+        [252, 253, 191],
+    ];
+    const ICE: [[u8; 3]; 9] = [
+        [1, 3, 8],
+        [6, 18, 44],
+        [10, 38, 84],
+        [14, 66, 120],
+        [20, 100, 152],
+        [34, 140, 178],
+        [62, 184, 200],
+        [140, 228, 222],
+        [236, 255, 246],
+    ];
+    let tab = match map {
+        MAP_MAGMA => &MAGMA,
+        MAP_ICE => &ICE,
+        _ => &INFERNO,
+    };
     let u = v as f32 / 255.0 * 8.0;
     let i = (u as usize).min(7);
     let f = u - i as f32;
@@ -193,7 +284,9 @@ pub fn colour_map(map: i32, v: u8) -> u32 {
 /// `columns` wide, age 0 at the top. Columns above Nyquist are transparent (`sample_rate` 0 keeps
 /// every column). One texel per cell; the blit's bilinear filter does the smoothing.
 pub fn spectrogram_image(settings: &SpectrumSettings, rows: &[u8], columns: usize, f_min: f32, f_max: f32, sample_rate: f64) -> Option<Arc<Image>> {
-    if columns == 0 || rows.len() < columns || f_min <= 0.0 || f_max <= f_min { return None; }
+    if columns == 0 || rows.len() < columns || f_min <= 0.0 || f_max <= f_min {
+        return None;
+    }
     let n = columns;
     let nrows = rows.len() / n;
     let nv = visible_columns(n, f_min, f_max, sample_rate);
@@ -202,13 +295,21 @@ pub fn spectrogram_image(settings: &SpectrumSettings, rows: &[u8], columns: usiz
     // Levels go through a contrast curve first, so quiet detail lifts out of the black and loud
     // partials reach the bright end of the ramp.
     let curve = level_curve_table();
-    if !shade { for (v, l) in lut.iter_mut().enumerate() { *l = colour_map(settings.spectrogram_map, curve[v]); } }
+    if !shade {
+        for (v, l) in lut.iter_mut().enumerate() {
+            *l = colour_map(settings.spectrogram_map, curve[v]);
+        }
+    }
     let base: Vec<u32> = if shade {
-        (0..n).map(|c| {
-            let t = (c as f32 + 0.5) / n as f32;
-            settings.ramp_colour(t, f_min * (f_max / f_min).powf(t)).0
-        }).collect()
-    } else { Vec::new() };
+        (0..n)
+            .map(|c| {
+                let t = (c as f32 + 0.5) / n as f32;
+                settings.ramp_colour(t, f_min * (f_max / f_min).powf(t)).0
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut px = vec![0u32; n * nrows];
     for r in 0..nrows {
         let src = &rows[r * n..(r + 1) * n];
@@ -239,17 +340,33 @@ fn visible_columns(n: usize, f_min: f32, f_max: f32, sample_rate: f64) -> usize 
         let nyq = (f_max as f64).min(sample_rate * 0.5);
         let nv = ((nyq / f_min as f64).ln() / ((f_max / f_min) as f64).ln() * n as f64).ceil() as i64;
         nv.clamp(2.min(n as i64), n as i64) as usize
-    } else { n }
+    } else {
+        n
+    }
 }
 
 const DB_TOP: f32 = 0.0;
 const DB_BOTTOM: f32 = -90.0;
 const SCREEN_RADIUS: f32 = 4.0;
 
-enum Gram<'a> { None, Rows(&'a [u8]), Img(&'a Arc<Image>) }
+enum Gram<'a> {
+    None,
+    Rows(&'a [u8]),
+    Img(&'a Arc<Image>),
+}
 
 #[derive(Clone, PartialEq)]
-struct GramKey { tick: u64, n: usize, rows: usize, map: i32, palette: SpectrumPalette, standard: u32, range: [u32; 7], f: (f32, f32), sr: f64 }
+struct GramKey {
+    tick: u64,
+    n: usize,
+    rows: usize,
+    map: i32,
+    palette: SpectrumPalette,
+    standard: u32,
+    range: [u32; 7],
+    f: (f32, f32),
+    sr: f64,
+}
 
 pub struct SpectrumView {
     pub settings: SpectrumSettings,
@@ -265,22 +382,46 @@ pub struct SpectrumView {
 }
 impl SpectrumView {
     pub fn new(settings: SpectrumSettings) -> Self {
-        let mut v = Self { settings, analyser: Analyser::default(), cols: vec![], hold_cols: vec![], scratch: vec![], prefix: vec![], smoothed: vec![], hist: SpectrogramHistory::new(), gram: None, tick: 0 };
+        let mut v = Self {
+            settings,
+            analyser: Analyser::default(),
+            cols: vec![],
+            hold_cols: vec![],
+            scratch: vec![],
+            prefix: vec![],
+            smoothed: vec![],
+            hist: SpectrogramHistory::new(),
+            gram: None,
+            tick: 0,
+        };
         v.apply();
         v
     }
-    pub fn analyser(&self) -> &Analyser { &self.analyser }
+    pub fn analyser(&self) -> &Analyser {
+        &self.analyser
+    }
     fn apply(&mut self) {
         let idx = self.settings.size_index.clamp(0, spectrum::FFT_SIZES.len() as i32 - 1) as usize;
         let size = spectrum::FFT_SIZES[idx] as usize;
-        if self.analyser.fft_size() != size { self.analyser.configure(size, 48000.0); }
-        let tilt = self.settings.tilt; let fall = self.settings.fall;
-        self.analyser.set_tilt(tilt); self.analyser.set_fall(fall);
+        if self.analyser.fft_size() != size {
+            self.analyser.configure(size, 48000.0);
+        }
+        let tilt = self.settings.tilt;
+        let fall = self.settings.fall;
+        self.analyser.set_tilt(tilt);
+        self.analyser.set_fall(fall);
     }
-    pub fn set_settings(&mut self, s: SpectrumSettings) { self.settings = s; self.apply(); }
+    pub fn set_settings(&mut self, s: SpectrumSettings) {
+        self.settings = s;
+        self.apply();
+    }
     pub fn update(&mut self, ring: &SampleRing, seconds: f32, sample_rate: f64) {
-        if !self.settings.on { return; }
-        if sample_rate > 1000.0 && sample_rate != self.analyser.sample_rate() { self.analyser.set_sample_rate(sample_rate); }
+        if !self.settings.on {
+            return;
+        }
+        if sample_rate > 1000.0 && sample_rate != self.analyser.sample_rate() {
+            self.analyser.set_sample_rate(sample_rate);
+        }
         let _ = self.analyser.analyse(ring, 128);
         self.analyser.decay(seconds);
         self.tick += 1;
@@ -288,7 +429,9 @@ impl SpectrumView {
     /// Paints the live analyser. The spectrogram advances one row per [`Self::update`]; a repaint
     /// with nothing new reuses the cached image (same `Image::id`, so host textures stay valid).
     pub fn paint(&mut self, scene: &mut Scene, plot: Rect, f_min: f32, f_max: f32) {
-        if !self.settings.on || plot.w < 8.0 { return; }
+        if !self.settings.on || plot.w < 8.0 {
+            return;
+        }
         let n = (plot.w as i32).clamp(8, 2048) as usize;
         self.compute(n, f_min, f_max);
         let sr = self.analyser.sample_rate();
@@ -301,12 +444,18 @@ impl SpectrumView {
                 None => true,
             };
             if fresh {
-                if self.hist.columns() != n || self.hist.rows() != rows { self.hist.configure(n, rows); }
+                if self.hist.columns() != n || self.hist.rows() != rows {
+                    self.hist.configure(n, rows);
+                }
                 let pushed = self.gram.as_ref().map_or(false, |(k, _)| k.tick == key.tick && k.n == n && k.rows == rows);
-                if !pushed && !self.cols.is_empty() { self.hist.push(&self.cols, -90.0, -10.0); }
+                if !pushed && !self.cols.is_empty() {
+                    self.hist.push(&self.cols, -90.0, -10.0);
+                }
                 let filled = self.hist.filled().min(rows);
                 let mut flat = vec![0u8; n * rows];
-                for r in 0..filled { flat[r * n..(r + 1) * n].copy_from_slice(self.hist.row(r)); }
+                for r in 0..filled {
+                    flat[r * n..(r + 1) * n].copy_from_slice(self.hist.row(r));
+                }
                 self.gram = spectrogram_image(&self.settings, &flat, n, f_min, f_max, sr).map(|img| (key, img));
             }
             if let Some((_, img)) = &self.gram {
@@ -353,13 +502,18 @@ impl SpectrumView {
         f_max: f32,
         sample_rate: f64,
     ) {
-        let gram = match gram { Some(r) => Gram::Rows(r), None => Gram::None };
+        let gram = match gram {
+            Some(r) => Gram::Rows(r),
+            None => Gram::None,
+        };
         paint_core(scene, plot, settings, columns, hold, gram, f_min, f_max, sample_rate);
     }
     /// Spectrogram look from an image the host keeps (see [`spectrogram_image`]), whatever
     /// `settings.style` says.
     pub fn paint_gram_image(scene: &mut Scene, plot: Rect, settings: &SpectrumSettings, image: &Arc<Image>, f_min: f32, f_max: f32) {
-        if !settings.on || f_min <= 0.0 || f_max <= f_min { return; }
+        if !settings.on || f_min <= 0.0 || f_max <= f_min {
+            return;
+        }
         let mut s = settings.clone();
         s.style = SpectrumStyle::Spectrogram;
         paint_core(scene, plot, &s, &[FLOOR_DB], None, Gram::Img(image), f_min, f_max, 0.0);
@@ -367,37 +521,56 @@ impl SpectrumView {
     /// Only the recessed screen and graticule, for hosts that draw their own trace on top.
     /// Call [`Self::paint_screen_front`] afterwards for the glass and inner shadow.
     pub fn paint_screen_back(scene: &mut Scene, plot: Rect, settings: &SpectrumSettings, f_min: f32, f_max: f32) {
-        if f_min <= 0.0 || f_max <= f_min { return; }
-        if settings.frame { screen_back(scene, plot, settings); }
+        if f_min <= 0.0 || f_max <= f_min {
+            return;
+        }
+        if settings.frame {
+            screen_back(scene, plot, settings);
+        }
         if settings.grid {
             scene.clip_round(plot, if settings.frame { SCREEN_RADIUS } else { 0.0 });
             grid_lines(scene, plot, f_min, f_max, true, 1.0);
-            if settings.labels { grid_labels(scene, plot, f_min, f_max, true, 0.5); }
+            if settings.labels {
+                grid_labels(scene, plot, f_min, f_max, true, 0.5);
+            }
             scene.pop_clip();
         }
     }
     pub fn paint_screen_front(scene: &mut Scene, plot: Rect, settings: &SpectrumSettings) {
-        if settings.frame { screen_front(scene, plot); }
+        if settings.frame {
+            screen_front(scene, plot);
+        }
     }
 }
 
-fn y_norm(db: f32) -> f32 { ((db - DB_BOTTOM) / (DB_TOP - DB_BOTTOM)).clamp(0.0, 1.0) }
+fn y_norm(db: f32) -> f32 {
+    ((db - DB_BOTTOM) / (DB_TOP - DB_BOTTOM)).clamp(0.0, 1.0)
+}
 
 fn paint_core(scene: &mut Scene, plot: Rect, st: &SpectrumSettings, columns: &[f32], hold: Option<&[f32]>, gram: Gram, f_min: f32, f_max: f32, sample_rate: f64) {
-    if !st.on || columns.is_empty() || f_min <= 0.0 || f_max <= f_min || !(plot.w > 0.0 && plot.h > 0.0) { return; }
+    if !st.on || columns.is_empty() || f_min <= 0.0 || f_max <= f_min || !(plot.w > 0.0 && plot.h > 0.0) {
+        return;
+    }
     let n = columns.len();
     let alpha = st.opacity.clamp(0.0, 1.0);
     let nv = visible_columns(n, f_min, f_max, sample_rate);
     let is_gram = st.style == SpectrumStyle::Spectrogram;
-    if st.frame { screen_back(scene, plot, st); }
+    if st.frame {
+        screen_back(scene, plot, st);
+    }
     scene.clip_round(plot, if st.frame { SCREEN_RADIUS } else { 0.0 });
-    if st.grid && !is_gram { grid_lines(scene, plot, f_min, f_max, true, 1.0); }
+    if st.grid && !is_gram {
+        grid_lines(scene, plot, f_min, f_max, true, 1.0);
+    }
     match st.style {
         SpectrumStyle::Spectrogram => {
             let built;
             let img = match gram {
                 Gram::Img(i) => Some(i),
-                Gram::Rows(rows) => { built = spectrogram_image(st, rows, n, f_min, f_max, sample_rate); built.as_ref() }
+                Gram::Rows(rows) => {
+                    built = spectrogram_image(st, rows, n, f_min, f_max, sample_rate);
+                    built.as_ref()
+                }
                 Gram::None => None,
             };
             if let Some(img) = img {
@@ -419,12 +592,19 @@ fn paint_core(scene: &mut Scene, plot: Rect, st: &SpectrumSettings, columns: &[f
         if bars {
             // The bars run to the floor: lay a dark band over their feet so the labels read.
             let band = Rect::new(plot.x, plot.bottom() - 17.0, plot.w, 17.0);
-            scene.fill_shape(Shape::Round(band, 0.0), Paint::Linear { stops: Stops::new(&[(0.0, Color(0x00000000)), (0.45, Color(0xa0030506)), (1.0, Color(0xd2030506))]), angle: FRAC_PI_2 }, 0.0, Blend::Over);
+            scene.fill_shape(
+                Shape::Round(band, 0.0),
+                Paint::Linear { stops: Stops::new(&[(0.0, Color(0x00000000)), (0.45, Color(0xa0030506)), (1.0, Color(0xd2030506))]), angle: FRAC_PI_2 },
+                0.0,
+                Blend::Over,
+            );
         }
         grid_labels(scene, plot, f_min, f_max, !is_gram, if bars || is_gram { 0.82 } else { 0.5 });
     }
     scene.pop_clip();
-    if st.frame { screen_front(scene, plot); }
+    if st.frame {
+        screen_front(scene, plot);
+    }
 }
 
 // ---- screen ----------------------------------------------------------------------------------
@@ -443,13 +623,29 @@ fn screen_back(scene: &mut Scene, plot: Rect, st: &SpectrumSettings) {
     // Faint phosphor haze where the trace lives, then the vignette toward the corners.
     let c = plot.center();
     let haze = Stops::new(&[(0.0, tint.with_alpha(0.055)), (0.6, tint.with_alpha(0.02)), (1.0, tint.with_alpha(0.0))]);
-    scene.fill_shape(Shape::Round(plot, r), Paint::Radial { stops: haze, center: Point::new(c.x, plot.y + plot.h * 0.62), rx: plot.w * 0.62, ry: plot.h * 0.75, focus: Point::new(c.x, plot.y + plot.h * 0.62) }, 0.0, Blend::Screen);
+    scene.fill_shape(
+        Shape::Round(plot, r),
+        Paint::Radial {
+            stops: haze,
+            center: Point::new(c.x, plot.y + plot.h * 0.62),
+            rx: plot.w * 0.62,
+            ry: plot.h * 0.75,
+            focus: Point::new(c.x, plot.y + plot.h * 0.62),
+        },
+        0.0,
+        Blend::Screen,
+    );
     vignette(scene, plot, 0.42);
 }
 
 fn vignette(scene: &mut Scene, plot: Rect, strength: f32) {
     let c = plot.center();
-    let stops = Stops::new(&[(0.0, Color(0x00000000)), (0.55, Color(0x00000000)), (0.85, Color(0xff000000).with_alpha(strength * 0.45)), (1.0, Color(0xff000000).with_alpha(strength))]);
+    let stops = Stops::new(&[
+        (0.0, Color(0x00000000)),
+        (0.55, Color(0x00000000)),
+        (0.85, Color(0xff000000).with_alpha(strength * 0.45)),
+        (1.0, Color(0xff000000).with_alpha(strength)),
+    ]);
     scene.fill_shape(Shape::Round(plot, SCREEN_RADIUS), Paint::Radial { stops, center: c, rx: plot.w * 0.74, ry: plot.h * 0.86, focus: c }, 0.0, Blend::Over);
 }
 
@@ -474,11 +670,17 @@ fn screen_front(scene: &mut Scene, plot: Rect) {
 const GRID_FREQS: [f32; 10] = [20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0];
 const GRID_INK: Color = Color(0xffb8cdd6);
 
-fn freq_x(plot: Rect, f: f32, f_min: f32, f_max: f32) -> f32 { plot.x + (f / f_min).ln() / (f_max / f_min).ln() * plot.w }
+fn freq_x(plot: Rect, f: f32, f_min: f32, f_max: f32) -> f32 {
+    plot.x + (f / f_min).ln() / (f_max / f_min).ln() * plot.w
+}
 
 fn db_step(plot: Rect) -> f32 {
     let per_db = plot.h / (DB_TOP - DB_BOTTOM);
-    for s in [10.0, 20.0, 30.0] { if s * per_db >= 24.0 { return s; } }
+    for s in [10.0, 20.0, 30.0] {
+        if s * per_db >= 24.0 {
+            return s;
+        }
+    }
     45.0
 }
 
@@ -499,7 +701,9 @@ fn grid_lines(scene: &mut Scene, plot: Rect, f_min: f32, f_max: f32, db: bool, g
     }
     for f in GRID_FREQS {
         let x = freq_x(plot, f, f_min, f_max);
-        if x <= plot.x + 1.0 || x >= plot.right() - 1.0 { continue; }
+        if x <= plot.x + 1.0 || x >= plot.right() - 1.0 {
+            continue;
+        }
         let decade_line = f == 100.0 || f == 1000.0 || f == 10000.0;
         let a = if decade_line { 0.105 } else { 0.065 } * gain;
         scene.line(Point::new(x, top), Point::new(x, bottom), GRID_INK.with_alpha(a), 0.5);
@@ -516,18 +720,24 @@ fn grid_lines(scene: &mut Scene, plot: Rect, f_min: f32, f_max: f32, db: bool, g
 }
 
 fn grid_labels(scene: &mut Scene, plot: Rect, f_min: f32, f_max: f32, db: bool, ink_alpha: f32) {
-    if plot.w < 120.0 || plot.h < 48.0 { return; }
+    if plot.w < 120.0 || plot.h < 48.0 {
+        return;
+    }
     let size = if plot.h >= 260.0 && plot.w >= 520.0 { 8.5 } else { 7.0 };
     let ink = GRID_INK.with_alpha(ink_alpha);
     let y = plot.bottom() - size * 0.5 - 2.5;
     let mut last_end = f32::MIN;
     for f in GRID_FREQS {
         let x = freq_x(plot, f, f_min, f_max);
-        if x < plot.x - 0.5 || x > plot.right() { continue; }
+        if x < plot.x - 0.5 || x > plot.right() {
+            continue;
+        }
         let text = if f >= 1000.0 { format!("{}k", (f / 1000.0) as i32) } else { format!("{}", f as i32) };
         let width = text.len() as f32 * size * 0.56;
         let at = x.max(plot.x + 1.0) + 2.5;
-        if at < last_end + 3.0 || at + width > plot.right() - 3.0 { continue; }
+        if at < last_end + 3.0 || at + width > plot.right() - 3.0 {
+            continue;
+        }
         last_end = at + width;
         scene.text(Point::new(at, y), text, ink, size, false);
     }
@@ -555,7 +765,10 @@ fn grid_labels(scene: &mut Scene, plot: Rect, f_min: f32, f_max: f32, db: bool, 
 
 /// Monotone cubic (Fritsch–Carlson, harmonic tangents) through equally spaced values: rounds the
 /// polyline joints without overshooting a peak.
-struct Curve<'a> { v: &'a [f32], m: Vec<f32> }
+struct Curve<'a> {
+    v: &'a [f32],
+    m: Vec<f32>,
+}
 impl<'a> Curve<'a> {
     fn new(v: &'a [f32]) -> Self {
         let n = v.len();
@@ -563,15 +776,27 @@ impl<'a> Curve<'a> {
         for k in 0..n {
             let d0 = if k > 0 { v[k] - v[k - 1] } else { 0.0 };
             let d1 = if k + 1 < n { v[k + 1] - v[k] } else { 0.0 };
-            m[k] = if k == 0 { d1 } else if k + 1 == n { d0 } else if d0 * d1 <= 0.0 { 0.0 } else { 2.0 * d0 * d1 / (d0 + d1) };
+            m[k] = if k == 0 {
+                d1
+            } else if k + 1 == n {
+                d0
+            } else if d0 * d1 <= 0.0 {
+                0.0
+            } else {
+                2.0 * d0 * d1 / (d0 + d1)
+            };
         }
         Self { v, m }
     }
     /// `u` in column units, 0 on the first value.
     fn at(&self, u: f32) -> f32 {
         let n = self.v.len();
-        if n == 1 || !(u > 0.0) { return self.v[0]; }
-        if u >= (n - 1) as f32 { return self.v[n - 1]; }
+        if n == 1 || !(u > 0.0) {
+            return self.v[0];
+        }
+        if u >= (n - 1) as f32 {
+            return self.v[n - 1];
+        }
         let k = u as usize;
         let t = u - k as f32;
         let (t2, t3) = (t * t, t * t * t);
@@ -597,17 +822,29 @@ mod v4 {
     #[derive(Clone, Copy)]
     pub(super) struct V(float32x4_t);
     #[inline(always)]
-    pub(super) unsafe fn splat(x: f32) -> V { V(unsafe { vdupq_n_f32(x) }) }
+    pub(super) unsafe fn splat(x: f32) -> V {
+        V(unsafe { vdupq_n_f32(x) })
+    }
     #[inline(always)]
-    pub(super) unsafe fn load(p: *const f32) -> V { V(unsafe { vld1q_f32(p) }) }
+    pub(super) unsafe fn load(p: *const f32) -> V {
+        V(unsafe { vld1q_f32(p) })
+    }
     #[inline(always)]
-    pub(super) unsafe fn add(a: V, b: V) -> V { V(unsafe { vaddq_f32(a.0, b.0) }) }
+    pub(super) unsafe fn add(a: V, b: V) -> V {
+        V(unsafe { vaddq_f32(a.0, b.0) })
+    }
     #[inline(always)]
-    pub(super) unsafe fn sub(a: V, b: V) -> V { V(unsafe { vsubq_f32(a.0, b.0) }) }
+    pub(super) unsafe fn sub(a: V, b: V) -> V {
+        V(unsafe { vsubq_f32(a.0, b.0) })
+    }
     #[inline(always)]
-    pub(super) unsafe fn mul(a: V, b: V) -> V { V(unsafe { vmulq_f32(a.0, b.0) }) }
+    pub(super) unsafe fn mul(a: V, b: V) -> V {
+        V(unsafe { vmulq_f32(a.0, b.0) })
+    }
     #[inline(always)]
-    pub(super) unsafe fn max(a: V, b: V) -> V { V(unsafe { vmaxnmq_f32(a.0, b.0) }) }
+    pub(super) unsafe fn max(a: V, b: V) -> V {
+        V(unsafe { vmaxnmq_f32(a.0, b.0) })
+    }
     /// `a` where `a < b` (ordered), else `b`.
     #[inline(always)]
     pub(super) unsafe fn lt_select(a: V, b: V) -> V {
@@ -628,15 +865,25 @@ mod v4 {
     #[derive(Clone, Copy)]
     pub(super) struct V(__m128);
     #[inline(always)]
-    pub(super) unsafe fn splat(x: f32) -> V { V(unsafe { _mm_set1_ps(x) }) }
+    pub(super) unsafe fn splat(x: f32) -> V {
+        V(unsafe { _mm_set1_ps(x) })
+    }
     #[inline(always)]
-    pub(super) unsafe fn load(p: *const f32) -> V { V(unsafe { _mm_loadu_ps(p) }) }
+    pub(super) unsafe fn load(p: *const f32) -> V {
+        V(unsafe { _mm_loadu_ps(p) })
+    }
     #[inline(always)]
-    pub(super) unsafe fn add(a: V, b: V) -> V { V(unsafe { _mm_add_ps(a.0, b.0) }) }
+    pub(super) unsafe fn add(a: V, b: V) -> V {
+        V(unsafe { _mm_add_ps(a.0, b.0) })
+    }
     #[inline(always)]
-    pub(super) unsafe fn sub(a: V, b: V) -> V { V(unsafe { _mm_sub_ps(a.0, b.0) }) }
+    pub(super) unsafe fn sub(a: V, b: V) -> V {
+        V(unsafe { _mm_sub_ps(a.0, b.0) })
+    }
     #[inline(always)]
-    pub(super) unsafe fn mul(a: V, b: V) -> V { V(unsafe { _mm_mul_ps(a.0, b.0) }) }
+    pub(super) unsafe fn mul(a: V, b: V) -> V {
+        V(unsafe { _mm_mul_ps(a.0, b.0) })
+    }
     /// Rust's `max`: the non-NaN operand wins.
     #[inline(always)]
     pub(super) unsafe fn max(a: V, b: V) -> V {
@@ -664,10 +911,14 @@ fn min_dist2_scalar(lo: &[f32], hi: &[f32], k0: usize, k1: usize, i: usize, yy: 
     for k in k0..=k1 {
         let dx = k as f32 - i as f32;
         let dx2 = dx * dx;
-        if dx2 >= best { continue; }
+        if dx2 >= best {
+            continue;
+        }
         let dy = (lo[k] - yy).max(yy - hi[k]).max(0.0);
         let d2 = dx2 + dy * dy;
-        if d2 < best { best = d2; }
+        if d2 < best {
+            best = d2;
+        }
     }
     best
 }
@@ -698,7 +949,11 @@ fn min_dist2(lo: &[f32], hi: &[f32], k0: usize, k1: usize, i: usize, yy: f32, mu
                 bestv = v4::lt_select(d2, bestv);
                 k += 4;
             }
-            for x in v4::to_array(bestv) { if x < best { best = x; } }
+            for x in v4::to_array(bestv) {
+                if x < best {
+                    best = x;
+                }
+            }
         }
     }
     while k <= k1 {
@@ -707,7 +962,9 @@ fn min_dist2(lo: &[f32], hi: &[f32], k0: usize, k1: usize, i: usize, yy: f32, mu
         if dx2 < best {
             let dy = (lo[k] - yy).max(yy - hi[k]).max(0.0);
             let d2 = dx2 + dy * dy;
-            if d2 < best { best = d2; }
+            if d2 < best {
+                best = d2;
+            }
         }
         k += 1;
     }
@@ -726,7 +983,12 @@ fn trace_image(plot: Rect, st: &SpectrumSettings, curve: &Curve, n: usize, nv: u
     let step = plot.w / n as f32;
     let x_end = if nv >= n { plot.w } else { (nv as f32 - 0.5) * step };
     let colour_at_x = |x: f32| -> Color {
-        if multi { let t = (x / plot.w).clamp(0.0, 1.0); st.ramp_colour(t, f_min * (f_max / f_min).powf(t)) } else { st.trace_colour() }
+        if multi {
+            let t = (x / plot.w).clamp(0.0, 1.0);
+            st.ramp_colour(t, f_min * (f_max / f_min).powf(t))
+        } else {
+            st.trace_colour()
+        }
     };
     // Fill and bloom image. Two texels per scene unit while that stays cheap.
     let area = plot.w * plot.h;
@@ -767,11 +1029,20 @@ fn trace_image(plot: Rect, st: &SpectrumSettings, curve: &Curve, n: usize, nv: u
         // A trace lying on the floor does not glow.
         let lift = ((h as f32 - y) / (5.0 * sy)).clamp(0.0, 1.0);
         // Below Nyquist the body fades out over a few units instead of ending on a wall.
-        let edge = if !inside { 0.0 } else if nv >= n { 1.0 } else { ((x_end * sx - i as f32) / (8.0 * sx)).clamp(0.0, 1.0) };
+        let edge = if !inside {
+            0.0
+        } else if nv >= n {
+            1.0
+        } else {
+            ((x_end * sx - i as f32) / (8.0 * sx)).clamp(0.0, 1.0)
+        };
         let (k0, k1) = (i.saturating_sub(win), (i + win).min(last - 1));
         let (mut top, mut bot) = (f32::MAX, f32::MIN);
         if bloom > 0.0 && lift > 0.0 && k0 <= k1 {
-            for k in k0..=k1 { top = top.min(lo[k]); bot = bot.max(hi[k]); }
+            for k in k0..=k1 {
+                top = top.min(lo[k]);
+                bot = bot.max(hi[k]);
+            }
         }
         let g0 = (top - reach).floor().max(0.0);
         let g1 = bot + reach;
@@ -781,7 +1052,11 @@ fn trace_image(plot: Rect, st: &SpectrumSettings, curve: &Curve, n: usize, nv: u
             let yy = j as f32 + 0.5;
             let below = yy - y;
             let cov = (below + 0.5).clamp(0.0, 1.0);
-            let af = if inside { cov * alpha * edge * (row_fill[j] + 0.20 * (-below.max(0.0) / skirt).exp() * lift) } else { 0.0 };
+            let af = if inside {
+                cov * alpha * edge * (row_fill[j] + 0.20 * (-below.max(0.0) / skirt).exp() * lift)
+            } else {
+                0.0
+            };
             let mut core = 0.0;
             let mut g = 0.0;
             if yy >= g0 && yy <= g1 {
@@ -795,7 +1070,9 @@ fn trace_image(plot: Rect, st: &SpectrumSettings, curve: &Curve, n: usize, nv: u
             } else if !inside && yy > g1 {
                 break;
             }
-            if af <= 0.002 && g <= 0.002 { continue; }
+            if af <= 0.002 && g <= 0.002 {
+                continue;
+            }
             let k = 0.55 * core;
             let ch = |c: f32, hc: f32| ((c * af + (c + (hc - c) * k) * g).round().min(255.0)) as u32;
             let a = (af * 255.0).round().min(255.0) as u32;
@@ -823,7 +1100,21 @@ struct TraceKey {
 
 impl TraceKey {
     fn empty(st: &SpectrumSettings) -> Self {
-        Self { plot_w: 0, plot_h: 0, n: 0, nv: 0, columns: Vec::new(), f_min: 0, f_max: 0, style: st.style, opacity: 0, bloom: 0, palette: st.palette, standard: 0, range: st.range }
+        Self {
+            plot_w: 0,
+            plot_h: 0,
+            n: 0,
+            nv: 0,
+            columns: Vec::new(),
+            f_min: 0,
+            f_max: 0,
+            style: st.style,
+            opacity: 0,
+            bloom: 0,
+            palette: st.palette,
+            standard: 0,
+            range: st.range,
+        }
     }
     fn set(&mut self, plot: Rect, st: &SpectrumSettings, columns: &[f32], nv: usize, f_min: f32, f_max: f32) {
         self.plot_w = plot.w.to_bits();
@@ -876,7 +1167,9 @@ const TRACE_CACHE_BYTES: usize = 16 << 20;
 fn trace_cache_insert(cache: &mut TraceCache, key: TraceKey, img: Arc<Image>, tick: u64) -> bool {
     let bytes = img.px.len() * 4;
     // An image larger than the whole budget is painted and not kept.
-    if bytes > TRACE_CACHE_BYTES { return false; }
+    if bytes > TRACE_CACHE_BYTES {
+        return false;
+    }
     cache.bytes += bytes;
     cache.entries.push((key, img, tick));
     while cache.entries.len() > TRACE_CACHE_LEN || (cache.bytes > TRACE_CACHE_BYTES && cache.entries.len() > 1) {
@@ -915,10 +1208,17 @@ fn paint_trace(scene: &mut Scene, plot: Rect, st: &SpectrumSettings, columns: &[
     let step = plot.w / n as f32;
     // The trace runs edge to edge, or stops on the last column below Nyquist.
     let x_end = if nv >= n { plot.w } else { (nv as f32 - 0.5) * step };
-    if !(x_end > 0.0) { return; }
+    if !(x_end > 0.0) {
+        return;
+    }
     let curve = Curve::new(&columns[..nv]);
     let colour_at_x = |x: f32| -> Color {
-        if multi { let t = (x / plot.w).clamp(0.0, 1.0); st.ramp_colour(t, f_min * (f_max / f_min).powf(t)) } else { st.trace_colour() }
+        if multi {
+            let t = (x / plot.w).clamp(0.0, 1.0);
+            st.ramp_colour(t, f_min * (f_max / f_min).powf(t))
+        } else {
+            st.trace_colour()
+        }
     };
 
     let image = cached_trace_image(plot, st, columns, &curve, nv, f_min, f_max);
@@ -927,9 +1227,7 @@ fn paint_trace(scene: &mut Scene, plot: Rect, st: &SpectrumSettings, columns: &[
     // Vector traces: peak hold first (dimmer, thinner), then the line with a hot core.
     let count = (x_end.ceil() as usize).max(2);
     let xs = |k: usize| x_end * k as f32 / count as f32;
-    let poly = |c: &Curve| -> Vec<Point> {
-        (0..=count).map(|k| Point::new(plot.x + xs(k), plot.bottom() - y_norm(c.at(xs(k) / step - 0.5)) * plot.h)).collect()
-    };
+    let poly = |c: &Curve| -> Vec<Point> { (0..=count).map(|k| Point::new(plot.x + xs(k), plot.bottom() - y_norm(c.at(xs(k) / step - 0.5)) * plot.h)).collect() };
     if st.peak_hold {
         if let Some(hd) = hold {
             let m = nv.min(hd.len());
@@ -974,7 +1272,11 @@ fn paint_bars(scene: &mut Scene, plot: Rect, st: &SpectrumSettings, columns: &[f
         let mut pk = FLOOR_DB;
         for k in 0..group {
             m = m.max(columns[c + k]);
-            if let Some(h) = hold { if c + k < h.len() { pk = pk.max(h[c + k]); } }
+            if let Some(h) = hold {
+                if c + k < h.len() {
+                    pk = pk.max(h[c + k]);
+                }
+            }
         }
         let t = (c as f32 + group as f32 * 0.5) / n as f32;
         let col = st.ramp_colour(t, f_min * (f_max / f_min).powf(t));
@@ -993,7 +1295,12 @@ fn paint_bars(scene: &mut Scene, plot: Rect, st: &SpectrumSettings, columns: &[f
             ]);
             scene.fill_round_linear(bar, radius, stops, FRAC_PI_2);
             // Lit edge down the left side of each bar.
-            scene.fill_rect(Rect::new(x, y + radius, (bw * 0.18).max(0.5), (plot.bottom() - y - radius).max(0.0)), Color(0xffffffff).with_alpha(0.16 * alpha), Color(0xffffffff).with_alpha(0.0), true);
+            scene.fill_rect(
+                Rect::new(x, y + radius, (bw * 0.18).max(0.5), (plot.bottom() - y - radius).max(0.0)),
+                Color(0xffffffff).with_alpha(0.16 * alpha),
+                Color(0xffffffff).with_alpha(0.0),
+                true,
+            );
             if bloom > 0.0 {
                 let reach = 5.0 + 6.0 * level;
                 let halo = Rect::new(x - reach, y - reach, bw + reach * 2.0, reach * 2.6);
@@ -1003,7 +1310,9 @@ fn paint_bars(scene: &mut Scene, plot: Rect, st: &SpectrumSettings, columns: &[f
         if st.peak_hold && hold.is_some() && pk > FLOOR_DB + 1.0 && y_norm(pk) > 0.0 {
             let y = plot.bottom() - y_norm(pk) * plot.h;
             let cap = col.brighter(0.5);
-            if bloom > 0.0 { scene.glow_round(Rect::new(x - 2.5, y - 3.5, bw + 5.0, 7.0), 3.5, cap.with_alpha(0.22 * bloom.min(1.5) * alpha), 3.0, Blend::Add); }
+            if bloom > 0.0 {
+                scene.glow_round(Rect::new(x - 2.5, y - 3.5, bw + 5.0, 7.0), 3.5, cap.with_alpha(0.22 * bloom.min(1.5) * alpha), 3.0, Blend::Add);
+            }
             scene.fill_rect(Rect::new(x, y - 0.75, bw, 1.25), cap.with_alpha(alpha), cap.with_alpha(alpha), true);
         }
         c += group;
@@ -1102,8 +1411,13 @@ mod tests {
     fn curve_passes_through_values_without_overshoot() {
         let v = [0.0, 0.0, 10.0, 0.0, 0.0, 5.0, 5.0];
         let c = Curve::new(&v);
-        for (i, x) in v.iter().enumerate() { assert!((c.at(i as f32) - x).abs() < 1e-5); }
-        for k in 0..600 { let y = c.at(k as f32 * 0.01); assert!((-1e-4..=10.0001).contains(&y)); }
+        for (i, x) in v.iter().enumerate() {
+            assert!((c.at(i as f32) - x).abs() < 1e-5);
+        }
+        for k in 0..600 {
+            let y = c.at(k as f32 * 0.01);
+            assert!((-1e-4..=10.0001).contains(&y));
+        }
     }
 
     fn trace_plain(plot: Rect, st: &SpectrumSettings, cols: &[f32], nv: usize, f_min: f32, f_max: f32) -> (u32, u32, Vec<u32>) {
@@ -1126,7 +1440,11 @@ mod tests {
         st.style = SpectrumStyle::Multicolour;
         st.palette = SpectrumPalette::Range;
         let plain = |st: &SpectrumSettings, cols: &[f32], plot: Rect, nv: usize, f_min: f32, f_max: f32| trace_plain(plot, st, cols, nv, f_min, f_max);
-        TRACE_CACHE.with(|c| { let mut c = c.borrow_mut(); c.entries.clear(); c.bytes = 0; });
+        TRACE_CACHE.with(|c| {
+            let mut c = c.borrow_mut();
+            c.entries.clear();
+            c.bytes = 0;
+        });
         let first = trace_cached(plot, &st, &cols, nv, 20.0, 20000.0);
         assert_eq!((first.w, first.h, first.px.to_vec()), plain(&st, &cols, plot, nv, 20.0, 20000.0));
         assert_eq!(first.id, trace_cached(plot, &st, &cols, nv, 20.0, 20000.0).id, "same inputs must reuse the image");
@@ -1136,30 +1454,43 @@ mod tests {
             let got = trace_cached(plot, st, cols, nv, f_min, f_max);
             assert_eq!((got.w, got.h, got.px.to_vec()), plain(st, cols, plot, nv, f_min, f_max));
         };
-        let mut c2 = cols.clone(); c2[3] += 1.0;
+        let mut c2 = cols.clone();
+        c2[3] += 1.0;
         check(&st, &c2, plot, nv, 20.0, 20000.0);
-        let mut c3 = cols.clone(); c3.push(-40.0);
+        let mut c3 = cols.clone();
+        c3.push(-40.0);
         check(&st, &c3, plot, nv, 20.0, 20000.0);
         check(&st, &cols, Rect::new(10.0, 20.0, 260.0, 120.0), nv, 20.0, 20000.0);
         check(&st, &cols, Rect::new(10.0, 20.0, 240.0, 140.0), nv, 20.0, 20000.0);
         check(&st, &cols, plot, nv - 1, 20.0, 20000.0);
         check(&st, &cols, plot, nv, 30.0, 20000.0);
         check(&st, &cols, plot, nv, 20.0, 24000.0);
-        let mut s2 = st.clone(); s2.style = SpectrumStyle::Standard;
+        let mut s2 = st.clone();
+        s2.style = SpectrumStyle::Standard;
         check(&s2, &cols, plot, nv, 20.0, 20000.0);
-        let mut s3 = st.clone(); s3.opacity = 0.4;
+        let mut s3 = st.clone();
+        s3.opacity = 0.4;
         check(&s3, &cols, plot, nv, 20.0, 20000.0);
-        let mut s4 = st.clone(); s4.bloom = 0.3;
+        let mut s4 = st.clone();
+        s4.bloom = 0.3;
         check(&s4, &cols, plot, nv, 20.0, 20000.0);
-        let mut s5 = st.clone(); s5.palette = SpectrumPalette::Amber;
+        let mut s5 = st.clone();
+        s5.palette = SpectrumPalette::Amber;
         check(&s5, &cols, plot, nv, 20.0, 20000.0);
-        let mut s6 = st.clone(); s6.palette = SpectrumPalette::Accent; s6.standard = 0xff112233;
+        let mut s6 = st.clone();
+        s6.palette = SpectrumPalette::Accent;
+        s6.standard = 0xff112233;
         check(&s6, &cols, plot, nv, 20.0, 20000.0);
-        let mut s7 = st.clone(); s7.range[2] = 0xff00ff00;
+        let mut s7 = st.clone();
+        s7.range[2] = 0xff00ff00;
         check(&s7, &cols, plot, nv, 20.0, 20000.0);
         check(&st, &cols, Rect::new(10.0, 20.0, 16.0, 16.0), nv, 20.0, 20000.0);
         // After clearing the cache (a reset), the same inputs build the same pixels again.
-        TRACE_CACHE.with(|c| { let mut c = c.borrow_mut(); c.entries.clear(); c.bytes = 0; });
+        TRACE_CACHE.with(|c| {
+            let mut c = c.borrow_mut();
+            c.entries.clear();
+            c.bytes = 0;
+        });
         let fresh = trace_cached(plot, &st, &cols, nv, 20.0, 20000.0);
         assert_eq!((fresh.w, fresh.h, fresh.px.to_vec()), plain(&st, &cols, plot, nv, 20.0, 20000.0));
         assert_ne!(fresh.id, first.id);
@@ -1168,7 +1499,12 @@ mod tests {
     #[test]
     fn min_dist2_lanes_match_scalar() {
         let mut seed = 0x1234_5678u64;
-        let mut rnd = || { seed ^= seed >> 12; seed ^= seed << 25; seed ^= seed >> 27; seed.wrapping_mul(0x2545_F491_4F6C_DD1D) };
+        let mut rnd = || {
+            seed ^= seed >> 12;
+            seed ^= seed << 25;
+            seed ^= seed >> 27;
+            seed.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
         for case in 0..2000 {
             let len = 1 + (rnd() % 40) as usize;
             let mut lo = vec![0.0f32; len];
@@ -1177,12 +1513,24 @@ mod tests {
                 let (a, b) = (((rnd() % 2000) as f32) / 20.0 - 50.0, ((rnd() % 2000) as f32) / 20.0 - 50.0);
                 lo[j] = a.min(b);
                 hi[j] = a.max(b);
-                if case % 7 == 0 && rnd() % 13 == 0 { lo[j] = f32::NAN; }
-                if case % 7 == 0 && rnd() % 17 == 0 { hi[j] = f32::NAN; }
-                if case % 11 == 0 && rnd() % 19 == 0 { lo[j] = f32::INFINITY; }
-                if case % 11 == 0 && rnd() % 23 == 0 { hi[j] = f32::NEG_INFINITY; }
-                if case % 5 == 0 && rnd() % 11 == 0 { lo[j] = -0.0; }
-                if case % 5 == 0 && rnd() % 13 == 0 { hi[j] = 0.0; }
+                if case % 7 == 0 && rnd() % 13 == 0 {
+                    lo[j] = f32::NAN;
+                }
+                if case % 7 == 0 && rnd() % 17 == 0 {
+                    hi[j] = f32::NAN;
+                }
+                if case % 11 == 0 && rnd() % 19 == 0 {
+                    lo[j] = f32::INFINITY;
+                }
+                if case % 11 == 0 && rnd() % 23 == 0 {
+                    hi[j] = f32::NEG_INFINITY;
+                }
+                if case % 5 == 0 && rnd() % 11 == 0 {
+                    lo[j] = -0.0;
+                }
+                if case % 5 == 0 && rnd() % 13 == 0 {
+                    hi[j] = 0.0;
+                }
             }
             let i = (rnd() % len as u64) as usize;
             let yy = ((rnd() % 2000) as f32) / 20.0 - 50.0;
@@ -1198,7 +1546,9 @@ mod tests {
     #[test]
     fn level_curve_table_matches_level_curve() {
         let table = level_curve_table();
-        for v in 0..=255u8 { assert_eq!(table[v as usize], level_curve(v)); }
+        for v in 0..=255u8 {
+            assert_eq!(table[v as usize], level_curve(v));
+        }
     }
 
     #[test]

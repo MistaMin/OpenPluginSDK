@@ -56,7 +56,16 @@ fn set_format(unit: AudioComponentInstance, scope: u32, channels: usize, rate: f
         bits_per_channel: 32,
         reserved: 0,
     };
-    let st = unsafe { AudioUnitSetProperty(unit, AU_PROP_STREAM_FORMAT, scope, 0, (&asbd as *const AudioStreamBasicDescription).cast(), std::mem::size_of::<AudioStreamBasicDescription>() as u32) };
+    let st = unsafe {
+        AudioUnitSetProperty(
+            unit,
+            AU_PROP_STREAM_FORMAT,
+            scope,
+            0,
+            (&asbd as *const AudioStreamBasicDescription).cast(),
+            std::mem::size_of::<AudioStreamBasicDescription>() as u32,
+        )
+    };
     if st != 0 {
         return Err(format!("the unit refused a {channels}-channel float format at {rate} Hz ({st})"));
     }
@@ -108,7 +117,16 @@ pub fn render(job: &crate::render::Job, feed: &crate::render::Feed) -> Result<cr
     let source = Source { feed };
     if n_in > 0 {
         let cb = AURenderCallbackStruct { input_proc, input_proc_ref_con: (&source as *const Source).cast_mut().cast() };
-        let st = unsafe { AudioUnitSetProperty(unit, AU_PROP_SET_RENDER_CALLBACK, AU_SCOPE_INPUT, 0, (&cb as *const AURenderCallbackStruct).cast(), std::mem::size_of::<AURenderCallbackStruct>() as u32) };
+        let st = unsafe {
+            AudioUnitSetProperty(
+                unit,
+                AU_PROP_SET_RENDER_CALLBACK,
+                AU_SCOPE_INPUT,
+                0,
+                (&cb as *const AURenderCallbackStruct).cast(),
+                std::mem::size_of::<AURenderCallbackStruct>() as u32,
+            )
+        };
         if st != 0 {
             return Err(format!("cannot set the render callback ({st})"));
         }

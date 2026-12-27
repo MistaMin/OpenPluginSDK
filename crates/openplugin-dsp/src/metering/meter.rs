@@ -29,10 +29,7 @@ impl Default for VuMeter {
 impl VuMeter {
     /// A meter at rest, at 44.1 kHz until [`Self::set_sample_rate`] is called.
     pub fn new() -> Self {
-        Self {
-            sample_rate: 44100.0,
-            envelope: 0.0,
-        }
+        Self { sample_rate: 44100.0, envelope: 0.0 }
     }
 
     /// Sets the sample rate in Hz; values below 1 kHz are raised to 1 kHz.
@@ -61,11 +58,7 @@ impl VuMeter {
 
     /// Returns reading in dB (-inf to +3 dB typical scale).
     pub fn level_db(&self) -> f32 {
-        if self.envelope <= 1e-5 {
-            -100.0
-        } else {
-            20.0 * self.envelope.log10()
-        }
+        if self.envelope <= 1e-5 { -100.0 } else { 20.0 * self.envelope.log10() }
     }
 }
 
@@ -242,11 +235,7 @@ impl VuIec {
 
     /// Needle position in dB re full scale, floor -100.
     pub fn level_db(&self) -> f32 {
-        if self.y <= 1e-5 {
-            -100.0
-        } else {
-            (20.0 * self.y.log10()) as f32
-        }
+        if self.y <= 1e-5 { -100.0 } else { (20.0 * self.y.log10()) as f32 }
     }
 }
 
@@ -345,17 +334,8 @@ impl MeterBank {
     pub fn push(&mut self, input: [f32; 2], output: [f32; 2], reduction_db: f32) {
         for (channels, frame) in [(&mut self.input, input), (&mut self.output, output)] {
             for (channel, sample) in channels.iter_mut().zip(frame) {
-                let v = if sample.is_finite() {
-                    f64::from(sample).abs()
-                } else {
-                    0.0
-                };
-                channel.ppm += (v - channel.ppm)
-                    * if v > channel.ppm {
-                        self.rise
-                    } else {
-                        self.fall
-                    };
+                let v = if sample.is_finite() { f64::from(sample).abs() } else { 0.0 };
+                channel.ppm += (v - channel.ppm) * if v > channel.ppm { self.rise } else { self.fall };
                 channel.average += (v - channel.average) * self.vu;
                 channel.power += (v * v - channel.power) * self.rms_alpha;
                 if v >= channel.peak {
@@ -368,26 +348,15 @@ impl MeterBank {
                 }
             }
         }
-        let gr = if reduction_db.is_finite() {
-            f64::from(reduction_db).clamp(0.0, 120.0)
-        } else {
-            0.0
-        };
-        self.gr_fast += (gr - self.gr_fast)
-            * if gr > self.gr_fast {
-                self.rise
-            } else {
-                self.fall
-            };
+        let gr = if reduction_db.is_finite() { f64::from(reduction_db).clamp(0.0, 120.0) } else { 0.0 };
+        self.gr_fast += (gr - self.gr_fast) * if gr > self.gr_fast { self.rise } else { self.fall };
         self.gr_average += (gr - self.gr_average) * self.vu;
     }
 
     /// The current readings of both channels, in dB. Does not allocate.
     pub fn readings(&self) -> MeterReadings {
         let ppm = |x: [ChannelMeter; 2]| x.map(|channel| db(channel.ppm));
-        let vu = |x: [ChannelMeter; 2]| {
-            x.map(|channel| db(channel.average * std::f64::consts::FRAC_PI_2) + 18.0)
-        };
+        let vu = |x: [ChannelMeter; 2]| x.map(|channel| db(channel.average * std::f64::consts::FRAC_PI_2) + 18.0);
         MeterReadings {
             input_peak: self.input.map(|channel| db(channel.peak)),
             output_peak: self.output.map(|channel| db(channel.peak)),
@@ -451,20 +420,13 @@ pub fn correlation(left: &[f32], right: &[f32]) -> f32 {
 }
 
 fn db_fs(power: f64) -> f32 {
-    if power <= 1e-12 {
-        -100.0
-    } else {
-        (10.0 * power.log10()) as f32
-    }
+    if power <= 1e-12 { -100.0 } else { (10.0 * power.log10()) as f32 }
 }
 
 fn catmull(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
     let t2 = t * t;
     let t3 = t2 * t;
-    0.5 * ((2.0 * p1)
-        + (-p0 + p2) * t
-        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
-        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
+    0.5 * ((2.0 * p1) + (-p0 + p2) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
 }
 
 /// Short-term RMS, ungated integrated RMS, and a 4× cubic sample interpolator.
@@ -500,14 +462,7 @@ impl BlockLevel {
     /// not allocate.
     pub fn new(sample_rate: f32) -> Self {
         let rate = f64::from(crate::rate::effective_rate(sample_rate));
-        Self {
-            short: 0.0,
-            integrated: 0.0,
-            samples: 0,
-            alpha: 1.0 - (-1.0 / (rate * 0.4)).exp(),
-            history: [[0.0; 4]; 2],
-            true_peak: [0.0; 2],
-        }
+        Self { short: 0.0, integrated: 0.0, samples: 0, alpha: 1.0 - (-1.0 / (rate * 0.4)).exp(), history: [[0.0; 4]; 2], true_peak: [0.0; 2] }
     }
 
     /// Clears the short-term, integrated and peak values.
@@ -569,13 +524,7 @@ impl BlockLevel {
     /// Interpolated (4x cubic) peak per channel since the last reset, dBFS;
     /// -100 when below -120 dBFS.
     pub fn true_peak_db(&self) -> [f32; 2] {
-        self.true_peak.map(|peak| {
-            if peak <= 1e-6 {
-                -100.0
-            } else {
-                20.0 * peak.log10()
-            }
-        })
+        self.true_peak.map(|peak| if peak <= 1e-6 { -100.0 } else { 20.0 * peak.log10() })
     }
 }
 
@@ -621,8 +570,7 @@ mod bank_tests {
         let mut meters = MeterBank::new(48_000).unwrap();
         let amplitude = 10_f64.powf(-18.0 / 20.0);
         for n in 0..96_000 {
-            let x = (amplitude * (std::f64::consts::TAU * 1000.0 * f64::from(n) / 48_000.0).sin())
-                as f32;
+            let x = (amplitude * (std::f64::consts::TAU * 1000.0 * f64::from(n) / 48_000.0).sin()) as f32;
             meters.push([x, 0.0], [x * 0.5, 0.0], 6.0);
         }
         let readings = meters.readings();
@@ -826,8 +774,7 @@ mod vu_iec_tests {
                     } else {
                         history.copy_within(0..TAPS - 1, 1);
                         history[0] = x;
-                        (0..vu.rectifier.factor).map(|p| rectified(&taps, p, &history)).sum::<f64>()
-                            / vu.rectifier.factor as f64
+                        (0..vu.rectifier.factor).map(|p| rectified(&taps, p, &history)).sum::<f64>() / vu.rectifier.factor as f64
                     };
                     let rect = mean * (std::f64::consts::PI / (2.0 * std::f64::consts::SQRT_2));
                     y = vu.b[0] * rect + z[0];

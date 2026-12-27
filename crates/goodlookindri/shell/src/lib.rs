@@ -22,11 +22,19 @@ pub use crate::raster::Framebuffer;
 pub fn run(cfg: Config, app: Box<dyn App>) -> i32 {
     let core = crate::core::Core::new(cfg, app);
     #[cfg(windows)]
-    { return win32::run(core); }
+    {
+        return win32::run(core);
+    }
     #[cfg(target_os = "macos")]
-    { return cocoa::run(core); }
+    {
+        return cocoa::run(core);
+    }
     #[cfg(not(any(windows, target_os = "macos")))]
-    { let _ = core; eprintln!("goodlookindri-shell: no window backend for this system"); 2 }
+    {
+        let _ = core;
+        eprintln!("goodlookindri-shell: no window backend for this system");
+        2
+    }
 }
 
 /// Paints one frame without a window. `width` and `height` are logical; the buffer is

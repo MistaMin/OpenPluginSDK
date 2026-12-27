@@ -20,11 +20,7 @@ impl Default for Compressor {
 impl Compressor {
     /// A compressor at rest, at 44.1 kHz until [`Self::set_sample_rate`] is called.
     pub fn new() -> Self {
-        Self {
-            sample_rate: 44100.0,
-            envelope_db: -120.0,
-            gain_reduction_db: 0.0,
-        }
+        Self { sample_rate: 44100.0, envelope_db: -120.0, gain_reduction_db: 0.0 }
     }
 
     /// Sets the sample rate in Hz; values below 1 kHz are raised to 1 kHz.
@@ -45,17 +41,7 @@ impl Compressor {
 
     /// Process a block with threshold (dB), ratio, attack (ms), release (ms), knee (dB), makeup (dB).
     #[allow(clippy::too_many_arguments)] // public API; grouping would break callers
-    pub fn process_block(
-        &mut self,
-        io: &mut [Vec<f32>],
-        frames: usize,
-        threshold_db: f32,
-        ratio: f32,
-        attack_ms: f32,
-        release_ms: f32,
-        knee_db: f32,
-        makeup_db: f32,
-    ) {
+    pub fn process_block(&mut self, io: &mut [Vec<f32>], frames: usize, threshold_db: f32, ratio: f32, attack_ms: f32, release_ms: f32, knee_db: f32, makeup_db: f32) {
         let att_coef = (-1.0 / (attack_ms.max(0.1) * 0.001 * self.sample_rate)).exp();
         let rel_coef = (-1.0 / (release_ms.max(1.0) * 0.001 * self.sample_rate)).exp();
         let makeup_linear = 10.0_f32.powf(makeup_db / 20.0);
@@ -76,11 +62,7 @@ impl Compressor {
             }
 
             let input_db = 20.0 * max_abs.log10();
-            let coef = if input_db > self.envelope_db {
-                att_coef
-            } else {
-                rel_coef
-            };
+            let coef = if input_db > self.envelope_db { att_coef } else { rel_coef };
             self.envelope_db = input_db + coef * (self.envelope_db - input_db);
 
             // Compute target gain reduction with soft knee

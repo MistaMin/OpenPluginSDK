@@ -6,16 +6,9 @@ static PARAMS: [ParamInfo; 2] = [
     ParamInfo::new("drive", "Drive", 1.0, 10.0, 1.0, Unit::None).with_taper(Taper::Log),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.example.gain",
-    "OpenPlugin Gain",
-    "OpenGrid",
-    "1.0.0-beta.2",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://github.com/MistaMin/OpenPluginSDK")
-.with_email("contact@mistamin.com");
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.example.gain", "OpenPlugin Gain", "OpenGrid", "1.0.0-beta.2", Category::Utility, &PARAMS)
+    .with_url("https://github.com/MistaMin/OpenPluginSDK")
+    .with_email("contact@mistamin.com");
 
 pub struct GainPlugin {
     gain_db: f32,
@@ -25,11 +18,7 @@ pub struct GainPlugin {
 
 impl Default for GainPlugin {
     fn default() -> Self {
-        Self {
-            gain_db: 0.0,
-            drive: 1.0,
-            linear_gain: 1.0,
-        }
+        Self { gain_db: 0.0, drive: 1.0, linear_gain: 1.0 }
     }
 }
 

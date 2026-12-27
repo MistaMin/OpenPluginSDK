@@ -17,8 +17,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    self, AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat, ImageOrder, KeyButMask, NotifyDetail,
-    NotifyMode, WindowClass,
+    self, AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat, ImageOrder, KeyButMask, NotifyDetail, NotifyMode, WindowClass,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -215,7 +214,10 @@ impl Host {
         let (x, y) = ((slot % columns) * CELL.0, (slot / columns % rows) * CELL.1);
         // Unmanaged, so the window manager neither tiles nor decorates it.
         let aux = CreateWindowAux::new().override_redirect(1).background_pixel(0).event_mask(EventMask::KEY_PRESS | EventMask::KEY_RELEASE);
-        conn.create_window(0, parent, root, x as i16, y as i16, (CELL.0 - 10) as u16, (CELL.1 - 10) as u16, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap().check().unwrap();
+        conn.create_window(0, parent, root, x as i16, y as i16, (CELL.0 - 10) as u16, (CELL.1 - 10) as u16, 0, WindowClass::INPUT_OUTPUT, 0, &aux)
+            .unwrap()
+            .check()
+            .unwrap();
         conn.map_window(parent).unwrap().check().unwrap();
         PARENT.with(|p| p.set(parent));
         Some(Host { conn, root, parent })
@@ -235,7 +237,11 @@ impl Host {
     fn pixel(&self, window: u32, x: u32, y: u32) -> Option<u32> {
         let image = self.conn.get_image(ImageFormat::Z_PIXMAP, window, x as i16, y as i16, 1, 1, !0).ok()?.reply().ok()?;
         let bytes: [u8; 4] = image.data.get(..4)?.try_into().ok()?;
-        let word = if self.conn.setup().image_byte_order == ImageOrder::MSB_FIRST { u32::from_be_bytes(bytes) } else { u32::from_le_bytes(bytes) };
+        let word = if self.conn.setup().image_byte_order == ImageOrder::MSB_FIRST {
+            u32::from_be_bytes(bytes)
+        } else {
+            u32::from_le_bytes(bytes)
+        };
         Some(word & 0x00ff_ffff)
     }
 
@@ -759,7 +765,11 @@ fn refused_parents_and_a_lost_connection_are_survived() {
     // A second parent: the window moves there.
     let second = host.conn.generate_id().unwrap();
     let aux = CreateWindowAux::new().override_redirect(1);
-    host.conn.create_window(0, second, host.parent, 100, 100, 100, 100, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap().check().unwrap();
+    host.conn
+        .create_window(0, second, host.parent, 100, 100, 100, 100, 0, WindowClass::INPUT_OUTPUT, 0, &aux)
+        .unwrap()
+        .check()
+        .unwrap();
     host.conn.map_window(second).unwrap();
     assert!(view.attach(second));
     assert_eq!(host.conn.query_tree(window).unwrap().reply().unwrap().parent, second);

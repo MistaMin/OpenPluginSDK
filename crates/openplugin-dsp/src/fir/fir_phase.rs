@@ -70,11 +70,7 @@ pub fn linear_phase_latency(taps: usize) -> f32 {
 
 fn fft(buf: &mut [C], inverse: bool) {
     let mut planner = FftPlanner::<f64>::new();
-    let f = if inverse {
-        planner.plan_fft_inverse(buf.len())
-    } else {
-        planner.plan_fft_forward(buf.len())
-    };
+    let f = if inverse { planner.plan_fft_inverse(buf.len()) } else { planner.plan_fft_forward(buf.len()) };
     f.process(buf);
 }
 
@@ -83,16 +79,8 @@ fn fft_size_for(taps: usize) -> usize {
 }
 
 /// Samples `curve` on bins `0..=fft_size/2` as linear magnitudes.
-pub fn sample_curve(
-    curve: &[EqPoint],
-    sample_rate: f64,
-    fft_size: usize,
-) -> Result<Vec<f64>, FirError> {
-    if curve.is_empty()
-        || !(sample_rate.is_finite() && sample_rate > 0.0)
-        || fft_size < 8
-        || !fft_size.is_power_of_two()
-    {
+pub fn sample_curve(curve: &[EqPoint], sample_rate: f64, fft_size: usize) -> Result<Vec<f64>, FirError> {
+    if curve.is_empty() || !(sample_rate.is_finite() && sample_rate > 0.0) || fft_size < 8 || !fft_size.is_power_of_two() {
         return Err(FirError::BadCurve);
     }
     for (i, &(f, g)) in curve.iter().enumerate() {
@@ -128,12 +116,7 @@ pub fn sample_curve(
 /// Linear-phase FIR from an EQ curve. `taps` should be odd (an even length has
 /// a half-sample delay and a zero at Nyquist); `window` shapes the truncation
 /// (Kaiser with `beta` near 6 to 9, or Blackman, are good defaults).
-pub fn linear_phase_eq(
-    curve: &[EqPoint],
-    sample_rate: f64,
-    taps: usize,
-    window: WindowKind,
-) -> Result<Vec<f32>, FirError> {
+pub fn linear_phase_eq(curve: &[EqPoint], sample_rate: f64, taps: usize, window: WindowKind) -> Result<Vec<f32>, FirError> {
     if taps < 3 {
         return Err(FirError::TooShort);
     }
@@ -145,11 +128,7 @@ pub fn linear_phase_eq(
 
 /// Linear-phase FIR from magnitudes on bins `0..=L/2` (`mag.len() = L/2 + 1`,
 /// `L` a power of two at least `2 taps`).
-pub fn linear_phase_from_magnitude(
-    mag: &[f64],
-    taps: usize,
-    window: WindowKind,
-) -> Result<Vec<f32>, FirError> {
+pub fn linear_phase_from_magnitude(mag: &[f64], taps: usize, window: WindowKind) -> Result<Vec<f32>, FirError> {
     let l = 2 * mag.len().saturating_sub(1);
     if taps < 3 || l < 2 * taps || !l.is_power_of_two() {
         return Err(FirError::TooShort);
@@ -168,9 +147,7 @@ pub fn linear_phase_from_magnitude(
     spec[l / 2].im = 0.0;
     fft(&mut spec, true);
     let w = WindowKind::to_vec(window, taps, false);
-    let mut h: Vec<f64> = (0..taps)
-        .map(|n| spec[n].re / l as f64 * w[n] as f64)
-        .collect();
+    let mut h: Vec<f64> = (0..taps).map(|n| spec[n].re / l as f64 * w[n] as f64).collect();
     // Exact symmetry.
     for n in 0..taps / 2 {
         let a = 0.5 * (h[n] + h[taps - 1 - n]);
@@ -214,11 +191,7 @@ fn shaped(mag: &[f64], taps: usize, amount: f64) -> Result<Vec<f32>, FirError> {
     let m = (taps as f64 - 1.0) / 2.0;
     let mut s = log_min_phase(mag);
     for (k, v) in s.iter_mut().enumerate() {
-        let w = if k <= l / 2 {
-            2.0 * PI * k as f64 / l as f64
-        } else {
-            -2.0 * PI * (l - k) as f64 / l as f64
-        };
+        let w = if k <= l / 2 { 2.0 * PI * k as f64 / l as f64 } else { -2.0 * PI * (l - k) as f64 / l as f64 };
         let phase = amount * v.im - (1.0 - amount) * w * m;
         *v = C::from_polar(v.re.exp(), phase);
     }
@@ -232,30 +205,17 @@ pub fn minimum_phase_from_magnitude(mag: &[f64], taps: usize) -> Result<Vec<f32>
 }
 
 /// Blend of minimum and linear phase from magnitudes (`amount` 1 = minimum).
-pub fn mixed_phase_from_magnitude(
-    mag: &[f64],
-    taps: usize,
-    amount: f64,
-) -> Result<Vec<f32>, FirError> {
+pub fn mixed_phase_from_magnitude(mag: &[f64], taps: usize, amount: f64) -> Result<Vec<f32>, FirError> {
     shaped(mag, taps, amount)
 }
 
 /// Minimum-phase FIR from an EQ curve.
-pub fn minimum_phase_eq(
-    curve: &[EqPoint],
-    sample_rate: f64,
-    taps: usize,
-) -> Result<Vec<f32>, FirError> {
+pub fn minimum_phase_eq(curve: &[EqPoint], sample_rate: f64, taps: usize) -> Result<Vec<f32>, FirError> {
     mixed_phase_eq(curve, sample_rate, taps, 1.0)
 }
 
 /// Mixed-phase FIR from an EQ curve; delay about `(1 - amount)(taps - 1)/2`.
-pub fn mixed_phase_eq(
-    curve: &[EqPoint],
-    sample_rate: f64,
-    taps: usize,
-    amount: f64,
-) -> Result<Vec<f32>, FirError> {
+pub fn mixed_phase_eq(curve: &[EqPoint], sample_rate: f64, taps: usize, amount: f64) -> Result<Vec<f32>, FirError> {
     if taps < 2 {
         return Err(FirError::TooShort);
     }
@@ -277,10 +237,7 @@ pub fn partial_energy(taps: &[f32], n: usize) -> f64 {
 /// amplitude plus a small lift. Gain is normalised to about 1 in the passband.
 pub fn minimum_phase_from_linear(linear: &[f32]) -> Result<Vec<f32>, FirError> {
     let h: Vec<f64> = linear.iter().map(|&v| v as f64).collect();
-    Ok(minphase_from_linear_f64(&h)?
-        .into_iter()
-        .map(|v| v as f32)
-        .collect())
+    Ok(minphase_from_linear_f64(&h)?.into_iter().map(|v| v as f32).collect())
 }
 
 pub(crate) fn minphase_from_linear_f64(linear: &[f64]) -> Result<Vec<f64>, FirError> {
@@ -301,10 +258,7 @@ pub(crate) fn minphase_from_linear_f64(linear: &[f64]) -> Result<Vec<f64>, FirEr
     let amp: Vec<f64> = (0..=l / 2).map(|k| a[k].re).collect();
     let min = amp.iter().cloned().fold(f64::MAX, f64::min);
     let lift = (-min).max(0.0) * 1.05 + 1e-15;
-    let mag: Vec<f64> = amp
-        .iter()
-        .map(|&v| ((v + lift).max(0.0)).sqrt() / (1.0 + lift).sqrt())
-        .collect();
+    let mag: Vec<f64> = amp.iter().map(|&v| ((v + lift).max(0.0)).sqrt() / (1.0 + lift).sqrt()).collect();
     // The factor of a degree-M trigonometric polynomial has M + 1 taps.
     let taps = m + 1;
     let s = {

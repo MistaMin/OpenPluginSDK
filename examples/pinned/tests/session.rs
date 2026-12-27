@@ -220,7 +220,13 @@ fn lane(level: u32, offset: u32) -> Vec<Point> {
 fn expected() -> Vec<f32> {
     (0..FRAMES)
         .map(|n| {
-            let level = if n < 16 { 0.5 } else if n < 48 { 1.5 } else { 0.25 };
+            let level = if n < 16 {
+                0.5
+            } else if n < 48 {
+                1.5
+            } else {
+                0.25
+            };
             let offset = if n < 32 { 0.25 } else { -0.5 };
             -(0.5f32 * level + offset)
         })
@@ -235,7 +241,12 @@ fn the_pinned_builds_show_the_host_their_pins_in_either_order() {
     assert_eq!(a.params(), [(LEVEL_ID, "Level".to_string()), (OFFSET_ID, "Offset".to_string()), (INVERT_ID, "Invert".to_string())]);
     assert_eq!(
         b.params(),
-        [(INVERT_ID, "Invert".to_string()), (DRIVE_ID, "Drive".to_string()), (OFFSET_ID, "Offset".to_string()), (LEVEL_ID, "Level".to_string())]
+        [
+            (INVERT_ID, "Invert".to_string()),
+            (DRIVE_ID, "Drive".to_string()),
+            (OFFSET_ID, "Offset".to_string()),
+            (LEVEL_ID, "Level".to_string())
+        ]
     );
     // Value, text and the unknown id, each by the host's id.
     for host_values in [(a.value(LEVEL_ID), a.value(OFFSET_ID), a.value(INVERT_ID)), (b.value(LEVEL_ID), b.value(OFFSET_ID), b.value(INVERT_ID))] {

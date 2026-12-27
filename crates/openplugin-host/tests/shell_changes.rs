@@ -275,7 +275,11 @@ struct Flip(Arc<FlipShared>);
 
 impl openplugin_core::Plugin for Flip {
     fn info(&self) -> &'static openplugin_core::PluginInfo {
-        if self.0.renamed.load(std::sync::atomic::Ordering::SeqCst) { &shift::INFO_RENAMED } else { &shift::INFO }
+        if self.0.renamed.load(std::sync::atomic::Ordering::SeqCst) {
+            &shift::INFO_RENAMED
+        } else {
+            &shift::INFO
+        }
     }
     fn prepare(&mut self, _sample_rate: f32, _max_block: usize, _channels: usize) {}
     fn reset(&mut self) {}

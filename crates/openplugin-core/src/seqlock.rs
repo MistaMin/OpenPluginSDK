@@ -42,10 +42,7 @@ unsafe impl<T: Copy + Send> Sync for Seqlock<T> {}
 impl<T: Copy> Seqlock<T> {
     /// A seqlock holding `value`.
     pub fn new(value: T) -> Self {
-        Self {
-            seq: AtomicU64::new(0),
-            slot: UnsafeCell::new(value),
-        }
+        Self { seq: AtomicU64::new(0), slot: UnsafeCell::new(value) }
     }
 
     /// Publish `value`. The sequence only moves forward.

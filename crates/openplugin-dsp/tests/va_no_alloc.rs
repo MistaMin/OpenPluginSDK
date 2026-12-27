@@ -65,10 +65,7 @@ fn virtual_analog_does_not_allocate() {
     let mut kh = Korg35::new(48_000.0);
     kh.set_mode(Korg35Mode::HighPass);
     let mut clip = DiodeClipper::new(48_000.0);
-    let mut tree = Series::new(
-        Inverter::new(Resistor::new(1000.0)),
-        Parallel::new(Inductor::new(0.01, 48_000.0), ResistiveVoltageSource::new(50.0)),
-    );
+    let mut tree = Series::new(Inverter::new(Resistor::new(1000.0)), Parallel::new(Inductor::new(0.01, 48_000.0), ResistiveVoltageSource::new(50.0)));
     let root = SingleDiode::new(DiodeParams::D1N4148);
     let mut tape = TapeHysteresis::new(96_000.0);
     tape.set_dc_block(10.0);

@@ -22,14 +22,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 
 static PARAMS: [ParamInfo; 1] = [ParamInfo::new("level", "Level", 0.0, 1.0, 0.5, Unit::None)];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "urn:openplugin:test-state",
-    "Test State",
-    "Test",
-    "0.1.0",
-    Category::Dynamics,
-    &PARAMS,
-)
+static INFO: PluginInfo = PluginInfo::new("urn:openplugin:test-state", "Test State", "Test", "0.1.0", Category::Dynamics, &PARAMS)
     .with_url("https://example.com")
     .with_email("a@b.c");
 
@@ -284,8 +277,7 @@ fn a_block_during_a_save_passes_the_input_through() {
     IN_SAVE.store(false, Ordering::SeqCst);
     let (save, instance) = (rig.state().save as usize, rig.instance as usize);
     saver.0 = Some(std::thread::spawn(move || {
-        let save: unsafe extern "C" fn(*mut c_void, Option<StoreFn>, *mut c_void, u32, *const *const Lv2Feature) -> u32 =
-            unsafe { std::mem::transmute(save) };
+        let save: unsafe extern "C" fn(*mut c_void, Option<StoreFn>, *mut c_void, u32, *const *const Lv2Feature) -> u32 = unsafe { std::mem::transmute(save) };
         let mut saved = Store::new();
         let status = unsafe { save(instance as *mut c_void, Some(store), (&mut saved as *mut Store).cast(), 0, std::ptr::null()) };
         (status, saved)
@@ -322,8 +314,7 @@ fn with_free_wheeling_a_block_waits_for_a_save() {
     IN_SAVE.store(false, Ordering::SeqCst);
     let (save, instance) = (rig.state().save as usize, rig.instance as usize);
     saver.0 = Some(std::thread::spawn(move || {
-        let save: unsafe extern "C" fn(*mut c_void, Option<StoreFn>, *mut c_void, u32, *const *const Lv2Feature) -> u32 =
-            unsafe { std::mem::transmute(save) };
+        let save: unsafe extern "C" fn(*mut c_void, Option<StoreFn>, *mut c_void, u32, *const *const Lv2Feature) -> u32 = unsafe { std::mem::transmute(save) };
         let mut saved = Store::new();
         let status = unsafe { save(instance as *mut c_void, Some(store), (&mut saved as *mut Store).cast(), 0, std::ptr::null()) };
         (status, saved)
@@ -378,8 +369,7 @@ fn a_disconnected_free_wheeling_port_means_real_time() {
     IN_SAVE.store(false, Ordering::SeqCst);
     let (save, instance) = (rig.state().save as usize, rig.instance as usize);
     saver.0 = Some(std::thread::spawn(move || {
-        let save: unsafe extern "C" fn(*mut c_void, Option<StoreFn>, *mut c_void, u32, *const *const Lv2Feature) -> u32 =
-            unsafe { std::mem::transmute(save) };
+        let save: unsafe extern "C" fn(*mut c_void, Option<StoreFn>, *mut c_void, u32, *const *const Lv2Feature) -> u32 = unsafe { std::mem::transmute(save) };
         let mut saved = Store::new();
         unsafe { save(instance as *mut c_void, Some(store), (&mut saved as *mut Store).cast(), 0, std::ptr::null()) }
     }));

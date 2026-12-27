@@ -47,31 +47,19 @@ pub(crate) const FLUSH: f64 = 1e-30;
 
 #[inline]
 pub(crate) fn flush(v: f64) -> f64 {
-    if v.abs() < FLUSH {
-        0.0
-    } else {
-        v
-    }
+    if v.abs() < FLUSH { 0.0 } else { v }
 }
 
 #[inline]
 pub(crate) fn sanitize_in(x: f32) -> f64 {
-    if x.is_finite() {
-        f64::from(x)
-    } else {
-        0.0
-    }
+    if x.is_finite() { f64::from(x) } else { 0.0 }
 }
 
 /// `Some(y as f32)` when `y` is finite and fits in an `f32`.
 #[inline]
 pub(crate) fn finite_out(y: f64) -> Option<f32> {
     let y = flush(y);
-    if y.abs() <= f64::from(f32::MAX) {
-        Some(y as f32)
-    } else {
-        None
-    }
+    if y.abs() <= f64::from(f32::MAX) { Some(y as f32) } else { None }
 }
 
 /// Two `f64` lanes of one SVF step. Each operation is the IEEE one of
@@ -180,12 +168,7 @@ mod lane {
         }
         #[inline(always)]
         fn and(self, b: Self) -> Self {
-            Wide(unsafe {
-                vreinterpretq_f64_u64(vandq_u64(
-                    vreinterpretq_u64_f64(self.0),
-                    vreinterpretq_u64_f64(b.0),
-                ))
-            })
+            Wide(unsafe { vreinterpretq_f64_u64(vandq_u64(vreinterpretq_u64_f64(self.0), vreinterpretq_u64_f64(b.0))) })
         }
         #[inline(always)]
         fn all(self) -> bool {
@@ -236,9 +219,7 @@ mod lane {
         #[inline(always)]
         fn store_f32(v: Self::F32, s: &mut [f32], i: usize) {
             debug_assert!(i + 2 <= s.len());
-            unsafe {
-                _mm_storel_epi64(s.as_mut_ptr().add(i) as *mut __m128i, _mm_castps_si128(v))
-            }
+            unsafe { _mm_storel_epi64(s.as_mut_ptr().add(i) as *mut __m128i, _mm_castps_si128(v)) }
         }
         #[inline(always)]
         fn from_f32(v: Self::F32) -> Self {
@@ -262,12 +243,7 @@ mod lane {
         }
         #[inline(always)]
         fn abs(self) -> Self {
-            Wide(unsafe {
-                _mm_and_pd(
-                    self.0,
-                    _mm_castsi128_pd(_mm_set1_epi64x(0x7fff_ffff_ffff_ffff)),
-                )
-            })
+            Wide(unsafe { _mm_and_pd(self.0, _mm_castsi128_pd(_mm_set1_epi64x(0x7fff_ffff_ffff_ffff))) })
         }
         #[inline(always)]
         fn le(self, b: Self) -> Self {
@@ -279,9 +255,7 @@ mod lane {
         }
         #[inline(always)]
         fn select(mask: Self, yes: Self, no: Self) -> Self {
-            Wide(unsafe {
-                _mm_or_pd(_mm_and_pd(mask.0, yes.0), _mm_andnot_pd(mask.0, no.0))
-            })
+            Wide(unsafe { _mm_or_pd(_mm_and_pd(mask.0, yes.0), _mm_andnot_pd(mask.0, no.0)) })
         }
         #[inline(always)]
         fn and(self, b: Self) -> Self {
@@ -294,10 +268,7 @@ mod lane {
     }
 }
 
-#[cfg(not(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
-    all(target_arch = "x86_64", target_feature = "sse2")
-)))]
+#[cfg(not(any(all(target_arch = "aarch64", target_feature = "neon"), all(target_arch = "x86_64", target_feature = "sse2"))))]
 mod lane {
     #[derive(Clone, Copy)]
     pub(crate) struct Wide([f64; 2]);
@@ -370,9 +341,7 @@ mod lane {
         }
         #[inline(always)]
         fn select(mask: Self, yes: Self, no: Self) -> Self {
-            let s = |m: f64, y: f64, n: f64| {
-                f64::from_bits((m.to_bits() & y.to_bits()) | (!m.to_bits() & n.to_bits()))
-            };
+            let s = |m: f64, y: f64, n: f64| f64::from_bits((m.to_bits() & y.to_bits()) | (!m.to_bits() & n.to_bits()));
             Wide([s(mask.0[0], yes.0[0], no.0[0]), s(mask.0[1], yes.0[1], no.0[1])])
         }
         #[inline(always)]
@@ -399,17 +368,7 @@ fn lane_flush<L: Lane>(v: L) -> L {
 /// flush and the reset on overflow. `x` must already be finite.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn lane_step<L: Lane>(
-    x: L,
-    a1: L,
-    a2: L,
-    a3: L,
-    m0: L,
-    m1: L,
-    m2: L,
-    ic1: &mut L,
-    ic2: &mut L,
-) -> L::F32 {
+pub(crate) fn lane_step<L: Lane>(x: L, a1: L, a2: L, a3: L, m0: L, m1: L, m2: L, ic1: &mut L, ic2: &mut L) -> L::F32 {
     let c1 = *ic1;
     let c2 = *ic2;
     let v3 = x.sub(c2);
@@ -420,12 +379,7 @@ pub(crate) fn lane_step<L: Lane>(
     let y = m0.mul(x).add(m1.mul(v1)).add(m2.mul(v2));
     let ay = y.abs();
     let tiny = L::splat(FLUSH);
-    let normal = tiny
-        .le(ay)
-        .and(ay.le(L::splat(f64::from(f32::MAX))))
-        .and(tiny.le(r1.abs()))
-        .and(tiny.le(r2.abs()))
-        .all();
+    let normal = tiny.le(ay).and(ay.le(L::splat(f64::from(f32::MAX)))).and(tiny.le(r1.abs())).and(tiny.le(r2.abs())).all();
     if normal {
         *ic1 = r1;
         *ic2 = r2;
@@ -452,11 +406,7 @@ pub(crate) fn lane_step_pole<L: Lane>(x: L, g: L, s: &mut L, low_mask: L) -> L::
     let y = L::select(low_mask, lp, x.sub(lp));
     let ay = y.abs();
     let tiny = L::splat(FLUSH);
-    let normal = tiny
-        .le(ay)
-        .and(ay.le(L::splat(f64::from(f32::MAX))))
-        .and(tiny.le(r.abs()))
-        .all();
+    let normal = tiny.le(ay).and(ay.le(L::splat(f64::from(f32::MAX)))).and(tiny.le(r.abs())).all();
     if normal {
         *s = r;
         return y.to_f32();
@@ -534,17 +484,7 @@ impl Default for Svf {
 impl Svf {
     /// A pass-through filter until [`Svf::configure`] is called.
     pub fn new() -> Self {
-        Self {
-            a1: 1.0,
-            a2: 0.0,
-            a3: 0.0,
-            k: 1.0,
-            m0: 1.0,
-            m1: 0.0,
-            m2: 0.0,
-            ic1: 0.0,
-            ic2: 0.0,
-        }
+        Self { a1: 1.0, a2: 0.0, a3: 0.0, k: 1.0, m0: 1.0, m1: 0.0, m2: 0.0, ic1: 0.0, ic2: 0.0 }
     }
 
     /// Clears the state; keeps the coefficients.
@@ -660,14 +600,7 @@ mod tests {
             s.configure(SvfMode::Bell, 48_000.0, 1_000.0, 1.0, 60.0);
         }
         let c = scalar[0].lane_coeffs();
-        let (a1, a2, a3, m0, m1, m2) = (
-            LaneV::splat(c[0]),
-            LaneV::splat(c[1]),
-            LaneV::splat(c[2]),
-            LaneV::splat(c[3]),
-            LaneV::splat(c[4]),
-            LaneV::splat(c[5]),
-        );
+        let (a1, a2, a3, m0, m1, m2) = (LaneV::splat(c[0]), LaneV::splat(c[1]), LaneV::splat(c[2]), LaneV::splat(c[3]), LaneV::splat(c[4]), LaneV::splat(c[5]));
         let mut ic1 = LaneV::splat(0.0);
         let mut ic2 = LaneV::splat(0.0);
         let mut rng = 0x9e37_79b9_7f4a_7c15u64;
@@ -687,15 +620,8 @@ mod tests {
                 1003 => (1e-40, f32::NAN),
                 _ => (next(), next()),
             };
-            let clean = [
-                if x0.is_finite() { x0 } else { 0.0 },
-                if x1.is_finite() { x1 } else { 0.0 },
-            ];
-            let y = lane_step(
-                LaneV::load_f32(&clean, 0),
-                a1, a2, a3, m0, m1, m2,
-                &mut ic1, &mut ic2,
-            );
+            let clean = [if x0.is_finite() { x0 } else { 0.0 }, if x1.is_finite() { x1 } else { 0.0 }];
+            let y = lane_step(LaneV::load_f32(&clean, 0), a1, a2, a3, m0, m1, m2, &mut ic1, &mut ic2);
             let mut out = [0.0f32; 2];
             LaneV::store_f32(y, &mut out, 0);
             let old = [scalar[0].process_sample(x0), scalar[1].process_sample(x1)];

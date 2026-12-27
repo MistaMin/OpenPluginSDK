@@ -112,9 +112,8 @@ pub fn check_reset_after_write<P: Plugin>(make: impl Fn() -> P, except: &[&str],
                 return Err(format!("{} latency() is {} instead of the {latency} of a new instance", when(), used.plugin.latency()));
             }
             let got = render(&mut used, &signal, options, whole, index, &[], options.frames);
-            compare("", &expected, &got, options.tolerance).map_err(|m| {
-                format!("{} channel {}, sample {} is {} instead of the {} of a new instance", when(), m.channel, m.frame, m.got, m.expected)
-            })?;
+            compare("", &expected, &got, options.tolerance)
+                .map_err(|m| format!("{} channel {}, sample {} is {} instead of the {} of a new instance", when(), m.channel, m.frame, m.got, m.expected))?;
         }
     }
     Ok(())
@@ -126,15 +125,7 @@ fn frames_in(ms: f32, options: &DeterminismOptions) -> usize {
 
 /// Play `frames` of `signal` and set parameter `index` at each `(frame, value)` of `writes`, in
 /// order. A block ends at each of them.
-fn render<P: Plugin>(
-    rig: &mut Rig<P>,
-    signal: &Signal,
-    options: &DeterminismOptions,
-    plan: Plan,
-    index: usize,
-    writes: &[(usize, f32)],
-    frames: usize,
-) -> Vec<Vec<f32>> {
+fn render<P: Plugin>(rig: &mut Rig<P>, signal: &Signal, options: &DeterminismOptions, plan: Plan, index: usize, writes: &[(usize, f32)], frames: usize) -> Vec<Vec<f32>> {
     let mut rng = Rng::new(derive_seed(options.seed, "blocks"));
     let max_block = rig.max_block;
     // Where the block that comes next starts and ends.

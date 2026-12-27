@@ -134,12 +134,7 @@ pub struct DepopParams {
 
 impl Default for DepopParams {
     fn default() -> Self {
-        Self {
-            mode: DepopMode::Plosive,
-            sensitivity: 0.5,
-            highpass_hz: 120.0,
-            monitor: false,
-        }
+        Self { mode: DepopMode::Plosive, sensitivity: 0.5, highpass_hz: 120.0, monitor: false }
     }
 }
 
@@ -170,12 +165,7 @@ struct Slot {
     before: Option<Before>,
 }
 
-const IDLE: Slot = Slot {
-    gain: 0.0,
-    onset: 0,
-    mode: DepopMode::Plosive,
-    before: None,
-};
+const IDLE: Slot = Slot { gain: 0.0, onset: 0, mode: DepopMode::Plosive, before: None };
 
 #[derive(Clone, Copy)]
 struct Event {
@@ -197,9 +187,7 @@ impl Event {
     fn own_gain(&self, index: i64) -> f32 {
         let (fade_in, fade_out, _) = self.mode.shape();
         let rise = raised((index - self.onset + fade_in) as f64 / fade_in as f64);
-        let fall = self
-            .release
-            .map_or(1.0, |end| falling(end, fade_out, index));
+        let fall = self.release.map_or(1.0, |end| falling(end, fade_out, index));
         (rise * fall) as f32
     }
 }
@@ -217,11 +205,7 @@ fn at(index: i64) -> usize {
 /// Flushes a tiny output value to zero, below the smallest normal `f32`.
 #[inline]
 fn flush(value: f32) -> f32 {
-    if f64::from(value).abs() < FLUSH {
-        0.0
-    } else {
-        value
-    }
+    if f64::from(value).abs() < FLUSH { 0.0 } else { value }
 }
 
 struct Channel {
@@ -273,10 +257,7 @@ impl Channel {
     /// The low-rate signal through a symmetric filter centred on `index`.
     fn filtered(&self, taps: &[f64], index: i64) -> f64 {
         let half = (taps.len() / 2) as i64;
-        taps.iter()
-            .zip(index - half..)
-            .map(|(tap, i)| tap * self.low[at(i)])
-            .sum()
+        taps.iter().zip(index - half..).map(|(tap, i)| tap * self.low[at(i)]).sum()
     }
 
     /// Mean of the low-rate samples around `index`, without the middle ones and
@@ -291,11 +272,7 @@ impl Channel {
                 }
             }
         }
-        if count > 0.0 {
-            sum / count
-        } else {
-            self.low[at(index)]
-        }
+        if count > 0.0 { sum / count } else { self.low[at(index)] }
     }
 
     /// The thump at `index`, for a pulse that starts at `onset`.
@@ -303,11 +280,7 @@ impl Channel {
         let grown = ((index - onset) as f64 / FIT_GROWTH).clamp(0.0, 1.0);
         let half = FIT_FIRST + (grown * (FIT_LAST - FIT_FIRST) as f64) as i64;
         // Stay on this side of the onset: the pulse starts with a step.
-        let (first, last) = if index >= onset {
-            (onset, i64::MAX)
-        } else {
-            (i64::MIN, onset - 1)
-        };
+        let (first, last) = if index >= onset { (onset, i64::MAX) } else { (i64::MIN, onset - 1) };
         let (lo, hi) = ((index - half).max(first), (index + half).min(last));
         // First pass: each sample against the mean around it, without it.
         let mut pairs = [(0.0, 0.0); 2 * FIT_LAST as usize + 1];
@@ -321,11 +294,7 @@ impl Channel {
         let mut powers = [0.0; 7];
         let mut moments = [0.0; 4];
         for (&(value, mean), i) in pairs.iter().zip(lo..=hi) {
-            let value = if (value - mean).abs() > limit {
-                mean
-            } else {
-                value
-            };
+            let value = if (value - mean).abs() > limit { mean } else { value };
             let u = (i - index) as f64 / half as f64;
             let mut power = 1.0;
             for (p, sum) in powers.iter_mut().enumerate() {
@@ -355,10 +324,7 @@ impl Channel {
         let step = |i: i64| (self.low[at(i)] - self.low[at(i - 1)]).abs();
         let range = index - ONSET_BACK..=index + ONSET_AHEAD;
         let largest = range.clone().map(step).fold(0.0, f64::max);
-        range
-            .clone()
-            .find(|&i| step(i) >= 0.4 * largest)
-            .unwrap_or(index)
+        range.clone().find(|&i| step(i) >= 0.4 * largest).unwrap_or(index)
     }
 
     fn detect(&mut self, index: i64, params: DepopParams) {
@@ -367,20 +333,13 @@ impl Channel {
         let jump = 10.0_f64.powf((21.0 - 18.0 * sensitivity) / 10.0);
         let share = 0.7 - 0.4 * sensitivity;
         // The band at `index` is made of input up to `DETECT_LAG` away on both sides.
-        let reached = (index - DETECT_LAG..=index + DETECT_LAG)
-            .map(|i| self.level[at(i)])
-            .fold(0.0, f64::max);
+        let reached = (index - DETECT_LAG..=index + DETECT_LAG).map(|i| self.level[at(i)]).fold(0.0, f64::max);
         let floor = reached * FLOOR_FRACTION + FLUSH;
         self.heard[at(index)] = band;
-        let recent = (index - REJUMP_FAR..=index - REJUMP_NEAR)
-            .map(|i| self.heard[at(i)])
-            .fold(0.0, f64::max);
+        let recent = (index - REJUMP_FAR..=index - REJUMP_NEAR).map(|i| self.heard[at(i)]).fold(0.0, f64::max);
         let open = self.event.is_some_and(|e| e.release.is_none());
         let jump_band = band > floor.max(jump * self.running) && band > share * whole;
-        let rejump = open
-            && index - self.event.map_or(0, |e| e.onset) >= REJUMP_HOLD
-            && band > floor.max(jump.min(REJUMP) * recent)
-            && band > share * whole;
+        let rejump = open && index - self.event.map_or(0, |e| e.onset) >= REJUMP_HOLD && band > floor.max(jump.min(REJUMP) * recent) && band > share * whole;
         if index < WARM_UP {
             // The loudest, not the last: a dip in a beating bass is not its level.
             self.running = self.running.max(band);
@@ -400,28 +359,12 @@ impl Channel {
                     Some(end) => (end, old_fade_out),
                     None => (onset - new_fade_in, new_fade_in),
                 };
-                Before {
-                    end,
-                    length,
-                    mode: old.mode,
-                    onset: old.onset,
-                }
+                Before { end, length, mode: old.mode, onset: old.onset }
             });
-            let event = Event {
-                onset,
-                release: None,
-                mode,
-                quiet: 0,
-                before,
-            };
+            let event = Event { onset, release: None, mode, quiet: 0, before };
             self.events += 1;
             for i in onset - mode.shape().0..index {
-                self.slots[at(i)] = Slot {
-                    gain: event.own_gain(i),
-                    onset,
-                    mode,
-                    before,
-                };
+                self.slots[at(i)] = Slot { gain: event.own_gain(i), onset, mode, before };
             }
             self.event = Some(event);
         } else if let Some(mut event) = self.event {
@@ -432,11 +375,7 @@ impl Channel {
                 }
             } else {
                 // 6 dB under the level that opened it.
-                event.quiet = if band < floor.max(0.25 * jump * self.running) {
-                    event.quiet + 1
-                } else {
-                    0
-                };
+                event.quiet = if band < floor.max(0.25 * jump * self.running) { event.quiet + 1 } else { 0 };
                 if event.quiet >= RELEASE_HOLD {
                     event.release = Some(index);
                 } else if index - event.onset >= longest {
@@ -454,12 +393,7 @@ impl Channel {
         if self.running < FLUSH {
             self.running = 0.0;
         }
-        self.slots[at(index)] = self.event.map_or(IDLE, |event| Slot {
-            gain: event.own_gain(index),
-            onset: event.onset,
-            mode: event.mode,
-            before: event.before,
-        });
+        self.slots[at(index)] = self.event.map_or(IDLE, |event| Slot { gain: event.own_gain(index), onset: event.onset, mode: event.mode, before: event.before });
     }
 
     /// Makes the estimate of low-rate sample `index`, where the output needs it.
@@ -505,11 +439,7 @@ fn fit_at_zero(powers: &[f64; 7], mut right: [f64; 4]) -> f64 {
             right[row] -= factor * right[pivot];
         }
     }
-    if m[0][0] > 1e-12 {
-        right[0] / m[0][0]
-    } else {
-        0.0
-    }
+    if m[0][0] > 1e-12 { right[0] / m[0][0] } else { 0.0 }
 }
 
 /// Windowed-sinc low-pass of `taps.len()` (odd) points with unit gain at zero.
@@ -518,11 +448,7 @@ fn low_pass(taps: &mut [f64], cutoff: f64) {
     let mut sum = 0.0;
     for (i, tap) in taps.iter_mut().enumerate() {
         let k = i as f64 - half;
-        let sinc = if k == 0.0 {
-            2.0 * cutoff
-        } else {
-            (2.0 * PI * cutoff * k).sin() / (PI * k)
-        };
+        let sinc = if k == 0.0 { 2.0 * cutoff } else { (2.0 * PI * cutoff * k).sin() / (PI * k) };
         *tap = sinc * (0.54 + 0.46 * (PI * k / half).cos());
         sum += *tap;
     }
@@ -566,11 +492,7 @@ pub struct Depop {
 impl Depop {
     /// Allocates a processor at `sample_rate` for `channels` (at least one).
     pub fn new(sample_rate: f32, channels: usize) -> Self {
-        let sample_rate = if sample_rate.is_finite() && sample_rate >= 4000.0 {
-            f64::from(sample_rate)
-        } else {
-            48_000.0
-        };
+        let sample_rate = if sample_rate.is_finite() && sample_rate >= 4000.0 { f64::from(sample_rate) } else { 48_000.0 };
         let factor = (sample_rate / LOW_RATE_HZ).round().max(1.0) as usize;
         // Three box filters of the decimation factor: little aliases into the low band.
         let mut decimator = vec![0.0; 3 * factor - 2];
@@ -621,20 +543,11 @@ impl Depop {
     pub fn set_params(&mut self, params: DepopParams) {
         let old = self.params;
         let pick = |new: f32, old: f32, lo: f32, hi: f32| {
-            if new.is_finite() {
-                new.clamp(lo, hi)
-            } else {
-                old
-            }
+            if new.is_finite() { new.clamp(lo, hi) } else { old }
         };
         self.params = DepopParams {
             sensitivity: pick(params.sensitivity, old.sensitivity, 0.0, 1.0),
-            highpass_hz: pick(
-                params.highpass_hz,
-                old.highpass_hz,
-                MIN_DEPOP_HIGHPASS_HZ,
-                MAX_DEPOP_HIGHPASS_HZ,
-            ),
+            highpass_hz: pick(params.highpass_hz, old.highpass_hz, MIN_DEPOP_HIGHPASS_HZ, MAX_DEPOP_HIGHPASS_HZ),
             ..params
         };
     }
@@ -676,11 +589,7 @@ impl Depop {
             let write = self.time as usize & mask;
             for (n, channel) in self.channels.iter_mut().enumerate() {
                 let x = io.get(n).map_or(0.0, |c| c[frame]);
-                let x = if x.is_finite() {
-                    x.clamp(-1e6, 1e6)
-                } else {
-                    0.0
-                };
+                let x = if x.is_finite() { x.clamp(-1e6, 1e6) } else { 0.0 };
                 channel.input[write] = x;
                 channel.energy += f64::from(x) * f64::from(x);
             }
@@ -699,21 +608,9 @@ impl Depop {
             for (channel, buffer) in self.channels.iter().zip(io.iter_mut()) {
                 let x = channel.input[out as usize & mask];
                 let e = &channel.estimate;
-                let removed = cubic(
-                    [
-                        e[at(index - 1)],
-                        e[at(index)],
-                        e[at(index + 1)],
-                        e[at(index + 2)],
-                    ],
-                    part,
-                ) as f32;
+                let removed = cubic([e[at(index - 1)], e[at(index)], e[at(index + 1)], e[at(index + 2)]], part) as f32;
                 let kept = x - removed;
-                let value = if self.monitor > 0.0 {
-                    kept + self.monitor as f32 * (removed - kept)
-                } else {
-                    kept
-                };
+                let value = if self.monitor > 0.0 { kept + self.monitor as f32 * (removed - kept) } else { kept };
                 buffer[frame] = flush(value);
             }
             self.time += 1;
@@ -739,9 +636,7 @@ impl Depop {
                 .decimator
                 .iter()
                 .enumerate()
-                .map(|(back, tap)| {
-                    tap * f64::from(channel.input[(self.time as usize).wrapping_sub(back) & mask])
-                })
+                .map(|(back, tap)| tap * f64::from(channel.input[(self.time as usize).wrapping_sub(back) & mask]))
                 .sum();
             channel.low[at(newest)] = sum;
             channel.level[at(newest)] = channel.energy / factor;
@@ -795,21 +690,11 @@ mod tests {
             release: None,
             mode: DepopMode::Plosive,
             quiet: 0,
-            before: Some(Before {
-                end: 50,
-                length,
-                mode: DepopMode::Thump,
-                onset: 0,
-            }),
+            before: Some(Before { end: 50, length, mode: DepopMode::Thump, onset: 0 }),
         };
         // The old fade's tail is still removed as the old event after the new
         // onset: its estimate comes from the old mode and onset.
-        let slot = Slot {
-            gain: event.own_gain(101),
-            onset: 100,
-            mode: DepopMode::Plosive,
-            before: event.before,
-        };
+        let slot = Slot { gain: event.own_gain(101), onset: 100, mode: DepopMode::Plosive, before: event.before };
         assert_eq!(slot.gain, 1.0);
         assert_eq!(slot.before.unwrap().gain(51), falling(50, length, 51));
         assert_eq!(slot.before.unwrap().mode, DepopMode::Thump);
@@ -818,11 +703,7 @@ mod tests {
     #[test]
     fn parameters_are_clamped_and_non_finite_values_keep_the_old_ones() {
         let mut d = Depop::new(48_000.0, 1);
-        d.set_params(DepopParams {
-            sensitivity: 7.0,
-            highpass_hz: f32::NAN,
-            ..DepopParams::default()
-        });
+        d.set_params(DepopParams { sensitivity: 7.0, highpass_hz: f32::NAN, ..DepopParams::default() });
         assert_eq!(d.params().sensitivity, 1.0);
         assert_eq!(d.params().highpass_hz, 120.0);
     }

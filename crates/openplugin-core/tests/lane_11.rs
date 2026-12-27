@@ -1,25 +1,11 @@
 use openplugin_core::{AutomationLane, AutomationMode};
 
 fn assert_punched(lane: &AutomationLane) {
-    let expect = [
-        (0_u64, 0.20_f32),
-        (3008, 0.2376),
-        (3072, 0.55),
-        (3136, 0.80),
-        (48_000, 0.80),
-    ];
+    let expect = [(0_u64, 0.20_f32), (3008, 0.2376), (3072, 0.55), (3136, 0.80), (48_000, 0.80)];
     assert_eq!(lane.points().len(), expect.len());
     for &(sample, value) in &expect {
-        let got = lane
-            .points()
-            .iter()
-            .find(|point| point.0 == sample)
-            .map(|point| point.1)
-            .unwrap_or_else(|| panic!("no point at {sample}"));
-        assert!(
-            (got - value).abs() < 1e-4,
-            "point {sample} = {got}, expected {value}"
-        );
+        let got = lane.points().iter().find(|point| point.0 == sample).map(|point| point.1).unwrap_or_else(|| panic!("no point at {sample}"));
+        assert!((got - value).abs() < 1e-4, "point {sample} = {got}, expected {value}");
     }
 }
 

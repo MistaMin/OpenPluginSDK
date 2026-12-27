@@ -217,10 +217,7 @@ pub fn split_session(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
 /// Accepts an OPCH session or a bare OPST plane. A bad length returns `None`.
 pub fn decode_session(info: &PluginInfo, bytes: &[u8]) -> Option<Session> {
     if bytes.len() >= 4 && &bytes[0..4] == SNAPSHOT_MAGIC {
-        return decode_params(info, bytes).map(|values| Session {
-            values,
-            chunk: Vec::new(),
-        });
+        return decode_params(info, bytes).map(|values| Session { values, chunk: Vec::new() });
     }
     if bytes.len() < 10 || &bytes[0..4] != SESSION_MAGIC {
         return None;
@@ -240,10 +237,7 @@ pub fn decode_session(info: &PluginInfo, bytes: &[u8]) -> Option<Session> {
     if rest.len() != 4 + chunk_len {
         return None;
     }
-    Some(Session {
-        values,
-        chunk: rest[4..].to_vec(),
-    })
+    Some(Session { values, chunk: rest[4..].to_vec() })
 }
 
 /// Apply a decoded vector only after every entry has been checked: false,
@@ -333,11 +327,7 @@ impl AbCompare {
         };
         if self.on_b {
             self.b = live;
-            let next = if self.a.is_empty() {
-                self.b.clone()
-            } else {
-                self.a.clone()
-            };
+            let next = if self.a.is_empty() { self.b.clone() } else { self.a.clone() };
             if plugin.load_state(&next) {
                 self.on_b = false;
                 true
@@ -346,11 +336,7 @@ impl AbCompare {
             }
         } else {
             self.a = live;
-            let next = if self.b.is_empty() {
-                self.a.clone()
-            } else {
-                self.b.clone()
-            };
+            let next = if self.b.is_empty() { self.a.clone() } else { self.b.clone() };
             if plugin.load_state(&next) {
                 self.on_b = true;
                 true
@@ -368,14 +354,7 @@ mod tests {
 
     static PARAMS: [ParamInfo; 1] = [ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db)];
 
-    static INFO: PluginInfo = PluginInfo::new(
-        "com.example.state",
-        "State",
-        "Test",
-        "0",
-        Category::Utility,
-        &PARAMS,
-    )
+    static INFO: PluginInfo = PluginInfo::new("com.example.state", "State", "Test", "0", Category::Utility, &PARAMS)
         .with_url("https://example.com")
         .with_email("a@b.c");
 

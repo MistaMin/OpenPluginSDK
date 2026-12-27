@@ -41,9 +41,7 @@ impl Handle {
 fn block(instance: Handle) -> (u32, Vec<f32>) {
     let input = [1.0f32; 64];
     let mut out = vec![-9.0f32; 64];
-    let ran = unsafe {
-        shell::process(instance.ptr(), input.as_ptr(), input.as_ptr(), out.as_mut_ptr(), out.as_mut_ptr(), 64)
-    };
+    let ran = unsafe { shell::process(instance.ptr(), input.as_ptr(), input.as_ptr(), out.as_mut_ptr(), out.as_mut_ptr(), 64) };
     (ran, out)
 }
 
@@ -182,11 +180,7 @@ fn a_call_gives_up_after_a_bounded_wait_and_changes_nothing() {
     assert!(waited >= Duration::from_millis(1_500), "gave up early: {waited:?}");
     assert!(waited < Duration::from_secs(4), "the wait is not bounded: {waited:?}");
     let mut needed = 0u32;
-    assert_eq!(
-        unsafe { shell::save_state(a.ptr(), std::ptr::null_mut(), 0, &mut needed) },
-        0,
-        "a save that could not reach the plugin fails"
-    );
+    assert_eq!(unsafe { shell::save_state(a.ptr(), std::ptr::null_mut(), 0, &mut needed) }, 0, "a save that could not reach the plugin fails");
 
     HOLD_PROCESS.store(false, Ordering::SeqCst);
     audio.join().unwrap();
@@ -319,10 +313,6 @@ fn saves_and_loads_beside_process_never_tear() {
     let (seen_a, seen_b) = audio.join().unwrap();
     assert!(blocks.load(Ordering::SeqCst) > 0);
     assert!(seen_a + seen_b > 0, "no block ran the plugin while the states changed");
-    eprintln!(
-        "blocks {}, dry {}, state A {seen_a}, state B {seen_b}",
-        blocks.load(Ordering::SeqCst),
-        dry.load(Ordering::SeqCst)
-    );
+    eprintln!("blocks {}, dry {}, state A {seen_a}, state B {seen_b}", blocks.load(Ordering::SeqCst), dry.load(Ordering::SeqCst));
     unsafe { shell::destroy(a.ptr()) };
 }

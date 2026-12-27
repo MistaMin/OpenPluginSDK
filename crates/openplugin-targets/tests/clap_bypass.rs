@@ -36,16 +36,9 @@ static PARAMS: [ParamInfo; 2] = [
 ];
 const BYPASS_ID: u32 = 1;
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.test.bypass",
-    "Bypass Proof",
-    "OpenGrid",
-    "0.0.1",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://github.com/MistaMin/OpenPluginSDK")
-.with_email("contact@mistamin.com");
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.bypass", "Bypass Proof", "OpenGrid", "0.0.1", Category::Utility, &PARAMS)
+    .with_url("https://github.com/MistaMin/OpenPluginSDK")
+    .with_email("contact@mistamin.com");
 
 /// What the plugin saw, shared with the test.
 #[derive(Default)]
@@ -177,21 +170,12 @@ unsafe extern "C" fn list_size(list: *const clap_input_events) -> u32 {
 
 unsafe extern "C" fn list_get(list: *const clap_input_events, index: u32) -> *const clap_event_header {
     let events = unsafe { &*((*list).ctx as *const Events) };
-    events
-        .slots
-        .get(index as usize)
-        .map_or(std::ptr::null(), |slot| slot.0.as_ptr() as *const clap_event_header)
+    events.slots.get(index as usize).map_or(std::ptr::null(), |slot| slot.0.as_ptr() as *const clap_event_header)
 }
 
 fn bypass_event(time: u32, value: f64) -> Slot {
     let event = clap_event_param_value {
-        header: clap_event_header {
-            size: std::mem::size_of::<clap_event_param_value>() as u32,
-            time,
-            space_id: 0,
-            type_: EVENT_PARAM_VALUE,
-            flags: 0,
-        },
+        header: clap_event_header { size: std::mem::size_of::<clap_event_param_value>() as u32, time, space_id: 0, type_: EVENT_PARAM_VALUE, flags: 0 },
         param_id: BYPASS_ID,
         cookie: std::ptr::null_mut(),
         note_id: -1,
@@ -202,11 +186,7 @@ fn bypass_event(time: u32, value: f64) -> Slot {
     };
     let mut slot = Slot([0; 64]);
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            &event as *const _ as *const u8,
-            slot.0.as_mut_ptr(),
-            std::mem::size_of::<clap_event_param_value>(),
-        );
+        std::ptr::copy_nonoverlapping(&event as *const _ as *const u8, slot.0.as_mut_ptr(), std::mem::size_of::<clap_event_param_value>());
     }
     slot
 }
@@ -275,32 +255,14 @@ impl Host {
     /// One block with `events`.
     fn block(&mut self, events: Vec<Slot>) {
         let start = self.position;
-        let mut input: Vec<Vec<f32>> = (0..2)
-            .map(|ch| (0..BLOCK).map(|i| signal(ch, start + i)).collect())
-            .collect();
+        let mut input: Vec<Vec<f32>> = (0..2).map(|ch| (0..BLOCK).map(|i| signal(ch, start + i)).collect()).collect();
         let mut output: Vec<Vec<f32>> = vec![vec![0.0; BLOCK]; 2];
         let mut in_ptrs: Vec<*mut f32> = input.iter_mut().map(|c| c.as_mut_ptr()).collect();
         let mut out_ptrs: Vec<*mut f32> = output.iter_mut().map(|c| c.as_mut_ptr()).collect();
-        let inputs = [clap_audio_buffer {
-            data32: in_ptrs.as_mut_ptr(),
-            data64: std::ptr::null_mut(),
-            channel_count: 2,
-            latency: 0,
-            constant_mask: 0,
-        }];
-        let mut outputs = [clap_audio_buffer {
-            data32: out_ptrs.as_mut_ptr(),
-            data64: std::ptr::null_mut(),
-            channel_count: 2,
-            latency: 0,
-            constant_mask: 0,
-        }];
+        let inputs = [clap_audio_buffer { data32: in_ptrs.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: 2, latency: 0, constant_mask: 0 }];
+        let mut outputs = [clap_audio_buffer { data32: out_ptrs.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: 2, latency: 0, constant_mask: 0 }];
         let events = Events { slots: events };
-        let in_events = clap_input_events {
-            ctx: &events as *const Events as *mut c_void,
-            size: Some(list_size),
-            get: Some(list_get),
-        };
+        let in_events = clap_input_events { ctx: &events as *const Events as *mut c_void, size: Some(list_size), get: Some(list_get) };
         let process = clap_process {
             steady_time: start as i64,
             frames_count: BLOCK as u32,
@@ -335,10 +297,7 @@ impl Host {
         for (ch, channel) in self.output.iter().enumerate().take(2) {
             for (n, &got) in channel.iter().enumerate().take(end).skip(start) {
                 let want = expected(ch, n);
-                assert!(
-                    (got - want).abs() < 1e-5,
-                    "{what}: channel {ch} sample {n}: got {got}, want {want}"
-                );
+                assert!((got - want).abs() < 1e-5, "{what}: channel {ch} sample {n}: got {got}, want {want}");
             }
         }
     }
@@ -390,10 +349,7 @@ fn bypass_event_reaches_the_plugin_at_its_sample_offset() {
     host.block(vec![bypass_event(100, 1.0)]);
     let log = host.log.lock().unwrap();
     let calls = &log.bypass_calls[before..];
-    assert!(
-        calls.contains(&(true, 100)),
-        "set_host_bypass(true) after exactly 100 frames, saw {calls:?}"
-    );
+    assert!(calls.contains(&(true, 100)), "set_host_bypass(true) after exactly 100 frames, saw {calls:?}");
     drop(log);
     assert_eq!(host.param_value(BYPASS_ID), 1.0);
 }
@@ -403,11 +359,7 @@ fn bypass_event_through_params_flush_reaches_the_plugin() {
     let host = Host::new();
     let ext = host.extension::<clap_plugin_params>(c"clap.params");
     let events = Events { slots: vec![bypass_event(0, 1.0)] };
-    let in_events = clap_input_events {
-        ctx: &events as *const Events as *mut c_void,
-        size: Some(list_size),
-        get: Some(list_get),
-    };
+    let in_events = clap_input_events { ctx: &events as *const Events as *mut c_void, size: Some(list_size), get: Some(list_get) };
     unsafe { ((*ext).flush.unwrap())(host.plugin(), &in_events, std::ptr::null()) };
     assert_eq!(host.last_bypass_call(), Some(true));
     assert_eq!(host.param_value(BYPASS_ID), 1.0);

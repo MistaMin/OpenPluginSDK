@@ -15,14 +15,7 @@ static PARAMS: [ParamInfo; 3] = [
     ParamInfo::new("floor", "Floor", -60.0, 0.0, -18.0, Unit::Db),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "test.dereverb",
-    "Test Dereverb",
-    "test",
-    "0",
-    Category::Other,
-    &PARAMS,
-);
+static INFO: PluginInfo = PluginInfo::new("test.dereverb", "Test Dereverb", "test", "0", Category::Other, &PARAMS);
 
 struct Plug {
     dereverb: Dereverb,

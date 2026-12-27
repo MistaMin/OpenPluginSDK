@@ -504,7 +504,14 @@ fn the_bench_keeps_an_instrument_playing() {
         }
     }
     // 48 kHz in 64-sample blocks: 350 blocks are 0.47 s, so a note every 100 ms is 5 notes.
-    let options = bench::BenchOptions { sample_rates: vec![48_000.0], block_sizes: vec![64], channel_counts: Some(vec![2]), iterations: 300, warmup_blocks: 50, ..Default::default() };
+    let options = bench::BenchOptions {
+        sample_rates: vec![48_000.0],
+        block_sizes: vec![64],
+        channel_counts: Some(vec![2]),
+        iterations: 300,
+        warmup_blocks: 50,
+        ..Default::default()
+    };
     bench::bench(|| Synth, &options);
     assert_eq!(NOTES.load(Ordering::Relaxed), 5);
 }

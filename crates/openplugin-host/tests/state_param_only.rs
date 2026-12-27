@@ -10,21 +10,11 @@ use std::thread;
 use openplugin_core::{Category, ParamInfo, Plugin, PluginInfo, Unit};
 use openplugin_host::HostSession;
 
-static PARAMS: [ParamInfo; 2] = [
-    ParamInfo::new("gain", "Gain", -24.0, 24.0, -6.0, Unit::Db),
-    ParamInfo::new("mix", "Mix", 0.0, 1.0, 1.0, Unit::None),
-];
+static PARAMS: [ParamInfo; 2] = [ParamInfo::new("gain", "Gain", -24.0, 24.0, -6.0, Unit::Db), ParamInfo::new("mix", "Mix", 0.0, 1.0, 1.0, Unit::None)];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.example.param-only",
-    "Param Only",
-    "Test",
-    "0.1.0",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://example.com")
-.with_email("a@b.c");
+static INFO: PluginInfo = PluginInfo::new("com.example.param-only", "Param Only", "Test", "0.1.0", Category::Utility, &PARAMS)
+    .with_url("https://example.com")
+    .with_email("a@b.c");
 
 /// Gain and mix. With `chunk` set it also owns a tag the parameters do not
 /// hold, saved through `save_state`. `declared` is its
@@ -234,9 +224,7 @@ fn chunk_plugin_state_calls_during_playback_stay_sound() {
 
 /// Small deterministic generator; no dependency.
 fn next(state: &mut u64) -> u64 {
-    *state = state
-        .wrapping_mul(6_364_136_223_846_793_005)
-        .wrapping_add(1_442_695_040_888_963_407);
+    *state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
     *state >> 33
 }
 

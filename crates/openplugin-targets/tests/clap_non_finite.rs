@@ -18,13 +18,8 @@ fn non_finite_input_reads_as_silence() {
     let mut main_ptrs = [main.as_ptr().cast_mut(); 2];
     let mut side_ptrs = [side.as_ptr().cast_mut(); 2];
     let mut out_ptrs = out.each_mut().map(|c| c.as_mut_ptr());
-    let buffer = |channels: &mut [*mut f32; 2]| clap_audio_buffer {
-        data32: channels.as_mut_ptr(),
-        data64: std::ptr::null_mut(),
-        channel_count: 2,
-        latency: 0,
-        constant_mask: 0,
-    };
+    let buffer =
+        |channels: &mut [*mut f32; 2]| clap_audio_buffer { data32: channels.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: 2, latency: 0, constant_mask: 0 };
     let inputs = [buffer(&mut main_ptrs), buffer(&mut side_ptrs)];
     let mut output = buffer(&mut out_ptrs);
     let block = clap_process {

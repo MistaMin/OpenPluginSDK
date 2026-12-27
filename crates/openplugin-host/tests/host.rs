@@ -37,11 +37,7 @@ struct Wire {
 
 impl Default for Wire {
     fn default() -> Self {
-        Self {
-            db: 0.0,
-            linear: 1.0,
-            offline: false,
-        }
+        Self { db: 0.0, linear: 1.0, offline: false }
     }
 }
 
@@ -52,16 +48,9 @@ static PARAMS: [ParamInfo; 2] = [
 static PRESET_FLAT: [f32; 2] = [0.0, 0.0];
 static PRESET_HOT: [f32; 2] = [6.0, 2.0];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.example.wire",
-    "Wire",
-    "Test",
-    "0",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://example.com")
-.with_email("a@b.c");
+static INFO: PluginInfo = PluginInfo::new("com.example.wire", "Wire", "Test", "0", Category::Utility, &PARAMS)
+    .with_url("https://example.com")
+    .with_email("a@b.c");
 
 impl Plugin for Wire {
     fn info(&self) -> &'static PluginInfo {
@@ -197,29 +186,13 @@ fn host_drives_the_session_and_process_does_not_allocate() {
 
     let before = ALLOC_COUNT.load(Ordering::SeqCst);
     assert!(plugin.store_param(0, 3.0));
-    assert_eq!(
-        ALLOC_COUNT.load(Ordering::SeqCst),
-        before,
-        "store_param allocated"
-    );
+    assert_eq!(ALLOC_COUNT.load(Ordering::SeqCst), before, "store_param allocated");
     let before = ALLOC_COUNT.load(Ordering::SeqCst);
     assert!(plugin.process_stereo(&mut left, &mut right));
-    assert_eq!(
-        ALLOC_COUNT.load(Ordering::SeqCst),
-        before,
-        "process_stereo allocated"
-    );
+    assert_eq!(ALLOC_COUNT.load(Ordering::SeqCst), before, "process_stereo allocated");
     let before = ALLOC_COUNT.load(Ordering::SeqCst);
     assert!(plugin.process_stereo(&mut left, &mut right));
-    assert_eq!(
-        ALLOC_COUNT.load(Ordering::SeqCst),
-        before,
-        "idle process_stereo allocated"
-    );
+    assert_eq!(ALLOC_COUNT.load(Ordering::SeqCst), before, "idle process_stereo allocated");
     let _meters = plugin.meters();
-    assert_eq!(
-        ALLOC_COUNT.load(Ordering::SeqCst),
-        before,
-        "meters allocated"
-    );
+    assert_eq!(ALLOC_COUNT.load(Ordering::SeqCst), before, "meters allocated");
 }

@@ -399,7 +399,13 @@ fn diode_clipper_wdf_matches_implicit_reference() {
     // Stated tolerances against the continuous circuit (max error over peak):
     // 2.5 % at 192 kHz, 5.5 % at 96 kHz, 11 % at 48 kHz, worst case (hard-driven) included.
     for (freq, amp, fs, rel) in table {
-        let tol = if fs >= 192_000.0 { 0.025 } else if fs >= 96_000.0 { 0.055 } else { 0.11 };
+        let tol = if fs >= 192_000.0 {
+            0.025
+        } else if fs >= 96_000.0 {
+            0.055
+        } else {
+            0.11
+        };
         assert!(rel < tol, "{freq} Hz {amp} V @ {fs}: {rel}");
     }
 }

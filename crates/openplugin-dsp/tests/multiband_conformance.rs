@@ -20,14 +20,7 @@ static PARAMS: [ParamInfo; 6] = [
     ParamInfo::new("bypass_high", "Bypass high", 0.0, 1.0, 0.0, Unit::Toggle),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "test.multiband",
-    "Test Multiband",
-    "test",
-    "0",
-    Category::Dynamics,
-    &PARAMS,
-);
+static INFO: PluginInfo = PluginInfo::new("test.multiband", "Test Multiband", "test", "0", Category::Dynamics, &PARAMS);
 
 struct Multiband {
     mb: MultibandCompressor,
@@ -52,10 +45,7 @@ impl Multiband {
         let v = self.values;
         self.mb.set_crossovers(&[v[0], v[1]]);
         for b in 0..3 {
-            self.mb.set_band_params(
-                b,
-                DynamicsParams { threshold_db: v[2], ratio: v[3], knee_db: 6.0, ..DynamicsParams::default() },
-            );
+            self.mb.set_band_params(b, DynamicsParams { threshold_db: v[2], ratio: v[3], knee_db: 6.0, ..DynamicsParams::default() });
             self.mb.set_band_solo(b, v[4] >= 0.5 && b == 1);
         }
         self.mb.set_band_bypass(2, v[5] >= 0.5);

@@ -234,20 +234,7 @@ pub(super) fn create_with(
     }
     scale.set(pixels_per_point(view.as_ref()));
     let known = view.size();
-    let mut gui = Gui {
-        host,
-        host_gui,
-        timers,
-        timer,
-        fds: std::ptr::null(),
-        fd: None,
-        scale,
-        known,
-        pumping: false,
-        closing: false,
-        pending: None,
-        view,
-    };
+    let mut gui = Gui { host, host_gui, timers, timer, fds: std::ptr::null(), fd: None, scale, known, pumping: false, closing: false, pending: None, view };
     // A host that watches descriptors gets input to the view at once; the
     // timer alone still drives it at 30 Hz.
     let fd = gui.view.fd();
@@ -515,24 +502,23 @@ mod tests {
 
     static PARAMS: [ParamInfo; 1] = [ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db)];
 
-    static INFO: PluginInfo = PluginInfo::new(
-        "com.opengrid.test.x11gui",
-        "X11 Gui",
-        "OpenGrid",
-        "0.1.0",
-        Category::Utility,
-        &PARAMS,
-    )
-    .with_url("https://github.com/MistaMin/OpenPluginSDK")
-    .with_email("contact@mistamin.com")
-    .with_editor(true);
+    static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.x11gui", "X11 Gui", "OpenGrid", "0.1.0", Category::Utility, &PARAMS)
+        .with_url("https://github.com/MistaMin/OpenPluginSDK")
+        .with_email("contact@mistamin.com")
+        .with_editor(true);
 
     impl Plugin for Quiet {
-        fn info(&self) -> &'static PluginInfo { &INFO }
+        fn info(&self) -> &'static PluginInfo {
+            &INFO
+        }
         fn prepare(&mut self, _: f32, _: usize, _: usize) {}
         fn reset(&mut self) {}
-        fn set_param(&mut self, _: &str, _: f32) -> bool { false }
-        fn param(&self, _: &str) -> Option<f32> { None }
+        fn set_param(&mut self, _: &str, _: f32) -> bool {
+            false
+        }
+        fn param(&self, _: &str) -> Option<f32> {
+            None
+        }
         fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
     }
 
@@ -625,17 +611,10 @@ mod tests {
         true
     }
 
-    static HOST_TIMERS: clap_host_timer_support =
-        clap_host_timer_support { register_timer: Some(register_timer), unregister_timer: Some(unregister_timer) };
-    static HOST_FDS: clap_host_posix_fd_support =
-        clap_host_posix_fd_support { register_fd: Some(register_fd), modify_fd: None, unregister_fd: Some(unregister_fd) };
-    static HOST_GUI: clap_host_gui = clap_host_gui {
-        resize_hints_changed: None,
-        request_resize: Some(host_request_resize),
-        request_show: None,
-        request_hide: None,
-        closed: None,
-    };
+    static HOST_TIMERS: clap_host_timer_support = clap_host_timer_support { register_timer: Some(register_timer), unregister_timer: Some(unregister_timer) };
+    static HOST_FDS: clap_host_posix_fd_support = clap_host_posix_fd_support { register_fd: Some(register_fd), modify_fd: None, unregister_fd: Some(unregister_fd) };
+    static HOST_GUI: clap_host_gui =
+        clap_host_gui { resize_hints_changed: None, request_resize: Some(host_request_resize), request_show: None, request_hide: None, closed: None };
 
     unsafe extern "C" fn fake_extension(host: *const clap_host, id: *const c_char) -> *const c_void {
         let this = fake(host);

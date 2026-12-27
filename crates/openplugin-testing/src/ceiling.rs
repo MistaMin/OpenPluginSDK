@@ -61,12 +61,7 @@ const BLOCK: usize = 512;
 /// - `TruePeakMeter` reads the first tone 0.11 dB too high, so it needs a tolerance of at least
 ///   0.11 dB. Close to half the rate it reads up to 2.8 dB too low, so a pass there proves
 ///   little, and from 192 kHz on it reads the sample peak.
-pub fn check_ceiling<P: Plugin>(
-    make: impl Fn() -> P,
-    ceiling_id: &str,
-    tolerance_db: f32,
-    peak: impl Fn(&[f32], f32) -> f32,
-) -> Result<(), String> {
+pub fn check_ceiling<P: Plugin>(make: impl Fn() -> P, ceiling_id: &str, tolerance_db: f32, peak: impl Fn(&[f32], f32) -> f32) -> Result<(), String> {
     let plugin = make();
     let Some(p) = plugin.info().params.iter().find(|p| p.id == ceiling_id) else {
         return Err(format!("{ceiling_id:?} is not a parameter"));

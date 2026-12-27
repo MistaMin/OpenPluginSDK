@@ -8,7 +8,9 @@ use std::f32::consts::PI;
 use std::time::Instant;
 
 use goodlookindri::color::Color;
-use goodlookindri::knob3d::{preset, render, style_model, STYLE_CODES, Angular, KnobBake, KnobCache, KnobModel, Material, Plan, Pointer, Rig, Segment, Shape, Sprite, PRESETS};
+use goodlookindri::knob3d::{
+    preset, render, style_model, STYLE_CODES, Angular, KnobBake, KnobCache, KnobModel, Material, Plan, Pointer, Rig, Segment, Shape, Sprite, PRESETS,
+};
 
 const COL: usize = 640;
 const ROW: usize = 190;
@@ -130,19 +132,31 @@ fn modifiers() -> Vec<KnobModel> {
         // dot pointer
         puck(black).with_pointer(Pointer::dot(0.58, 0.2, 0.02, Material::white_paint())),
         // raised ridge pointer
-        puck(black).with_pointer(Pointer::ridge(0.0, 0.8, 0.14, 0.08, black)).with_mark(Pointer::line(0.3, 0.76, 0.04, Material::white_paint())),
+        puck(black)
+            .with_pointer(Pointer::ridge(0.0, 0.8, 0.14, 0.08, black))
+            .with_mark(Pointer::line(0.3, 0.76, 0.04, Material::white_paint())),
         // recessed insert disc
         puck(alu).with_insert(0.56, 0.06, Material::gloss(0.75, 0.12, 0.10)).with_pointer(Pointer::line(0.6, 0.9, 0.06, Material::ink())),
         // stepped two-tier body
         KnobModel::two_tier(0.34, 0.55, 0.80, black, alu).with_pointer(Pointer::line(0.1, 0.52, 0.06, Material::ink())),
         // hexagon
-        puck(black).with_plan(Plan::Polygon { sides: 6, rounding: 0.15 }).with_pointer(Pointer::line(0.3, 0.76, 0.07, Material::white_paint())),
+        puck(black)
+            .with_plan(Plan::Polygon { sides: 6, rounding: 0.15 })
+            .with_pointer(Pointer::line(0.3, 0.76, 0.07, Material::white_paint())),
         // octagon
         puck(alu).with_plan(Plan::Polygon { sides: 8, rounding: 0.1 }).with_pointer(Pointer::line(0.3, 0.8, 0.07, Material::ink())),
         // rounded square
-        puck(black).with_plan(Plan::Polygon { sides: 4, rounding: 0.35 }).with_pointer(Pointer::line(0.2, 0.62, 0.07, Material::white_paint())),
+        puck(black)
+            .with_plan(Plan::Polygon { sides: 4, rounding: 0.35 })
+            .with_pointer(Pointer::line(0.2, 0.62, 0.07, Material::white_paint())),
         // set screw in the wall, here under a knurled grip
-        puck(alu).with_angular(Angular::knurl(30, 0.03, 0.86)).with_set_screw(0.45 * PI, 0.34, 0.13).with_pointer(Pointer::groove(0.3, 0.84, 0.07, 0.015, Material::ink())),
+        puck(alu).with_angular(Angular::knurl(30, 0.03, 0.86)).with_set_screw(0.45 * PI, 0.34, 0.13).with_pointer(Pointer::groove(
+            0.3,
+            0.84,
+            0.07,
+            0.015,
+            Material::ink(),
+        )),
     ]
 }
 
@@ -247,7 +261,11 @@ fn angles(out: &str, radius: f32, pick: &[String]) {
     let (rig, cache, dark) = (Rig::studio(), KnobCache::global(), Color(FLOORS[2]));
     for (i, code) in codes.iter().enumerate() {
         // a preset name wins only where it is not also a style alias in the catalogue
-        let model = if pick.is_empty() && i < STYLE_CODES.len() { style_model(code) } else { preset(code).or_else(|| style_model(code)) };
+        let model = if pick.is_empty() && i < STYLE_CODES.len() {
+            style_model(code)
+        } else {
+            preset(code).or_else(|| style_model(code))
+        };
         let Some(model) = model else {
             eprintln!("unknown knob {code}");
             continue;

@@ -1,4 +1,9 @@
-use goodlookindri::{color::Color, design::*, draw, gallery, knob3d, looks, scene::{Cmd, Point, Scene}};
+use goodlookindri::{
+    color::Color,
+    design::*,
+    draw, gallery, knob3d, looks,
+    scene::{Cmd, Point, Scene},
+};
 
 fn drawing(code: &str, mode: KnobMode) -> Scene {
     let mut scene = Scene::new();
@@ -20,8 +25,12 @@ fn prefixes_roundtrip_and_validate() {
     }
     assert_eq!(parse_style("flat"), (KnobMode::Flat, "Brit"));
     assert!(looks::valid_look(&looks::Look {
-        parameter: "gain".into(), choice: "one".into(), style: "lit_Mtl".into(),
-        colour: String::new(), faceplate: String::new(), plate: String::new(),
+        parameter: "gain".into(),
+        choice: "one".into(),
+        style: "lit_Mtl".into(),
+        colour: String::new(),
+        faceplate: String::new(),
+        plate: String::new(),
     }));
     for code in knob3d::PRESETS {
         assert!(find_style(&format!("lit_{code}")).is_some());
@@ -45,9 +54,14 @@ fn lit_image_identity_and_placement() {
     let a = drawing("lit_Mtl", KnobMode::Classic);
     let b = drawing("Mtl", KnobMode::Lit);
     assert_eq!(a.cmds, b.cmds);
-    let images: Vec<_> = a.cmds.iter().filter_map(|cmd| match cmd {
-        Cmd::Image { img, dest, opacity } => Some((img, dest, opacity)), _ => None,
-    }).collect();
+    let images: Vec<_> = a
+        .cmds
+        .iter()
+        .filter_map(|cmd| match cmd {
+            Cmd::Image { img, dest, opacity } => Some((img, dest, opacity)),
+            _ => None,
+        })
+        .collect();
     assert_eq!(images.len(), 1);
     let (img, dest, opacity) = images[0];
     let sprite = knob3d::KnobCache::global().get(&knob3d::style_model("Mtl").unwrap(), &knob3d::Rig::studio(), 36.0, 0.4, Color(0xffc96f4a), Color(0xff808080));
@@ -67,11 +81,14 @@ fn every_physical_style_has_its_own_lit_model() {
         assert!(find_style(code).is_some(), "{code}");
         assert!(knob3d::style_model(code).is_none(), "{code}");
     }
-    let sprites: Vec<_> = knob3d::STYLE_CODES.iter().map(|code| {
-        assert!(find_style(code).is_some(), "{code}");
-        let model = knob3d::style_model(code).unwrap_or_else(|| panic!("{code} has no lit model"));
-        knob3d::render(&model, &knob3d::Rig::studio(), 40.0, 0.4, Color(0xffc96f4a))
-    }).collect();
+    let sprites: Vec<_> = knob3d::STYLE_CODES
+        .iter()
+        .map(|code| {
+            assert!(find_style(code).is_some(), "{code}");
+            let model = knob3d::style_model(code).unwrap_or_else(|| panic!("{code} has no lit model"));
+            knob3d::render(&model, &knob3d::Rig::studio(), 40.0, 0.4, Color(0xffc96f4a))
+        })
+        .collect();
     for i in 0..sprites.len() {
         for j in 0..i {
             assert!(sprites[i].px != sprites[j].px, "{} and {} look the same", knob3d::STYLE_CODES[i], knob3d::STYLE_CODES[j]);

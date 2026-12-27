@@ -146,7 +146,19 @@ pub fn paint_page_mode(scene: &mut Scene, page: usize, mode: KnobMode, glow: boo
                     switches::draw_toggle(scene, Rect::new(ox + 400.0 + i as f32 * 70.0, 130.0, 40.0, 70.0), true, *st, Color(0xfff2a31b));
                     switches::draw_toggle_at(scene, Rect::new(ox + 400.0 + i as f32 * 70.0, 205.0, 40.0, 70.0), [-1.0, 0.0, 0.45][i], *st, Color(0xfff2a31b));
                 }
-                for (i, st) in [PushStyle::Square, PushStyle::Round, PushStyle::Dome, PushStyle::Chamfer, PushStyle::Neon, PushStyle::Flat, PushStyle::Arcade, PushStyle::Pill].iter().enumerate() {
+                for (i, st) in [
+                    PushStyle::Square,
+                    PushStyle::Round,
+                    PushStyle::Dome,
+                    PushStyle::Chamfer,
+                    PushStyle::Neon,
+                    PushStyle::Flat,
+                    PushStyle::Arcade,
+                    PushStyle::Pill,
+                ]
+                .iter()
+                .enumerate()
+                {
                     let cell = |row: f32| Rect::new(ox + 30.0 + (i % 4) as f32 * 92.0, 200.0 + row * 46.0 + (i / 4) as f32 * 92.0, 80.0, 34.0);
                     switches::draw_push(scene, cell(0.0), "KEY", *st, Color(0xff3f6fd0), true, false, glow);
                     switches::draw_push(scene, cell(1.0), "KEY", *st, Color(0xff3f6fd0), false, false, glow);
@@ -165,7 +177,16 @@ pub fn paint_page_mode(scene: &mut Scene, page: usize, mode: KnobMode, glow: boo
             }
             // Lower half: pressed states, key banks in the other styles and more colours, on a
             // dark blue anodised plate and a cream one.
-            const PUSH: [PushStyle; 8] = [PushStyle::Square, PushStyle::Round, PushStyle::Dome, PushStyle::Chamfer, PushStyle::Neon, PushStyle::Flat, PushStyle::Arcade, PushStyle::Pill];
+            const PUSH: [PushStyle; 8] = [
+                PushStyle::Square,
+                PushStyle::Round,
+                PushStyle::Dome,
+                PushStyle::Chamfer,
+                PushStyle::Neon,
+                PushStyle::Flat,
+                PushStyle::Arcade,
+                PushStyle::Pill,
+            ];
             for (ox, top, bottom, finish) in [
                 (8.0f32, 0xff24397fu32, 0xff182a63u32, crate::hardware::FINISH_ANODISED),
                 (648.0, 0xfff6efd9, 0xffe4dbbd, crate::hardware::FINISH_FLAT),
@@ -178,11 +199,25 @@ pub fn paint_page_mode(scene: &mut Scene, page: usize, mode: KnobMode, glow: boo
                     switches::draw_push(scene, Rect::new(x, oy + 62.0, 62.0, 30.0), "OFF", *st, Color(0xffe8452c), false, true, glow);
                 }
                 switches::draw_key_bank(scene, Rect::new(ox + 24.0, oy + 110.0, 250.0, 30.0), &["LO", "MID", "HI"], 0, PushStyle::Flat, Color(0xff5be85a), glow);
-                switches::draw_key_bank(scene, Rect::new(ox + 300.0, oy + 110.0, 292.0, 30.0), &["2:1", "4:1", "8:1", "20:1"], 1, PushStyle::Pill, Color(0xffffb02e), glow);
+                switches::draw_key_bank(
+                    scene,
+                    Rect::new(ox + 300.0, oy + 110.0, 292.0, 30.0),
+                    &["2:1", "4:1", "8:1", "20:1"],
+                    1,
+                    PushStyle::Pill,
+                    Color(0xffffb02e),
+                    glow,
+                );
                 switches::draw_key_bank(scene, Rect::new(ox + 22.0, oy + 156.0, 254.0, 32.0), &["A", "B", "C"], 2, PushStyle::Neon, Color(0xffff4fd8), glow);
                 switches::draw_key_bank(scene, Rect::new(ox + 300.0, oy + 154.0, 292.0, 36.0), &["1", "2", "3", "4", "5"], 3, PushStyle::Dome, Color(0xff39f2ff), glow);
                 for (i, icon) in [Icon::Battery, Icon::Warning, Icon::ArrowLeft, Icon::ArrowRight, Icon::Beam, Icon::Temp].iter().enumerate() {
-                    retro::draw_icon_lamp(scene, Rect::new(ox + 24.0 + i as f32 * 46.0, oy + 216.0, 36.0, 36.0), *icon, [Color(0xff39f2ff), Color(0xffff3b4a), Color(0xff5be85a)][i % 3], i % 2 == 0);
+                    retro::draw_icon_lamp(
+                        scene,
+                        Rect::new(ox + 24.0 + i as f32 * 46.0, oy + 216.0, 36.0, 36.0),
+                        *icon,
+                        [Color(0xff39f2ff), Color(0xffff3b4a), Color(0xff5be85a)][i % 3],
+                        i % 2 == 0,
+                    );
                 }
                 switches::draw_rocker(scene, Rect::new(ox + 312.0, oy + 216.0, 70.0, 36.0), true, Color(0xffffb02e), RockerStyle::Lamp, true, glow);
                 switches::draw_rocker(scene, Rect::new(ox + 398.0, oy + 216.0, 70.0, 36.0), true, Color(0xff39f2ff), RockerStyle::Neon, true, glow);
@@ -255,14 +290,18 @@ fn paint_spectrum_page(scene: &mut Scene) {
         }
     }
     // The trace is the newest row, with the noise floor averaged over a few rows.
-    let cols: Vec<f32> = (0..n).map(|c| {
-        let f = (c as f32 + 0.5) / n as f32;
-        (0..4).map(|k| demo_level(f, 2.0, c as u32, 900 + k)).sum::<f32>() / 4.0
-    }).collect();
-    let hold: Vec<f32> = (0..n).map(|c| {
-        let f = (c as f32 + 0.5) / n as f32;
-        (0..10).map(|a| demo_level(f, a as f32 * 3.0, c as u32, 950)).fold(-120.0f32, f32::max).min(0.0) + 2.0
-    }).collect();
+    let cols: Vec<f32> = (0..n)
+        .map(|c| {
+            let f = (c as f32 + 0.5) / n as f32;
+            (0..4).map(|k| demo_level(f, 2.0, c as u32, 900 + k)).sum::<f32>() / 4.0
+        })
+        .collect();
+    let hold: Vec<f32> = (0..n)
+        .map(|c| {
+            let f = (c as f32 + 0.5) / n as f32;
+            (0..10).map(|a| demo_level(f, a as f32 * 3.0, c as u32, 950)).fold(-120.0f32, f32::max).min(0.0) + 2.0
+        })
+        .collect();
     for (i, look) in looks.iter().enumerate() {
         let col = (i % 3) as f32;
         let row = (i / 3) as f32;
@@ -279,8 +318,15 @@ fn paint_spectrum_page(scene: &mut Scene) {
         let plot = Rect::new(plot.x, plot.y, plot.w, (plot.h - 16.0).max(0.0));
         let shown: Vec<f32> = if look.2 > 0 {
             // A plain moving average stands in for the analyser's fractional-octave smoothing.
-            (0..n).map(|c| { let (a, b) = (c.saturating_sub(4), (c + 4).min(n - 1)); cols[a..=b].iter().sum::<f32>() / (b - a + 1) as f32 }).collect()
-        } else { cols.clone() };
+            (0..n)
+                .map(|c| {
+                    let (a, b) = (c.saturating_sub(4), (c + 4).min(n - 1));
+                    cols[a..=b].iter().sum::<f32>() / (b - a + 1) as f32
+                })
+                .collect()
+        } else {
+            cols.clone()
+        };
         spectrum_draw::SpectrumView::paint_columns(scene, plot, &settings, &shown, Some(&hold), Some(&gram), 20.0, 30000.0, 48000.0);
         scene.text(Point::new(cell.center().x, cell.bottom() - 12.0), look.0, Color(0xff9fb0b8), 10.0, true);
     }
@@ -294,7 +340,9 @@ pub fn every_style_draws_mode(mode: KnobMode) -> bool {
     for s in KNOB_STYLES {
         let mut scene = Scene::new();
         knob_named_mode(&mut scene, s.code, Point::new(40.0, 40.0), 32.0, 0.2, Color(0xffc96f4a), false, mode);
-        if scene.cmds.is_empty() { return false; }
+        if scene.cmds.is_empty() {
+            return false;
+        }
         let _ = design::find_style(s.code);
     }
     true

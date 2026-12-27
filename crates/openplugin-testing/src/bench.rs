@@ -59,13 +59,7 @@ impl Default for BenchOptions {
 impl BenchOptions {
     /// Fewer cases and iterations, for a smoke run.
     pub fn quick() -> Self {
-        Self {
-            sample_rates: vec![48_000.0],
-            block_sizes: vec![64, 512],
-            warmup_blocks: 50,
-            iterations: 300,
-            ..Self::default()
-        }
+        Self { sample_rates: vec![48_000.0], block_sizes: vec![64, 512], warmup_blocks: 50, iterations: 300, ..Self::default() }
     }
 }
 
@@ -162,11 +156,7 @@ pub fn bench<P: Plugin>(make: impl Fn() -> P, options: &BenchOptions) -> BenchRe
     let name = probe.info().name.to_string();
     let layouts: Vec<(String, IoConfig, usize)> = match &options.channel_counts {
         Some(counts) => counts.iter().map(|&c| (format!("{c}ch"), IoConfig::STEREO, c.max(1))).collect(),
-        None => probe
-            .supported_layouts()
-            .iter()
-            .map(|l| (l.name(), *l, l.main_channels().max(1)))
-            .collect(),
+        None => probe.supported_layouts().iter().map(|l| (l.name(), *l, l.main_channels().max(1))).collect(),
     };
     let by_count = options.channel_counts.is_some();
     drop(probe);
@@ -175,17 +165,7 @@ pub fn bench<P: Plugin>(make: impl Fn() -> P, options: &BenchOptions) -> BenchRe
     for (layout_name, layout, channels) in &layouts {
         for &rate in &options.sample_rates {
             for &block in &options.block_sizes {
-                let case = BenchCase {
-                    sample_rate: rate,
-                    block,
-                    channels: *channels,
-                    layout: layout_name.clone(),
-                    median: 0.0,
-                    p99: 0.0,
-                    mean: 0.0,
-                    min: 0.0,
-                    max: 0.0,
-                };
+                let case = BenchCase { sample_rate: rate, block, channels: *channels, layout: layout_name.clone(), median: 0.0, p99: 0.0, mean: 0.0, min: 0.0, max: 0.0 };
                 if let Some(f) = &options.filter {
                     if !case.key().contains(f.as_str()) {
                         continue;
@@ -226,9 +206,7 @@ fn measure_case<P: Plugin>(plugin: &mut P, mut case: BenchCase, overhead: f64, o
     let mut rng = Rng::new(options.seed ^ (block as u64) ^ ((case.channels as u64) << 32));
     // A ring of noise blocks, copied into the buffer before each timed call.
     let ring_len = 8;
-    let ring: Vec<Vec<Vec<f32>>> = (0..ring_len)
-        .map(|_| (0..case.channels).map(|_| (0..block).map(|_| 0.25 * rng.bipolar()).collect()).collect())
-        .collect();
+    let ring: Vec<Vec<Vec<f32>>> = (0..ring_len).map(|_| (0..case.channels).map(|_| (0..block).map(|_| 0.25 * rng.bipolar()).collect()).collect()).collect();
     let mut io: Vec<Vec<f32>> = vec![vec![0.0; block]; case.channels];
     let side: Vec<Vec<f32>> = vec![vec![0.1; block]; layout.sidechain_channels()];
     let has_side = layout.sidechain.is_some() && options.channel_counts.is_none();
@@ -274,13 +252,7 @@ impl BenchReport {
     /// Fixed-width text: one line per case, load as a percentage of real time.
     pub fn to_text(&self) -> String {
         let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "bench: {} ({} blocks per case, {} build)",
-            self.plugin,
-            self.iterations,
-            if self.debug_build { "DEBUG" } else { "release" }
-        );
+        let _ = writeln!(out, "bench: {} ({} blocks per case, {} build)", self.plugin, self.iterations, if self.debug_build { "DEBUG" } else { "release" });
         let _ = writeln!(out, "{:<10} {:>6} {:>3} {:<14} {:>10} {:>10} {:>10}", "rate", "block", "ch", "layout", "median %", "p99 %", "max %");
         for c in &self.cases {
             let _ = writeln!(
@@ -458,12 +430,7 @@ pub fn compare(base: &BenchReport, new: &BenchReport, tolerance: f64) -> Compari
             None => only_in_new.push(n.key()),
         }
     }
-    let only_in_base = base
-        .cases
-        .iter()
-        .filter(|b| !new.cases.iter().any(|n| n.key() == b.key()))
-        .map(BenchCase::key)
-        .collect();
+    let only_in_base = base.cases.iter().filter(|b| !new.cases.iter().any(|n| n.key() == b.key())).map(BenchCase::key).collect();
     Comparison { rows, only_in_base, only_in_new, tolerance, build_mismatch: base.debug_build != new.debug_build }
 }
 

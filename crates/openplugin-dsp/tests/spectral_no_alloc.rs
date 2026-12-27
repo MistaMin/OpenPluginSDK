@@ -8,10 +8,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use openplugin_dsp::{
-    log_frequency_bins, Complex, Identity, SpectrumAnalyzer, SpectrumConfig, Stft, StftConfig,
-    WindowKind,
-};
+use openplugin_dsp::{log_frequency_bins, Complex, Identity, SpectrumAnalyzer, SpectrumConfig, Stft, StftConfig, WindowKind};
 
 thread_local! {
     // Armed per thread: the test harness's own threads (output capture, the
@@ -69,10 +66,7 @@ fn arm() {
 
 fn disarm() -> (usize, usize) {
     ARMED.with(|a| a.set(false));
-    (
-        ALLOCATIONS.load(Ordering::SeqCst),
-        DEALLOCATIONS.load(Ordering::SeqCst),
-    )
+    (ALLOCATIONS.load(Ordering::SeqCst), DEALLOCATIONS.load(Ordering::SeqCst))
 }
 
 #[test]
@@ -86,16 +80,7 @@ fn spectral_audio_path_does_not_allocate() {
     let mut buf = input.clone();
     let mut out = vec![0.0f32; 4096];
 
-    let mut stft = Stft::new(
-        2,
-        StftConfig {
-            frame: 1024,
-            hop: 256,
-            analysis: WindowKind::Hann,
-            synthesis: WindowKind::Rectangular,
-        },
-    )
-    .unwrap();
+    let mut stft = Stft::new(2, StftConfig { frame: 1024, hop: 256, analysis: WindowKind::Hann, synthesis: WindowKind::Rectangular }).unwrap();
     let (mut analyzer, reader) = SpectrumAnalyzer::new(SpectrumConfig::new(2048, 48_000.0)).unwrap();
     let mut mags = vec![0.0f32; reader.bins()];
     let mut peaks = vec![0.0f32; reader.bins()];

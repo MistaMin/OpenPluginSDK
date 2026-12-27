@@ -271,10 +271,7 @@ fn add_scaled(sum: [f32; 4], taps: [f32; 4], x: f32) -> [f32; 4] {
             _mm_mul_ps(core::mem::transmute::<[f32; 4], __m128>(taps), _mm_set1_ps(x)),
         ))
     }
-    #[cfg(not(any(
-        all(target_arch = "aarch64", target_feature = "neon"),
-        all(target_arch = "x86_64", target_feature = "sse2")
-    )))]
+    #[cfg(not(any(all(target_arch = "aarch64", target_feature = "neon"), all(target_arch = "x86_64", target_feature = "sse2"))))]
     std::array::from_fn(|i| sum[i] + taps[i] * x)
 }
 
@@ -498,11 +495,7 @@ impl Ppm {
 
     /// Reading in dBFS (-120 floor).
     pub fn level_dbfs(&self) -> f32 {
-        if self.level <= 1e-6 {
-            -120.0
-        } else {
-            20.0 * self.level.log10()
-        }
+        if self.level <= 1e-6 { -120.0 } else { 20.0 * self.level.log10() }
     }
 }
 
@@ -847,7 +840,17 @@ mod tests {
 
     #[test]
     fn oversampling_follows_the_rate() {
-        for (rate, factor) in [(8_000.0, 8), (44_100.0, 8), (48_000.0, 8), (88_200.0, 4), (96_000.0, 4), (176_400.0, 2), (192_000.0, 2), (352_800.0, 1), (384_000.0, 1)] {
+        for (rate, factor) in [
+            (8_000.0, 8),
+            (44_100.0, 8),
+            (48_000.0, 8),
+            (88_200.0, 4),
+            (96_000.0, 4),
+            (176_400.0, 2),
+            (192_000.0, 2),
+            (352_800.0, 1),
+            (384_000.0, 1),
+        ] {
             assert_eq!(Ppm::new(rate, PpmType::Ebu).oversampling(), factor, "{rate}");
         }
         // The plain path (no interpolation) has the same ballistics.

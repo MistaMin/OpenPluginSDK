@@ -9,8 +9,7 @@ const HEADER: &str = "# openplugin parameter table, format ";
 const FORMAT: &str = "1";
 /// One tab-separated column each. New ones go at the end: [`check_param_table`] ignores columns
 /// it does not know, and compares every one from `min` on.
-const COLUMNS: [&str; 12] =
-    ["id", "name", "min", "max", "default", "taper", "steps", "normalized_in", "clap_id", "vst3_id", "au_id", "aax_id"];
+const COLUMNS: [&str; 12] = ["id", "name", "min", "max", "default", "taper", "steps", "normalized_in", "clap_id", "vst3_id", "au_id", "aax_id"];
 
 /// The shortest text that reads back to the same bits, with -0 written as 0.
 fn number(v: f32) -> String {
@@ -132,9 +131,9 @@ pub fn check_param_table(released: &str, now: &[ParamInfo]) -> Result<(), Vec<St
         let found = in_place.map(|_| index).or_else(|| rows.iter().position(|row| row[0] == id));
         match found {
             None => faults.push(format!("parameter {id:?} is gone: its automation and saved values are lost")),
-            Some(at) if at != index && !keyed => faults.push(format!(
-                "parameter {id:?} moved from position {index} to {at}: without identity pins, new parameters go at the end"
-            )),
+            Some(at) if at != index && !keyed => {
+                faults.push(format!("parameter {id:?} moved from position {index} to {at}: without identity pins, new parameters go at the end"))
+            }
             Some(at) => {
                 for (column, (was, is)) in COLUMNS.iter().zip(old.iter().zip(&rows[at])).skip(2) {
                     if was != is {
@@ -175,10 +174,7 @@ pub fn check_param_ids(params: &[ParamInfo]) -> Result<(), Vec<String>> {
         // As a pin, so the SDK's own rule for pinned ids applies.
         let aax = p.pins.aax.unwrap_or(p.id);
         if param_aax_ids(&[p.clone().with_aax_id(aax)]).is_err() {
-            faults.push(format!(
-                "parameter {:?}: the AAX id {aax:?} is not 1 to {AAX_PARAM_ID_MAX} printable ASCII characters, or is the bypass id",
-                p.id
-            ));
+            faults.push(format!("parameter {:?}: the AAX id {aax:?} is not 1 to {AAX_PARAM_ID_MAX} printable ASCII characters, or is the bypass id", p.id));
         }
     }
     if faults.is_empty() { Ok(()) } else { Err(faults) }

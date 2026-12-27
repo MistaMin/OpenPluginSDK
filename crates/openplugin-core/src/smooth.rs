@@ -40,11 +40,7 @@ impl OnePole {
     /// not finite counts as 48 kHz, and one below 1 Hz as 1 Hz. Calls `exp`:
     /// call it from `prepare`, not per sample.
     pub fn set_time(&mut self, sample_rate: f32, time_ms: f32) {
-        let rate = if sample_rate.is_finite() {
-            sample_rate.max(1.0)
-        } else {
-            48_000.0
-        };
+        let rate = if sample_rate.is_finite() { sample_rate.max(1.0) } else { 48_000.0 };
         if !time_ms.is_finite() || time_ms <= 0.0 {
             self.coeff = 1.0;
             return;

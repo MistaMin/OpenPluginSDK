@@ -203,12 +203,7 @@ pub(crate) struct ThiranState {
 
 impl ThiranState {
     pub fn new() -> Self {
-        let mut t = Self {
-            n: 1,
-            a: [0.0; MAX_THIRAN_ORDER as usize + 1],
-            s: [0.0; MAX_THIRAN_ORDER as usize],
-            last_d: f64::NAN,
-        };
+        let mut t = Self { n: 1, a: [0.0; MAX_THIRAN_ORDER as usize + 1], s: [0.0; MAX_THIRAN_ORDER as usize], last_d: f64::NAN };
         t.set(1, 0.9);
         t
     }
@@ -288,12 +283,7 @@ mod tests {
 
     #[test]
     fn lagrange_and_hermite_weights_sum_to_one() {
-        for interp in [
-            Interpolation::Linear,
-            Interpolation::Hermite,
-            Interpolation::Lagrange(3),
-            Interpolation::Lagrange(5),
-        ] {
+        for interp in [Interpolation::Linear, Interpolation::Hermite, Interpolation::Lagrange(3), Interpolation::Lagrange(5)] {
             for i in 0..20 {
                 let d = 4.0 + f64::from(i) * 0.05;
                 let t = interp.taps(d).unwrap();

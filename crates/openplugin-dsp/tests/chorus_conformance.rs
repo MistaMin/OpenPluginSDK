@@ -3,9 +3,7 @@
 //! fuzz, state round-trip, layout and transport change a host can throw at it,
 //! and the allocation check on the audio path.
 
-use openplugin_core::{
-    Category, NotePorts, ParamInfo, Plugin, PluginInfo, Tail, Transport, Unit, MAX_AUDIO_CHANNELS,
-};
+use openplugin_core::{Category, NotePorts, ParamInfo, Plugin, PluginInfo, Tail, Transport, Unit, MAX_AUDIO_CHANNELS};
 use openplugin_dsp::{Chorus, Feel, LfoRate, NoteDivision};
 use openplugin_testing::{conformance, Check, Options, Status};
 
@@ -20,14 +18,7 @@ static PARAMS: [ParamInfo; 6] = [
     ParamInfo::new("sync", "Sync", 0.0, 1.0, 0.0, Unit::Toggle),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "test.chorus",
-    "Test Chorus",
-    "test",
-    "0",
-    Category::Modulation,
-    &PARAMS,
-);
+static INFO: PluginInfo = PluginInfo::new("test.chorus", "Test Chorus", "test", "0", Category::Modulation, &PARAMS);
 
 struct ChorusPlugin {
     chorus: Chorus,
@@ -48,11 +39,7 @@ impl Default for ChorusPlugin {
 impl ChorusPlugin {
     fn apply(&mut self) {
         let v = self.values;
-        self.chorus.set_rate(if v[5] >= 0.5 {
-            LfoRate::Sync(NoteDivision::new(4, Feel::Dotted))
-        } else {
-            LfoRate::Hz(v[0])
-        });
+        self.chorus.set_rate(if v[5] >= 0.5 { LfoRate::Sync(NoteDivision::new(4, Feel::Dotted)) } else { LfoRate::Hz(v[0]) });
         self.chorus.set_depth_ms(v[1]);
         self.chorus.set_delay_ms(v[2]);
         self.chorus.set_voices(v[3].round() as usize);

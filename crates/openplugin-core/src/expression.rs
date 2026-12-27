@@ -345,9 +345,7 @@ impl ExpressionSet {
     /// All seven expressions.
     pub const ALL: Self = Self(0x7F);
     /// What MPE carries: tuning (pitch bend), pressure and brightness (CC 74).
-    pub const MPE: Self = Self(
-        (1 << Expression::Tuning as u8) | (1 << Expression::Pressure as u8) | (1 << Expression::Brightness as u8),
-    );
+    pub const MPE: Self = Self((1 << Expression::Tuning as u8) | (1 << Expression::Pressure as u8) | (1 << Expression::Brightness as u8));
 
     /// The set with `expression` added.
     pub const fn with(self, expression: Expression) -> Self {

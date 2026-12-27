@@ -34,11 +34,7 @@ const FLOOR_LIN: f64 = 1.0e-10; // -200 dB
 #[inline]
 pub fn amp_to_db(x: f32) -> f32 {
     let x = x as f64;
-    if x.is_finite() && x > FLOOR_LIN {
-        (20.0 * x.log10()) as f32
-    } else {
-        FLOOR_DB
-    }
+    if x.is_finite() && x > FLOOR_LIN { (20.0 * x.log10()) as f32 } else { FLOOR_DB }
 }
 
 /// Convert dB to a linear amplitude.
@@ -52,11 +48,7 @@ pub fn db_to_amp(db: f32) -> f32 {
 
 #[inline]
 fn flush(x: f64) -> f64 {
-    if x.abs() < 1.0e-30 {
-        0.0
-    } else {
-        x
-    }
+    if x.abs() < 1.0e-30 { 0.0 } else { x }
 }
 
 /// Smoothing topology, see the module docs.
@@ -91,11 +83,7 @@ pub enum Detection {
 
 fn coefficient(ms: f32, fs: f64) -> f64 {
     let n = ms as f64 * 0.001 * fs;
-    if n.is_finite() && n > 0.0 {
-        (-1.0 / n).exp()
-    } else {
-        0.0
-    }
+    if n.is_finite() && n > 0.0 { (-1.0 / n).exp() } else { 0.0 }
 }
 
 /// Attack / release / hold smoother for any scalar (a level, or a gain
@@ -588,8 +576,28 @@ mod tests {
     #[test]
     fn cached_log_and_amp_match_fresh_bits() {
         let samples = [
-            0.5f32, 0.5, -0.5, 0.5, 0.0, -0.0, 0.0, 0.25, 0.25, 1.0e-12, -1.0e-12, 1.0e-10,
-            0.125, 0.125, f32::NAN, f32::INFINITY, -f32::INFINITY, 0.75, 0.75, 0.3, 0.3, 0.3,
+            0.5f32,
+            0.5,
+            -0.5,
+            0.5,
+            0.0,
+            -0.0,
+            0.0,
+            0.25,
+            0.25,
+            1.0e-12,
+            -1.0e-12,
+            1.0e-10,
+            0.125,
+            0.125,
+            f32::NAN,
+            f32::INFINITY,
+            -f32::INFINITY,
+            0.75,
+            0.75,
+            0.3,
+            0.3,
+            0.3,
         ];
         for &topology in &[Topology::Branching, Topology::Decoupled] {
             for &detection in &[Detection::Peak, Detection::Rms] {
@@ -607,17 +615,9 @@ mod tests {
                     }
                     for (k, &s) in samples.iter().cycle().take(samples.len() * 3).enumerate() {
                         let want = plain.process(s);
-                        assert_eq!(
-                            cached.process_cached(s).to_bits(),
-                            want.to_bits(),
-                            "process {topology:?} {detection:?} {domain:?} at {k}"
-                        );
+                        assert_eq!(cached.process_cached(s).to_bits(), want.to_bits(), "process {topology:?} {detection:?} {domain:?} at {k}");
                         let want = plain.detect(s);
-                        assert_eq!(
-                            cached.detect_cached(s).to_bits(),
-                            want.to_bits(),
-                            "detect {topology:?} {detection:?} {domain:?} at {k}"
-                        );
+                        assert_eq!(cached.detect_cached(s).to_bits(), want.to_bits(), "detect {topology:?} {detection:?} {domain:?} at {k}");
                         assert_eq!(cached.value_linear().to_bits(), plain.value_linear().to_bits());
                         if k % 17 == 16 {
                             cached.reset();

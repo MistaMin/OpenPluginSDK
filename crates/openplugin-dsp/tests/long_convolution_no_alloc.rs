@@ -58,23 +58,15 @@ fn measure<R>(f: impl FnOnce() -> R) -> (R, usize, usize) {
     ARMED.with(|a| a.set(true));
     let r = f();
     ARMED.with(|a| a.set(false));
-    (
-        r,
-        ALLOCS.load(Ordering::SeqCst),
-        FREES.load(Ordering::SeqCst),
-    )
+    (r, ALLOCS.load(Ordering::SeqCst), FREES.load(Ordering::SeqCst))
 }
 
 fn taps(len: usize, seed: f32) -> Vec<f32> {
-    (0..len)
-        .map(|i| ((i as f32 * 0.37 + seed).sin()) / (len as f32).sqrt())
-        .collect()
+    (0..len).map(|i| ((i as f32 * 0.37 + seed).sin()) / (len as f32).sqrt()).collect()
 }
 
 fn build(config: &ConvolverConfig, len: usize, seed: f32) -> openplugin_dsp::ConvolutionIr {
-    let h: Vec<Vec<f32>> = (0..config.layout().filters())
-        .map(|k| taps(len, seed + k as f32))
-        .collect();
+    let h: Vec<Vec<f32>> = (0..config.layout().filters()).map(|k| taps(len, seed + k as f32)).collect();
     let refs: Vec<&[f32]> = h.iter().map(|v| v.as_slice()).collect();
     config.build_ir(&refs).unwrap()
 }
@@ -82,10 +74,7 @@ fn build(config: &ConvolverConfig, len: usize, seed: f32) -> openplugin_dsp::Con
 #[test]
 fn process_and_impulse_swap_never_allocate() {
     let (_, a, f) = measure(|| drop(std::hint::black_box(vec![1u8; 64])));
-    assert!(
-        a >= 1 && f >= 1,
-        "allocator probe saw {a} allocs, {f} frees"
-    );
+    assert!(a >= 1 && f >= 1, "allocator probe saw {a} allocs, {f} frees");
 
     for layout in [Layout::Mono, Layout::Stereo, Layout::TrueStereo] {
         let config = ConvolverConfig::new(layout, 48_000);
@@ -126,11 +115,7 @@ fn process_and_impulse_swap_never_allocate() {
                     }
                 }
             });
-            assert_eq!(
-                (allocs, frees),
-                (0, 0),
-                "{layout:?} block {size} allocated or freed"
-            );
+            assert_eq!((allocs, frees), (0, 0), "{layout:?} block {size} allocated or freed");
             assert!(start.elapsed() < Duration::from_secs(60));
         }
         assert!(swaps >= 1, "{layout:?}: no impulse was swapped in");

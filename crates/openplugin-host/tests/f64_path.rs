@@ -15,25 +15,10 @@ const BLOCKS: [usize; 11] = [1, 2, 3, 7, 16, 64, 333, 512, 1024, 4096, 8192];
 const FRAMES: usize = 64;
 
 static PARAMS: [ParamInfo; 1] = [ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db)];
-static INFO: PluginInfo = PluginInfo::new(
-    "com.example.f64-path",
-    "F64 Path",
-    "Example",
-    "1.0.0",
-    Category::Utility,
-    &PARAMS,
-);
+static INFO: PluginInfo = PluginInfo::new("com.example.f64-path", "F64 Path", "Example", "1.0.0", Category::Utility, &PARAMS);
 static SIDE_LAYOUTS: [IoConfig; 2] = [
-    IoConfig {
-        input: SpeakerLayout::Stereo,
-        output: SpeakerLayout::Stereo,
-        sidechain: Some(SpeakerLayout::Stereo),
-    },
-    IoConfig {
-        input: SpeakerLayout::Stereo,
-        output: SpeakerLayout::Stereo,
-        sidechain: Some(SpeakerLayout::Mono),
-    },
+    IoConfig { input: SpeakerLayout::Stereo, output: SpeakerLayout::Stereo, sidechain: Some(SpeakerLayout::Stereo) },
+    IoConfig { input: SpeakerLayout::Stereo, output: SpeakerLayout::Stereo, sidechain: Some(SpeakerLayout::Mono) },
 ];
 
 // ---- realtime allocator check ------------------------------------------------
@@ -125,12 +110,7 @@ struct Gain {
 
 impl Gain {
     fn new(gain: f32) -> Self {
-        Self {
-            gain,
-            latency: 0,
-            offline: Arc::new(AtomicBool::new(false)),
-            offline_seen: Arc::new(AtomicBool::new(false)),
-        }
+        Self { gain, latency: 0, offline: Arc::new(AtomicBool::new(false)), offline_seen: Arc::new(AtomicBool::new(false)) }
     }
 }
 
@@ -299,18 +279,11 @@ impl Plugin for NativeSide {
         }
     }
 
-    fn process_buses_f64(
-        &mut self,
-        io: &mut [&mut [f64]],
-        sidechain: Option<&[&[f64]]>,
-        frames: usize,
-    ) {
+    fn process_buses_f64(&mut self, io: &mut [&mut [f64]], sidechain: Option<&[&[f64]]>, frames: usize) {
         self.calls.fetch_add(1, Ordering::AcqRel);
         for (index, channel) in io.iter_mut().enumerate() {
             for (i, sample) in channel[..frames].iter_mut().enumerate() {
-                *sample = sidechain
-                    .and_then(|side| side.get(index))
-                    .map_or(-1.0, |side| side[i]);
+                *sample = sidechain.and_then(|side| side.get(index)).map_or(-1.0, |side| side[i]);
             }
         }
     }
@@ -368,11 +341,7 @@ fn f32_input(frames: usize, seed: u32) -> Vec<f32> {
 fn assert_same_as_f32(actual: &[f64], expected: &[f32], what: &str) {
     assert_eq!(actual.len(), expected.len(), "{what}: length");
     for (i, (actual, expected)) in actual.iter().zip(expected).enumerate() {
-        assert_eq!(
-            actual.to_bits(),
-            f64::from(*expected).to_bits(),
-            "{what}: sample {i}"
-        );
+        assert_eq!(actual.to_bits(), f64::from(*expected).to_bits(), "{what}: sample {i}");
     }
 }
 
@@ -397,9 +366,7 @@ fn converting_default_matches_the_f32_path_at_every_kit_block_size() {
 
 #[test]
 fn converting_default_rounds_other_f64_input_as_f32() {
-    let input: Vec<f64> = (0..FRAMES)
-        .map(|i| 1.0 + (i as f64 + 1.0) * 1.0e-9)
-        .collect();
+    let input: Vec<f64> = (0..FRAMES).map(|i| 1.0 + (i as f64 + 1.0) * 1.0e-9).collect();
     let mut left = input.clone();
     let mut right = input.clone();
     let session = HostSession::new(Box::new(Gain::new(0.75)), 48_000.0, FRAMES, 2).unwrap();
@@ -414,13 +381,7 @@ fn converting_default_rounds_other_f64_input_as_f32() {
 #[test]
 fn native_f64_samples_pass_through_the_session_bit_exactly() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let session = HostSession::new(
-        Box::new(Native { calls: Arc::clone(&calls) }),
-        48_000.0,
-        8,
-        2,
-    )
-    .unwrap();
+    let session = HostSession::new(Box::new(Native { calls: Arc::clone(&calls) }), 48_000.0, 8, 2).unwrap();
     let left_bits = [
         0x3ff0_0000_0000_0001,
         0x3ff0_0000_0000_0002,
@@ -456,13 +417,7 @@ fn native_f64_samples_pass_through_the_session_bit_exactly() {
 #[test]
 fn native_f64_sidechain_reaches_process_buses_f64_bit_exactly() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let session = HostSession::new(
-        Box::new(NativeSide { calls: Arc::clone(&calls) }),
-        48_000.0,
-        4,
-        2,
-    )
-    .unwrap();
+    let session = HostSession::new(Box::new(NativeSide { calls: Arc::clone(&calls) }), 48_000.0, 4, 2).unwrap();
     let side_l = [
         f64::from_bits(0x3ff0_0000_0000_0001),
         f64::from_bits(0x3ff0_0000_0000_0002),
@@ -477,10 +432,7 @@ fn native_f64_sidechain_reaches_process_buses_f64_bit_exactly() {
     ];
     let mut left = [0.0f64; 4];
     let mut right = [0.0f64; 4];
-    assert!(session.process_with_sidechain_f64(
-        &mut [&mut left[..], &mut right[..]],
-        &[&side_l[..], &side_r[..]],
-    ));
+    assert!(session.process_with_sidechain_f64(&mut [&mut left[..], &mut right[..]], &[&side_l[..], &side_r[..]],));
     assert!(calls.load(Ordering::Acquire) > 0, "the native bus method was not called");
     for i in 0..4 {
         assert_eq!(left[i].to_bits(), side_l[i].to_bits(), "left sample {i}");
@@ -501,28 +453,10 @@ fn converting_sidechain_matches_the_f32_path() {
     let side64_l: Vec<f64> = side_l.iter().map(|&sample| f64::from(sample)).collect();
     let side64_r: Vec<f64> = side_r.iter().map(|&sample| f64::from(sample)).collect();
 
-    let f32_session = HostSession::new(
-        Box::new(SideGain { gain: 0.5, side_gain: 0.25 }),
-        48_000.0,
-        FRAMES,
-        2,
-    )
-    .unwrap();
-    let f64_session = HostSession::new(
-        Box::new(SideGain { gain: 0.5, side_gain: 0.25 }),
-        48_000.0,
-        FRAMES,
-        2,
-    )
-    .unwrap();
-    assert!(f32_session.process_with_sidechain(
-        &mut [&mut l32[..], &mut r32[..]],
-        &[&side_l[..], &side_r[..]],
-    ));
-    assert!(f64_session.process_with_sidechain_f64(
-        &mut [&mut l64[..], &mut r64[..]],
-        &[&side64_l[..], &side64_r[..]],
-    ));
+    let f32_session = HostSession::new(Box::new(SideGain { gain: 0.5, side_gain: 0.25 }), 48_000.0, FRAMES, 2).unwrap();
+    let f64_session = HostSession::new(Box::new(SideGain { gain: 0.5, side_gain: 0.25 }), 48_000.0, FRAMES, 2).unwrap();
+    assert!(f32_session.process_with_sidechain(&mut [&mut l32[..], &mut r32[..]], &[&side_l[..], &side_r[..]],));
+    assert!(f64_session.process_with_sidechain_f64(&mut [&mut l64[..], &mut r64[..]], &[&side64_l[..], &side64_r[..]],));
     assert_same_as_f32(&l64, &l32, "sidechain left");
     assert_same_as_f32(&r64, &r32, "sidechain right");
 }
@@ -570,17 +504,7 @@ fn gate_run(use_f64: bool) -> (u64, bool) {
     let started = Arc::new(AtomicBool::new(false));
     let release = Arc::new(Barrier::new(2));
     let session = Arc::new(
-        HostSession::new(
-            Box::new(SaveBlock {
-                block: Arc::clone(&block),
-                started: Arc::clone(&started),
-                release: Arc::clone(&release),
-            }),
-            48_000.0,
-            FRAMES,
-            2,
-        )
-        .unwrap(),
+        HostSession::new(Box::new(SaveBlock { block: Arc::clone(&block), started: Arc::clone(&started), release: Arc::clone(&release) }), 48_000.0, FRAMES, 2).unwrap(),
     );
     block.store(true, Ordering::Release);
     let saving = {
@@ -596,15 +520,11 @@ fn gate_run(use_f64: bool) -> (u64, bool) {
     let passed = if use_f64 {
         let mut left = [0.5f64; FRAMES];
         let mut right = [0.25f64; FRAMES];
-        session.process_stereo_f64(&mut left, &mut right)
-            && left == [0.5f64; FRAMES]
-            && right == [0.25f64; FRAMES]
+        session.process_stereo_f64(&mut left, &mut right) && left == [0.5f64; FRAMES] && right == [0.25f64; FRAMES]
     } else {
         let mut left = [0.5f32; FRAMES];
         let mut right = [0.25f32; FRAMES];
-        session.process_stereo(&mut left, &mut right)
-            && left == [0.5f32; FRAMES]
-            && right == [0.25f32; FRAMES]
+        session.process_stereo(&mut left, &mut right) && left == [0.5f32; FRAMES] && right == [0.25f32; FRAMES]
     };
     let dry = session.dry_blocks();
 
@@ -626,13 +546,7 @@ fn state_gate_skips_an_f64_block_exactly_like_an_f32_block() {
 fn f64_calls_allocate_nothing() {
     assert_allocator_counts();
 
-    let session = HostSession::new(
-        Box::new(SideGain { gain: 0.5, side_gain: 0.25 }),
-        48_000.0,
-        FRAMES,
-        2,
-    )
-    .unwrap();
+    let session = HostSession::new(Box::new(SideGain { gain: 0.5, side_gain: 0.25 }), 48_000.0, FRAMES, 2).unwrap();
     let mut left = [0.5f64; FRAMES];
     let mut right = [0.25f64; FRAMES];
     measured("process_stereo_f64", || {
@@ -653,24 +567,12 @@ fn f64_calls_allocate_nothing() {
     let side_l = [0.125f64; FRAMES];
     let side_r = [0.25f64; FRAMES];
     measured("process_with_sidechain_f64", || {
-        assert!(session.process_with_sidechain_f64(
-            &mut [&mut planar_l[..], &mut planar_r[..]],
-            &[&side_l[..], &side_r[..]],
-        ));
+        assert!(session.process_with_sidechain_f64(&mut [&mut planar_l[..], &mut planar_r[..]], &[&side_l[..], &side_r[..]],));
     });
 
-    let native = HostSession::new(
-        Box::new(NativeSide { calls: Arc::new(AtomicUsize::new(0)) }),
-        48_000.0,
-        FRAMES,
-        2,
-    )
-    .unwrap();
+    let native = HostSession::new(Box::new(NativeSide { calls: Arc::new(AtomicUsize::new(0)) }), 48_000.0, FRAMES, 2).unwrap();
     measured("native process_with_sidechain_f64", || {
-        assert!(native.process_with_sidechain_f64(
-            &mut [&mut planar_l[..], &mut planar_r[..]],
-            &[&side_l[..], &side_r[..]],
-        ));
+        assert!(native.process_with_sidechain_f64(&mut [&mut planar_l[..], &mut planar_r[..]], &[&side_l[..], &side_r[..]],));
     });
 
     let mut direct = Gain::new(0.5);
@@ -702,9 +604,7 @@ fn the_trait_default_converts_exactly_like_the_f32_path() {
 
 #[test]
 fn the_trait_default_rounds_other_input_as_f32() {
-    let input: Vec<f64> = (0..FRAMES)
-        .map(|i| 1.0 + (i as f64 + 1.0) * 1.0e-9)
-        .collect();
+    let input: Vec<f64> = (0..FRAMES).map(|i| 1.0 + (i as f64 + 1.0) * 1.0e-9).collect();
     let mut left = input.clone();
     let mut right = input.clone();
     let mut gain = Gain::new(0.75);
@@ -773,11 +673,7 @@ fn the_host_stereo_and_interleaved_f64_calls_match_their_f32_calls() {
         assert!(session32.process_interleaved(&mut interleaved32, 2));
         assert!(session64.process_interleaved_f64(&mut interleaved64, 2));
         for (i, sample) in interleaved64.iter().enumerate() {
-            assert_eq!(
-                sample.to_bits(),
-                f64::from(interleaved32[i]).to_bits(),
-                "interleaved sample {i} at {frames} frames"
-            );
+            assert_eq!(sample.to_bits(), f64::from(interleaved32[i]).to_bits(), "interleaved sample {i} at {frames} frames");
         }
     }
 }

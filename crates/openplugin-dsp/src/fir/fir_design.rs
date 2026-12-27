@@ -144,19 +144,11 @@ pub enum FirKind {
 }
 
 fn lowpass_ideal(fc: f64, m: f64) -> f64 {
-    if m.abs() < 1e-12 {
-        2.0 * fc
-    } else {
-        (2.0 * PI * fc * m).sin() / (PI * m)
-    }
+    if m.abs() < 1e-12 { 2.0 * fc } else { (2.0 * PI * fc * m).sin() / (PI * m) }
 }
 
 fn delta(m: f64) -> f64 {
-    if m.abs() < 1e-12 {
-        1.0
-    } else {
-        0.0
-    }
+    if m.abs() < 1e-12 { 1.0 } else { 0.0 }
 }
 
 fn check_kind(kind: FirKind, sample_rate: f64, taps: usize) -> Result<(), FirError> {
@@ -170,9 +162,7 @@ fn check_kind(kind: FirKind, sample_rate: f64, taps: usize) -> Result<(), FirErr
     let in_range = |f: f64| f.is_finite() && f > 0.0 && f < nyq;
     let ok = match kind {
         FirKind::LowPass { cutoff_hz } | FirKind::HighPass { cutoff_hz } => in_range(cutoff_hz),
-        FirKind::BandPass { low_hz, high_hz } | FirKind::BandStop { low_hz, high_hz } => {
-            in_range(low_hz) && in_range(high_hz) && low_hz < high_hz
-        }
+        FirKind::BandPass { low_hz, high_hz } | FirKind::BandStop { low_hz, high_hz } => in_range(low_hz) && in_range(high_hz) && low_hz < high_hz,
     };
     if !ok {
         return Err(FirError::BadFrequency);
@@ -184,12 +174,7 @@ fn check_kind(kind: FirKind, sample_rate: f64, taps: usize) -> Result<(), FirErr
 }
 
 /// Windowed-sinc design with an explicit `f64` window.
-fn windowed_with(
-    kind: FirKind,
-    sample_rate: f64,
-    taps: usize,
-    w: &[f64],
-) -> Result<Vec<f64>, FirError> {
+fn windowed_with(kind: FirKind, sample_rate: f64, taps: usize, w: &[f64]) -> Result<Vec<f64>, FirError> {
     check_kind(kind, sample_rate, taps)?;
     let centre = (taps as f64 - 1.0) / 2.0;
     let n = |hz: f64| hz / sample_rate;
@@ -199,12 +184,8 @@ fn windowed_with(
             let ideal = match kind {
                 FirKind::LowPass { cutoff_hz } => lowpass_ideal(n(cutoff_hz), m),
                 FirKind::HighPass { cutoff_hz } => delta(m) - lowpass_ideal(n(cutoff_hz), m),
-                FirKind::BandPass { low_hz, high_hz } => {
-                    lowpass_ideal(n(high_hz), m) - lowpass_ideal(n(low_hz), m)
-                }
-                FirKind::BandStop { low_hz, high_hz } => {
-                    delta(m) - (lowpass_ideal(n(high_hz), m) - lowpass_ideal(n(low_hz), m))
-                }
+                FirKind::BandPass { low_hz, high_hz } => lowpass_ideal(n(high_hz), m) - lowpass_ideal(n(low_hz), m),
+                FirKind::BandStop { low_hz, high_hz } => delta(m) - (lowpass_ideal(n(high_hz), m) - lowpass_ideal(n(low_hz), m)),
             };
             ideal * w[i]
         })
@@ -235,17 +216,9 @@ pub(crate) fn kaiser_window_f64(beta: f64, n: usize) -> Vec<f64> {
 
 /// Windowed-sinc FIR of `taps` coefficients with any symmetric window.
 /// `taps` must be odd for `HighPass` and `BandStop`.
-pub fn design_windowed(
-    kind: FirKind,
-    sample_rate: f64,
-    taps: usize,
-    window: WindowKind,
-) -> Result<Vec<f32>, FirError> {
+pub fn design_windowed(kind: FirKind, sample_rate: f64, taps: usize, window: WindowKind) -> Result<Vec<f32>, FirError> {
     let w = window_f64(window, taps);
-    Ok(windowed_with(kind, sample_rate, taps, &w)?
-        .into_iter()
-        .map(|v| v as f32)
-        .collect())
+    Ok(windowed_with(kind, sample_rate, taps, &w)?.into_iter().map(|v| v as f32).collect())
 }
 
 /// Kaiser's `beta` for a stopband attenuation in dB (O&S eq. 7.62).
@@ -278,29 +251,14 @@ pub fn kaiser_taps(atten_db: f64, transition_hz: f64, sample_rate: f64) -> usize
 
 /// Kaiser design from an attenuation (dB) and a transition width (Hz): the
 /// length and `beta` come from Kaiser's formulas. The result has an odd length.
-pub fn design_kaiser(
-    kind: FirKind,
-    sample_rate: f64,
-    atten_db: f64,
-    transition_hz: f64,
-) -> Result<Vec<f32>, FirError> {
-    Ok(design_kaiser_f64(kind, sample_rate, atten_db, transition_hz)?
-        .into_iter()
-        .map(|v| v as f32)
-        .collect())
+pub fn design_kaiser(kind: FirKind, sample_rate: f64, atten_db: f64, transition_hz: f64) -> Result<Vec<f32>, FirError> {
+    Ok(design_kaiser_f64(kind, sample_rate, atten_db, transition_hz)?.into_iter().map(|v| v as f32).collect())
 }
 
 /// As [`design_kaiser`], in `f64` (the half-band design needs more than `f32`
 /// holds).
-pub(crate) fn design_kaiser_f64(
-    kind: FirKind,
-    sample_rate: f64,
-    atten_db: f64,
-    transition_hz: f64,
-) -> Result<Vec<f64>, FirError> {
-    if !(atten_db.is_finite() && atten_db > 0.0 && transition_hz.is_finite() && transition_hz > 0.0
-        && sample_rate.is_finite() && sample_rate > 0.0)
-    {
+pub(crate) fn design_kaiser_f64(kind: FirKind, sample_rate: f64, atten_db: f64, transition_hz: f64) -> Result<Vec<f64>, FirError> {
+    if !(atten_db.is_finite() && atten_db > 0.0 && transition_hz.is_finite() && transition_hz > 0.0 && sample_rate.is_finite() && sample_rate > 0.0) {
         return Err(FirError::BadSpec);
     }
     let taps = kaiser_taps(atten_db, transition_hz, sample_rate);
@@ -400,13 +358,7 @@ pub struct LsBand {
 impl LsBand {
     /// A band of constant `gain` from `lo_hz` to `hi_hz` (Hz) with `weight`.
     pub fn flat(lo_hz: f64, hi_hz: f64, gain: f64, weight: f64) -> Self {
-        Self {
-            lo_hz,
-            hi_hz,
-            gain_lo: gain,
-            gain_hi: gain,
-            weight,
-        }
+        Self { lo_hz, hi_hz, gain_lo: gain, gain_hi: gain, weight }
     }
 }
 
@@ -420,11 +372,7 @@ pub fn ls_grid(bands: &[LsBand], sample_rate: f64, taps: usize) -> Vec<LsPoint> 
         let n = (((b.hi_hz - b.lo_hz) / step).ceil() as usize).max(1);
         for i in 0..=n {
             let t = i as f64 / n as f64;
-            grid.push(LsPoint {
-                freq_hz: b.lo_hz + t * (b.hi_hz - b.lo_hz),
-                gain: b.gain_lo + t * (b.gain_hi - b.gain_lo),
-                weight: b.weight,
-            });
+            grid.push(LsPoint { freq_hz: b.lo_hz + t * (b.hi_hz - b.lo_hz), gain: b.gain_lo + t * (b.gain_hi - b.gain_lo), weight: b.weight });
         }
     }
     grid
@@ -443,22 +391,14 @@ pub struct LsFit {
 }
 
 fn basis(odd: bool, i: usize, w: f64) -> f64 {
-    if odd {
-        (i as f64 * w).cos()
-    } else {
-        ((i as f64 + 0.5) * w).cos()
-    }
+    if odd { (i as f64 * w).cos() } else { ((i as f64 + 0.5) * w).cos() }
 }
 
 /// Least-squares symmetric FIR of `taps` coefficients to a weighted grid.
 ///
 /// With an even `taps` the response has a zero at Nyquist, so do not ask for
 /// gain there. Linear phase, delay `(taps-1)/2`.
-pub fn design_least_squares(
-    taps: usize,
-    sample_rate: f64,
-    grid: &[LsPoint],
-) -> Result<LsFit, FirError> {
+pub fn design_least_squares(taps: usize, sample_rate: f64, grid: &[LsPoint]) -> Result<LsFit, FirError> {
     if taps < 2 {
         return Err(FirError::TooShort);
     }
@@ -471,12 +411,7 @@ pub fn design_least_squares(
         return Err(FirError::TooShort);
     }
     for p in grid {
-        if !(p.freq_hz.is_finite()
-            && (0.0..=sample_rate / 2.0).contains(&p.freq_hz)
-            && p.gain.is_finite()
-            && p.weight.is_finite()
-            && p.weight >= 0.0)
-        {
+        if !(p.freq_hz.is_finite() && (0.0..=sample_rate / 2.0).contains(&p.freq_hz) && p.gain.is_finite() && p.weight.is_finite() && p.weight >= 0.0) {
             return Err(FirError::BadFrequency);
         }
     }
@@ -575,13 +510,7 @@ mod tests {
 
     #[test]
     fn windowed_lowpass_is_symmetric_with_unit_dc() {
-        let h = design_windowed(
-            FirKind::LowPass { cutoff_hz: 5000.0 },
-            48_000.0,
-            101,
-            WindowKind::Blackman,
-        )
-        .unwrap();
+        let h = design_windowed(FirKind::LowPass { cutoff_hz: 5000.0 }, 48_000.0, 101, WindowKind::Blackman).unwrap();
         for i in 0..h.len() {
             assert_eq!(h[i], h[h.len() - 1 - i]);
         }
@@ -593,28 +522,9 @@ mod tests {
 
     #[test]
     fn invalid_requests_are_refused() {
-        assert_eq!(
-            design_windowed(
-                FirKind::HighPass { cutoff_hz: 1000.0 },
-                48_000.0,
-                64,
-                WindowKind::Hann
-            ),
-            Err(FirError::EvenLength)
-        );
-        assert_eq!(
-            design_windowed(
-                FirKind::LowPass { cutoff_hz: 30_000.0 },
-                48_000.0,
-                65,
-                WindowKind::Hann
-            ),
-            Err(FirError::BadFrequency)
-        );
-        assert_eq!(
-            design_kaiser(FirKind::LowPass { cutoff_hz: 1000.0 }, 48_000.0, 60.0, 0.0),
-            Err(FirError::BadSpec)
-        );
+        assert_eq!(design_windowed(FirKind::HighPass { cutoff_hz: 1000.0 }, 48_000.0, 64, WindowKind::Hann), Err(FirError::EvenLength));
+        assert_eq!(design_windowed(FirKind::LowPass { cutoff_hz: 30_000.0 }, 48_000.0, 65, WindowKind::Hann), Err(FirError::BadFrequency));
+        assert_eq!(design_kaiser(FirKind::LowPass { cutoff_hz: 1000.0 }, 48_000.0, 60.0, 0.0), Err(FirError::BadSpec));
     }
 
     #[test]
@@ -635,26 +545,12 @@ mod tests {
     #[test]
     fn least_squares_recovers_an_exact_filter() {
         // The desired amplitude is itself a 21-tap symmetric filter's: fit exactly.
-        let target = design_windowed(
-            FirKind::LowPass { cutoff_hz: 4000.0 },
-            48_000.0,
-            21,
-            WindowKind::Hamming,
-        )
-        .unwrap();
+        let target = design_windowed(FirKind::LowPass { cutoff_hz: 4000.0 }, 48_000.0, 21, WindowKind::Hamming).unwrap();
         let grid: Vec<LsPoint> = (0..=400)
             .map(|i| {
                 let f = 0.5 * i as f64 / 400.0;
-                let amp: f64 = target
-                    .iter()
-                    .enumerate()
-                    .map(|(n, &h)| h as f64 * (2.0 * PI * f * (n as f64 - 10.0)).cos())
-                    .sum();
-                LsPoint {
-                    freq_hz: f * 48_000.0,
-                    gain: amp,
-                    weight: 1.0,
-                }
+                let amp: f64 = target.iter().enumerate().map(|(n, &h)| h as f64 * (2.0 * PI * f * (n as f64 - 10.0)).cos()).sum();
+                LsPoint { freq_hz: f * 48_000.0, gain: amp, weight: 1.0 }
             })
             .collect();
         let fit = design_least_squares(21, 48_000.0, &grid).unwrap();

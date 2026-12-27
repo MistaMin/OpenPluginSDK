@@ -72,11 +72,7 @@ impl OnePoleFilter {
     /// A 1 kHz-corner-at-1-rad low-pass placeholder: passes DC, set a real
     /// corner with [`OnePoleFilter::set`].
     pub fn new() -> Self {
-        Self {
-            big_g: 1.0,
-            s: 0.0,
-            mode: OnePoleMode::LowPass,
-        }
+        Self { big_g: 1.0, s: 0.0, mode: OnePoleMode::LowPass }
     }
 
     /// Clears the state, as after silence.
@@ -242,12 +238,7 @@ impl DcBlocker {
     /// A blocker for `sample_rate` (Hz) with its corner at `freq` (Hz). Does not
     /// allocate.
     pub fn new(sample_rate: f32, freq: f32) -> Self {
-        let mut s = Self {
-            gain: 1.0,
-            r: 0.0,
-            x1: 0.0,
-            y1: 0.0,
-        };
+        let mut s = Self { gain: 1.0, r: 0.0, x1: 0.0, y1: 0.0 };
         s.set(sample_rate, freq);
         s
     }
@@ -332,11 +323,7 @@ impl Default for Butterworth {
 impl Butterworth {
     /// Order 2, pass-through until [`Butterworth::set`].
     pub fn new() -> Self {
-        Self {
-            order: 2,
-            pole: OnePoleFilter::new(),
-            sections: [Svf::new(), Svf::new(), Svf::new(), Svf::new()],
-        }
+        Self { order: 2, pole: OnePoleFilter::new(), sections: [Svf::new(), Svf::new(), Svf::new(), Svf::new()] }
     }
 
     /// Clears the state of every section.

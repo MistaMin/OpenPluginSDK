@@ -70,12 +70,7 @@ fn identity_is_a_pure_delay_for_several_pairs_and_blocks() {
 
 #[test]
 fn a_bad_pair_is_not_an_identity_and_says_so() {
-    let cfg = StftConfig {
-        frame: 256,
-        hop: 192,
-        analysis: WindowKind::Hann,
-        synthesis: WindowKind::Rectangular,
-    };
+    let cfg = StftConfig { frame: 256, hop: 192, analysis: WindowKind::Hann, synthesis: WindowKind::Rectangular };
     let input = vec![1.0f32; 4000];
     let (stft, out) = run(cfg, 64, &input);
     assert!(stft.ola_error().ripple > 0.5);
@@ -95,9 +90,7 @@ fn processing_in_the_spectrum_filters() {
             *b = Complex::new(0.0, 0.0);
         }
     };
-    let tone = |f: f32, n: usize| -> Vec<f32> {
-        (0..n).map(|i| (std::f64::consts::TAU * f as f64 * i as f64 / sr as f64).sin() as f32).collect()
-    };
+    let tone = |f: f32, n: usize| -> Vec<f32> { (0..n).map(|i| (std::f64::consts::TAU * f as f64 * i as f64 / sr as f64).sin() as f32).collect() };
     let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
     let mut low = tone(1500.0, 16_384);
     stft.process_in_place(0, &mut low, &mut lowpass);
@@ -136,12 +129,7 @@ fn energy(x: &[f32]) -> f64 {
 fn stereo_identity_is_the_per_channel_path_bit_for_bit() {
     let left = noise(9_000);
     let right = noise(9_100)[100..].to_vec();
-    let cfg = StftConfig {
-        frame: 512,
-        hop: 128,
-        analysis: WindowKind::SqrtHann,
-        synthesis: WindowKind::SqrtHann,
-    };
+    let cfg = StftConfig { frame: 512, hop: 128, analysis: WindowKind::SqrtHann, synthesis: WindowKind::SqrtHann };
     let mut per_channel = Stft::new(2, cfg).unwrap();
     let (mut want_l, mut want_r) = (left.clone(), right.clone());
     per_channel.process_in_place(0, &mut want_l, &mut Identity);

@@ -46,16 +46,11 @@ pub struct Consumer<T>(Arc<Ring<T>>, PhantomData<Cell<()>>);
 pub fn channel<T>(capacity: usize) -> (Producer<T>, Consumer<T>) {
     assert!(capacity > 0, "spsc capacity must be non-zero");
     let ring = Arc::new(Ring {
-        slots: (0..capacity + 1)
-            .map(|_| UnsafeCell::new(MaybeUninit::uninit()))
-            .collect(),
+        slots: (0..capacity + 1).map(|_| UnsafeCell::new(MaybeUninit::uninit())).collect(),
         read: AtomicUsize::new(0),
         write: AtomicUsize::new(0),
     });
-    (
-        Producer(ring.clone(), PhantomData),
-        Consumer(ring, PhantomData),
-    )
+    (Producer(ring.clone(), PhantomData), Consumer(ring, PhantomData))
 }
 
 impl<T> Producer<T> {
@@ -82,9 +77,7 @@ impl<T> Consumer<T> {
             return None;
         }
         let item = unsafe { (*self.0.slots[read].get()).assume_init_read() };
-        self.0
-            .read
-            .store((read + 1) % self.0.slots.len(), Ordering::Release);
+        self.0.read.store((read + 1) % self.0.slots.len(), Ordering::Release);
         Some(item)
     }
 }

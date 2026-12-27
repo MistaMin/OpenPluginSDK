@@ -104,9 +104,7 @@ fn beside(e: &HostSession, frames: usize, period: Option<Duration>, min_rounds: 
         let first = STARTED.load(Ordering::Acquire);
         let mut rounds = 0;
         let unmet = || period.is_none() && e.waited_blocks() == 0;
-        while rounds < min_rounds
-            || ((STARTED.load(Ordering::Acquire) - first < min_blocks || unmet()) && Instant::now() < deadline)
-        {
+        while rounds < min_rounds || ((STARTED.load(Ordering::Acquire) - first < min_blocks || unmet()) && Instant::now() < deadline) {
             round(rounds);
             rounds += 1;
         }

@@ -122,7 +122,9 @@ impl LaneSplit {
 
     #[inline(always)]
     fn process_lr4(&mut self, x: f32) -> (f32, f32) {
-        let Some(x) = self.prepare(x) else { return (0.0, 0.0); };
+        let Some(x) = self.prepare(x) else {
+            return (0.0, 0.0);
+        };
         let input = [x, x];
         let mut out = [0.0f32; 2];
         let a1 = LaneV::load(&self.a1[0], 0);
@@ -133,20 +135,12 @@ impl LaneSplit {
         let m2 = LaneV::load(&self.m2[0], 0);
         let mut ic1 = LaneV::load(&self.ic1[0], 0);
         let mut ic2 = LaneV::load(&self.ic2[0], 0);
-        let y = lane_step(
-            LaneV::load_f32(&input, 0),
-            a1, a2, a3, m0, m1, m2,
-            &mut ic1, &mut ic2,
-        );
+        let y = lane_step(LaneV::load_f32(&input, 0), a1, a2, a3, m0, m1, m2, &mut ic1, &mut ic2);
         LaneV::store(ic1, &mut self.ic1[0], 0);
         LaneV::store(ic2, &mut self.ic2[0], 0);
         let mut ic1 = LaneV::load(&self.ic1[1], 0);
         let mut ic2 = LaneV::load(&self.ic2[1], 0);
-        let y = lane_step(
-            LaneV::from_f32(y),
-            a1, a2, a3, m0, m1, m2,
-            &mut ic1, &mut ic2,
-        );
+        let y = lane_step(LaneV::from_f32(y), a1, a2, a3, m0, m1, m2, &mut ic1, &mut ic2);
         LaneV::store(ic1, &mut self.ic1[1], 0);
         LaneV::store(ic2, &mut self.ic2[1], 0);
         LaneV::store_f32(y, &mut out, 0);
@@ -155,7 +149,9 @@ impl LaneSplit {
 
     #[inline(always)]
     fn process_lr8(&mut self, x: f32) -> (f32, f32) {
-        let Some(x) = self.prepare(x) else { return (0.0, 0.0); };
+        let Some(x) = self.prepare(x) else {
+            return (0.0, 0.0);
+        };
         let input = [x, x];
         let mut out = [0.0f32; 2];
         let a1 = [LaneV::load(&self.a1[0], 0), LaneV::load(&self.a1[1], 0)];
@@ -170,11 +166,7 @@ impl LaneSplit {
             let set = row & 1;
             let mut ic1 = LaneV::load(ic1_row, 0);
             let mut ic2 = LaneV::load(ic2_row, 0);
-            last = lane_step(
-                y,
-                a1[set], a2[set], a3[set], m0[set], m1[set], m2[set],
-                &mut ic1, &mut ic2,
-            );
+            last = lane_step(y, a1[set], a2[set], a3[set], m0[set], m1[set], m2[set], &mut ic1, &mut ic2);
             LaneV::store(ic1, ic1_row, 0);
             LaneV::store(ic2, ic2_row, 0);
             y = LaneV::from_f32(last);
@@ -195,11 +187,7 @@ struct LaneSplit2 {
 
 impl LaneSplit2 {
     fn new() -> Self {
-        Self {
-            big_g: [1.0; 2],
-            s: [[0.0; 2]; 2],
-            active: false,
-        }
+        Self { big_g: [1.0; 2], s: [[0.0; 2]; 2], active: false }
     }
 
     fn reset(&mut self) {
@@ -329,11 +317,7 @@ impl LinkwitzRiley {
         let lo = self.low[1].process_sample(lo0);
         let hi0 = self.high[0].process_sample(x);
         let hi = self.high[1].process_sample(hi0);
-        if NEG {
-            (lo, -hi)
-        } else {
-            (lo, hi)
-        }
+        if NEG { (lo, -hi) } else { (lo, hi) }
     }
 
     /// `(low, high)`.
@@ -447,20 +431,12 @@ impl LaneCrossover {
         let m2 = LaneV::load(&self.m2, p);
         let mut ic1 = LaneV::load(&self.ic1[0], p);
         let mut ic2 = LaneV::load(&self.ic2[0], p);
-        let y = lane_step(
-            LaneV::load_f32(input, p),
-            a1, a2, a3, m0, m1, m2,
-            &mut ic1, &mut ic2,
-        );
+        let y = lane_step(LaneV::load_f32(input, p), a1, a2, a3, m0, m1, m2, &mut ic1, &mut ic2);
         LaneV::store(ic1, &mut self.ic1[0], p);
         LaneV::store(ic2, &mut self.ic2[0], p);
         let mut ic1 = LaneV::load(&self.ic1[1], p);
         let mut ic2 = LaneV::load(&self.ic2[1], p);
-        let y = lane_step(
-            LaneV::from_f32(y),
-            a1, a2, a3, m0, m1, m2,
-            &mut ic1, &mut ic2,
-        );
+        let y = lane_step(LaneV::from_f32(y), a1, a2, a3, m0, m1, m2, &mut ic1, &mut ic2);
         LaneV::store(ic1, &mut self.ic1[1], p);
         LaneV::store(ic2, &mut self.ic2[1], p);
         LaneV::store_f32(y, out, p);
@@ -470,9 +446,7 @@ impl LaneCrossover {
     fn process(&mut self, x: f32, bands: usize) -> [f32; MAX_BANDS] {
         let x = if x.is_finite() { x } else { 0.0 };
         if x == 0.0 {
-            if !self.active
-                || (self.ic1 == [[0.0; LANES]; 2] && self.ic2 == [[0.0; LANES]; 2])
-            {
+            if !self.active || (self.ic1 == [[0.0; LANES]; 2] && self.ic2 == [[0.0; LANES]; 2]) {
                 self.active = false;
                 return [0.0; MAX_BANDS];
             }
@@ -551,16 +525,8 @@ impl Crossover {
     pub fn new(order: LrOrder, bands: usize, sample_rate: f32, freqs: &[f32]) -> Self {
         let mut c = Self {
             bands: bands.clamp(2, MAX_BANDS),
-            splits: [
-                LinkwitzRiley::new(order),
-                LinkwitzRiley::new(order),
-                LinkwitzRiley::new(order),
-            ],
-            comp: [
-                LinkwitzRiley::new(order),
-                LinkwitzRiley::new(order),
-                LinkwitzRiley::new(order),
-            ],
+            splits: [LinkwitzRiley::new(order), LinkwitzRiley::new(order), LinkwitzRiley::new(order)],
+            comp: [LinkwitzRiley::new(order), LinkwitzRiley::new(order), LinkwitzRiley::new(order)],
             lanes: LaneCrossover::new(),
         };
         c.set_frequencies(sample_rate, freqs);
@@ -661,11 +627,7 @@ mod tests {
 
     impl PlainSplit {
         fn new(order: LrOrder) -> Self {
-            Self {
-                order,
-                low: [Butterworth::new(), Butterworth::new()],
-                high: [Butterworth::new(), Butterworth::new()],
-            }
+            Self { order, low: [Butterworth::new(), Butterworth::new()], high: [Butterworth::new(), Butterworth::new()] }
         }
         fn set(&mut self, fs: f32, f: f32) {
             let n = self.order.butterworth_order();
@@ -686,11 +648,7 @@ mod tests {
             let lo = self.low[1].process_sample(lo0);
             let hi0 = self.high[0].process_sample(x);
             let hi = self.high[1].process_sample(hi0);
-            if self.order == LrOrder::Lr2 {
-                (lo, -hi)
-            } else {
-                (lo, hi)
-            }
+            if self.order == LrOrder::Lr2 { (lo, -hi) } else { (lo, hi) }
         }
         fn allpass(&mut self, x: f32) -> f32 {
             let (lo, hi) = self.process(x);
@@ -770,22 +728,10 @@ mod tests {
         }
     }
 
-    fn check(
-        a: &mut Crossover,
-        b: &mut PlainXo,
-        x: f32,
-        order: LrOrder,
-        bands: usize,
-        fs: f32,
-        i: usize,
-    ) {
+    fn check(a: &mut Crossover, b: &mut PlainXo, x: f32, order: LrOrder, bands: usize, fs: f32, i: usize) {
         let (u, v) = (a.process_sample(x), b.process_sample(x));
         for (k, (ua, vb)) in u.iter().zip(v.iter()).enumerate() {
-            assert_eq!(
-                ua.to_bits(),
-                vb.to_bits(),
-                "{order:?} {bands} bands fs {fs} i {i} band {k} x {x}"
-            );
+            assert_eq!(ua.to_bits(), vb.to_bits(), "{order:?} {bands} bands fs {fs} i {i} band {k} x {x}");
         }
     }
 
@@ -805,7 +751,13 @@ mod tests {
                     let mut b = PlainXo::new(order, bands, fs, &[150.0, 1000.0, 5000.0]);
                     for i in 0..1200 {
                         let x = match i {
-                            0..=31 => if i % 2 == 0 { 0.0 } else { -0.0 },
+                            0..=31 => {
+                                if i % 2 == 0 {
+                                    0.0
+                                } else {
+                                    -0.0
+                                }
+                            }
                             300 => f32::NAN,
                             301 => f32::INFINITY,
                             302 => f32::NEG_INFINITY,
@@ -864,20 +816,13 @@ mod tests {
         let check_split = |a: &mut LinkwitzRiley, b: &mut PlainSplit, x: f32, order: LrOrder, i: usize| {
             let (la, ha) = a.process_sample(x);
             let (lb, hb) = b.process(x);
-            assert_eq!(
-                (la.to_bits(), ha.to_bits()),
-                (lb.to_bits(), hb.to_bits()),
-                "{order:?} i {i} x {x}"
-            );
+            assert_eq!((la.to_bits(), ha.to_bits()), (lb.to_bits(), hb.to_bits()), "{order:?} i {i} x {x}");
         };
         for order in [LrOrder::Lr2, LrOrder::Lr4, LrOrder::Lr8] {
             for fs in [48_000.0f32, 96_000.0] {
                 let mut a = LinkwitzRiley::new(order);
                 let mut b = PlainSplit::new(order);
-                for (i, x) in [1.0, -1.0, 0.0, -0.0, f32::NAN, f32::INFINITY, 1e-40, f32::MAX, 0.25]
-                    .into_iter()
-                    .enumerate()
-                {
+                for (i, x) in [1.0, -1.0, 0.0, -0.0, f32::NAN, f32::INFINITY, 1e-40, f32::MAX, 0.25].into_iter().enumerate() {
                     check_split(&mut a, &mut b, x, order, i);
                 }
                 a.reset();
@@ -886,7 +831,13 @@ mod tests {
                 b.set(fs, 800.0);
                 for i in 0..3000 {
                     let x = match i {
-                        0..=15 => if i % 2 == 0 { 0.0 } else { -0.0 },
+                        0..=15 => {
+                            if i % 2 == 0 {
+                                0.0
+                            } else {
+                                -0.0
+                            }
+                        }
                         500 => f32::NAN,
                         501 => f32::INFINITY,
                         502 => f32::NEG_INFINITY,

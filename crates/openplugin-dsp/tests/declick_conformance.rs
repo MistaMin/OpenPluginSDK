@@ -17,8 +17,7 @@ static PARAMS: [ParamInfo; 3] = [
     ParamInfo::new("monitor", "Listen to removed", 0.0, 1.0, 0.0, Unit::Toggle),
 ];
 
-static INFO: PluginInfo =
-    PluginInfo::new("test.declick", "Test Declick", "test", "0", Category::Other, &PARAMS);
+static INFO: PluginInfo = PluginInfo::new("test.declick", "Test Declick", "test", "0", Category::Other, &PARAMS);
 
 struct Declicker {
     declick: Declick,

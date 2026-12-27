@@ -109,13 +109,7 @@ pub struct State {
 impl State {
     /// A control that is neither disabled nor moved by the host.
     pub const fn of(hover: bool, pressed: bool, focused: bool) -> State {
-        State {
-            hover,
-            pressed,
-            focused,
-            disabled: false,
-            automated: false,
-        }
+        State { hover, pressed, focused, disabled: false, automated: false }
     }
 }
 
@@ -138,8 +132,7 @@ pub fn contrast(a: Color, b: Color) -> f32 {
             ((v + 0.055) / 1.055).powf(2.4)
         }
     };
-    let luminance =
-        |c: Color| 0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b());
+    let luminance = |c: Color| 0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b());
     let (x, y) = (luminance(a), luminance(b));
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
@@ -233,26 +226,17 @@ impl Theme {
 
     /// Hardware: a marine blue faceplate with ivory knobs.
     pub fn studio() -> Theme {
-        Theme {
-            name: "studio",
-            ..Theme::from_plate("Marine", "Ivr").expect("Marine is a faceplate")
-        }
+        Theme { name: "studio", ..Theme::from_plate("Marine", "Ivr").expect("Marine is a faceplate") }
     }
 
     /// Hardware: a silver faceplate with dark knurled knobs.
     pub fn silver() -> Theme {
-        Theme {
-            name: "silver",
-            ..Theme::from_plate("Silver", "Knl").expect("Silver is a faceplate")
-        }
+        Theme { name: "silver", ..Theme::from_plate("Silver", "Knl").expect("Silver is a faceplate") }
     }
 
     /// Hardware: a cream faceplate with black bakelite knobs.
     pub fn cream() -> Theme {
-        Theme {
-            name: "cream",
-            ..Theme::from_plate("Cream", "Bk").expect("Cream is a faceplate")
-        }
+        Theme { name: "cream", ..Theme::from_plate("Cream", "Bk").expect("Cream is a faceplate") }
     }
 
     /// All six, for tests and for a theme list in a plugin.
@@ -264,14 +248,7 @@ impl Theme {
     /// assert_eq!(theme, Theme::graphite());
     /// ```
     pub fn all() -> Vec<Theme> {
-        vec![
-            Theme::dark(),
-            Theme::graphite(),
-            Theme::light(),
-            Theme::studio(),
-            Theme::silver(),
-            Theme::cream(),
-        ]
+        vec![Theme::dark(), Theme::graphite(), Theme::light(), Theme::studio(), Theme::silver(), Theme::cream()]
     }
 
     /// Any of the 40 faceplates, with text that can be read on it. `None` for an unknown code.
@@ -315,16 +292,8 @@ impl Theme {
     /// byte above that is ignored.
     pub fn with_accent(mut self, rgb: u32) -> Theme {
         let ratio = if self.plate.is_empty() { 4.5 } else { 3.0 };
-        self.accent = readable(
-            c(rgb & 0x00ff_ffff),
-            &[self.window, self.panel, self.inset],
-            ratio,
-        );
-        let ink = if contrast(self.accent, c(0xffffff)) >= 4.5 {
-            c(0xffffff)
-        } else {
-            c(0x07111d)
-        };
+        self.accent = readable(c(rgb & 0x00ff_ffff), &[self.window, self.panel, self.inset], ratio);
+        let ink = if contrast(self.accent, c(0xffffff)) >= 4.5 { c(0xffffff) } else { c(0x07111d) };
         self.on_accent = readable(ink, &[self.accent], 4.5);
         self
     }
@@ -366,8 +335,7 @@ impl Theme {
         let face = if st.pressed {
             self.raised.mix(self.inset, 0.6)
         } else if st.hover {
-            self.raised
-                .mix(self.text, if self.pale() { 0.05 } else { 0.10 })
+            self.raised.mix(self.text, if self.pale() { 0.05 } else { 0.10 })
         } else {
             self.raised
         };
@@ -376,14 +344,7 @@ impl Theme {
 
     /// The floor of a sunk control. It takes a little of the accent while held.
     fn well(&self, st: State) -> Color {
-        self.ink(
-            if st.pressed {
-                self.inset.mix(self.accent, 0.12)
-            } else {
-                self.inset
-            },
-            st,
-        )
+        self.ink(if st.pressed { self.inset.mix(self.accent, 0.12) } else { self.inset }, st)
     }
 
     fn outline(&self, st: State) -> (Color, f32) {
@@ -399,11 +360,7 @@ impl Theme {
     fn cast(&self, s: &mut Scene, shape: Shape, height: f32) {
         let rig = LightRig::studio();
         let strength = if self.pale() { 0.22 } else { 0.55 };
-        s.shadow(
-            shape.translated(rig.shadow_offset(height)),
-            rig.shadow_sigma(height).max(1.0),
-            c(0x000000).with_alpha(strength),
-        );
+        s.shadow(shape.translated(rig.shadow_offset(height)), rig.shadow_sigma(height).max(1.0), c(0x000000).with_alpha(strength));
     }
 
     /// Where a hardware key is drawn in its row: 2 points higher and lower. The label of a key is
@@ -431,9 +388,7 @@ impl Theme {
     fn focus_ring(&self, s: &mut Scene, shape: Shape) {
         match shape {
             Shape::Ellipse(r) => s.stroke_ellipse(r.expanded(3.0), self.accent, 2.0),
-            Shape::Round(r, radius) => {
-                s.stroke_round(r.expanded(3.0), radius + 3.0, self.accent, 2.0)
-            }
+            Shape::Round(r, radius) => s.stroke_round(r.expanded(3.0), radius + 3.0, self.accent, 2.0),
         }
     }
 
@@ -442,9 +397,7 @@ impl Theme {
         let r = Rect::new(0.0, 0.0, w, h);
         draw::set_knob_floor(self.panel);
         match design::find_faceplate(self.plate) {
-            Some(p) => {
-                hardware::draw_panel(s, r, Color(p.panel_top), Color(p.panel_bottom), p.finish)
-            }
+            Some(p) => hardware::draw_panel(s, r, Color(p.panel_top), Color(p.panel_bottom), p.finish),
             None => s.fill_rect(r, self.window, self.window, true),
         }
     }
@@ -455,24 +408,10 @@ impl Theme {
             s.fill_round(r, 8.0, self.panel, self.panel, true);
             s.stroke_round(r.reduced(0.5, 0.5), 7.5, self.line, 1.0);
             if !title.is_empty() {
-                s.text(
-                    Point::new(r.x + 12.0, r.y + 16.0),
-                    title,
-                    self.dim,
-                    LABEL,
-                    false,
-                );
+                s.text(Point::new(r.x + 12.0, r.y + 16.0), title, self.dim, LABEL, false);
             }
         } else if !title.is_empty() {
-            hardware::draw_legend_line(
-                s,
-                self.text,
-                r.x + 8.0,
-                r.right() - 8.0,
-                r.y + 16.0,
-                title,
-                LABEL,
-            );
+            hardware::draw_legend_line(s, self.text, r.x + 8.0, r.right() - 8.0, r.y + 16.0, title, LABEL);
         }
         let top = if title.is_empty() { 12.0 } else { 28.0 };
         Rect::new(r.x + 12.0, r.y + top, r.w - 24.0, r.h - top - 12.0)
@@ -481,46 +420,19 @@ impl Theme {
     /// Name, knob and value in `cell` ([`KNOB_S`], [`KNOB_M`] or [`KNOB_L`]). `v` is the value,
     /// 0 to 1, and `from` is where its ring starts: 0, or 0.5 for a range with zero in the middle.
     #[allow(clippy::too_many_arguments)] // public drawing API, one call per control
-    pub fn knob(
-        &self,
-        s: &mut Scene,
-        cell: Rect,
-        label: &str,
-        value: &str,
-        v: f32,
-        from: f32,
-        st: State,
-    ) {
+    pub fn knob(&self, s: &mut Scene, cell: Rect, label: &str, value: &str, v: f32, from: f32, st: State) {
         let v = unit(v);
         let big = cell.h >= 112.0;
         let d = (cell.h - if big { 48.0 } else { 44.0 }).min(cell.w - 8.0);
         let m = Point::new(cell.x + cell.w * 0.5, cell.y + 20.0 + d * 0.5);
         let r = d * 0.5;
-        let name = if self.plate.is_empty() {
-            self.dim
-        } else {
-            self.text
-        };
-        self.legend(
-            s,
-            Point::new(m.x, cell.y + 8.0),
-            label,
-            self.ink(name, st),
-            LABEL,
-            true,
-        );
+        let name = if self.plate.is_empty() { self.dim } else { self.text };
+        self.legend(s, Point::new(m.x, cell.y + 8.0), label, self.ink(name, st), LABEL, true);
         let angle = |t: f32| (t * 1.6 - 0.8) * PI;
         if self.knob.is_empty() {
             let w = (d * 0.0625).clamp(2.5, 4.0);
             let arc = |s: &mut Scene, a: f32, b: f32, ink: Color| {
-                s.stroke_arc(
-                    m,
-                    r - w * 0.5,
-                    angle(a) - PI * 0.5,
-                    angle(b) - PI * 0.5,
-                    ink,
-                    w,
-                );
+                s.stroke_arc(m, r - w * 0.5, angle(a) - PI * 0.5, angle(b) - PI * 0.5, ink, w);
             };
             arc(s, 0.0, 1.0, self.ink(self.panel.mix(self.edge, 0.55), st));
             let (a, b) = (from.min(v), from.max(v));
@@ -532,30 +444,16 @@ impl Theme {
                 self.cast(s, Shape::Ellipse(cap), if st.pressed { 2.0 } else { 5.0 });
             }
             let face = self.face(st);
-            let (lit, shaded) = if self.pale() {
-                (0.0, 0.07)
-            } else {
-                (0.07, 0.16)
-            };
-            s.fill_ellipse(
-                cap,
-                face.mix(c(0xffffff), lit),
-                face.mix(c(0x000000), shaded),
-            );
+            let (lit, shaded) = if self.pale() { (0.0, 0.07) } else { (0.07, 0.16) };
+            s.fill_ellipse(cap, face.mix(c(0xffffff), lit), face.mix(c(0x000000), shaded));
             let (ink, width) = self.outline(st);
             s.stroke_ellipse(cap.reduced(0.5, 0.5), ink, width);
             let k = cap.w * 0.5;
             let at = |q: f32| Point::new(m.x + angle(v).sin() * q, m.y - angle(v).cos() * q);
-            s.line(
-                at(k * 0.40),
-                at(k * 0.84),
-                self.ink(self.text, st),
-                (d * 0.045).clamp(1.5, 3.0),
-            );
+            s.line(at(k * 0.40), at(k * 0.84), self.ink(self.text, st), (d * 0.045).clamp(1.5, 3.0));
         } else {
             let k = r * 0.80;
-            let (lift, reach) = knob3d::style_model(self.knob)
-                .map_or((0.0, 1.0), |x| x.visual_frame(&knob3d::Rig::studio()));
+            let (lift, reach) = knob3d::style_model(self.knob).map_or((0.0, 1.0), |x| x.visual_frame(&knob3d::Rig::studio()));
             let hub = Point::new(m.x, m.y - lift * k);
             let mut ring = ScaleRing::new(hub, k * reach.max(1.0) + 3.5, 11, 0, &[]);
             ring.legend = Legend::Silk(self.ink(self.text, st));
@@ -564,16 +462,7 @@ impl Theme {
             // The floor is one colour for the whole process, read when the knob's picture is made.
             // Set here, a knob drawn before its background still reflects the right one.
             draw::set_knob_floor(self.panel);
-            draw::knob_named_mode(
-                s,
-                self.knob,
-                m,
-                k,
-                angle(v),
-                self.accent,
-                self.pale(),
-                KnobMode::Lit,
-            );
+            draw::knob_named_mode(s, self.knob, m, k, angle(v), self.accent, self.pale(), KnobMode::Lit);
             let halo = Scene::ellipse_at(hub, k * reach.max(1.0) + 1.0);
             if st.disabled {
                 s.fill_ellipse_solid(halo, self.panel.with_alpha(0.6));
@@ -586,30 +475,14 @@ impl Theme {
             self.focus_ring(s, Shape::Ellipse(Scene::ellipse_at(m, r)));
         }
         let (up, size) = if big { (12.0, VALUE) } else { (8.0, BODY) };
-        self.legend(
-            s,
-            Point::new(m.x, cell.bottom() - up),
-            value,
-            self.ink(self.text, st),
-            size,
-            true,
-        );
+        self.legend(s, Point::new(m.x, cell.bottom() - up), value, self.ink(self.text, st), size, true);
     }
 
     /// Horizontal track with a thumb, filled from `from` to `v`, both 0 to 1.
     pub fn slider(&self, s: &mut Scene, r: Rect, v: f32, from: f32, st: State) {
         let v = unit(v);
         if !self.plate.is_empty() {
-            meters::draw_fader_on(
-                s,
-                r,
-                v,
-                meters::FaderCap::Oval,
-                c(0xd6dade),
-                false,
-                false,
-                self.panel,
-            );
+            meters::draw_fader_on(s, r, v, meters::FaderCap::Oval, c(0xd6dade), false, false, self.panel);
             self.over(s, r, 6.0, st);
             self.mark(s, Point::new(r.right(), r.y), st);
             return;
@@ -618,10 +491,7 @@ impl Theme {
         let x = |t: f32| r.x + 8.0 + (r.w - 16.0) * t;
         let track = self.ink(self.panel.mix(self.edge, 0.55), st);
         s.fill_round(Rect::new(r.x, y - 2.0, r.w, 4.0), 2.0, track, track, true);
-        let (a, b) = (
-            if from == 0.0 { r.x } else { x(from.min(v)) },
-            x(from.max(v)),
-        );
+        let (a, b) = (if from == 0.0 { r.x } else { x(from.min(v)) }, x(from.max(v)));
         let fill = self.ink(self.accent, st);
         s.fill_round(Rect::new(a, y - 2.0, b - a, 4.0), 2.0, fill, fill, true);
         let thumb = Scene::ellipse_at(Point::new(x(v), y), 8.0);
@@ -643,16 +513,7 @@ impl Theme {
         let mark = Point::new(r.right() - 1.0, r.y + 1.0);
         if !self.plate.is_empty() {
             let r = Theme::key(r);
-            switches::draw_push(
-                s,
-                r,
-                label,
-                PushStyle::Square,
-                self.accent,
-                on,
-                st.pressed,
-                true,
-            );
+            switches::draw_push(s, r, label, PushStyle::Square, self.accent, on, st.pressed, true);
             self.over(s, r, 4.0, st);
             self.mark(s, mark, st);
             return;
@@ -672,20 +533,9 @@ impl Theme {
         s.fill_round(r, 6.0, face, face, true);
         let (ink, width) = self.outline(st);
         if !on || st.hover || st.pressed {
-            s.stroke_round(
-                r.reduced(0.5, 0.5),
-                5.5,
-                if on { self.text } else { ink },
-                width,
-            );
+            s.stroke_round(r.reduced(0.5, 0.5), 5.5, if on { self.text } else { ink }, width);
         }
-        s.text(
-            r.center(),
-            label,
-            self.ink(if on { self.on_accent } else { self.text }, st),
-            BODY,
-            true,
-        );
+        s.text(r.center(), label, self.ink(if on { self.on_accent } else { self.text }, st), BODY, true);
         self.mark(s, mark, st);
         if st.focused {
             self.focus_ring(s, Shape::Round(r, 6.0));
@@ -714,10 +564,7 @@ impl Theme {
         s.stroke_round(t.reduced(0.5, 0.5), 8.5, ink, width);
         let thumb = Point::new(if on { t.right() - 9.0 } else { t.x + 9.0 }, t.y + 9.0);
         let ink = self.ink(if on { self.on_accent } else { self.dim }, st);
-        s.fill_ellipse_solid(
-            Scene::ellipse_at(thumb, if st.pressed { 7.0 } else { 6.0 }),
-            ink,
-        );
+        s.fill_ellipse_solid(Scene::ellipse_at(thumb, if st.pressed { 7.0 } else { 6.0 }), ink);
         self.legend(s, name, label, self.ink(self.text, st), BODY, false);
         self.mark(s, Point::new(t.right() - 1.0, t.y + 1.0), st);
         if st.focused {
@@ -730,15 +577,7 @@ impl Theme {
         let mark = Point::new(r.right() - 1.0, r.y + 1.0);
         if !self.plate.is_empty() {
             let r = Theme::key(r);
-            switches::draw_key_bank(
-                s,
-                r,
-                names,
-                selected as i32,
-                PushStyle::Square,
-                self.accent,
-                true,
-            );
+            switches::draw_key_bank(s, r, names, selected as i32, PushStyle::Square, self.accent, true);
             self.over(s, r, 4.0, st);
             self.mark(s, mark, st);
             return;
@@ -774,8 +613,7 @@ impl Theme {
         if menu {
             s.text(Point::new(r.x + 8.0, r.center().y), value, ink, BODY, false);
             let m = Point::new(r.right() - 12.0, r.center().y);
-            let arrow =
-                [(-3.5, -1.8), (0.0, 1.8), (3.5, -1.8)].map(|(x, y)| Point::new(m.x + x, m.y + y));
+            let arrow = [(-3.5, -1.8), (0.0, 1.8), (3.5, -1.8)].map(|(x, y)| Point::new(m.x + x, m.y + y));
             s.stroke_poly(arrow.to_vec(), ink, 1.5, false);
         } else {
             s.text(r.center(), value, ink, BODY, true);
@@ -793,11 +631,7 @@ impl Theme {
         }
         let q = self.bar(s, r);
         let y = |d: f32| q.bottom() - q.h * ((d + 60.0) / 60.0).clamp(0.0, 1.0);
-        for (low, high, ink) in [
-            (-60.0, -12.0, self.ok),
-            (-12.0, -3.0, self.warm),
-            (-3.0, 0.0, self.hot),
-        ] {
+        for (low, high, ink) in [(-60.0, -12.0, self.ok), (-12.0, -3.0, self.warm), (-3.0, 0.0, self.hot)] {
             if db > low {
                 let top = y(db.min(high));
                 let gap = if low > -60.0 { 1.0 } else { 0.0 };
@@ -841,12 +675,7 @@ impl Theme {
             let veil = self.panel.with_alpha(0.6);
             s.fill_round(r.expanded(1.0), radius + 1.0, veil, veil, true);
         } else if st.hover || st.pressed {
-            s.stroke_round(
-                r.expanded(0.5),
-                radius,
-                self.accent,
-                if st.pressed { 2.5 } else { 1.5 },
-            );
+            s.stroke_round(r.expanded(0.5), radius, self.accent, if st.pressed { 2.5 } else { 1.5 });
         }
         if st.focused {
             self.focus_ring(s, Shape::Round(r, radius));
@@ -861,10 +690,7 @@ mod tests {
     #[test]
     fn six_themes_with_names_of_their_own() {
         let names: Vec<&str> = Theme::all().iter().map(|t| t.name).collect();
-        assert_eq!(
-            names,
-            ["dark", "graphite", "light", "studio", "silver", "cream"]
-        );
+        assert_eq!(names, ["dark", "graphite", "light", "studio", "silver", "cream"]);
         assert!(Theme::from_plate("no such plate", "").is_none());
     }
 
@@ -875,10 +701,7 @@ mod tests {
             assert_eq!(theme.with_accent(0x00ff_9a3c).accent.a(), 0xff);
         }
         // Readable as typed: it stays as typed.
-        assert_eq!(
-            Theme::dark().with_accent(0xff9a3c).accent,
-            Color(0xffff_9a3c)
-        );
+        assert_eq!(Theme::dark().with_accent(0xff9a3c).accent, Color(0xffff_9a3c));
     }
 
     #[test]
@@ -902,13 +725,7 @@ mod tests {
             reads(t, name, ink, &[t.window, t.panel, t.inset, t.raised], 4.5);
         }
         reads(t, "on_accent", t.on_accent, &[t.accent], 4.5);
-        for (name, ink) in [
-            ("accent", t.accent),
-            ("ok", t.ok),
-            ("warm", t.warm),
-            ("hot", t.hot),
-            ("edge", t.edge),
-        ] {
+        for (name, ink) in [("accent", t.accent), ("ok", t.ok), ("warm", t.warm), ("hot", t.hot), ("edge", t.edge)] {
             reads(t, name, ink, &[t.window, t.panel, t.inset], 3.0);
         }
     }
@@ -942,12 +759,7 @@ mod tests {
             reads(&t, "text", t.text, &window, 4.5);
             reads(&t, "on_accent", t.on_accent, &[t.accent], 4.5);
             reads(&t, "on_inset", t.on_inset(), &[t.inset], 4.5);
-            for (name, ink) in [
-                ("accent", t.accent),
-                ("ok", t.ok),
-                ("warm", t.warm),
-                ("hot", t.hot),
-            ] {
+            for (name, ink) in [("accent", t.accent), ("ok", t.ok), ("warm", t.warm), ("hot", t.hot)] {
                 reads(&t, name, ink, &[t.inset], 3.0);
             }
         }
@@ -988,15 +800,7 @@ mod tests {
             let at = |db: f32, peak: f32| bars(|s| t.reduction(s, r, db, peak));
             // 6 of 24 dB: a quarter of the 96 points inside the well.
             let got = at(6.0, 12.0);
-            assert_eq!(
-                got,
-                [
-                    (Rect::new(12.0, 22.0, 20.0, 24.0), t.warm),
-                    (Rect::new(12.0, 68.5, 20.0, 1.5), t.on_inset())
-                ],
-                "{}",
-                t.name
-            );
+            assert_eq!(got, [(Rect::new(12.0, 22.0, 20.0, 24.0), t.warm), (Rect::new(12.0, 68.5, 20.0, 1.5), t.on_inset())], "{}", t.name);
             assert!(at(0.0, 0.0).is_empty() && at(f32::NAN, f32::NAN).is_empty());
             for (rect, _) in at(90.0, f32::INFINITY).into_iter().chain(at(0.01, 0.01)) {
                 assert!(rect.y >= 22.0 && rect.bottom() <= 118.0, "{rect:?}");
@@ -1055,10 +859,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(
-            sizes.len() >= 3 && sizes.iter().all(|&v| v >= CAPTION),
-            "{sizes:?}"
-        );
+        assert!(sizes.len() >= 3 && sizes.iter().all(|&v| v >= CAPTION), "{sizes:?}");
     }
 
     #[test]
@@ -1069,10 +870,7 @@ mod tests {
         let moved = readable(Color(0xff20_2020), &[black], 4.5);
         assert!(contrast(moved, black) >= 4.5, "{moved:?}");
         // Nothing reads at 21 to 1 on mid grey: the better of white and black.
-        assert_eq!(
-            readable(Color(0xff80_8080), &[Color(0xff80_8080)], 21.0),
-            black
-        );
+        assert_eq!(readable(Color(0xff80_8080), &[Color(0xff80_8080)], 21.0), black);
     }
 
     #[test]
@@ -1086,10 +884,7 @@ mod tests {
             theme.knob(&mut s, cell, "GAIN", "0 dB", 0.5, 0.0, State::default());
             s.cmds
         };
-        assert!(
-            knob(0xffff_0000) == knob(0xff00_00ff),
-            "the picture depends on the floor of another page"
-        );
+        assert!(knob(0xffff_0000) == knob(0xff00_00ff), "the picture depends on the floor of another page");
     }
 
     #[test]
@@ -1100,22 +895,11 @@ mod tests {
             s.cmds
         };
         assert!(draw(State::default()).is_empty());
-        let disabled = State {
-            disabled: true,
-            ..State::default()
-        };
-        let states = [
-            State::of(true, false, false),
-            State::of(false, true, false),
-            State::of(false, false, true),
-            disabled,
-        ];
+        let disabled = State { disabled: true, ..State::default() };
+        let states = [State::of(true, false, false), State::of(false, true, false), State::of(false, false, true), disabled];
         for (i, a) in states.iter().enumerate() {
             assert!(!draw(*a).is_empty(), "{a:?}");
-            assert!(
-                states[i + 1..].iter().all(|b| draw(*a) != draw(*b)),
-                "{a:?} looks like another state"
-            );
+            assert!(states[i + 1..].iter().all(|b| draw(*a) != draw(*b)), "{a:?} looks like another state");
         }
     }
 }

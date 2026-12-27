@@ -68,10 +68,7 @@ impl Drop for PaintLock {
 }
 
 pub(crate) fn paint_lock() -> PaintLock {
-    assert!(
-        !PAINTING.replace(true),
-        "paint lock taken twice on one thread: with_paint inside a frame closure, or a canvas call inside with_paint"
-    );
+    assert!(!PAINTING.replace(true), "paint lock taken twice on one thread: with_paint inside a frame closure, or a canvas call inside with_paint");
     PaintLock(PAINT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
 }
 
@@ -242,13 +239,7 @@ impl SceneCanvas {
     /// [`Self::invalidate_layer`]; otherwise its pixels are reused. `paint`
     /// paints the moving parts on top, every frame. Put anything that changes
     /// the static look into `key` (a theme, a plate code, a disabled state).
-    pub fn frame_layered(
-        &mut self,
-        scale: f32,
-        key: u64,
-        layer: impl FnOnce(&mut DrawList),
-        paint: impl FnOnce(&mut DrawList),
-    ) -> Frame<'_> {
+    pub fn frame_layered(&mut self, scale: f32, key: u64, layer: impl FnOnce(&mut DrawList), paint: impl FnOnce(&mut DrawList)) -> Frame<'_> {
         self.frame_damaged(scale, key, layer, paint, None)
     }
 
@@ -467,8 +458,7 @@ impl SceneCanvas {
             }
         }
         // A box inside `rects` is painted now, all of it. Any other stays pending until a frame covers it.
-        let mut pending: Vec<[f32; 4]> =
-            self.pending.iter().chain(&changed).copied().filter(|b| !painted(*b, size, rects)).collect();
+        let mut pending: Vec<[f32; 4]> = self.pending.iter().chain(&changed).copied().filter(|b| !painted(*b, size, rects)).collect();
         if pending.len() > MAX_PENDING {
             pending = vec![join(&pending)];
         }
@@ -590,7 +580,11 @@ fn reach_of(cmd: &Cmd, s: f32) -> Option<[f32; 4]> {
             // shortcut: non-ASCII text repaints its whole row, measure the advances when such text is drawn often.
             let px = size.abs() * s + 1.0;
             let width = if text.is_ascii() { text.len() as f32 * 2.0 * px } else { 1.0e6 };
-            let (x0, x1) = if *center { (at.x * s - width * 0.5, at.x * s + width * 0.5) } else { (at.x * s, at.x * s + width) };
+            let (x0, x1) = if *center {
+                (at.x * s - width * 0.5, at.x * s + width * 0.5)
+            } else {
+                (at.x * s, at.x * s + width)
+            };
             Some([x0 - 3.0 * px, at.y * s - 3.0 * px, x1 + 3.0 * px, at.y * s + 3.0 * px])
         }
         Cmd::Fill { shape, feather, .. } => boxed(&shape.rect(), 2.0 + feather.max(0.0) * s),
@@ -610,10 +604,7 @@ fn same(a: &Cmd, b: &Cmd, limit: usize) -> bool {
         (Cmd::Image { img: x, dest: dx, opacity: ox }, Cmd::Image { img: y, dest: dy, opacity: oy }) => {
             dx == dy
                 && ox == oy
-                && (x.id == y.id
-                    || (x.w == y.w
-                        && x.h == y.h
-                        && (std::sync::Arc::ptr_eq(&x.px, &y.px) || (x.px.len() <= limit && x.px[..] == y.px[..]))))
+                && (x.id == y.id || (x.w == y.w && x.h == y.h && (std::sync::Arc::ptr_eq(&x.px, &y.px) || (x.px.len() <= limit && x.px[..] == y.px[..]))))
         }
         _ => a == b,
     }
@@ -699,22 +690,14 @@ fn join(boxes: &[[f32; 4]]) -> [f32; 4] {
     if !boxes.iter().all(|b| finite(*b)) {
         return [f32::NAN; 4];
     }
-    boxes.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |a, b| {
-        [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
-    })
+    boxes
+        .iter()
+        .fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
 }
 
 /// Paints one piece of a tile afresh: the layer, then the commands that reach it, clipped to it. The pixels
 /// around it keep their values.
-fn replay_piece(
-    fb: &mut Framebuffer,
-    layer: &[u32],
-    ring: &mut Vec<(usize, u32)>,
-    cmds: &[Cmd],
-    reaches: &[Option<[f32; 4]>],
-    piece: PixelRect,
-    scale: f32,
-) {
+fn replay_piece(fb: &mut Framebuffer, layer: &[u32], ring: &mut Vec<(usize, u32)>, cmds: &[Cmd], reaches: &[Option<[f32; 4]>], piece: PixelRect, scale: f32) {
     let (width, height) = (fb.width, fb.height);
     let (x0, y0, x1, y1) = piece;
     for y in y0..y1 {
@@ -742,9 +725,7 @@ fn replay_piece(
         radius: 0.0,
     });
     for (cmd, reach) in cmds.iter().zip(reaches) {
-        let hit = reach.is_some_and(|r| {
-            !finite(r) || (r[0] < x1 as f32 && r[2] > x0 as f32 && r[1] < y1 as f32 && r[3] > y0 as f32)
-        });
+        let hit = reach.is_some_and(|r| !finite(r) || (r[0] < x1 as f32 && r[2] > x0 as f32 && r[1] < y1 as f32 && r[3] > y0 as f32));
         if hit || sets_state(cmd) {
             scene.cmds.push(cmd.clone());
         }
@@ -790,9 +771,7 @@ mod tests {
             })
             .pixels
             .to_vec();
-        let images = |scene: &goodlookindri::scene::Scene| {
-            scene.cmds.iter().filter(|c| matches!(c, goodlookindri::scene::Cmd::Image { .. })).count()
-        };
+        let images = |scene: &goodlookindri::scene::Scene| scene.cmds.iter().filter(|c| matches!(c, goodlookindri::scene::Cmd::Image { .. })).count();
         let lit_images = images(canvas.last_scene());
         assert_eq!(lit.len(), 240 * 240);
 
@@ -827,10 +806,15 @@ mod tests {
         let mut layered = SceneCanvas::new(120.0, 120.0);
         let mut layer_runs = 0;
         for _ in 0..3 {
-            let got = layered.frame_layered(2.0, 7, |dl| {
-                layer_runs += 1;
-                draw_faceplate(dl, 120.0, 120.0, "Navy");
-            }, paint_knob);
+            let got = layered.frame_layered(
+                2.0,
+                7,
+                |dl| {
+                    layer_runs += 1;
+                    draw_faceplate(dl, 120.0, 120.0, "Navy");
+                },
+                paint_knob,
+            );
             assert!(got.pixels == expected.as_slice(), "same pixels as one full frame");
         }
         assert_eq!(layer_runs, 1, "the layer is painted once");
@@ -878,7 +862,16 @@ mod tests {
             let mut painted = 0;
             for (i, (knob, label, damage)) in steps.iter().enumerate() {
                 let want = full.frame_layered(scale, 3, plate, moving_parts(*knob, *label)).pixels.to_vec();
-                let got = part.frame_damaged(scale, 3, plate, |dl| { painted += 1; moving_parts(*knob, *label)(dl) }, damage.as_deref());
+                let got = part.frame_damaged(
+                    scale,
+                    3,
+                    plate,
+                    |dl| {
+                        painted += 1;
+                        moving_parts(*knob, *label)(dl)
+                    },
+                    damage.as_deref(),
+                );
                 assert!(got.pixels == want.as_slice(), "scale {scale}, step {i}: damage-only differs from a full repaint");
             }
             assert_eq!(painted, steps.len() - 2, "an empty damage list paints nothing");
@@ -923,8 +916,7 @@ mod tests {
     #[test]
     fn any_number_of_rectangles_gives_the_pixels_of_a_full_frame() {
         // A grid of 12 by 5 parts, 8 points apart.
-        let boxes: Vec<DamageRect> =
-            (0..60).map(|i| DamageRect::new((i % 12) as f32 * 20.0 + 4.0, (i / 12) as f32 * 20.0 + 4.0, 12.0, 12.0)).collect();
+        let boxes: Vec<DamageRect> = (0..60).map(|i| DamageRect::new((i % 12) as f32 * 20.0 + 4.0, (i / 12) as f32 * 20.0 + 4.0, 12.0, 12.0)).collect();
         for scale in [1.0, 1.5, 2.37] {
             for count in [1usize, 6, 7, 40] {
                 // Spread over the grid: 7 and 60 have no common factor, so no part comes twice.
@@ -1030,12 +1022,31 @@ mod tests {
         canvas.set_background(0x000000);
         let mut runs = 0;
         let plate = |dl: &mut DrawList| draw_faceplate(dl, 60.0, 40.0, "Navy");
-        let small = canvas.frame_layered(1.0, 1, |dl| { runs += 1; plate(dl) }, |_| {}).pixels.to_vec();
+        let small = canvas
+            .frame_layered(
+                1.0,
+                1,
+                |dl| {
+                    runs += 1;
+                    plate(dl)
+                },
+                |_| {},
+            )
+            .pixels
+            .to_vec();
         assert_eq!(small.len(), 60 * 40);
         canvas.resize(120.0, 80.0);
         assert_eq!(canvas.size(), (120.0, 80.0));
         let plate_big = |dl: &mut DrawList| draw_faceplate(dl, 120.0, 80.0, "Navy");
-        let big = canvas.frame_layered(1.0, 1, |dl| { runs += 1; plate_big(dl) }, |_| {});
+        let big = canvas.frame_layered(
+            1.0,
+            1,
+            |dl| {
+                runs += 1;
+                plate_big(dl)
+            },
+            |_| {},
+        );
         assert_eq!((big.width, big.height), (120, 80));
         // The plate covers the larger surface: its far corner is painted, not background.
         assert_ne!(big.pixels[119 + 79 * 120], 0, "painted at the new size");
@@ -1046,7 +1057,18 @@ mod tests {
         assert_eq!(runs, 2);
         // Back to the first size: repainted, and the pixels equal the first frame.
         canvas.resize(60.0, 40.0);
-        let again = canvas.frame_layered(1.0, 1, |dl| { runs += 1; plate(dl) }, |_| {}).pixels.to_vec();
+        let again = canvas
+            .frame_layered(
+                1.0,
+                1,
+                |dl| {
+                    runs += 1;
+                    plate(dl)
+                },
+                |_| {},
+            )
+            .pixels
+            .to_vec();
         assert_eq!(runs, 3);
         assert!(again == small);
     }
@@ -1139,9 +1161,7 @@ mod tests {
     /// The narrow VU meter's scale arc has a negative radius. Its box must hold the arc that the rasteriser paints.
     #[test]
     fn a_narrow_vu_meter_repaints_like_a_full_frame() {
-        let meter = |level: f32| {
-            move |dl: &mut DrawList| crate::controls::draw_vu_meter(dl, 20.0, 20.0, 40.0, 100.0, level, crate::MeterStyle::AnalogVu)
-        };
+        let meter = |level: f32| move |dl: &mut DrawList| crate::controls::draw_vu_meter(dl, 20.0, 20.0, 40.0, 100.0, level, crate::MeterStyle::AnalogVu);
         let damage = [DamageRect::new(0.0, 0.0, 200.0, 200.0)];
         let mut part = SceneCanvas::new(400.0, 200.0);
         for (i, level) in [-20.0f32, -14.0, -8.0, -2.0, 4.0].into_iter().enumerate() {
@@ -1184,10 +1204,16 @@ mod tests {
         let mut part = SceneCanvas::new(200.0, 100.0);
         part.frame_damaged(1.0, 1, |_| {}, |dl| dl.append(square(0xffff_0000)), None);
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            part.frame_damaged(1.0, 1, |_| {}, |dl| {
-                dl.append(square(0xff00_ff00));
-                panic!("the paint fails after its first part");
-            }, Some(&damage[..]));
+            part.frame_damaged(
+                1.0,
+                1,
+                |_| {},
+                |dl| {
+                    dl.append(square(0xff00_ff00));
+                    panic!("the paint fails after its first part");
+                },
+                Some(&damage[..]),
+            );
         }));
         assert!(caught.is_err());
         let got = part.frame_damaged(1.0, 1, |_| {}, |dl| dl.append(square(0xff00_ff00)), Some(&damage[..])).pixels.to_vec();

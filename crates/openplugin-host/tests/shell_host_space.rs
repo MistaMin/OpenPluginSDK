@@ -22,14 +22,7 @@ static PARAMS: [ParamInfo; 2] = [
     ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.test.host-space",
-    "HostSpace",
-    "Test",
-    "1.0.0",
-    Category::Utility,
-    &PARAMS,
-);
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.host-space", "HostSpace", "Test", "1.0.0", Category::Utility, &PARAMS);
 
 #[derive(Default)]
 struct Shown {

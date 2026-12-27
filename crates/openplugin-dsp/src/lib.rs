@@ -357,17 +357,12 @@ pub use delay::{CrossfadeDelay, DelayLine};
 pub use delta::Delta;
 pub use dither::{Dither, DitherKind, NoiseShaping};
 pub use gain_comp::GainComp;
-pub use musical::{
-    ms_from_samples, ms_per_beat, samples_from_ms, samples_from_ticks, samples_per_beat,
-};
+pub use musical::{ms_from_samples, ms_per_beat, samples_from_ms, samples_from_ticks, samples_per_beat};
 pub use noise::{PinkNoise, WhiteNoise, PINK_LOW_HZ, PINK_RMS};
 pub use pcm::{f32_to_i16, f32_to_i24, f32_to_i32, i16_to_f32, i24_to_f32, i32_to_f32};
 pub use pitch::{hz_from_midi, midi_from_hz};
 pub use rate::{effective_rate, is_studio_rate, plan_rate, RateError, RatePlan, STUDIO_RATES_HZ};
-pub use utility::{
-    balance_gains, db_to_gain, gain_to_db, lerp, ms_decode, ms_encode, polarity, stereo_width,
-    DenormalGuard, Gain, PanLaw, Panner,
-};
+pub use utility::{balance_gains, db_to_gain, gain_to_db, lerp, ms_decode, ms_encode, polarity, stereo_width, DenormalGuard, Gain, PanLaw, Panner};
 #[allow(deprecated)]
 pub use window::{hann, WindowRms};
 pub use windows::{bessel_i0, coherent_gain, enbw_bins, WindowKind};
@@ -378,10 +373,7 @@ pub use biquad::{Biquad, FilterType};
 #[cfg(feature = "filters")]
 pub use crossover::{Crossover, LinkwitzRiley, LrOrder, MAX_BANDS};
 #[cfg(feature = "filters")]
-pub use filters::{
-    Allpass1, Allpass2, Butterworth, ButterworthKind, DcBlocker, OnePoleFilter, OnePoleMode,
-    MAX_BUTTERWORTH_ORDER,
-};
+pub use filters::{Allpass1, Allpass2, Butterworth, ButterworthKind, DcBlocker, OnePoleFilter, OnePoleMode, MAX_BUTTERWORTH_ORDER};
 #[cfg(feature = "filters")]
 pub use matched::{MatchedBiquad, MatchedKind};
 #[cfg(feature = "filters")]
@@ -398,14 +390,12 @@ pub use resample::{playback_ratio, Quality, SincConfig, SincKernel, SincPlayer};
 // Feature: fir
 #[cfg(feature = "fir")]
 pub use fir_design::{
-    design_kaiser, design_least_squares, design_windowed, fir_group_delay, fir_magnitude_db,
-    fir_response, kaiser_attenuation_db, kaiser_beta, kaiser_taps, ls_grid, FirError, FirKind,
-    LsBand, LsFit, LsPoint,
+    design_kaiser, design_least_squares, design_windowed, fir_group_delay, fir_magnitude_db, fir_response, kaiser_attenuation_db, kaiser_beta, kaiser_taps, ls_grid,
+    FirError, FirKind, LsBand, LsFit, LsPoint,
 };
 #[cfg(feature = "fir")]
 pub use fir_phase::{
-    linear_phase_eq, linear_phase_from_magnitude, linear_phase_latency, minimum_phase_eq,
-    minimum_phase_from_linear, minimum_phase_from_magnitude, mixed_phase_eq,
+    linear_phase_eq, linear_phase_from_magnitude, linear_phase_latency, minimum_phase_eq, minimum_phase_from_linear, minimum_phase_from_magnitude, mixed_phase_eq,
     mixed_phase_from_magnitude, partial_energy, sample_curve, EqPoint,
 };
 #[cfg(feature = "fir")]
@@ -416,9 +406,7 @@ pub use oversampling::Oversampler2x;
 
 // Feature: surround
 #[cfg(feature = "surround")]
-pub use downmix::{
-    roles_of, Downmix, DownmixTarget, MixSettings, Normalize, SurroundFill, Upmix, UpmixSettings,
-};
+pub use downmix::{roles_of, Downmix, DownmixTarget, MixSettings, Normalize, SurroundFill, Upmix, UpmixSettings};
 #[cfg(feature = "surround")]
 pub use surround_adapter::{LfeMode, LinkedDetector, StereoOnSurround, SurroundAdapter};
 
@@ -426,9 +414,7 @@ pub use surround_adapter::{LfeMode, LinkedDetector, StereoOnSurround, SurroundAd
 #[cfg(feature = "metering")]
 pub use kmeter::{KMeter, KScale, KZone};
 #[cfg(feature = "metering")]
-pub use loudness::{
-    bs1770_weight, EbuMeter, EbuScale, KWeighting, Loudness, LoudnessMatch, Target,
-};
+pub use loudness::{bs1770_weight, EbuMeter, EbuScale, KWeighting, Loudness, LoudnessMatch, Target};
 #[cfg(feature = "metering")]
 #[allow(deprecated)]
 pub use meter::{correlation, BlockLevel, MeterBank, MeterReadings, VuIec, VuMeter};
@@ -500,29 +486,17 @@ pub use partitioned::{ConvolutionIr, ConvolveError, ConvolverConfig, Layout, Lon
 
 // Feature: spectral
 #[cfg(feature = "spectral")]
-pub use dereverb::{
-    dereverb_strong, suggest_t60, Dereverb, DereverbParams, MAX_DEREVERB_AMOUNT, MAX_T60_S,
-    MIN_FLOOR_DB, MIN_T60_S, STRONG_AMOUNT,
-};
+pub use dereverb::{dereverb_strong, suggest_t60, Dereverb, DereverbParams, MAX_DEREVERB_AMOUNT, MAX_T60_S, MIN_FLOOR_DB, MIN_T60_S, STRONG_AMOUNT};
 #[cfg(feature = "spectral")]
 pub use pitch_detect::{MpmDetector, Pitch, PitchDetector, YinDetector};
 #[cfg(feature = "spectral")]
 pub use reverb_time::{estimate_reverb_time, BandReverbTime, ReverbTimeConfig};
 #[cfg(feature = "spectral")]
-pub use spectral_repair::{
-    GainRule, NoiseSource, ProfileError, RepairConfig, RepairMode, RepairParams, SpectralRepair,
-    StereoLink, MAX_AMOUNT_DB, MAX_SMOOTH_BINS,
-};
+pub use spectral_repair::{GainRule, NoiseSource, ProfileError, RepairConfig, RepairMode, RepairParams, SpectralRepair, StereoLink, MAX_AMOUNT_DB, MAX_SMOOTH_BINS};
 #[cfg(feature = "spectral")]
-pub use spectrum::{
-    bin_frequency, log_frequency_bins, spectrum_feed, SpectrumAnalyzer, SpectrumConfig,
-    SpectrumReader, SpectrumWriter,
-};
+pub use spectrum::{bin_frequency, log_frequency_bins, spectrum_feed, SpectrumAnalyzer, SpectrumConfig, SpectrumReader, SpectrumWriter};
 #[cfg(feature = "spectral")]
-pub use stft::{
-    check_ola, check_ola_windows, Complex, Identity, OlaReport, SpectralProcessor,
-    StereoSpectralProcessor, Stft, StftConfig, StftError,
-};
+pub use stft::{check_ola, check_ola_windows, Complex, Identity, OlaReport, SpectralProcessor, StereoSpectralProcessor, Stft, StftConfig, StftError};
 #[cfg(feature = "spectral")]
 pub use vocoder::{PhaseLocking, PitchShifter, TimeStretch, VocoderConfig};
 #[cfg(feature = "spectral")]
@@ -532,10 +506,7 @@ pub use wpe::{wpe, WpeConfig, WpeError};
 #[cfg(feature = "repair")]
 pub use declick::{Declick, DeclickConfig, DeclickMode, DeclickParams};
 #[cfg(feature = "repair")]
-pub use dehum::{
-    Dehum, DehumParams, Mains, MAX_HUM_DEPTH_DB, MAX_HUM_HARMONICS, MAX_HUM_WIDTH_HZ,
-    MIN_HUM_WIDTH_HZ,
-};
+pub use dehum::{Dehum, DehumParams, Mains, MAX_HUM_DEPTH_DB, MAX_HUM_HARMONICS, MAX_HUM_WIDTH_HZ, MIN_HUM_WIDTH_HZ};
 #[cfg(feature = "repair")]
 pub use depop::{Depop, DepopMode, DepopParams, MAX_DEPOP_HIGHPASS_HZ, MIN_DEPOP_HIGHPASS_HZ};
 
@@ -551,10 +522,7 @@ pub use oscillator::{Oscillator, Wave};
 #[allow(deprecated)]
 pub use voice::{NoteExpressions, Polyphony, SampleVoice, MOD_SLOTS};
 #[cfg(feature = "synth")]
-pub use voice_alloc::{
-    Allocation, GlideMode, NoteOff, StealPolicy, Voice, VoiceAllocator, VoiceMode, VoicePhase,
-    ENDED_CAPACITY,
-};
+pub use voice_alloc::{Allocation, GlideMode, NoteOff, StealPolicy, Voice, VoiceAllocator, VoiceMode, VoicePhase, ENDED_CAPACITY};
 #[cfg(feature = "synth")]
 pub use wavetable::{WavetableError, WavetableOsc, WavetableSet};
 
@@ -572,17 +540,11 @@ pub use saturation::{saturate_sample, SaturationMode};
 #[cfg(feature = "analog")]
 pub use tape::TapeHysteresis;
 #[cfg(feature = "analog")]
-pub use wdf::{
-    wright_omega, Capacitor, DiodeClipper, DiodePair, DiodeParams, Inductor, Inverter, Parallel,
-    Resistor, ResistiveVoltageSource, Series, SingleDiode, WdfPort,
-};
+pub use wdf::{wright_omega, Capacitor, DiodeClipper, DiodePair, DiodeParams, Inductor, Inverter, Parallel, Resistor, ResistiveVoltageSource, Series, SingleDiode, WdfPort};
 
 // Feature: physical
 #[cfg(feature = "physical")]
-pub use modal::{
-    mode_ratios, Exciter, ModalBank, ModalPreset, PresetSettings, Strike, MAX_PRESET_MODES,
-    MEMBRANE_ZEROS,
-};
+pub use modal::{mode_ratios, Exciter, ModalBank, ModalPreset, PresetSettings, Strike, MAX_PRESET_MODES, MEMBRANE_ZEROS};
 #[cfg(feature = "physical")]
 pub use phys_common::{stiff_partial_hz, MAX_DISPERSION_SECTIONS};
 #[cfg(feature = "physical")]

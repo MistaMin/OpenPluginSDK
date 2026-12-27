@@ -138,7 +138,8 @@ impl Rig {
         }
         let mut right = left.clone();
         let mut rows = [left.as_mut_ptr(), right.as_mut_ptr()];
-        let buffer = |rows: &mut [*mut f32; 2]| clap_audio_buffer { data32: rows.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: 2, latency: 0, constant_mask: 0 };
+        let buffer =
+            |rows: &mut [*mut f32; 2]| clap_audio_buffer { data32: rows.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: 2, latency: 0, constant_mask: 0 };
         let (audio_in, mut audio_out) = (buffer(&mut rows), buffer(&mut rows));
         let events = lookahead.map(|value| Events::new(&[(0, value as f64)]));
         let process = clap_process {

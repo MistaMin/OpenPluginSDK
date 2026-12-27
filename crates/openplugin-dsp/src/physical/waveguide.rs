@@ -38,11 +38,7 @@ use crate::rate::effective_rate;
 use core::f64::consts::PI;
 
 fn flush(x: f64) -> f64 {
-    if x.abs() < FLUSH {
-        0.0
-    } else {
-        x
-    }
+    if x.abs() < FLUSH { 0.0 } else { x }
 }
 
 /// Bidirectional string with a rigid nut and a lossy bridge.
@@ -500,17 +496,7 @@ impl WaveguideBore {
         let f_min = self.fs / (2.0 * cap as f64 - 20.0) * if sign < 0.0 { 0.5 } else { 1.0 };
         let f1 = self.freq.clamp(f_min, self.fs * 0.2);
         let loop_delay = if sign < 0.0 { 0.5 * self.fs / f1 } else { self.fs / f1 };
-        let spec = LoopSpec {
-            fs: self.fs,
-            f1,
-            loop_delay,
-            s: self.stretch,
-            t60: self.t60,
-            tuned: true,
-            stiffness: 0.0,
-            sections: 0,
-            sign,
-        };
+        let spec = LoopSpec { fs: self.fs, f1, loop_delay, s: self.stretch, t60: self.t60, tuned: true, stiffness: 0.0, sections: 0, sign };
         let n = self.filter.design(&spec).clamp(2, 2 * cap - 2);
         self.nr = n / 2;
         self.nl = n - self.nr;
@@ -532,11 +518,7 @@ impl WaveguideBore {
     /// for open-open and closed-closed, `c / 4f` for closed-open.
     pub fn physical_length(&self, c: f64) -> f64 {
         let f1 = self.freq;
-        if self.net_sign() < 0.0 {
-            c / (4.0 * f1)
-        } else {
-            c / (2.0 * f1)
-        }
+        if self.net_sign() < 0.0 { c / (4.0 * f1) } else { c / (2.0 * f1) }
     }
 
     /// One output sample (pressure at the right end) for an excitation

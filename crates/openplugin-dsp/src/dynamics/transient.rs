@@ -84,16 +84,7 @@ impl TransientShaper {
         let mut smoother = Ballistics::new(fs);
         smoother.set_attack_ms(0.3);
         smoother.set_release_ms(0.3);
-        Self {
-            fast: mk(1.0, 20.0),
-            slow: mk(25.0, 150.0),
-            smoother,
-            attack: 0.0,
-            sustain: 0.0,
-            max_gain_db: 12.0,
-            floor_db: -70.0,
-            gain_db: 0.0,
-        }
+        Self { fast: mk(1.0, 20.0), slow: mk(25.0, 150.0), smoother, attack: 0.0, sustain: 0.0, max_gain_db: 12.0, floor_db: -70.0, gain_db: 0.0 }
     }
 
     /// Changes the sample rate in Hz, keeping the times.

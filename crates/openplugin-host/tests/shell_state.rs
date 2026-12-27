@@ -19,9 +19,7 @@ fn make() -> *mut shell::ShellInstance {
 fn render(instance: *mut shell::ShellInstance) -> f32 {
     let input = [1.0f32; 64];
     let mut out = [0.0f32; 64];
-    let ran = unsafe {
-        shell::process(instance, input.as_ptr(), input.as_ptr(), out.as_mut_ptr(), out.as_mut_ptr(), 64)
-    };
+    let ran = unsafe { shell::process(instance, input.as_ptr(), input.as_ptr(), out.as_mut_ptr(), out.as_mut_ptr(), 64) };
     assert_eq!(ran, 1);
     out[63]
 }
@@ -93,10 +91,7 @@ fn the_size_protocol_is_exact() {
     assert_eq!(&roomy[..needed as usize], &exact[..]);
     assert!(roomy[needed as usize..].iter().all(|byte| *byte == 0xEE));
     // `needed` may be null.
-    assert_eq!(
-        unsafe { shell::save_state(a, exact.as_mut_ptr(), needed, std::ptr::null_mut()) },
-        STATE_OK
-    );
+    assert_eq!(unsafe { shell::save_state(a, exact.as_mut_ptr(), needed, std::ptr::null_mut()) }, STATE_OK);
     // Misuse fails cleanly.
     assert_eq!(unsafe { shell::save_state(std::ptr::null_mut(), exact.as_mut_ptr(), needed, &mut again) }, 0);
     assert_eq!(unsafe { shell::save_state(a, std::ptr::null_mut(), 16, &mut again) }, 0);
@@ -200,13 +195,7 @@ fn hostile_blobs_are_refused_and_change_nothing() {
 
     // A valid envelope and plane around a chunk the plugin refuses. The plane
     // differs from the live one, so a half-applied load would show.
-    for bad_chunk in [
-        Vec::from(&b"JUNK"[..]),
-        chunk(0, b"x"),
-        chunk(PROGRAM_MAX + 1, b"x"),
-        chunk(3, b"x")[..6].to_vec(),
-        b"PRG1".to_vec(),
-    ] {
+    for bad_chunk in [Vec::from(&b"JUNK"[..]), chunk(0, b"x"), chunk(PROGRAM_MAX + 1, b"x"), chunk(3, b"x")[..6].to_vec(), b"PRG1".to_vec()] {
         assert_refused(a, &session(&[5.0, 0.2], &bad_chunk), "plugin-refused chunk");
     }
 

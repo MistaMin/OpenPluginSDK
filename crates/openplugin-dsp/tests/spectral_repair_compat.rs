@@ -13,10 +13,7 @@
 // per-bin loops over parallel arrays, and the published Bessel digits.
 #![allow(clippy::needless_range_loop, clippy::excessive_precision)]
 
-use openplugin_dsp::{
-    Complex, GainRule, NoiseSource, RepairConfig, RepairMode, RepairParams, SpectralProcessor,
-    SpectralRepair, Stft, WhiteNoise,
-};
+use openplugin_dsp::{Complex, GainRule, NoiseSource, RepairConfig, RepairMode, RepairParams, SpectralProcessor, SpectralRepair, Stft, WhiteNoise};
 
 const SR: f32 = 48_000.0;
 const FRAME: usize = 512;
@@ -68,11 +65,7 @@ impl Before {
     fn new(p: RepairParams, profile: Option<&[f32]>) -> Self {
         let bins = FRAME / 2 + 1;
         let coef = |ms: f32| {
-            if ms <= 0.0 {
-                0.0
-            } else {
-                (-(HOP as f32) / (SR * ms * 1e-3)).exp()
-            }
+            if ms <= 0.0 { 0.0 } else { (-(HOP as f32) / (SR * ms * 1e-3)).exp() }
         };
         let g_min = 10f32.powf(-p.amount_db / 20.0);
         let (profile, profile_frames) = match profile {
@@ -129,10 +122,7 @@ impl SpectralProcessor for Before {
         let smooth_coef = self.track_smoothing;
 
         // One ring of completed sub-block means over the long minimum window.
-        let sub_len = ((p.track_window_ms * 1e-3 * self.sample_rate / self.hop as f32).round()
-            as usize
-            / TRACK_SLOTS)
-            .max(1);
+        let sub_len = ((p.track_window_ms * 1e-3 * self.sample_rate / self.hop as f32).round() as usize / TRACK_SLOTS).max(1);
         if tracked {
             if fresh {
                 s.min_hist.fill(f32::INFINITY);
@@ -161,12 +151,7 @@ impl SpectralProcessor for Before {
             let n = if tracked {
                 if fresh {
                     // Start from the profile if there is one, else from this frame.
-                    let init = if s.profile_frames > 0 {
-                        s.profile[k]
-                    } else {
-                        pw
-                    }
-                    .max(TINY);
+                    let init = if s.profile_frames > 0 { s.profile[k] } else { pw }.max(TINY);
                     s.track[k] = init;
                     s.track_smooth[k] = init;
                     init
@@ -199,23 +184,14 @@ impl SpectralProcessor for Before {
                 s.sub_sum[k] += s.track_smooth[k];
             }
             let g = if p.mode == RepairMode::Gate {
-                if pw >= n * thr {
-                    1.0
-                } else {
-                    g_floor
-                }
+                if pw >= n * thr { 1.0 } else { g_floor }
             } else if pw <= TINY {
                 1.0
             } else {
                 let an = alpha * n;
                 let gamma = pw / an;
                 let ml = (gamma - 1.0).max(0.0);
-                let xi = if p.decision_directed {
-                    p.dd_alpha * s.prev_clean[k] / an + (1.0 - p.dd_alpha) * ml
-                } else {
-                    ml
-                }
-                .clamp(XI_MIN, XI_MAX);
+                let xi = if p.decision_directed { p.dd_alpha * s.prev_clean[k] / an + (1.0 - p.dd_alpha) * ml } else { ml }.clamp(XI_MIN, XI_MAX);
                 let g = match p.rule {
                     GainRule::SpectralSubtraction => ((pw - an) / pw).max(0.0).sqrt(),
                     GainRule::Wiener => xi / (1.0 + xi),
@@ -275,20 +251,13 @@ fn i0e(x: f32) -> f32 {
     if x < 3.75 {
         let t = x / 3.75;
         let y = t * t;
-        let p = 1.0
-            + y * (3.515_622_9
-                + y * (3.089_942_4
-                    + y * (1.206_749_2 + y * (0.265_973_2 + y * (0.036_076_8 + y * 0.004_581_3)))));
+        let p = 1.0 + y * (3.515_622_9 + y * (3.089_942_4 + y * (1.206_749_2 + y * (0.265_973_2 + y * (0.036_076_8 + y * 0.004_581_3)))));
         p * (-x).exp()
     } else {
         let t = 3.75 / x;
         let p = 0.398_942_28
             + t * (0.013_285_92
-                + t * (0.002_253_19
-                    + t * (-0.001_575_65
-                        + t * (0.009_162_81
-                            + t * (-0.020_577_06
-                                + t * (0.026_355_37 + t * (-0.016_476_33 + t * 0.003_923_77)))))));
+                + t * (0.002_253_19 + t * (-0.001_575_65 + t * (0.009_162_81 + t * (-0.020_577_06 + t * (0.026_355_37 + t * (-0.016_476_33 + t * 0.003_923_77)))))));
         p / x.sqrt()
     }
 }
@@ -298,20 +267,13 @@ fn i1e(x: f32) -> f32 {
     if x < 3.75 {
         let t = x / 3.75;
         let y = t * t;
-        let p = 0.5
-            + y * (0.878_905_94
-                + y * (0.514_988_69
-                    + y * (0.150_849_34 + y * (0.026_587_33 + y * (0.003_015_32 + y * 0.000_324_11)))));
+        let p = 0.5 + y * (0.878_905_94 + y * (0.514_988_69 + y * (0.150_849_34 + y * (0.026_587_33 + y * (0.003_015_32 + y * 0.000_324_11)))));
         x * p * (-x).exp()
     } else {
         let t = 3.75 / x;
         let p = 0.398_942_28
             + t * (-0.039_880_24
-                + t * (-0.003_620_18
-                    + t * (0.001_638_01
-                        + t * (-0.010_315_55
-                            + t * (0.022_829_67
-                                + t * (-0.028_953_12 + t * (0.017_876_54 + t * -0.004_200_59)))))));
+                + t * (-0.003_620_18 + t * (0.001_638_01 + t * (-0.010_315_55 + t * (0.022_829_67 + t * (-0.028_953_12 + t * (0.017_876_54 + t * -0.004_200_59)))))));
         p / x.sqrt()
     }
 }
@@ -321,11 +283,7 @@ fn i1e(x: f32) -> f32 {
 /// the likelihood-ratio form of Cohen and Berdugo 2001.
 fn speech_presence(xi: f32, gamma: f32) -> f32 {
     let denom = 1.0 + (1.0 + xi) * (-gamma * xi / (1.0 + xi)).exp();
-    if denom.is_finite() && denom > 0.0 {
-        1.0 / denom
-    } else {
-        1.0
-    }
+    if denom.is_finite() && denom > 0.0 { 1.0 / denom } else { 1.0 }
 }
 
 /// Exponential integral `E1(v) = ∫_v^∞ e^(-t)/t dt`, `v > 0`
@@ -378,27 +336,15 @@ fn white(n: usize, seed: u64, sigma: f32) -> Vec<f32> {
 fn settings_from_before_the_music_features_keep_their_output() {
     let d = RepairParams::default();
     let mut cases: Vec<(String, RepairParams)> = Vec::new();
-    for rule in [
-        GainRule::SpectralSubtraction,
-        GainRule::Wiener,
-        GainRule::MmseStsa,
-        GainRule::LogSpectralAmplitude,
-        GainRule::OmLsa,
-    ] {
+    for rule in [GainRule::SpectralSubtraction, GainRule::Wiener, GainRule::MmseStsa, GainRule::LogSpectralAmplitude, GainRule::OmLsa] {
         for noise_source in [NoiseSource::Learned, NoiseSource::Tracked] {
             for decision_directed in [false, true] {
-                cases.push((
-                    format!("{rule:?} {noise_source:?} decision-directed {decision_directed}"),
-                    RepairParams { rule, noise_source, decision_directed, ..d },
-                ));
+                cases.push((format!("{rule:?} {noise_source:?} decision-directed {decision_directed}"), RepairParams { rule, noise_source, decision_directed, ..d }));
             }
         }
     }
     cases.push(("gate".into(), RepairParams { mode: RepairMode::Gate, ..d }));
-    cases.push((
-        "gate, tracked".into(),
-        RepairParams { mode: RepairMode::Gate, noise_source: NoiseSource::Tracked, ..d },
-    ));
+    cases.push(("gate, tracked".into(), RepairParams { mode: RepairMode::Gate, noise_source: NoiseSource::Tracked, ..d }));
     // Off the defaults: the tracker follows `dd_alpha`, and the reduction floor
     // (12 dB here) sits far above the rule's gain on noise.
     cases.push((

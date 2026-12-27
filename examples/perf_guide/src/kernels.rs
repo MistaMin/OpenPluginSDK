@@ -198,7 +198,13 @@ impl Kernel for SmoothedGain {
         self.ramp = vec![0.0; max_block];
     }
     fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
-        let target = if self.moving && self.block % 2 == 1 { 1.0 } else if self.moving { 0.25 } else { 0.5 };
+        let target = if self.moving && self.block % 2 == 1 {
+            1.0
+        } else if self.moving {
+            0.25
+        } else {
+            0.5
+        };
         self.block += 1;
         match self.mode {
             SmoothMode::PerSample => {
@@ -271,9 +277,7 @@ pub struct PartialsAos {
 
 impl PartialsAos {
     pub fn new() -> Self {
-        let parts = (0..PARTIALS)
-            .map(|i| Partial { amp: 1.0, decay: 0.999_99 - (i % 7) as f32 * 1.0e-6, gain: 0.5, other: [0.0; 13] })
-            .collect();
+        let parts = (0..PARTIALS).map(|i| Partial { amp: 1.0, decay: 0.999_99 - (i % 7) as f32 * 1.0e-6, gain: 0.5, other: [0.0; 13] }).collect();
         Self { parts }
     }
 }
@@ -303,11 +307,7 @@ pub struct PartialsSoa {
 
 impl PartialsSoa {
     pub fn new() -> Self {
-        Self {
-            amp: vec![1.0; PARTIALS],
-            decay: (0..PARTIALS).map(|i| 0.999_99 - (i % 7) as f32 * 1.0e-6).collect(),
-            gain: vec![0.5; PARTIALS],
-        }
+        Self { amp: vec![1.0; PARTIALS], decay: (0..PARTIALS).map(|i| 0.999_99 - (i % 7) as f32 * 1.0e-6).collect(), gain: vec![0.5; PARTIALS] }
     }
 }
 
@@ -645,9 +645,7 @@ impl Kernel for BiquadLowpass {
         self.raw = (0..channels).map(|_| crate::stability::Df1F64::default()).collect();
         self.raw.iter_mut().for_each(|f| f.configure(sample_rate, 1_000.0, 0.707));
         self.guarded = (0..channels).map(|_| openplugin_dsp::Biquad::new()).collect();
-        self.guarded
-            .iter_mut()
-            .for_each(|f| f.configure(openplugin_dsp::FilterType::LowPass, sample_rate, 1_000.0, 0.707, 0.0));
+        self.guarded.iter_mut().for_each(|f| f.configure(openplugin_dsp::FilterType::LowPass, sample_rate, 1_000.0, 0.707, 0.0));
     }
     fn reset(&mut self) {
         use crate::stability::Lowpass;

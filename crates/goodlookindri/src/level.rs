@@ -8,10 +8,18 @@ pub struct Reading {
     pub mean_square: [f32; 2],
 }
 
-fn f32_to_bits(v: f32) -> u32 { v.to_bits() }
-fn bits_to_f32(v: u32) -> f32 { f32::from_bits(v) }
-fn f64_to_bits(v: f64) -> u64 { v.to_bits() }
-fn bits_to_f64(v: u64) -> f64 { f64::from_bits(v) }
+fn f32_to_bits(v: f32) -> u32 {
+    v.to_bits()
+}
+fn bits_to_f32(v: u32) -> f32 {
+    f32::from_bits(v)
+}
+fn f64_to_bits(v: f64) -> u64 {
+    v.to_bits()
+}
+fn bits_to_f64(v: u64) -> f64 {
+    f64::from_bits(v)
+}
 
 pub struct LevelTracker {
     peak: [AtomicU32; 2],
@@ -19,7 +27,9 @@ pub struct LevelTracker {
     count: [AtomicU64; 2],
 }
 impl Default for LevelTracker {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl LevelTracker {
     pub fn new() -> Self {
@@ -44,7 +54,9 @@ impl LevelTracker {
             }
             loop {
                 let s = bits_to_f64(self.sum_sq[c].load(Ordering::Relaxed));
-                if self.sum_sq[c].compare_exchange_weak(f64_to_bits(s), f64_to_bits(s + ss), Ordering::Relaxed, Ordering::Relaxed).is_ok() { break; }
+                if self.sum_sq[c].compare_exchange_weak(f64_to_bits(s), f64_to_bits(s + ss), Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                    break;
+                }
             }
             self.count[c].fetch_add(ch.len() as u64, Ordering::Relaxed);
         }

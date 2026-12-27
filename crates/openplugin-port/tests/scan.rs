@@ -28,11 +28,7 @@ fn example_dylib() -> &'static Path {
     BUILT.get_or_init(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let status = std::process::Command::new(cargo)
-            .args(["build", "-p", "example-editor", "--lib"])
-            .current_dir(&root)
-            .status()
-            .expect("run cargo");
+        let status = std::process::Command::new(cargo).args(["build", "-p", "example-editor", "--lib"]).current_dir(&root).status().expect("run cargo");
         assert!(status.success(), "building the example failed");
         let target = std::env::var_os("CARGO_TARGET_DIR").map(|t| root.join(t)).unwrap_or_else(|| root.join("target"));
         let dylib = target.join("debug").join(format!("{}example_editor{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX));
@@ -180,12 +176,14 @@ fn things_that_are_not_plugins_are_errors() {
     std::fs::write(&file, b"not a library").unwrap();
     assert!(scan(&file, &options()).is_err());
     assert!(scan(&dir.join("missing.vst3"), &options()).is_err());
-    assert!(scan(&file, &{
-        let mut o = options();
-        o.format = Some("nope".into());
-        o
-    })
-    .is_err());
+    assert!(
+        scan(&file, &{
+            let mut o = options();
+            o.format = Some("nope".into());
+            o
+        })
+        .is_err()
+    );
 }
 
 #[test]

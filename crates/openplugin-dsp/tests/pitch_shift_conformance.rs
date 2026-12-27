@@ -16,14 +16,7 @@ static PARAMS: [ParamInfo; 2] = [
     ParamInfo::new("transients", "Transients", 0.0, 1.0, 0.0, Unit::Toggle),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "test.pitchshift",
-    "Test Pitch Shift",
-    "test",
-    "0",
-    Category::Modulation,
-    &PARAMS,
-);
+static INFO: PluginInfo = PluginInfo::new("test.pitchshift", "Test Pitch Shift", "test", "0", Category::Modulation, &PARAMS);
 
 struct ShiftPlugin {
     shifter: PitchShifter,
@@ -36,13 +29,7 @@ struct ShiftPlugin {
 impl Default for ShiftPlugin {
     fn default() -> Self {
         let config = VocoderConfig::for_rate(48_000.0);
-        Self {
-            shifter: PitchShifter::new(2, 48_000.0, config),
-            values: [0.0, 0.0],
-            channels: 2,
-            sample_rate: 48_000.0,
-            config,
-        }
+        Self { shifter: PitchShifter::new(2, 48_000.0, config), values: [0.0, 0.0], channels: 2, sample_rate: 48_000.0, config }
     }
 }
 

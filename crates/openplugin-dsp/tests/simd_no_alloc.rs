@@ -63,10 +63,7 @@ fn kernels_do_not_allocate() {
     let mut io = vec![0.1_f32; 4 * 64];
     let mut p: Vec<Vec<f32>> = (0..4).map(|_| vec![0.1_f32; 100]).collect();
     let paths = Kernels::available();
-    let mut banks: Vec<BiquadBank4> = paths
-        .iter()
-        .map(|k| BiquadBank4::with_kernels(&[[0.2, 0.4, 0.2, -0.5, 0.2]; 6], *k))
-        .collect();
+    let mut banks: Vec<BiquadBank4> = paths.iter().map(|k| BiquadBank4::with_kernels(&[[0.2, 0.4, 0.2, -0.5, 0.2]; 6], *k)).collect();
 
     // Probe: the counter sees an allocation on this thread, so the test
     // cannot pass with a dead hook.
@@ -88,9 +85,7 @@ fn kernels_do_not_allocate() {
         std::hint::black_box(k.dot(&a, &b));
         k.matvec(&mut y, &w, &a, None);
         bank.process_interleaved(&mut io);
-        let [c0, c1, c2, c3] = &mut p[..] else {
-            unreachable!()
-        };
+        let [c0, c1, c2, c3] = &mut p[..] else { unreachable!() };
         bank.process([c0, c1, c2, c3]);
     }
     ARMED.with(|a| a.set(false));

@@ -41,8 +41,7 @@ fn bounded_layouts() {
     assert!(readout_card(Rect::new(0.0, 0.0, 100.0, 100.0), 0, 0, 8.0).is_none());
     assert!(readout_card(Rect::new(0.0, 0.0, -1.0, 100.0), 0, 5, 8.0).is_none());
     for width in [0.0, 10.0, 100.0] {
-        let (caption, switch) =
-            caption_switch(Rect::new(0.0, 0.0, width, 20.0), 24.0, 8.0).unwrap();
+        let (caption, switch) = caption_switch(Rect::new(0.0, 0.0, width, 20.0), 24.0, 8.0).unwrap();
         assert!(caption.right() <= switch.x && switch.right() <= width);
     }
 }

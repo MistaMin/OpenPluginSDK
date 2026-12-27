@@ -125,11 +125,7 @@ fn crest(a: f32, b: f32, d: f32) -> f32 {
     let diff = pa - pd;
     let amp = (m * m + diff * diff / (4.0 * sin2.max(1.0e-6))).sqrt().min(m * CREST_CAP);
     let one_lobe = (a * b > 0.0) & (d * b > 0.0) & (m >= pa) & (m >= pd) & (sin2 > 1.0e-6);
-    if one_lobe {
-        amp
-    } else {
-        m
-    }
+    if one_lobe { amp } else { m }
 }
 
 /// One pass of the folded filters over the window `w` (even length, a multiple
@@ -300,7 +296,11 @@ impl InterSample {
         // Fast path: every channel is quiet over the block and the N samples
         // before it, so every group is skipped and only the rings take the
         // block. The slow path below leaves the same state.
-        if chans.iter().enumerate().all(|(c, ch)| all_quiet(&ch[start..start + len], thr) && all_quiet(&self.ring[c * 2 * N..c * 2 * N + N], thr)) {
+        if chans
+            .iter()
+            .enumerate()
+            .all(|(c, ch)| all_quiet(&ch[start..start + len], thr) && all_quiet(&self.ring[c * 2 * N..c * 2 * N + N], thr))
+        {
             for (c, ch) in chans.iter().enumerate() {
                 write_ring(&mut self.ring[c * 2 * N..(c + 1) * 2 * N], self.pos, &ch[start..start + len]);
                 self.stale[c] = true;
@@ -768,11 +768,7 @@ mod tests {
         (0..1400)
             .map(|i| {
                 if (700 + shift..720 + shift).contains(&i) {
-                    if i % 2 == 0 {
-                        1.5
-                    } else {
-                        -1.5
-                    }
+                    if i % 2 == 0 { 1.5 } else { -1.5 }
                 } else {
                     match i % 311 {
                         7 => f32::NAN,

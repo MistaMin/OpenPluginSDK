@@ -2,12 +2,8 @@
 //! conformance kit (rates, block sizes, hostile input, parameter fuzz, state,
 //! notes, tails, and no allocation or panic on the audio path).
 
-use openplugin_core::{
-    Category, ParamInfo, Plugin, PluginInfo, Taper, Unit,
-};
-use openplugin_dsp::{
-    Adsr, BandlimitedOsc, BlWave, GlideMode, PinkNoise, StealPolicy, VoiceAllocator, VoiceMode,
-};
+use openplugin_core::{Category, ParamInfo, Plugin, PluginInfo, Taper, Unit};
+use openplugin_dsp::{Adsr, BandlimitedOsc, BlWave, GlideMode, PinkNoise, StealPolicy, VoiceAllocator, VoiceMode};
 use openplugin_testing::{conformance, Options};
 
 openplugin_testing::install_allocator!();
@@ -22,17 +18,10 @@ static PARAMS: [ParamInfo; 7] = [
     ParamInfo::new("mono", "Mono", 0.0, 1.0, 0.0, Unit::Toggle),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.test.synth",
-    "Test Synth",
-    "OpenGrid",
-    "1.0.0-beta.2",
-    Category::Instrument,
-    &PARAMS,
-)
-.with_url("https://github.com/MistaMin/OpenPluginSDK")
-.with_email("contact@mistamin.com")
-.with_instrument(true);
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.synth", "Test Synth", "OpenGrid", "1.0.0-beta.2", Category::Instrument, &PARAMS)
+    .with_url("https://github.com/MistaMin/OpenPluginSDK")
+    .with_email("contact@mistamin.com")
+    .with_instrument(true);
 
 #[derive(Default)]
 struct SynthVoice {
@@ -261,10 +250,7 @@ impl Plugin for TestSynth {
             }
             // Free voices whose envelope has ended (second pass: the borrow above ended).
             for k in 0..VOICES {
-                let ended = self
-                    .voices
-                    .voice(k)
-                    .is_some_and(|v| !v.is_free() && v.state.env.as_ref().is_some_and(|e| !e.is_active()));
+                let ended = self.voices.voice(k).is_some_and(|v| !v.is_free() && v.state.env.as_ref().is_some_and(|e| !e.is_active()));
                 if ended {
                     self.voices.free(k);
                 }
@@ -283,11 +269,7 @@ impl Plugin for TestSynth {
         self.queued = 0;
         // Quietest-first stealing needs the levels; keep them current.
         for k in 0..VOICES {
-            let lvl = self
-                .voices
-                .voice(k)
-                .and_then(|v| v.state.env.as_ref().map(|e| e.level() * v.velocity()))
-                .unwrap_or(0.0);
+            let lvl = self.voices.voice(k).and_then(|v| v.state.env.as_ref().map(|e| e.level() * v.velocity())).unwrap_or(0.0);
             self.voices.set_level(k, lvl);
         }
     }

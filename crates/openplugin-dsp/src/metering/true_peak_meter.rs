@@ -321,11 +321,7 @@ impl TruePeakMeter {
     }
 
     fn db(peak: f32) -> f32 {
-        if peak <= 1e-6 {
-            FLOOR_DB
-        } else {
-            20.0 * peak.log10()
-        }
+        if peak <= 1e-6 { FLOOR_DB } else { 20.0 * peak.log10() }
     }
 
     /// Largest true peak since `reset`, dBTP (-120 for silence).

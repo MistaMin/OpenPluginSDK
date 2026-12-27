@@ -39,11 +39,7 @@ pub fn saturate_sample(x: f32, drive: f32, mode: SaturationMode) -> f32 {
         }
         SaturationMode::Tube => {
             // Asymmetric soft saturation producing 2nd-order harmonics
-            if driven >= 0.0 {
-                driven / (1.0 + driven)
-            } else {
-                -((-driven) / (1.0 + (-driven * 0.6)))
-            }
+            if driven >= 0.0 { driven / (1.0 + driven) } else { -((-driven) / (1.0 + (-driven * 0.6))) }
         }
         SaturationMode::SoftClip => {
             // Classic polynomial soft clipper

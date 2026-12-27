@@ -57,10 +57,12 @@ mod mac {
     }
 
     /// A right mouse down (`rightMouseDown:`) at an editor point.
-    unsafe fn right_click(rig: &Rig, x: f32, y: f32) { unsafe {
-        let at = CGPoint { x: f64::from(x), y: rig.view_height() - f64::from(y) };
-        tell(rig.raw(), c"rightMouseDown:", mouse_event(3, at, 0, rig.window));
-    }}
+    unsafe fn right_click(rig: &Rig, x: f32, y: f32) {
+        unsafe {
+            let at = CGPoint { x: f64::from(x), y: rig.view_height() - f64::from(y) };
+            tell(rig.raw(), c"rightMouseDown:", mouse_event(3, at, 0, rig.window));
+        }
+    }
 
     type Asked = Rc<RefCell<Vec<(u32, i32, i32)>>>;
 
@@ -301,13 +303,15 @@ mod mac {
         }
     }
 
-    unsafe fn modal_rig() -> (Rig, Rc<RefCell<Seen>>, Callback) { unsafe {
-        let seen: Rc<RefCell<Seen>> = Rc::default();
-        let callback: Callback = Rc::default();
-        let (s, c) = (seen.clone(), callback.clone());
-        let rig = Rig::new(move |_| Some(Box::new(Modal { seen: s, callback: c, pixels: vec![0; 40 * 30] })));
-        (rig, seen, callback)
-    }}
+    unsafe fn modal_rig() -> (Rig, Rc<RefCell<Seen>>, Callback) {
+        unsafe {
+            let seen: Rc<RefCell<Seen>> = Rc::default();
+            let callback: Callback = Rc::default();
+            let (s, c) = (seen.clone(), callback.clone());
+            let rig = Rig::new(move |_| Some(Box::new(Modal { seen: s, callback: c, pixels: vec![0; 40 * 30] })));
+            (rig, seen, callback)
+        }
+    }
 
     pub fn a_host_callback_cannot_reenter_the_editor() {
         unsafe {

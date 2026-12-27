@@ -32,22 +32,11 @@ pub(super) struct Level {
 
 impl Level {
     pub fn new(rest: f32) -> Self {
-        Self {
-            rest,
-            wanted: rest,
-            now: rest,
-            peak: rest,
-            hold: 0.0,
-            age: 0.0,
-        }
+        Self { rest, wanted: rest, now: rest, peak: rest, hold: 0.0, age: 0.0 }
     }
 
     pub fn set(&mut self, db: f32) {
-        self.wanted = if db.is_finite() {
-            db.max(self.rest)
-        } else {
-            self.rest
-        };
+        self.wanted = if db.is_finite() { db.max(self.rest) } else { self.rest };
         self.age = 0.0;
     }
 
@@ -100,14 +89,7 @@ impl Bars {
             _ => vec![Level::new(-60.0); 2],
         };
         let trim = if trim { KNOB_S.1 + 4.0 } else { 0.0 };
-        let mut bars = Self {
-            kind,
-            card,
-            levels,
-            number: String::new(),
-            wait: 0.0,
-            bottom: card.bottom() - 12.0 - trim,
-        };
+        let mut bars = Self { kind, card, levels, number: String::new(), wait: 0.0, bottom: card.bottom() - 12.0 - trim };
         bars.number = bars.peak_text();
         bars
     }
@@ -168,11 +150,7 @@ impl Bars {
     /// Bar `i` at `scale` device pixels per point. A level moves in whole pixels.
     pub fn draw(&self, theme: &Theme, s: &mut Scene, i: usize, scale: f32) {
         let r = self.bar(i);
-        let range = if matches!(self.kind, MeterKind::Reduction) {
-            24.0
-        } else {
-            60.0
-        };
+        let range = if matches!(self.kind, MeterKind::Reduction) { 24.0 } else { 60.0 };
         let steps = ((r.h - 2.0 * gutter(r)) * scale).max(1.0) / range;
         let snap = |db: f32| (db * steps).round() / steps;
         let level = &self.levels[i];
@@ -185,12 +163,7 @@ impl Bars {
 
     /// The place of the number.
     pub fn number_box(&self) -> Rect {
-        Rect::new(
-            self.card.x + 1.0,
-            self.card.y + 24.0,
-            self.card.w - 2.0,
-            20.0,
-        )
+        Rect::new(self.card.x + 1.0, self.card.y + 24.0, self.card.w - 2.0, 20.0)
     }
 
     pub fn draw_number(&self, theme: &Theme, s: &mut Scene) {
@@ -203,11 +176,7 @@ impl Bars {
         let card = self.card;
         theme.panel(s, card, "");
         // A plate is darker towards its corners, where `dim` would fade.
-        let ink = if theme.plate.is_empty() {
-            theme.dim
-        } else {
-            theme.text
-        };
+        let ink = if theme.plate.is_empty() { theme.dim } else { theme.text };
         let title = Point::new(card.x + card.w * 0.5, card.y + 16.0);
         s.text(title, self.kind.title(), ink, LABEL, true);
         let r = self.bar(0);
@@ -218,11 +187,7 @@ impl Bars {
             (false, h) if h < 132.0 => &[0, -24, -48],
             (false, _) => &[0, -12, -24, -36, -48, -60],
         };
-        let range = if matches!(self.kind, MeterKind::Reduction) {
-            24.0
-        } else {
-            60.0
-        };
+        let range = if matches!(self.kind, MeterKind::Reduction) { 24.0 } else { 60.0 };
         for mark in marks {
             let part = mark.unsigned_abs() as f32 / range;
             let y = r.y + gutter(r) + (r.h - 2.0 * gutter(r)) * part;

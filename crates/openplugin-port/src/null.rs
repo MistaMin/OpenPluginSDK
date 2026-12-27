@@ -163,10 +163,7 @@ impl NullReport {
     pub fn to_text(&self) -> String {
         let mut s = String::new();
         let side = |label: &str, x: &Side| {
-            format!(
-                "{label:<9} {} [{}] {:?}: latency {} samples, {} in, {} out\n",
-                x.path, x.format, x.name, x.latency_samples, x.input_channels, x.output_channels
-            )
+            format!("{label:<9} {} [{}] {:?}: latency {} samples, {} in, {} out\n", x.path, x.format, x.name, x.latency_samples, x.input_channels, x.output_channels)
         };
         s += &side("original", &self.original);
         s += &side("port", &self.port);
@@ -338,7 +335,18 @@ fn scan_one(opts: &NullOptions, path: &Path, format: &Option<String>, env: &[(St
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_side(opts: &NullOptions, work: &Path, tag: &str, manifest: &Manifest, events: Vec<Event>, in_file: &Path, src_channels: usize, frames: usize, rate: u32, env: &[(String, String)]) -> Result<(RenderInfo, Vec<Vec<f32>>), String> {
+fn render_side(
+    opts: &NullOptions,
+    work: &Path,
+    tag: &str,
+    manifest: &Manifest,
+    events: Vec<Event>,
+    in_file: &Path,
+    src_channels: usize,
+    frames: usize,
+    rate: u32,
+    env: &[(String, String)],
+) -> Result<(RenderInfo, Vec<Vec<f32>>), String> {
     let format = manifest.source.format.clone();
     if !["clap", "vst3", "au"].contains(&format.as_str()) {
         return Err(format!("{}: the null test renders CLAP, VST3 and Audio Unit plugins, not {format}", manifest.source.path));

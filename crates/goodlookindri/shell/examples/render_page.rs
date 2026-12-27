@@ -15,7 +15,9 @@ fn main() {
     let page: usize = a[1].parse().unwrap_or(0);
     let scale: f32 = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(2.0);
     let mode = match a.get(4).map(String::as_str) {
-        Some("flat") => KnobMode::Flat, Some("lit") => KnobMode::Lit, _ => KnobMode::Classic,
+        Some("flat") => KnobMode::Flat,
+        Some("lit") => KnobMode::Lit,
+        _ => KnobMode::Classic,
     };
     draw::set_knob_scale(scale);
     goodlookindri::hardware::set_device_scale(scale);

@@ -150,7 +150,6 @@ pub fn is_installed() -> bool {
 macro_rules! install_allocator {
     () => {
         #[global_allocator]
-        static OPENPLUGIN_TESTING_ALLOCATOR: $crate::alloc::CountingAllocator =
-            $crate::alloc::CountingAllocator;
+        static OPENPLUGIN_TESTING_ALLOCATOR: $crate::alloc::CountingAllocator = $crate::alloc::CountingAllocator;
     };
 }

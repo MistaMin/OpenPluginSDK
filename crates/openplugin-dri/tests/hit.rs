@@ -9,11 +9,9 @@ use std::rc::Rc;
 
 static GAIN: ParamInfo = ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db);
 static WARM: ParamInfo = ParamInfo::new("warm", "Warm", 0.0, 1.0, 0.0, Unit::Toggle);
-static MODE: ParamInfo =
-    ParamInfo::new("mode", "Mode", 0.0, 3.0, 1.0, Unit::Choice).with_choices(&["A", "B", "C", "D"]);
+static MODE: ParamInfo = ParamInfo::new("mode", "Mode", 0.0, 3.0, 1.0, Unit::Choice).with_choices(&["A", "B", "C", "D"]);
 static STEPS: ParamInfo = ParamInfo::new("steps", "Steps", 0.0, 10.0, 0.0, Unit::None).with_steps(6);
-static LOCKED: ParamInfo =
-    ParamInfo::new("lock", "Lock", 0.0, 1.0, 0.0, Unit::None).with_flag(ParamFlags::READ_ONLY);
+static LOCKED: ParamInfo = ParamInfo::new("lock", "Lock", 0.0, 1.0, 0.0, Unit::None).with_flag(ParamFlags::READ_ONLY);
 
 type Log = Rc<RefCell<Vec<Gesture>>>;
 
@@ -136,10 +134,7 @@ fn toggle_flips_on_click() {
     assert!(!set.get(0).unwrap().pressed());
     set.mouse_down(20.0, 20.0, 1);
     set.mouse_up(20.0, 20.0);
-    assert_eq!(
-        take(&log),
-        vec![Begin(1), Perform(1, 1.0), End(1), Begin(1), Perform(1, 0.0), End(1)]
-    );
+    assert_eq!(take(&log), vec![Begin(1), Perform(1, 1.0), End(1), Begin(1), Perform(1, 0.0), End(1)]);
     set.wheel(20.0, 20.0, 3.0);
     assert!(take(&log).is_empty(), "the wheel does not touch a toggle");
 }
@@ -189,10 +184,7 @@ fn key_bank_selects_and_glides() {
     set.mouse_move(60.0, 10.0);
     set.mouse_move(-50.0, 10.0);
     set.mouse_up(-50.0, 10.0);
-    assert_eq!(
-        take(&log),
-        vec![Begin(3), Perform(3, 3.0), Perform(3, 2.0), Perform(3, 0.0), End(3)]
-    );
+    assert_eq!(take(&log), vec![Begin(3), Perform(3, 3.0), Perform(3, 2.0), Perform(3, 0.0), End(3)]);
     set.wheel(10.0, 10.0, -1.0);
     assert!(take(&log).is_empty(), "already at the first key");
     set.wheel(10.0, 10.0, 1.0);
@@ -478,10 +470,7 @@ fn stepped_controls_move_by_positions() {
     assert!(set.key_down(Key::Up, NO));
     assert!(set.key_down(Key::PageUp, SHIFT));
     assert!(set.key_down(Key::Right, CMD));
-    assert_eq!(
-        take(&log),
-        vec![Begin(2), Perform(2, 2.0), End(2), Begin(2), Perform(2, 4.0), End(2), Begin(2), Perform(2, 6.0), End(2)]
-    );
+    assert_eq!(take(&log), vec![Begin(2), Perform(2, 2.0), End(2), Begin(2), Perform(2, 4.0), End(2), Begin(2), Perform(2, 6.0), End(2)]);
     assert!(set.key_down(Key::Down, NO));
     assert_eq!(take(&log), vec![Begin(2), Perform(2, 4.0), End(2)]);
     // Choice: a horizontal bank raises with Right.
@@ -491,10 +480,7 @@ fn stepped_controls_move_by_positions() {
     assert!(set.key_down(Key::PageUp, NO));
     assert!(set.key_down(Key::Right, NO), "already on the last key");
     assert!(set.key_down(Key::Left, NO));
-    assert_eq!(
-        take(&log),
-        vec![Begin(3), Perform(3, 2.0), End(3), Begin(3), Perform(3, 3.0), End(3), Begin(3), Perform(3, 2.0), End(3)]
-    );
+    assert_eq!(take(&log), vec![Begin(3), Perform(3, 2.0), End(3), Begin(3), Perform(3, 3.0), End(3), Begin(3), Perform(3, 2.0), End(3)]);
     // A vertical bank counts from the top: Up goes to the previous key.
     focus(&mut set, 6);
     assert!(set.key_down(Key::Up, NO));

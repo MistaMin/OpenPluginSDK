@@ -202,8 +202,8 @@ pub unsafe extern "C" fn document_event(document: u64, what: u32, host: *const O
         let doc = DocumentKey(document);
         match what {
             DOCUMENT_OPEN => {
-                let host = unsafe { whole(host) }
-                    .map(|h| Arc::new(CHost { context: h.context as usize, read: h.read, data_changed: h.data_changed }) as Arc<dyn entry::Host>);
+                let host =
+                    unsafe { whole(host) }.map(|h| Arc::new(CHost { context: h.context as usize, read: h.read, data_changed: h.data_changed }) as Arc<dyn entry::Host>);
                 entry::open(doc, host);
             }
             DOCUMENT_CLOSE => entry::close(doc),

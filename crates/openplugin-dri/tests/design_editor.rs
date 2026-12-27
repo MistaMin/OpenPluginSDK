@@ -2,9 +2,7 @@
 
 use openplugin_core::editor::{Key, Modifiers};
 use openplugin_core::{Category, Editor, EditorHost, Gesture, ParamInfo, PluginInfo, Unit};
-use openplugin_dri::design_editor::{
-    DesignEditor, DesignEditorError, DesignOptions, IssueKind, Look, RowIssue,
-};
+use openplugin_dri::design_editor::{DesignEditor, DesignEditorError, DesignOptions, IssueKind, Look, RowIssue};
 use openplugin_dri::hit::{Area, ControlKind};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -16,15 +14,7 @@ static PARAMS: [ParamInfo; 4] = [
     ParamInfo::new("drive", "Drive", 0.0, 100.0, 0.0, Unit::Percent),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "test.design",
-    "Design Test",
-    "test",
-    "0",
-    Category::Utility,
-    &PARAMS,
-)
-.with_editor(true);
+static INFO: PluginInfo = PluginInfo::new("test.design", "Design Test", "test", "0", Category::Utility, &PARAMS).with_editor(true);
 
 const HEADER: &str = "GoodLookinUI design version 1\nid,parameter,label,style,colour,x,y,width,height,font size\n";
 
@@ -70,20 +60,9 @@ fn rows_bind_to_parameters_and_the_kind_follows_the_parameter() {
     let (e, _) = rig(&full());
     assert!(e.issues().is_empty());
     let got: Vec<(&str, usize, Look)> = e.bindings().iter().map(|b| (b.row.as_str(), b.param, b.look)).collect();
-    assert_eq!(
-        got,
-        vec![
-            ("gain", 0, Look::Knob),
-            ("warm", 1, Look::Switch),
-            ("mode", 2, Look::Keys { vertical: false }),
-            ("drive", 3, Look::FaderV),
-        ]
-    );
+    assert_eq!(got, vec![("gain", 0, Look::Knob), ("warm", 1, Look::Switch), ("mode", 2, Look::Keys { vertical: false }), ("drive", 3, Look::FaderV),]);
     let kinds: Vec<ControlKind> = e.controls().iter().map(|c| c.kind).collect();
-    assert_eq!(
-        kinds,
-        vec![ControlKind::Knob, ControlKind::Toggle, ControlKind::KeyBank { vertical: false }, ControlKind::FaderV]
-    );
+    assert_eq!(kinds, vec![ControlKind::Knob, ControlKind::Toggle, ControlKind::KeyBank { vertical: false }, ControlKind::FaderV]);
     // A continuous parameter on a wide row is a horizontal fader.
     let (e, _) = rig(&csv(&["d,drive,Drive,Brit,#CE9435,0,0,160,40,10"]));
     assert_eq!(e.bindings()[0].look, Look::FaderH);
@@ -130,10 +109,7 @@ fn a_click_and_a_drag_become_the_right_gestures() {
     e.mouse_down(125.0, 110.0, 1);
     e.mouse_move(11.0, 110.0);
     e.mouse_up(11.0, 110.0);
-    assert_eq!(
-        take(&log),
-        vec![Gesture::Begin(2), Gesture::Perform(2, 2.0), Gesture::Perform(2, 0.0), Gesture::End(2)]
-    );
+    assert_eq!(take(&log), vec![Gesture::Begin(2), Gesture::Perform(2, 2.0), Gesture::Perform(2, 0.0), Gesture::End(2)]);
     // Fader: 1:1 with its own height, so a quarter of it up is a quarter of the range.
     let h = e.controls().get(3).unwrap().area.bounds().3;
     let (x, y) = centre(&e, "drive");
@@ -194,9 +170,7 @@ fn rows_bound_to_nothing_are_reported_and_not_controls() {
     // The reported rows still count for the size, so a design lays out as drawn.
     assert_eq!(e.size().0, 182);
     // Strict mode turns them into an error.
-    let err = DesignEditor::try_new(&text, &INFO, EditorHost::detached(), &DesignOptions::default().strict(true))
-        .err()
-        .unwrap();
+    let err = DesignEditor::try_new(&text, &INFO, EditorHost::detached(), &DesignOptions::default().strict(true)).err().unwrap();
     let DesignEditorError::Unbound(rows) = &err else { panic!("{err}") };
     assert_eq!(rows.len(), 2);
     assert!(err.to_string().contains("ghost"));
@@ -336,4 +310,3 @@ fn keys_reach_the_controls_and_a_focus_ring_is_drawn() {
     let (empty, _) = rig(&csv(&["ghost,nope,Ghost,Brit,#CE9435,10,10,70,76,10"]));
     assert!(!empty.wants_keys());
 }
-

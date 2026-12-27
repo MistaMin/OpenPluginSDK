@@ -1,9 +1,7 @@
 //! A tiny filter plugin built from `TransistorLadder`, run through
 //! `openplugin-testing`'s conformance kit.
 
-use openplugin_core::{
-    Category, NotePorts, ParamInfo, Plugin, PluginInfo, Tail, Taper, Unit, MAX_AUDIO_CHANNELS,
-};
+use openplugin_core::{Category, NotePorts, ParamInfo, Plugin, PluginInfo, Tail, Taper, Unit, MAX_AUDIO_CHANNELS};
 use openplugin_dsp::TransistorLadder;
 use openplugin_testing::{conformance, Check, Options, Status};
 

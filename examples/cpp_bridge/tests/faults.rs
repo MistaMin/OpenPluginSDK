@@ -33,16 +33,36 @@ impl<const F: u8> Default for Faulty<F> {
 }
 macro_rules! forward {
     () => {
-        fn info(&self) -> &'static PluginInfo { self.0.info() }
-        fn prepare(&mut self, sr: f32, mb: usize, ch: usize) { self.0.prepare(sr, mb, ch) }
-        fn reset(&mut self) { self.0.reset() }
-        fn set_param(&mut self, id: &str, v: f32) -> bool { self.0.set_param(id, v) }
-        fn param(&self, id: &str) -> Option<f32> { self.0.param(id) }
-        fn process(&mut self, io: &mut [&mut [f32]], n: usize) { self.0.process(io, n) }
-        fn tail(&self) -> Tail { self.0.tail() }
-        fn note_ports(&self) -> NotePorts { self.0.note_ports() }
-        fn save_state(&mut self) -> Option<Vec<u8>> { self.0.save_state() }
-        fn load_state(&mut self, d: &[u8]) -> bool { self.0.load_state(d) }
+        fn info(&self) -> &'static PluginInfo {
+            self.0.info()
+        }
+        fn prepare(&mut self, sr: f32, mb: usize, ch: usize) {
+            self.0.prepare(sr, mb, ch)
+        }
+        fn reset(&mut self) {
+            self.0.reset()
+        }
+        fn set_param(&mut self, id: &str, v: f32) -> bool {
+            self.0.set_param(id, v)
+        }
+        fn param(&self, id: &str) -> Option<f32> {
+            self.0.param(id)
+        }
+        fn process(&mut self, io: &mut [&mut [f32]], n: usize) {
+            self.0.process(io, n)
+        }
+        fn tail(&self) -> Tail {
+            self.0.tail()
+        }
+        fn note_ports(&self) -> NotePorts {
+            self.0.note_ports()
+        }
+        fn save_state(&mut self) -> Option<Vec<u8>> {
+            self.0.save_state()
+        }
+        fn load_state(&mut self, d: &[u8]) -> bool {
+            self.0.load_state(d)
+        }
     };
 }
 impl<const F: u8> Plugin for Faulty<F> {
@@ -104,11 +124,7 @@ fn count_mallocs(f: impl FnOnce()) -> u64 {
 #[test]
 fn raw_cpp_malloc_is_invisible_to_the_kit_but_visible_to_malloc_logger() {
     let report = conformance(Faulty::<2>::default, quick());
-    assert_eq!(
-        report.status(Check::NoAlloc),
-        Status::Pass,
-        "if this fails the kit learned to see malloc: update docs/CPP_BRIDGE.md\n{report}"
-    );
+    assert_eq!(report.status(Check::NoAlloc), Status::Pass, "if this fails the kit learned to see malloc: update docs/CPP_BRIDGE.md\n{report}");
 
     let mut clean = Faulty::<0>::default();
     let mut dirty = Faulty::<2>::default();

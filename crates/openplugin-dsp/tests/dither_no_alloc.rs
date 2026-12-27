@@ -65,10 +65,7 @@ fn arm() {
 
 fn disarm() -> (usize, usize) {
     ARMED.with(|a| a.set(false));
-    (
-        ALLOCATIONS.load(Ordering::SeqCst),
-        DEALLOCATIONS.load(Ordering::SeqCst),
-    )
+    (ALLOCATIONS.load(Ordering::SeqCst), DEALLOCATIONS.load(Ordering::SeqCst))
 }
 
 #[test]

@@ -427,11 +427,7 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
     /// The sounding voices (held or in their release) whose note `target`
     /// names ([`NoteRef::matches`]), by index. Allocates nothing.
     pub fn matching(&self, target: NoteRef) -> impl Iterator<Item = usize> + '_ {
-        self.voices
-            .iter()
-            .enumerate()
-            .filter(move |(_, v)| !v.is_free() && target.matches(v.reference))
-            .map(|(i, _)| i)
+        self.voices.iter().enumerate().filter(move |(_, v)| !v.is_free() && target.matches(v.reference)).map(|(i, _)| i)
     }
 
     /// Set a per-note expression on every sounding voice whose note `target`
@@ -703,9 +699,7 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
     fn pick_victim(&self, limit: usize) -> usize {
         let pool = &self.voices[..limit];
         let any_released = pool.iter().any(|v| v.phase == VoicePhase::Released);
-        let eligible = |v: &Voice<S>| -> bool {
-            if any_released { v.phase == VoicePhase::Released } else { v.phase == VoicePhase::Held }
-        };
+        let eligible = |v: &Voice<S>| -> bool { if any_released { v.phase == VoicePhase::Released } else { v.phase == VoicePhase::Held } };
         let mut best: Option<usize> = None;
         for (i, v) in pool.iter().enumerate() {
             if !eligible(v) {
@@ -736,7 +730,11 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
             GlideMode::Off => None,
             GlideMode::Always => own.or(self.last_pitch),
             GlideMode::LegatoOnly => {
-                if was_held { own.or(self.last_pitch) } else { None }
+                if was_held {
+                    own.or(self.last_pitch)
+                } else {
+                    None
+                }
             }
         };
         self.displaced = sounding.then_some(v.reference);

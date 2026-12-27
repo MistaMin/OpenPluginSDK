@@ -9,9 +9,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openplugin_core::Transport;
-use openplugin_dsp::{
-    Chorus, CrossfadeDelay, Feel, Flanger, Interpolation, Lfo, LfoRate, LfoShape, ModDelay, NoteDivision, Phaser,
-};
+use openplugin_dsp::{Chorus, CrossfadeDelay, Feel, Flanger, Interpolation, Lfo, LfoRate, LfoShape, ModDelay, NoteDivision, Phaser};
 
 thread_local! {
     // Armed per thread: the test harness's own threads (output capture, the
@@ -69,10 +67,7 @@ fn arm() {
 
 fn disarm() -> (usize, usize) {
     ARMED.with(|a| a.set(false));
-    (
-        ALLOCATIONS.load(Ordering::SeqCst),
-        DEALLOCATIONS.load(Ordering::SeqCst),
-    )
+    (ALLOCATIONS.load(Ordering::SeqCst), DEALLOCATIONS.load(Ordering::SeqCst))
 }
 
 #[test]
@@ -121,14 +116,7 @@ fn modulation_blocks_do_not_allocate() {
             line.set_interpolation(Interpolation::Thiran(3));
             line.reset();
         }
-        for shape in [
-            LfoShape::Sine,
-            LfoShape::Triangle,
-            LfoShape::Saw,
-            LfoShape::Square,
-            LfoShape::SampleHold,
-            LfoShape::SmoothRandom,
-        ] {
+        for shape in [LfoShape::Sine, LfoShape::Triangle, LfoShape::Saw, LfoShape::Square, LfoShape::SampleHold, LfoShape::SmoothRandom] {
             lfo.set_shape(shape);
             lfo.set_rate(LfoRate::Sync(NoteDivision::new(8, Feel::Triplet)));
             lfo.set_transport(&transport);

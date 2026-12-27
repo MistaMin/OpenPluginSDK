@@ -41,14 +41,7 @@ impl BassMono {
         let sample_rate = effective_rate(sample_rate);
         let mut glide = OnePole::new();
         glide.set_time(sample_rate, 10.0);
-        let mut bass = Self {
-            sample_rate,
-            amount_target: 1.0,
-            gain_target: 0.0,
-            amount: glide,
-            gain: glide,
-            state: 0.0,
-        };
+        let mut bass = Self { sample_rate, amount_target: 1.0, gain_target: 0.0, amount: glide, gain: glide, state: 0.0 };
         bass.set_frequency(120.0);
         bass.reset();
         bass

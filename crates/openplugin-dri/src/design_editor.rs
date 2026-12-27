@@ -348,25 +348,14 @@ impl DesignEditor {
     /// a duplicate id, an unknown faceplate or a bad option is an error. A row bound to no
     /// parameter is an error only under [`DesignOptions::strict`]; otherwise it is listed
     /// by [`Self::issues`] and logged.
-    pub fn try_new(
-        csv: &str,
-        info: &'static PluginInfo,
-        host: EditorHost,
-        options: &DesignOptions,
-    ) -> Result<Self, DesignEditorError> {
+    pub fn try_new(csv: &str, info: &'static PluginInfo, host: EditorHost, options: &DesignOptions) -> Result<Self, DesignEditorError> {
         let items = design::read_design(csv).map_err(|e| DesignEditorError::Design(e.0))?;
         Self::from_items(items, info, host, options)
     }
 
     /// [`Self::try_new`] for rows already read (and validated) by GoodLookin DRI.
-    pub fn from_items(
-        items: Vec<Item>,
-        info: &'static PluginInfo,
-        host: EditorHost,
-        options: &DesignOptions,
-    ) -> Result<Self, DesignEditorError> {
-        let plate = design::find_faceplate(&options.plate)
-            .ok_or_else(|| DesignEditorError::UnknownPlate(options.plate.clone()))?;
+    pub fn from_items(items: Vec<Item>, info: &'static PluginInfo, host: EditorHost, options: &DesignOptions) -> Result<Self, DesignEditorError> {
+        let plate = design::find_faceplate(&options.plate).ok_or_else(|| DesignEditorError::UnknownPlate(options.plate.clone()))?;
         let mut theme = Theme::from_plate(plate.code, "").expect("a plate that was just found");
         let on = [plate_floor(plate)];
         theme.text = theme::readable(GlColor(plate.text), &on, 4.5);
@@ -397,11 +386,7 @@ impl DesignEditor {
             } else if let Some(i) = info.params.iter().position(|p| p.id == item.parameter) {
                 i
             } else {
-                issues.push(RowIssue {
-                    id: item.id.clone(),
-                    parameter: item.parameter.clone(),
-                    kind: IssueKind::UnknownParameter,
-                });
+                issues.push(RowIssue { id: item.id.clone(), parameter: item.parameter.clone(), kind: IssueKind::UnknownParameter });
                 continue;
             };
             let param: &'static openplugin_core::ParamInfo = &info.params[index];
@@ -581,13 +566,7 @@ impl Part {
         }
         if matches!(self.look, Look::Knob | Look::FaderV | Look::FaderH) {
             let x = self.bounds.x + self.bounds.w * 0.5;
-            scene.text(
-                Point::new(x, self.text_y(1.85)),
-                c.info.format(c.value()),
-                theme.dim,
-                self.font * 0.9,
-                true,
-            );
+            scene.text(Point::new(x, self.text_y(1.85)), c.info.format(c.value()), theme.dim, self.font * 0.9, true);
         }
         // The focus ring is drawn once for the whole editor, so `focused` stays false here.
         let radius = if self.look == Look::Knob { self.body.w.min(self.body.h) * 0.5 } else { 4.0 };
@@ -625,21 +604,27 @@ impl Editor for DesignEditor {
             dl.append(legend);
         };
         let damage = self.damage.pending();
-        let frame = self.canvas.frame_damaged(scale, self.layer_key, layer, |dl| {
-            for p in parts {
-                p.paint(dl, controls, theme);
-            }
-            if let Some(c) = controls.focused().and_then(|id| controls.get(id)).filter(|_| ring) {
-                let (x, y, w, h) = c.area.bounds();
-                let outline = Rect::new(x, y, w, h).expanded(RING_OUT);
-                let mut scene = Scene::new();
-                match c.kind {
-                    ControlKind::Knob => scene.stroke_ellipse(outline, RING_COLOUR, RING_WIDTH),
-                    _ => scene.stroke_round(outline, 6.0, RING_COLOUR, RING_WIDTH),
+        let frame = self.canvas.frame_damaged(
+            scale,
+            self.layer_key,
+            layer,
+            |dl| {
+                for p in parts {
+                    p.paint(dl, controls, theme);
                 }
-                dl.append(scene);
-            }
-        }, damage);
+                if let Some(c) = controls.focused().and_then(|id| controls.get(id)).filter(|_| ring) {
+                    let (x, y, w, h) = c.area.bounds();
+                    let outline = Rect::new(x, y, w, h).expanded(RING_OUT);
+                    let mut scene = Scene::new();
+                    match c.kind {
+                        ControlKind::Knob => scene.stroke_ellipse(outline, RING_COLOUR, RING_WIDTH),
+                        _ => scene.stroke_round(outline, 6.0, RING_COLOUR, RING_WIDTH),
+                    }
+                    dl.append(scene);
+                }
+            },
+            damage,
+        );
         self.damage.clear();
         frame
     }
@@ -749,15 +734,7 @@ mod tests {
         ParamInfo::new("drive", "Drive", 0.0, 100.0, 0.0, Unit::Percent),
     ];
 
-    static INFO: PluginInfo = PluginInfo::new(
-        "test.design",
-        "Design Test",
-        "test",
-        "0",
-        Category::Utility,
-        &PARAMS,
-    )
-    .with_editor(true);
+    static INFO: PluginInfo = PluginInfo::new("test.design", "Design Test", "test", "0", Category::Utility, &PARAMS).with_editor(true);
 
     const HEADER: &str = "GoodLookinUI design version 1\nid,parameter,label,style,colour,x,y,width,height,font size\n";
 
@@ -834,37 +811,58 @@ mod tests {
             ("drag the knob 2", Box::new(drag(knob.0, knob.1, knob.1 - 30.0))),
             ("drag the knob 3", Box::new(drag(knob.0, knob.1, knob.1 + 60.0))),
             ("release the knob", Box::new(move |e| e.mouse_up(knob.0, knob.1 + 60.0))),
-            ("click the lever", Box::new(move |e| {
-                e.mouse_down(lever.0, lever.1, 1);
-                e.mouse_up(lever.0, lever.1);
-            })),
-            ("a key", Box::new(move |e| {
-                e.mouse_down(keys.0 + 60.0, keys.1, 1);
-                e.mouse_up(keys.0 + 60.0, keys.1);
-            })),
-            ("fader", Box::new(move |e| {
-                e.mouse_down(fader.0, fader.1, 1);
-                e.mouse_move(fader.0, fader.1 - 40.0);
-                e.mouse_up(fader.0, fader.1 - 40.0);
-            })),
+            (
+                "click the lever",
+                Box::new(move |e| {
+                    e.mouse_down(lever.0, lever.1, 1);
+                    e.mouse_up(lever.0, lever.1);
+                }),
+            ),
+            (
+                "a key",
+                Box::new(move |e| {
+                    e.mouse_down(keys.0 + 60.0, keys.1, 1);
+                    e.mouse_up(keys.0 + 60.0, keys.1);
+                }),
+            ),
+            (
+                "fader",
+                Box::new(move |e| {
+                    e.mouse_down(fader.0, fader.1, 1);
+                    e.mouse_move(fader.0, fader.1 - 40.0);
+                    e.mouse_up(fader.0, fader.1 - 40.0);
+                }),
+            ),
             ("host value", Box::new(|e| e.param_changed(0, 17.5))),
             ("host value again", Box::new(|e| e.param_changed(0, 17.5))),
             ("host value, tone", Box::new(|e| e.param_changed(3, 1.0))),
-            ("focus a row", Box::new(|e| {
-                e.key_down(Key::Tab, Modifiers::NONE);
-            })),
-            ("step it", Box::new(|e| {
-                e.key_down(Key::PageUp, Modifiers::NONE);
-            })),
-            ("tab on", Box::new(|e| {
-                e.key_down(Key::Tab, Modifiers::NONE);
-                e.key_down(Key::Tab, Modifiers::NONE);
-            })),
+            (
+                "focus a row",
+                Box::new(|e| {
+                    e.key_down(Key::Tab, Modifiers::NONE);
+                }),
+            ),
+            (
+                "step it",
+                Box::new(|e| {
+                    e.key_down(Key::PageUp, Modifiers::NONE);
+                }),
+            ),
+            (
+                "tab on",
+                Box::new(|e| {
+                    e.key_down(Key::Tab, Modifiers::NONE);
+                    e.key_down(Key::Tab, Modifiers::NONE);
+                }),
+            ),
             ("lose the keyboard", Box::new(|e| e.focus_changed(false))),
             ("regain the keyboard", Box::new(|e| e.focus_changed(true))),
-            ("clear focus", Box::new(|e| {
-                e.key_down(Key::Escape, Modifiers::NONE);
-            })),
+            (
+                "clear focus",
+                Box::new(|e| {
+                    e.key_down(Key::Escape, Modifiers::NONE);
+                }),
+            ),
             ("idle again", Box::new(|_| {})),
         ];
         for scale in [2.0, 1.0, 1.5] {
@@ -939,10 +937,14 @@ mod tests {
                     scene.cmds.extend(dl.scene().cmds.iter().filter(own).cloned());
                 }
             }
-            let inks: Vec<GlColor> = scene.cmds.iter().filter_map(|c| match c {
-                Cmd::Text { color, text, .. } if !text.is_empty() => Some(*color),
-                _ => None,
-            }).collect();
+            let inks: Vec<GlColor> = scene
+                .cmds
+                .iter()
+                .filter_map(|c| match c {
+                    Cmd::Text { color, text, .. } if !text.is_empty() => Some(*color),
+                    _ => None,
+                })
+                .collect();
             assert_eq!(inks.len(), 6, "four names and two values");
             let ring = theme::contrast(e.theme.accent, floor);
             assert!(ring >= 3.0, "{}: the hover ring has {ring:.2}", plate.code);

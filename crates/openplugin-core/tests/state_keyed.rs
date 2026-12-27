@@ -4,10 +4,7 @@
 //! build before the pins must still load. Hostile bytes are refused whole.
 
 use openplugin_core::identity::state_is_keyed;
-use openplugin_core::{
-    decode_params, decode_session, encode_params, encode_session, Category, ParamInfo, PluginInfo, Unit, SNAPSHOT_VERSION,
-    SNAPSHOT_VERSION_KEYED,
-};
+use openplugin_core::{decode_params, decode_session, encode_params, encode_session, Category, ParamInfo, PluginInfo, Unit, SNAPSHOT_VERSION, SNAPSHOT_VERSION_KEYED};
 
 const GAIN: ParamInfo = ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db);
 const MIX: ParamInfo = ParamInfo::new("mix", "Mix", 0.0, 100.0, 100.0, Unit::Percent);

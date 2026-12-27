@@ -297,7 +297,10 @@ fn infer_param(p: &Param) -> Inferred {
         flags.push("NOT_REALTIME");
     }
     if !p.has_flag("automatable") && !p.has_flag("read_only") && !p.has_flag("non_realtime") {
-        notes.push("not automatable in the source; the SDK has no flag for that alone (it keeps AUTOMATABLE off through READ_ONLY or NOT_REALTIME), so NOT_REALTIME is used".into());
+        notes.push(
+            "not automatable in the source; the SDK has no flag for that alone (it keeps AUTOMATABLE off through READ_ONLY or NOT_REALTIME), so NOT_REALTIME is used"
+                .into(),
+        );
         flags.push("NOT_REALTIME");
     }
 
@@ -351,7 +354,11 @@ fn infer_param(p: &Param) -> Inferred {
     let flagged_log = p.has_flag("log_display") && p.min > 0.0;
     if let Some(f) = plain_fit.filter(is_log) {
         out.taper = "Log";
-        out.notes.push(format!("taper Log: the plain values at 0, 25, 50, 75 and 100% follow an exponential curve (error {:.3} against {:.3} for a line)", f.log_error.unwrap_or(0.0), f.linear_error));
+        out.notes.push(format!(
+            "taper Log: the plain values at 0, 25, 50, 75 and 100% follow an exponential curve (error {:.3} against {:.3} for a line)",
+            f.log_error.unwrap_or(0.0),
+            f.linear_error
+        ));
     } else if flagged_log {
         out.taper = "Log";
         out.notes.push("taper Log: the source marks the parameter as logarithmic".into());
@@ -366,11 +373,17 @@ fn infer_param(p: &Param) -> Inferred {
                 let dn = p.default_normalized;
                 let curve = if is_log(&f) { t0 * (t1 / t0).powf(dn) } else { t0 + (t1 - t0) * dn };
                 out.default = curve as f32;
-                out.notes.push(format!("range {t0}..{t1} read from the value strings; the plugin's plain range is {}..{}; default placed on the same curve", p.min, p.max));
+                out.notes
+                    .push(format!("range {t0}..{t1} read from the value strings; the plugin's plain range is {}..{}; default placed on the same curve", p.min, p.max));
             }
             if is_log(&f) && t0 > 0.0 {
                 out.taper = "Log";
-                out.notes.push(format!("taper Log: the value strings ({}) follow an exponential curve (error {:.3} against {:.3} for a line)", texts.join(", "), f.log_error.unwrap_or(0.0), f.linear_error));
+                out.notes.push(format!(
+                    "taper Log: the value strings ({}) follow an exponential curve (error {:.3} against {:.3} for a line)",
+                    texts.join(", "),
+                    f.log_error.unwrap_or(0.0),
+                    f.linear_error
+                ));
             } else {
                 out.notes.push(format!("taper Linear: the value strings ({}) fit a line (error {:.3})", texts.join(", "), f.linear_error));
             }
@@ -378,7 +391,9 @@ fn infer_param(p: &Param) -> Inferred {
             out.notes.push(format!("taper Linear: the value strings ({}) fit a line (error {:.3})", texts.join(", "), f.linear_error));
         }
     } else if text_is_position {
-        out.notes.push("taper Linear (guessed): the value strings are the normalised position (the plugin has no display function), so they say nothing about the curve".into());
+        out.notes.push(
+            "taper Linear (guessed): the value strings are the normalised position (the plugin has no display function), so they say nothing about the curve".into(),
+        );
     } else if numeric {
         out.notes.push("taper Linear (guessed): the value strings are not usable for a fit (flat, or not finite at an end)".into());
     } else {
@@ -474,7 +489,10 @@ pub fn aax_ids_expr(p: &Plugin) -> Option<String> {
     let aax = p.ids.aax.as_ref()?;
     let four = |x: &str| x.len() == 4 && x.bytes().all(|b| b.is_ascii_graphic() || b == b' ');
     if aax.plugin_ids.len() >= 2 && four(&aax.manufacturer) && four(&aax.product) && aax.plugin_ids.iter().take(2).all(|x| four(x)) {
-        Some(format!("Some(AaxIds {{ manufacturer: *b{:?}, product: *b{:?}, mono: *b{:?}, stereo: *b{:?} }})", aax.manufacturer, aax.product, aax.plugin_ids[0], aax.plugin_ids[1]))
+        Some(format!(
+            "Some(AaxIds {{ manufacturer: *b{:?}, product: *b{:?}, mono: *b{:?}, stereo: *b{:?} }})",
+            aax.manufacturer, aax.product, aax.plugin_ids[0], aax.plugin_ids[1]
+        ))
     } else {
         None
     }
@@ -602,7 +620,10 @@ pub fn render(m: &Manifest) -> String {
         None => {
             let v = slug(&p.vendor).replace('_', "");
             let n = slug(&p.name).replace('_', "-");
-            (format!("com.{}.{}", if v.is_empty() { "vendor" } else { &v }, n), Some("guessed: the source has no CLAP id, so this is made from the vendor and name; PluginInfo::id becomes the CLAP id and drives the VST3 class ids"))
+            (
+                format!("com.{}.{}", if v.is_empty() { "vendor" } else { &v }, n),
+                Some("guessed: the source has no CLAP id, so this is made from the vendor and name; PluginInfo::id becomes the CLAP id and drives the VST3 class ids"),
+            )
         }
     };
     let _ = writeln!(s, "// ---- identity ----");
@@ -646,7 +667,11 @@ pub fn render(m: &Manifest) -> String {
             let _ = writeln!(s, "//   }}");
         } else {
             let _ = write!(args, " --au-subtype {} --au-manufacturer {}", au.subtype, au.manufacturer);
-            let _ = writeln!(s, "// TODO(porting): the Audio Unit codes '{}' and '{}' are not four ASCII characters each; pass them to the build by hand.", au.subtype, au.manufacturer);
+            let _ = writeln!(
+                s,
+                "// TODO(porting): the Audio Unit codes '{}' and '{}' are not four ASCII characters each; pass them to the build by hand.",
+                au.subtype, au.manufacturer
+            );
         }
         if matches!(au.component_type.as_str(), "aufx" | "aumu" | "aumf") {
             // The shell picks aufx or aumu from the plugin's kind; aumf is asked for.
@@ -660,13 +685,21 @@ pub fn render(m: &Manifest) -> String {
             let _ = writeln!(s, "// TODO(porting): the source is a '{}' component; the Audio Unit shell builds aufx, aumu and aumf only.", au.component_type);
         }
     } else {
-        let _ = writeln!(s, "// No Audio Unit codes in the source: pick a four-character subtype and manufacturer (Plugin::au_ids, or --au-subtype and --au-manufacturer).");
+        let _ =
+            writeln!(s, "// No Audio Unit codes in the source: pick a four-character subtype and manufacturer (Plugin::au_ids, or --au-subtype and --au-manufacturer).");
         let _ = writeln!(s, "// TODO(porting): an existing Audio Unit's codes must be kept when the plugin is also shipped as one; scan the .component.");
     }
     let _ = writeln!(s, "// scripts/build_plugin.sh {args} ...");
     if let Some(aax) = &ids.aax {
         let plug: Vec<String> = aax.plugin_ids.iter().map(|x| format!("{x:?}")).collect();
-        let _ = writeln!(s, "// AAX ids (found in the {}): manufacturer {:?}, product {:?}, plug-in types [{}]", aax.found_in, aax.manufacturer, aax.product, plug.join(", "));
+        let _ = writeln!(
+            s,
+            "// AAX ids (found in the {}): manufacturer {:?}, product {:?}, plug-in types [{}]",
+            aax.found_in,
+            aax.manufacturer,
+            aax.product,
+            plug.join(", ")
+        );
         if let Some(expr) = aax_ids_expr(p) {
             let _ = writeln!(s, "// In the Plugin impl:");
             let _ = writeln!(s, "//   fn aax_ids(&self) -> Option<AaxIds> {{");
@@ -714,7 +747,15 @@ pub fn render(m: &Manifest) -> String {
     let _ = writeln!(s);
     let _ = writeln!(s, "// ---- audio ----");
     for b in &p.buses {
-        let _ = writeln!(s, "// bus: {} {} \"{}\", {} channels{}", b.direction, b.kind, b.name, b.channels, b.arrangement.as_ref().map(|a| format!(", arrangement {a}")).unwrap_or_default());
+        let _ = writeln!(
+            s,
+            "// bus: {} {} \"{}\", {} channels{}",
+            b.direction,
+            b.kind,
+            b.name,
+            b.channels,
+            b.arrangement.as_ref().map(|a| format!(", arrangement {a}")).unwrap_or_default()
+        );
     }
     for l in &p.channel_layouts {
         let _ = writeln!(s, "// supported channel layout: {} in, {} out", l.inputs, l.outputs);

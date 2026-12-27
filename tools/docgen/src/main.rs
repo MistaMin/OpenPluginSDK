@@ -3,9 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use quote::ToTokens;
-use syn::{
-    Attribute, File, ImplItem, Item, ItemMacro, ItemMod, Meta, TraitItem, UseTree, Visibility,
-};
+use syn::{Attribute, File, ImplItem, Item, ItemMacro, ItemMod, Meta, TraitItem, UseTree, Visibility};
 
 const BEGIN_API: &str = "<!-- BEGIN:GENERATED api -->";
 const BEGIN_INDEX: &str = "<!-- BEGIN:GENERATED index -->";
@@ -44,15 +42,7 @@ const PAGES: &[PageSpec] = &[
         crate_dir: "openplugin-core",
         summary: "Plugin trait, descriptors, layouts, identity, state, session data, presets, foreign state",
         include_root: true,
-        modules: &[
-            "layout",
-            "identity",
-            "state",
-            "session_data",
-            "preset",
-            "foreign_state",
-            "build",
-        ],
+        modules: &["layout", "identity", "state", "session_data", "preset", "foreign_state", "build"],
         include_all_pub_mods: false,
         extract_macro_exports: false,
     },
@@ -61,21 +51,7 @@ const PAGES: &[PageSpec] = &[
         crate_dir: "openplugin-core",
         summary: "Plane/seqlock/SPSC/worker, smoothers, channels, MIDI/MPE/expression, ARA",
         include_root: false,
-        modules: &[
-            "plane",
-            "seqlock",
-            "spsc",
-            "worker",
-            "smooth",
-            "ramp",
-            "channels",
-            "denormal",
-            "midi",
-            "mpe",
-            "expression",
-            "notify",
-            "ara",
-        ],
+        modules: &["plane", "seqlock", "spsc", "worker", "smooth", "ramp", "channels", "denormal", "midi", "mpe", "expression", "notify", "ara"],
         include_all_pub_mods: false,
         extract_macro_exports: false,
     },
@@ -172,20 +148,7 @@ const PAGES: &[PageSpec] = &[
         crate_dir: "openplugin-dsp",
         summary: "Mod delay, LFO, chorus/flanger/phaser, ER, FDN, plate, convolution",
         include_root: false,
-        modules: &[
-            "interp",
-            "moddelay",
-            "lfo",
-            "chorus",
-            "flanger",
-            "phaser",
-            "delay_pitch",
-            "early",
-            "fdn",
-            "plate",
-            "convolve",
-            "partitioned",
-        ],
+        modules: &["interp", "moddelay", "lfo", "chorus", "flanger", "phaser", "delay_pitch", "early", "fdn", "plate", "convolve", "partitioned"],
         include_all_pub_mods: false,
         extract_macro_exports: false,
     },
@@ -194,19 +157,7 @@ const PAGES: &[PageSpec] = &[
         crate_dir: "openplugin-dsp",
         summary: "STFT/OLA, spectrum, spectral repair, declick/dehum/depop/dereverb/WPE, vocoder, pitch",
         include_root: false,
-        modules: &[
-            "stft",
-            "spectrum",
-            "spectral_repair",
-            "declick",
-            "dehum",
-            "depop",
-            "dereverb",
-            "reverb_time",
-            "wpe",
-            "vocoder",
-            "pitch_detect",
-        ],
+        modules: &["stft", "spectrum", "spectral_repair", "declick", "dehum", "depop", "dereverb", "reverb_time", "wpe", "vocoder", "pitch_detect"],
         include_all_pub_mods: false,
         extract_macro_exports: false,
     },
@@ -224,20 +175,7 @@ const PAGES: &[PageSpec] = &[
         crate_dir: "openplugin-dsp",
         summary: "ADAA, saturation, ladder/Korg35, WDF, tape, pluck/waveguide/modal, neural",
         include_root: false,
-        modules: &[
-            "adaa",
-            "harmonics",
-            "saturation",
-            "ladder",
-            "korg35",
-            "wdf",
-            "tape",
-            "pluck",
-            "waveguide",
-            "modal",
-            "neural",
-            "phys_common",
-        ],
+        modules: &["adaa", "harmonics", "saturation", "ladder", "korg35", "wdf", "tape", "pluck", "waveguide", "modal", "neural", "phys_common"],
         include_all_pub_mods: false,
         extract_macro_exports: false,
     },
@@ -246,19 +184,7 @@ const PAGES: &[PageSpec] = &[
         crate_dir: "openplugin-dri",
         summary: "Panel, GUI checker, SceneCanvas, controls, DesignEditor, Cocoa/Win32/X11 views",
         include_root: true,
-        modules: &[
-            "canvas",
-            "check",
-            "controls",
-            "design_editor",
-            "hit",
-            "panel",
-            "render",
-            "styles",
-            "cocoa",
-            "win32",
-            "x11",
-        ],
+        modules: &["canvas", "check", "controls", "design_editor", "hit", "panel", "render", "styles", "cocoa", "win32", "x11"],
         include_all_pub_mods: false,
         extract_macro_exports: false,
     },
@@ -301,9 +227,7 @@ const PAGES: &[PageSpec] = &[
 ];
 
 /// Extra hand-curated module pages listed in docs/INDEX.md.
-const EXTRA_INDEX_PAGES: &[(&str, &str)] = &[
-    ("dri-scene", "Hand-curated GoodLookin DRI scene, controls, and text API"),
-];
+const EXTRA_INDEX_PAGES: &[(&str, &str)] = &[("dri-scene", "Hand-curated GoodLookin DRI scene, controls, and text API")];
 
 #[derive(Clone, Debug)]
 struct ItemEntry {
@@ -423,11 +347,7 @@ fn main() {
 
 fn workspace_root() -> PathBuf {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    manifest_dir
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("tools/docgen must live two levels under workspace root")
-        .to_path_buf()
+    manifest_dir.parent().and_then(|p| p.parent()).expect("tools/docgen must live two levels under workspace root").to_path_buf()
 }
 
 fn token_estimate(text: &str) -> usize {
@@ -443,19 +363,12 @@ fn run_generate(root: &Path, only: Option<&str>) -> Result<(), String> {
                 continue;
             }
         }
-        let ci = crates
-            .get(spec.crate_dir)
-            .ok_or_else(|| format!("missing crate {}", spec.crate_dir))?;
+        let ci = crates.get(spec.crate_dir).ok_or_else(|| format!("missing crate {}", spec.crate_dir))?;
         let block = render_page_block(spec, ci);
         let md_path = root.join("docs/modules").join(format!("{}.md", spec.page));
         update_marked_file(&md_path, BEGIN_API, &block)?;
-        let full = fs::read_to_string(&md_path)
-            .map_err(|e| format!("read {}: {e}", md_path.display()))?;
-        println!(
-            "generated docs/modules/{}.md (~{}t)",
-            spec.page,
-            token_estimate(&full)
-        );
+        let full = fs::read_to_string(&md_path).map_err(|e| format!("read {}: {e}", md_path.display()))?;
+        println!("generated docs/modules/{}.md (~{}t)", spec.page, token_estimate(&full));
         generated_any = true;
     }
     if let Some(filter) = only {
@@ -466,8 +379,7 @@ fn run_generate(root: &Path, only: Option<&str>) -> Result<(), String> {
         let index_block = render_index_block(root)?;
         let index_path = root.join("docs/INDEX.md");
         update_marked_file(&index_path, BEGIN_INDEX, &index_block)?;
-        let full = fs::read_to_string(&index_path)
-            .map_err(|e| format!("read {}: {e}", index_path.display()))?;
+        let full = fs::read_to_string(&index_path).map_err(|e| format!("read {}: {e}", index_path.display()))?;
         println!("generated docs/INDEX.md (~{}t)", token_estimate(&full));
     }
     Ok(())
@@ -480,16 +392,12 @@ fn run_check(root: &Path, only: Option<&str>) -> Result<(), String> {
 
     // 1. Check crate headers & #![deny(missing_docs)]
     for &c in ALL_CRATES {
-        let ci = crates
-            .get(c)
-            .ok_or_else(|| format!("missing crate index for {c}"))?;
+        let ci = crates.get(c).ok_or_else(|| format!("missing crate index for {c}"))?;
         if !ci.has_missing_docs_lint {
             errors.push(format!("{c}/src/lib.rs is missing #![deny(missing_docs)]"));
         }
         if !ci.has_module_header {
-            errors.push(format!(
-                "{c}/src/lib.rs is missing top //! Module: header block"
-            ));
+            errors.push(format!("{c}/src/lib.rs is missing top //! Module: header block"));
         }
     }
 
@@ -501,33 +409,21 @@ fn run_check(root: &Path, only: Option<&str>) -> Result<(), String> {
             }
         }
         checked_any = true;
-        let ci = crates
-            .get(spec.crate_dir)
-            .ok_or_else(|| format!("missing crate {}", spec.crate_dir))?;
+        let ci = crates.get(spec.crate_dir).ok_or_else(|| format!("missing crate {}", spec.crate_dir))?;
         let expected = render_page_block(spec, ci);
         let md_path = root.join("docs/modules").join(format!("{}.md", spec.page));
-        let full = fs::read_to_string(&md_path)
-            .map_err(|e| format!("read {}: {e}", md_path.display()))?;
+        let full = fs::read_to_string(&md_path).map_err(|e| format!("read {}: {e}", md_path.display()))?;
         match extract_marked_block(&full, BEGIN_API) {
             Some(actual) => {
                 if actual.trim() != expected.trim() {
-                    errors.push(format!(
-                        "docs/modules/{}.md generated block is out of date (run `cargo run -p op-docgen -- generate`)",
-                        spec.page
-                    ));
+                    errors.push(format!("docs/modules/{}.md generated block is out of date (run `cargo run -p op-docgen -- generate`)", spec.page));
                 }
             }
-            None => errors.push(format!(
-                "docs/modules/{}.md is missing {BEGIN_API} / {END_MARK} markers",
-                spec.page
-            )),
+            None => errors.push(format!("docs/modules/{}.md is missing {BEGIN_API} / {END_MARK} markers", spec.page)),
         }
         let tokens = token_estimate(&full);
         if tokens > MODULE_TOKEN_BUDGET {
-            errors.push(format!(
-                "docs/modules/{}.md exceeds budget: ~{tokens}t > {MODULE_TOKEN_BUDGET}t",
-                spec.page
-            ));
+            errors.push(format!("docs/modules/{}.md exceeds budget: ~{tokens}t > {MODULE_TOKEN_BUDGET}t", spec.page));
         }
     }
 
@@ -539,47 +435,34 @@ fn run_check(root: &Path, only: Option<&str>) -> Result<(), String> {
         // Also check hand-curated module pages' budgets
         for &(page, _) in EXTRA_INDEX_PAGES {
             let md_path = root.join("docs/modules").join(format!("{page}.md"));
-            let full = fs::read_to_string(&md_path)
-                .map_err(|e| format!("read {}: {e}", md_path.display()))?;
+            let full = fs::read_to_string(&md_path).map_err(|e| format!("read {}: {e}", md_path.display()))?;
             let tokens = token_estimate(&full);
             if tokens > MODULE_TOKEN_BUDGET {
-                errors.push(format!(
-                    "docs/modules/{page}.md exceeds budget: ~{tokens}t > {MODULE_TOKEN_BUDGET}t"
-                ));
+                errors.push(format!("docs/modules/{page}.md exceeds budget: ~{tokens}t > {MODULE_TOKEN_BUDGET}t"));
             }
         }
 
         // 3. Check docs/INDEX.md drift + budget
         let index_path = root.join("docs/INDEX.md");
-        let index_full = fs::read_to_string(&index_path)
-            .map_err(|e| format!("read {}: {e}", index_path.display()))?;
+        let index_full = fs::read_to_string(&index_path).map_err(|e| format!("read {}: {e}", index_path.display()))?;
         let expected_index = render_index_block(root)?;
         match extract_marked_block(&index_full, BEGIN_INDEX) {
             Some(actual) => {
                 if actual.trim() != expected_index.trim() {
-                    errors.push(
-                        "docs/INDEX.md generated table is out of date (run `cargo run -p op-docgen -- generate`)"
-                            .to_string(),
-                    );
+                    errors.push("docs/INDEX.md generated table is out of date (run `cargo run -p op-docgen -- generate`)".to_string());
                 }
             }
-            None => errors.push(format!(
-                "docs/INDEX.md is missing {BEGIN_INDEX} / {END_MARK} markers"
-            )),
+            None => errors.push(format!("docs/INDEX.md is missing {BEGIN_INDEX} / {END_MARK} markers")),
         }
         let index_tokens = token_estimate(&index_full);
         if index_tokens > INDEX_TOKEN_BUDGET {
-            errors.push(format!(
-                "docs/INDEX.md exceeds budget: ~{index_tokens}t > {INDEX_TOKEN_BUDGET}t"
-            ));
+            errors.push(format!("docs/INDEX.md exceeds budget: ~{index_tokens}t > {INDEX_TOKEN_BUDGET}t"));
         }
 
         let recipe = fs::read_to_string(root.join("docs/recipes/add-editor.md")).unwrap_or_default();
         let recipe_tokens = token_estimate(&recipe);
         if recipe_tokens > ADD_EDITOR_TOKEN_BUDGET {
-            errors.push(format!(
-                "docs/recipes/add-editor.md exceeds budget: ~{recipe_tokens}t > {ADD_EDITOR_TOKEN_BUDGET}t"
-            ));
+            errors.push(format!("docs/recipes/add-editor.md exceeds budget: ~{recipe_tokens}t > {ADD_EDITOR_TOKEN_BUDGET}t"));
         }
 
         // 4. Completeness check across mapped crates
@@ -627,17 +510,9 @@ fn check_completeness(crates: &BTreeMap<String, CrateIndex>, errors: &mut Vec<St
             continue;
         }
         if !ci.root_items.is_empty() && !mapped_root.contains(crate_name.as_str()) {
-            let unmapped: Vec<&str> = ci
-                .root_items
-                .iter()
-                .filter(|it| !it.hidden && !it.deprecated)
-                .map(|it| it.name.as_str())
-                .collect();
+            let unmapped: Vec<&str> = ci.root_items.iter().filter(|it| !it.hidden && !it.deprecated).map(|it| it.name.as_str()).collect();
             if !unmapped.is_empty() {
-                errors.push(format!(
-                    "{crate_name} has unmapped root pub item(s): {}",
-                    unmapped.join(", ")
-                ));
+                errors.push(format!("{crate_name} has unmapped root pub item(s): {}", unmapped.join(", ")));
             }
         }
         if !mapped_all_mods.contains(crate_name.as_str()) {
@@ -648,9 +523,7 @@ fn check_completeness(crates: &BTreeMap<String, CrateIndex>, errors: &mut Vec<St
                 }
                 let is_mapped = mset.is_some_and(|s| s.contains(mod_name.as_str()));
                 if !is_mapped {
-                    errors.push(format!(
-                        "{crate_name}::{mod_name} is a visible pub module not mapped to any docs/modules/*.md page"
-                    ));
+                    errors.push(format!("{crate_name}::{mod_name} is a visible pub module not mapped to any docs/modules/*.md page"));
                 }
             }
         }
@@ -665,30 +538,17 @@ fn check_completeness(crates: &BTreeMap<String, CrateIndex>, errors: &mut Vec<St
             if let Some(mi) = ci.modules.get(&rx.source_mod) {
                 if !mi.is_pub {
                     let covered_as_root = mapped_root.contains(crate_name.as_str());
-                    let covered_as_mod = mapped_mods
-                        .get(crate_name.as_str())
-                        .is_some_and(|s| s.contains(rx.source_mod.as_str()));
+                    let covered_as_mod = mapped_mods.get(crate_name.as_str()).is_some_and(|s| s.contains(rx.source_mod.as_str()));
                     if !covered_as_root && !covered_as_mod {
-                        errors.push(format!(
-                            "{crate_name}::{} (re-exported from private module `{}`) is not mapped",
-                            rx.exported_name, rx.source_mod
-                        ));
+                        errors.push(format!("{crate_name}::{} (re-exported from private module `{}`) is not mapped", rx.exported_name, rx.source_mod));
                     }
                 }
             }
         }
         if !ci.macro_exports.is_empty() && !mapped_macros.contains(crate_name.as_str()) {
-            let names: Vec<&str> = ci
-                .macro_exports
-                .iter()
-                .filter(|m| !m.hidden && !m.deprecated)
-                .map(|m| m.name.as_str())
-                .collect();
+            let names: Vec<&str> = ci.macro_exports.iter().filter(|m| !m.hidden && !m.deprecated).map(|m| m.name.as_str()).collect();
             if !names.is_empty() {
-                errors.push(format!(
-                    "{crate_name} has unmapped #[macro_export] macro(s): {}",
-                    names.join(", ")
-                ));
+                errors.push(format!("{crate_name} has unmapped #[macro_export] macro(s): {}", names.join(", ")));
             }
         }
     }
@@ -716,11 +576,7 @@ fn check_links(root: &Path, errors: &mut Vec<String>) {
         let parent = file.parent().unwrap_or(root);
         let rel = file.strip_prefix(root).unwrap_or(&file);
         for target in extract_markdown_links(&text) {
-            if target.starts_with("http://")
-                || target.starts_with("https://")
-                || target.starts_with('#')
-                || target.starts_with("mailto:")
-            {
+            if target.starts_with("http://") || target.starts_with("https://") || target.starts_with('#') || target.starts_with("mailto:") {
                 continue;
             }
             let file_part = target.split('#').next().unwrap_or("");
@@ -728,10 +584,7 @@ fn check_links(root: &Path, errors: &mut Vec<String>) {
                 continue;
             }
             if !parent.join(file_part).exists() {
-                errors.push(format!(
-                    "{}: broken link `{target}`",
-                    rel.display()
-                ));
+                errors.push(format!("{}: broken link `{target}`", rel.display()));
             }
         }
     }
@@ -803,18 +656,13 @@ fn render_index_block(root: &Path) -> Result<String, String> {
         let p = root.join("docs/modules").join(format!("{}.md", spec.page));
         let text = fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
         let tokens = token_estimate(&text);
-        out.push_str(&format!(
-            "| [{}](modules/{}.md) | {} | ~{tokens}t |\n",
-            spec.page, spec.page, spec.summary
-        ));
+        out.push_str(&format!("| [{}](modules/{}.md) | {} | ~{tokens}t |\n", spec.page, spec.page, spec.summary));
     }
     for &(page, summary) in EXTRA_INDEX_PAGES {
         let p = root.join("docs/modules").join(format!("{page}.md"));
         let text = fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
         let tokens = token_estimate(&text);
-        out.push_str(&format!(
-            "| [{page}](modules/{page}.md) | {summary} | ~{tokens}t |\n"
-        ));
+        out.push_str(&format!("| [{page}](modules/{page}.md) | {summary} | ~{tokens}t |\n"));
     }
     Ok(out)
 }
@@ -862,11 +710,7 @@ fn render_page_block(spec: &PageSpec, ci: &CrateIndex) -> String {
     }
 
     let mod_names: Vec<String> = if spec.include_all_pub_mods {
-        ci.modules
-            .iter()
-            .filter(|(_, m)| m.is_pub && !m.hidden)
-            .map(|(k, _)| k.clone())
-            .collect()
+        ci.modules.iter().filter(|(_, m)| m.is_pub && !m.hidden).map(|(k, _)| k.clone()).collect()
     } else {
         spec.modules.iter().map(|s| (*s).to_string()).collect()
     };
@@ -886,16 +730,9 @@ fn render_page_block(spec: &PageSpec, ci: &CrateIndex) -> String {
         let items_to_show: Vec<&ItemEntry> = if mi.is_pub {
             mi.items.iter().filter(|it| !it.hidden).collect()
         } else {
-            let exported_names: BTreeSet<&str> = ci
-                .root_reexports
-                .iter()
-                .filter(|rx| !rx.skip && !rx.hidden && rx.source_mod == mname)
-                .map(|rx| rx.source_name.as_str())
-                .collect();
-            mi.items
-                .iter()
-                .filter(|it| !it.hidden && exported_names.contains(it.name.as_str()))
-                .collect()
+            let exported_names: BTreeSet<&str> =
+                ci.root_reexports.iter().filter(|rx| !rx.skip && !rx.hidden && rx.source_mod == mname).map(|rx| rx.source_name.as_str()).collect();
+            mi.items.iter().filter(|it| !it.hidden && exported_names.contains(it.name.as_str())).collect()
         };
 
         if items_to_show.is_empty() {
@@ -947,10 +784,7 @@ fn render_page_block(spec: &PageSpec, ci: &CrateIndex) -> String {
     }
 
     if !deprecated.is_empty() {
-        out.push_str(&format!(
-            "Deprecated (kept for 1.x): {}\n",
-            deprecated.join(", ")
-        ));
+        out.push_str(&format!("Deprecated (kept for 1.x): {}\n", deprecated.join(", ")));
     }
 
     out.trim_end().to_string()
@@ -975,33 +809,14 @@ fn format_item_line(it: &ItemEntry, is_macro_bang: bool) -> String {
     let mut line = if it.doc.is_empty() {
         format!("- `{}{suffix}` ({}){tags}\n", it.name, it.kind.short())
     } else {
-        format!(
-            "- `{}{suffix}` ({}){tags} — {}\n",
-            it.name,
-            it.kind.short(),
-            it.doc
-        )
+        format!("- `{}{suffix}` ({}){tags} — {}\n", it.name, it.kind.short(), it.doc)
     };
     if it.kind == ItemKind::Trait && (!it.required_methods.is_empty() || !it.provided_methods.is_empty()) {
         if !it.required_methods.is_empty() {
-            line.push_str(&format!(
-                "  - Required: {}\n",
-                it.required_methods
-                    .iter()
-                    .map(|m| format!("`{m}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
+            line.push_str(&format!("  - Required: {}\n", it.required_methods.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ")));
         }
         if !it.provided_methods.is_empty() {
-            line.push_str(&format!(
-                "  - Provided: {}\n",
-                it.provided_methods
-                    .iter()
-                    .map(|m| format!("`{m}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
+            line.push_str(&format!("  - Provided: {}\n", it.provided_methods.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ")));
         }
     }
     line
@@ -1020,8 +835,7 @@ fn parse_crate(root: &Path, crate_dir: &str) -> Result<CrateIndex, String> {
     let src_dir = root.join("crates").join(crate_dir).join("src");
     let lib_rs = src_dir.join("lib.rs");
     let source = fs::read_to_string(&lib_rs).map_err(|e| format!("read {}: {e}", lib_rs.display()))?;
-    let has_module_header = source.starts_with("//! Module:")
-        || source.lines().take(5).any(|l| l.starts_with("//! Module:"));
+    let has_module_header = source.starts_with("//! Module:") || source.lines().take(5).any(|l| l.starts_with("//! Module:"));
     let file: File = syn::parse_file(&source).map_err(|e| format!("parse {}: {e}", lib_rs.display()))?;
 
     let has_missing_docs_lint = file.attrs.iter().any(|attr| {
@@ -1059,23 +873,10 @@ fn parse_crate(root: &Path, crate_dir: &str) -> Result<CrateIndex, String> {
                 let is_pub = is_public(&m.vis);
                 let mod_path = resolve_mod_file(&src_dir, m);
 
-                let mut minfo = ModInfo {
-                    doc: info.doc,
-                    tags: info.tags,
-                    hidden: info.hidden,
-                    deprecated: info.deprecated,
-                    is_pub,
-                    items: Vec::new(),
-                };
+                let mut minfo = ModInfo { doc: info.doc, tags: info.tags, hidden: info.hidden, deprecated: info.deprecated, is_pub, items: Vec::new() };
 
                 if let Some((_, inline_items)) = &m.content {
-                    collect_module_items(
-                        &src_dir,
-                        inline_items,
-                        &mut minfo,
-                        &mut idx.macro_exports,
-                        true,
-                    )?;
+                    collect_module_items(&src_dir, inline_items, &mut minfo, &mut idx.macro_exports, true)?;
                 } else if let Some(path) = mod_path {
                     if let Ok(mod_src) = fs::read_to_string(&path) {
                         if let Ok(mod_file) = syn::parse_file(&mod_src) {
@@ -1083,18 +884,8 @@ fn parse_crate(root: &Path, crate_dir: &str) -> Result<CrateIndex, String> {
                                 minfo.doc = extract_first_doc_sentence(&mod_file.attrs);
                             }
                             let mod_dir = path.parent().unwrap_or(&src_dir).to_path_buf();
-                            let mod_base_dir = if path.file_name().is_some_and(|n| n == "mod.rs") {
-                                mod_dir.clone()
-                            } else {
-                                mod_dir.join(&name)
-                            };
-                            collect_module_items(
-                                &mod_base_dir,
-                                &mod_file.items,
-                                &mut minfo,
-                                &mut idx.macro_exports,
-                                false,
-                            )?;
+                            let mod_base_dir = if path.file_name().is_some_and(|n| n == "mod.rs") { mod_dir.clone() } else { mod_dir.join(&name) };
+                            collect_module_items(&mod_base_dir, &mod_file.items, &mut minfo, &mut idx.macro_exports, false)?;
                             // Special handling for `simd.rs` macro-generated ISA modules.
                             if crate_dir == "openplugin-dsp" && name == "simd" {
                                 add_simd_macro_mods(&mod_file.items, &mut minfo);
@@ -1145,9 +936,7 @@ fn parse_crate(root: &Path, crate_dir: &str) -> Result<CrateIndex, String> {
             continue;
         }
         // Only merge into `root_items` if the private module isn't explicitly mapped as its own module.
-        let explicitly_mapped = PAGES.iter().any(|p| {
-            p.crate_dir == crate_dir && p.modules.iter().any(|&m| m == rx.source_mod)
-        });
+        let explicitly_mapped = PAGES.iter().any(|p| p.crate_dir == crate_dir && p.modules.iter().any(|&m| m == rx.source_mod));
         if explicitly_mapped {
             continue;
         }
@@ -1202,13 +991,7 @@ fn add_simd_macro_mods(items: &[Item], minfo: &mut ModInfo) {
     }
 }
 
-fn collect_module_items(
-    sub_dir: &Path,
-    items: &[Item],
-    minfo: &mut ModInfo,
-    macro_exports: &mut Vec<ItemEntry>,
-    _inline: bool,
-) -> Result<(), String> {
+fn collect_module_items(sub_dir: &Path, items: &[Item], minfo: &mut ModInfo, macro_exports: &mut Vec<ItemEntry>, _inline: bool) -> Result<(), String> {
     let mut priv_mods: BTreeMap<String, Vec<ItemEntry>> = BTreeMap::new();
     let mut mod_reexports: Vec<Reexport> = Vec::new();
     for item in items {
@@ -1451,13 +1234,7 @@ fn inspect_attrs(attrs: &[Attribute]) -> AttrInfo {
     }
 
     let doc = extract_first_doc_sentence(attrs);
-    AttrInfo {
-        doc,
-        tags,
-        hidden,
-        deprecated,
-        skip,
-    }
+    AttrInfo { doc, tags, hidden, deprecated, skip }
 }
 
 fn push_unique(v: &mut Vec<String>, s: &str) {

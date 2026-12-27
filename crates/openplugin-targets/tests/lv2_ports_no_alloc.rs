@@ -149,9 +149,5 @@ fn lv2_run_with_every_port_connected_does_not_allocate() {
 }
 
 fn object_body(host: &mut Host) -> Vec<u8> {
-    object(
-        host,
-        POSITION,
-        &[(SPEED, Value::Float(1.0)), (BPM, Value::Float(140.0)), (FRAME, Value::Long(48_000)), (BAR, Value::Long(2))],
-    )
+    object(host, POSITION, &[(SPEED, Value::Float(1.0)), (BPM, Value::Float(140.0)), (FRAME, Value::Long(48_000)), (BAR, Value::Long(2))])
 }

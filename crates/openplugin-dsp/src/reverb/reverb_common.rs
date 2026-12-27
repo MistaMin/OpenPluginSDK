@@ -61,14 +61,7 @@ impl Ring {
     /// reader needs two more samples of history, which the padding provides).
     pub(crate) fn new(max_delay: usize) -> Self {
         let size = (max_delay + 8).next_power_of_two();
-        Self {
-            buf: vec![0.0; size],
-            mask: size - 1,
-            w: 0,
-            eta_d: 0,
-            eta_i: 0,
-            eta: 0.0,
-        }
+        Self { buf: vec![0.0; size], mask: size - 1, w: 0, eta_d: 0, eta_i: 0, eta: 0.0 }
     }
 
     pub(crate) fn clear(&mut self) {
@@ -150,13 +143,7 @@ impl PreDelay {
         let max = (max_ms * 0.001 * sample_rate).ceil().max(1.0);
         let cap = max as usize + 4;
         let target = (ms * 0.001 * sample_rate).clamp(0.0, max);
-        Self {
-            l: Ring::new(cap),
-            r: Ring::new(cap),
-            cur: target,
-            target,
-            max,
-        }
+        Self { l: Ring::new(cap), r: Ring::new(cap), cur: target, target, max }
     }
 
     pub(crate) fn set_ms(&mut self, sample_rate: f32, ms: f32) {

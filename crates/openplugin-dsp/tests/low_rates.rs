@@ -4,9 +4,7 @@
 //! finite, and its constructors do not refuse a rate the bridges accept.
 
 use openplugin_core::{MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
-use openplugin_dsp::{
-    effective_rate, BlockLevel, Delta, GainComp, KWeighting, Loudness, LoudnessMatch, MeterBank, SoftBypass,
-};
+use openplugin_dsp::{effective_rate, BlockLevel, Delta, GainComp, KWeighting, Loudness, LoudnessMatch, MeterBank, SoftBypass};
 
 const RATES: [f32; 4] = [1_000.0, 1_234.567_8, 4_000.0, 48_000.0];
 

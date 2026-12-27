@@ -11,21 +11,10 @@ const HARMONICS: usize = 16;
 
 /// Partials of the music-like signal: two below the mains and the others half
 /// way between harmonics of 60 Hz, inside the range the notches cover.
-const PARTS: &[(f64, f64)] = &[
-    (35.0, 0.08),
-    (90.0, 0.10),
-    (210.0, 0.09),
-    (390.0, 0.07),
-    (570.0, 0.06),
-    (930.0, 0.05),
-    (1475.0, 0.04),
-    (2025.0, 0.025),
-];
+const PARTS: &[(f64, f64)] = &[(35.0, 0.08), (90.0, 0.10), (210.0, 0.09), (390.0, 0.07), (570.0, 0.06), (930.0, 0.05), (1475.0, 0.04), (2025.0, 0.025)];
 
 fn tone(n: usize, frequency: f64, amplitude: f64) -> Vec<f32> {
-    (0..n)
-        .map(|i| (amplitude * (TAU * frequency * i as f64 / SR as f64).sin()) as f32)
-        .collect()
+    (0..n).map(|i| (amplitude * (TAU * frequency * i as f64 / SR as f64).sin()) as f32).collect()
 }
 
 fn add(a: &[f32], b: &[f32]) -> Vec<f32> {
@@ -33,9 +22,7 @@ fn add(a: &[f32], b: &[f32]) -> Vec<f32> {
 }
 
 fn music(n: usize) -> Vec<f32> {
-    PARTS
-        .iter()
-        .fold(vec![0.0; n], |sum, (f, a)| add(&sum, &tone(n, *f, *a)))
+    PARTS.iter().fold(vec![0.0; n], |sum, (f, a)| add(&sum, &tone(n, *f, *a)))
 }
 
 /// Hum with harmonics at `1/h`, its fundamental sliding from `from` hertz.
@@ -72,11 +59,7 @@ fn tone_amplitude(x: &[f32], frequency: f64) -> f64 {
 }
 
 fn hum_level(x: &[f32], fundamental: f64, harmonics: usize) -> f64 {
-    (1..=harmonics)
-        .map(|h| tone_amplitude(x, fundamental * h as f64).powi(2))
-        .sum::<f64>()
-        .sqrt()
-        / std::f64::consts::SQRT_2
+    (1..=harmonics).map(|h| tone_amplitude(x, fundamental * h as f64).powi(2)).sum::<f64>().sqrt() / std::f64::consts::SQRT_2
 }
 
 fn db(numerator: f64, denominator: f64) -> f64 {
@@ -84,11 +67,7 @@ fn db(numerator: f64, denominator: f64) -> f64 {
 }
 
 fn params(mains: Mains) -> DehumParams {
-    DehumParams {
-        mains,
-        harmonics: HARMONICS,
-        ..DehumParams::default()
-    }
+    DehumParams { mains, harmonics: HARMONICS, ..DehumParams::default() }
 }
 
 fn process(d: &mut Dehum, samples: &mut [f32]) {
@@ -120,10 +99,7 @@ fn hum_is_at_least_40_db_down_and_music_level_is_kept() {
 
     let (_, kept) = run(params(Mains::Hz60), &clean);
     let level = db(rms(&kept[tail..]), rms(&clean[tail..]));
-    let worst = PARTS
-        .iter()
-        .map(|(f, a)| db(tone_amplitude(&kept[tail..], *f), *a))
-        .fold(0.0_f64, |m, v| if v.abs() > m.abs() { v } else { m });
+    let worst = PARTS.iter().map(|(f, a)| db(tone_amplitude(&kept[tail..], *f), *a)).fold(0.0_f64, |m, v| if v.abs() > m.abs() { v } else { m });
     println!("music alone: level change {level:.4} dB, worst partial {worst:.4} dB");
     assert!(level.abs() < 0.5 && worst.abs() < 0.5);
 }
@@ -133,10 +109,7 @@ fn drifting_fundamental_is_tracked_and_removed() {
     let input = hum(10 * SR, 59.5, 0.1, 8);
     let mut output = input.clone();
     let mut d = Dehum::new(SR as f32, 1);
-    d.set_params(DehumParams {
-        harmonics: 8,
-        ..params(Mains::Hz60)
-    });
+    d.set_params(DehumParams { harmonics: 8, ..params(Mains::Hz60) });
 
     let mut max_error = 0.0_f64;
     for second in 0..10 {
@@ -147,11 +120,7 @@ fn drifting_fundamental_is_tracked_and_removed() {
         if second >= 1 {
             max_error = max_error.max(error.abs());
         }
-        println!(
-            "t={} s: true {truth:.3} Hz, tracked {:.4} Hz, error {error:+.4} Hz",
-            second + 1,
-            d.tracked_hz(0),
-        );
+        println!("t={} s: true {truth:.3} Hz, tracked {:.4} Hz, error {error:+.4} Hz", second + 1, d.tracked_hz(0),);
     }
     let reduction = db(rms(&input[8 * SR..]), rms(&output[8 * SR..]));
     println!("drift: max tracking error {max_error:.4} Hz, hum {reduction:.2} dB less");
@@ -165,10 +134,7 @@ fn a_fixed_mode_finds_a_fundamental_half_hertz_off() {
         let input = hum(5 * SR, frequency, 0.0, 8);
         let (d, output) = run(params(mains), &input);
         let reduction = db(rms(&input[4 * SR..]), rms(&output[4 * SR..]));
-        println!(
-            "{frequency} Hz: tracked {:.4} Hz, hum {reduction:.2} dB less",
-            d.tracked_hz(0)
-        );
+        println!("{frequency} Hz: tracked {:.4} Hz, hum {reduction:.2} dB less", d.tracked_hz(0));
         assert!((f64::from(d.tracked_hz(0)) - frequency).abs() < 0.02);
         assert!(reduction >= 40.0);
     }
@@ -180,10 +146,7 @@ fn auto_finds_50_and_60_hz() {
         let input = add(&music(6 * SR), &hum(6 * SR, frequency, 0.0, 12));
         let mut output = input.clone();
         let mut d = Dehum::new(SR as f32, 1);
-        d.set_params(DehumParams {
-            harmonics: 12,
-            ..params(Mains::Auto)
-        });
+        d.set_params(DehumParams { harmonics: 12, ..params(Mains::Auto) });
         let mut found = None;
         for (i, block) in output.chunks_mut(512).enumerate() {
             d.process_in_place(0, block);
@@ -193,14 +156,8 @@ fn auto_finds_50_and_60_hz() {
         }
         assert_eq!(d.detected_mains(0), Some(mains));
         let tracked = f64::from(d.tracked_hz(0));
-        let reduction = db(
-            hum_level(&input[5 * SR..], frequency, 12),
-            hum_level(&output[5 * SR..], frequency, 12),
-        );
-        println!(
-            "auto {frequency} Hz: found after {:.2} s, tracked {tracked:.4} Hz, hum {reduction:.2} dB less",
-            found.unwrap_or(f64::NAN)
-        );
+        let reduction = db(hum_level(&input[5 * SR..], frequency, 12), hum_level(&output[5 * SR..], frequency, 12));
+        println!("auto {frequency} Hz: found after {:.2} s, tracked {tracked:.4} Hz, hum {reduction:.2} dB less", found.unwrap_or(f64::NAN));
         assert!((tracked - frequency).abs() < 0.05, "tracked {tracked}");
         assert!(reduction >= 40.0, "hum reduction {reduction:.2} dB");
     }
@@ -247,9 +204,7 @@ fn without_hum_a_fixed_mode_changes_little() {
 }
 
 fn largest_step(x: &[f32]) -> f32 {
-    x.windows(2)
-        .map(|w| (w[1] - w[0]).abs())
-        .fold(0.0, f32::max)
+    x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
 }
 
 #[test]
@@ -260,35 +215,14 @@ fn changing_settings_does_not_click() {
     let mut d = Dehum::new(SR as f32, 1);
     let base = params(Mains::Hz50);
     let changes = [
-        DehumParams {
-            harmonics: 4,
-            ..base
-        },
+        DehumParams { harmonics: 4, ..base },
         // Raising the count once left new sections far from identity.
-        DehumParams {
-            harmonics: 48,
-            ..base
-        },
-        DehumParams {
-            harmonics: 2,
-            ..base
-        },
-        DehumParams {
-            depth_db: 6.0,
-            ..base
-        },
-        DehumParams {
-            width_hz: 20.0,
-            ..base
-        },
-        DehumParams {
-            mains: Mains::Hz60,
-            ..base
-        },
-        DehumParams {
-            mains: Mains::Auto,
-            ..base
-        },
+        DehumParams { harmonics: 48, ..base },
+        DehumParams { harmonics: 2, ..base },
+        DehumParams { depth_db: 6.0, ..base },
+        DehumParams { width_hz: 20.0, ..base },
+        DehumParams { mains: Mains::Hz60, ..base },
+        DehumParams { mains: Mains::Auto, ..base },
         base,
     ];
     for (second, p) in output.chunks_mut(SR).zip(changes) {
@@ -297,9 +231,7 @@ fn changing_settings_does_not_click() {
     }
     let peak = output.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
     let (step, input_step) = (largest_step(&output), largest_step(&input));
-    println!(
-        "settings changes: peak {peak:.4} (input 0.5), largest step {step:.6} (input {input_step:.6})"
-    );
+    println!("settings changes: peak {peak:.4} (input 0.5), largest step {step:.6} (input {input_step:.6})");
     assert!(peak < 0.75, "peak {peak}");
     assert!(step < input_step * 1.1, "step {step} against {input_step}");
 }
@@ -321,26 +253,10 @@ fn any_block_size_gives_the_same_output() {
 
 #[test]
 fn every_common_rate_removes_the_hum() {
-    for rate in [
-        22_050.0_f32,
-        44_100.0,
-        48_000.0,
-        88_200.0,
-        96_000.0,
-        176_400.0,
-        192_000.0,
-        384_000.0,
-    ] {
+    for rate in [22_050.0_f32, 44_100.0, 48_000.0, 88_200.0, 96_000.0, 176_400.0, 192_000.0, 384_000.0] {
         let sr = f64::from(rate);
         let input: Vec<f32> = (0..(5.0 * sr) as usize)
-            .map(|n| {
-                (1..=8)
-                    .map(|h| {
-                        (0.08 / f64::from(h) * (TAU * 50.1 * f64::from(h) * n as f64 / sr).sin())
-                            as f32
-                    })
-                    .sum()
-            })
+            .map(|n| (1..=8).map(|h| (0.08 / f64::from(h) * (TAU * 50.1 * f64::from(h) * n as f64 / sr).sin()) as f32).sum())
             .collect();
         let mut d = Dehum::new(rate, 1);
         let mut output = input.clone();
@@ -397,29 +313,12 @@ fn hum_amp(n: usize, from: f64, hz_per_s: f64, harmonics: usize, amp: f64) -> Ve
         .collect()
 }
 
-fn residual_hum_reduction_db(
-    music: &[f32],
-    hum_sig: &[f32],
-    mains: Mains,
-    harmonics: usize,
-    eval_start: usize,
-) -> (f32, f64) {
+fn residual_hum_reduction_db(music: &[f32], hum_sig: &[f32], mains: Mains, harmonics: usize, eval_start: usize) -> (f32, f64) {
     let mix = add(music, hum_sig);
-    let (d, out) = run(
-        DehumParams {
-            mains,
-            harmonics,
-            ..DehumParams::default()
-        },
-        &mix,
-    );
+    let (d, out) = run(DehumParams { mains, harmonics, ..DehumParams::default() }, &mix);
     // Pass clean music through fixed notches at the settled frequency to isolate the hum residual.
     let mut ref_d = Dehum::new(SR as f32, 1);
-    ref_d.set_params(DehumParams {
-        mains,
-        harmonics,
-        ..DehumParams::default()
-    });
+    ref_d.set_params(DehumParams { mains, harmonics, ..DehumParams::default() });
     // Pre-train reference filter on pure tone at settled frequency so its notches sit identically.
     let settled = f64::from(d.tracked_hz(0));
     let warmup = tone(2 * SR, settled, 0.1);
@@ -427,11 +326,7 @@ fn residual_hum_reduction_db(
     process(&mut ref_d, &mut warm_buf);
     let mut clean_filtered = music.to_vec();
     process(&mut ref_d, &mut clean_filtered);
-    let residual: Vec<f32> = out[eval_start..]
-        .iter()
-        .zip(&clean_filtered[eval_start..])
-        .map(|(a, b)| a - b)
-        .collect();
+    let residual: Vec<f32> = out[eval_start..].iter().zip(&clean_filtered[eval_start..]).map(|(a, b)| a - b).collect();
     let red = db(rms(&hum_sig[eval_start..]), rms(&residual));
     (d.tracked_hz(0), red)
 }
@@ -439,24 +334,14 @@ fn residual_hum_reduction_db(
 #[test]
 fn output_never_contains_denormals() {
     let mut d = Dehum::new(SR as f32, 1);
-    d.set_params(DehumParams {
-        mains: Mains::Hz50,
-        harmonics: 1,
-        width_hz: 20.0,
-        depth_db: 48.0,
-    });
-    let mut decay: Vec<f32> = (0..3 * SR)
-        .map(|i| (1e-28 * 0.9999_f64.powi(i as i32) * (TAU * 1000.0 * i as f64 / SR as f64).sin()) as f32)
-        .collect();
+    d.set_params(DehumParams { mains: Mains::Hz50, harmonics: 1, width_hz: 20.0, depth_db: 48.0 });
+    let mut decay: Vec<f32> = (0..3 * SR).map(|i| (1e-28 * 0.9999_f64.powi(i as i32) * (TAU * 1000.0 * i as f64 / SR as f64).sin()) as f32).collect();
     process(&mut d, &mut decay);
     assert_eq!(decay.iter().filter(|v| **v != 0.0 && v.is_subnormal()).count(), 0);
 
     for mains in [Mains::Auto, Mains::Hz50] {
         let mut d2 = Dehum::new(SR as f32, 1);
-        d2.set_params(DehumParams {
-            mains,
-            ..DehumParams::default()
-        });
+        d2.set_params(DehumParams { mains, ..DehumParams::default() });
         let mut sub = vec![1e-40_f32; 512];
         d2.process_in_place(0, &mut sub);
         assert_eq!(sub.iter().filter(|v| **v != 0.0 && v.is_subnormal()).count(), 0);
@@ -470,11 +355,7 @@ fn fixed_tracks_off_nominal_and_drifting_hum_under_music() {
     for (label, amp) in [("-14 dB", 0.055), ("-20 dB", 0.028)] {
         let h = hum_amp(10 * SR, 60.3, 0.0, 12, amp);
         let mut d = Dehum::new(SR as f32, 1);
-        d.set_params(DehumParams {
-            mains: Mains::Hz60,
-            harmonics: 12,
-            ..DehumParams::default()
-        });
+        d.set_params(DehumParams { mains: Mains::Hz60, harmonics: 12, ..DehumParams::default() });
         let mix = add(&clean, &h);
         let mut out = mix.clone();
         let mut settle_s = None;
@@ -495,11 +376,7 @@ fn fixed_tracks_off_nominal_and_drifting_hum_under_music() {
     let h_dr = hum_amp(10 * SR, 59.5, 0.1, 8, 0.028);
     let mix_dr = add(&clean, &h_dr);
     let mut d_dr = Dehum::new(SR as f32, 1);
-    d_dr.set_params(DehumParams {
-        mains: Mains::Hz60,
-        harmonics: 8,
-        ..DehumParams::default()
-    });
+    d_dr.set_params(DehumParams { mains: Mains::Hz60, harmonics: 8, ..DehumParams::default() });
     let mut buf = mix_dr;
     let mut max_err = 0.0_f64;
     for sec in 0..10 {
@@ -527,19 +404,12 @@ fn auto_engages_under_music_releases_ended_tone_and_shares_stereo() {
             found_s = Some((i + 1) as f64 * 0.02);
         }
     }
-    println!(
-        "auto -20 dB 60.3 Hz with no lead-in: engaged={found_s:?}s, det={:?}, tracked={:.4} Hz",
-        d.detected_mains(0),
-        d.tracked_hz(0)
-    );
+    println!("auto -20 dB 60.3 Hz with no lead-in: engaged={found_s:?}s, det={:?}, tracked={:.4} Hz", d.detected_mains(0), d.tracked_hz(0));
     assert_eq!(d.detected_mains(0), Some(Mains::Hz60));
     assert!((f64::from(d.tracked_hz(0)) - 60.3).abs() < 0.05);
 
     // Steady tone ends while music keeps playing: Auto must release.
-    let mut tone_and_music = add(
-        &clean,
-        &[hum_amp(3 * SR, 60.2, 0.0, 4, 0.05), vec![0.0; 5 * SR]].concat(),
-    );
+    let mut tone_and_music = add(&clean, &[hum_amp(3 * SR, 60.2, 0.0, 4, 0.05), vec![0.0; 5 * SR]].concat());
     let mut d_rel = Dehum::new(SR as f32, 1);
     let mut lock_t = None;
     let mut rel_t = None;
@@ -572,9 +442,7 @@ fn fixed_keeps_49_hz_bass_note_and_tracks_half_hertz_range() {
     let mut g1 = vec![0.0_f32; 4 * SR];
     for (i, v) in g1.iter_mut().enumerate() {
         let t = i as f64 / SR as f64;
-        *v = (0.25 * (TAU * 49.0 * t).sin()
-            + 0.12 * (TAU * 98.0 * t).sin()
-            + 0.06 * (TAU * 147.0 * t).sin()) as f32;
+        *v = (0.25 * (TAU * 49.0 * t).sin() + 0.12 * (TAU * 98.0 * t).sin() + 0.06 * (TAU * 147.0 * t).sin()) as f32;
     }
     let (d_g1, out_g1) = run(params(Mains::Hz50), &g1);
     let loss = db(rms(&out_g1[3 * SR..]), rms(&g1[3 * SR..]));
@@ -596,10 +464,7 @@ fn step_settles_without_overshoot_and_follows_one_hz_per_second_drift() {
     let mut step_sig = hum(3 * SR, 60.0, 0.0, 8);
     step_sig.extend(hum(4 * SR, 60.6, 0.0, 8));
     let mut d = Dehum::new(SR as f32, 1);
-    d.set_params(DehumParams {
-        harmonics: 8,
-        ..params(Mains::Hz60)
-    });
+    d.set_params(DehumParams { harmonics: 8, ..params(Mains::Hz60) });
     process(&mut d, &mut step_sig[..3 * SR]);
     let mut settle_s = None;
     let mut max_over = 0.0_f64;
@@ -638,10 +503,7 @@ fn step_settles_without_overshoot_and_follows_one_hz_per_second_drift() {
         })
         .collect();
     let mut d_dr = Dehum::new(SR as f32, 1);
-    d_dr.set_params(DehumParams {
-        harmonics: 8,
-        ..params(Mains::Hz60)
-    });
+    d_dr.set_params(DehumParams { harmonics: 8, ..params(Mains::Hz60) });
     process(&mut d_dr, &mut drift[..SR]);
     let mut max_err = 0.0_f64;
     for (i, chunk) in drift[SR..2 * SR].chunks_mut(960).enumerate() {
@@ -669,20 +531,14 @@ fn notch_width_stays_accurate_near_nyquist_and_channels_match() {
             })
             .collect();
         let mut d = Dehum::new(sr as f32, 1);
-        d.set_params(DehumParams {
-            mains: Mains::Hz60,
-            harmonics: h,
-            width_hz: bw as f32,
-            depth_db: 60.0,
-        });
+        d.set_params(DehumParams { mains: Mains::Hz60, harmonics: h, width_hz: bw as f32, depth_db: 60.0 });
         d.process_in_place(0, &mut sig);
         let tail = 8 * sru;
-        let probe_amp = (0..n - tail)
-            .fold((0.0_f64, 0.0_f64), |(sa, ca), j| {
-                let p = TAU * (freq - bw * 0.5) * (tail + j) as f64 / sr;
-                let v = f64::from(sig[tail + j]);
-                (sa + v * p.sin(), ca + v * p.cos())
-            });
+        let probe_amp = (0..n - tail).fold((0.0_f64, 0.0_f64), |(sa, ca), j| {
+            let p = TAU * (freq - bw * 0.5) * (tail + j) as f64 / sr;
+            let v = f64::from(sig[tail + j]);
+            (sa + v * p.sin(), ca + v * p.cos())
+        });
         let amp_out = 2.0 * probe_amp.0.hypot(probe_amp.1) / (n - tail) as f64;
         let gain_db = db(amp_out, 0.2);
         println!("notch width sr={sr} f={freq} bw={bw}: gain at -bw/2 = {gain_db:.2} dB (ideal -3.01)");
@@ -722,12 +578,7 @@ fn rapid_parameter_modulation_and_reset_stay_bounded() {
             let harmonics = if (s & 1) == 0 { 1 } else { 48 };
             let width_hz = if (s & 2) == 0 { 0.25 } else { 20.0 };
             let depth_db = if (s & 4) == 0 { 6.0 } else { 60.0 };
-            d.set_params(DehumParams {
-                mains,
-                harmonics,
-                width_hz,
-                depth_db,
-            });
+            d.set_params(DehumParams { mains, harmonics, width_hz, depth_db });
             d.process_in_place(0, chunk);
         }
         let peak = buf.iter().fold(0.0_f32, |m, v| if v.is_finite() { m.max(v.abs()) } else { f32::INFINITY });

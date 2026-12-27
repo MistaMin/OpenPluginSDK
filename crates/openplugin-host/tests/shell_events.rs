@@ -35,21 +35,9 @@ const fn info(is_instrument: bool) -> PluginInfo {
 static INFO: PluginInfo = info(false);
 
 static LAYOUTS: [IoConfig; 3] = [
-    IoConfig {
-        input: SpeakerLayout::Stereo,
-        output: SpeakerLayout::Stereo,
-        sidechain: Some(SpeakerLayout::Stereo),
-    },
-    IoConfig {
-        input: SpeakerLayout::Mono,
-        output: SpeakerLayout::Mono,
-        sidechain: None,
-    },
-    IoConfig {
-        input: SpeakerLayout::Surround51,
-        output: SpeakerLayout::Surround51,
-        sidechain: None,
-    },
+    IoConfig { input: SpeakerLayout::Stereo, output: SpeakerLayout::Stereo, sidechain: Some(SpeakerLayout::Stereo) },
+    IoConfig { input: SpeakerLayout::Mono, output: SpeakerLayout::Mono, sidechain: None },
+    IoConfig { input: SpeakerLayout::Surround51, output: SpeakerLayout::Surround51, sidechain: None },
 ];
 
 struct Probe {
@@ -92,10 +80,7 @@ impl Plugin for Probe {
         log(format!("offline {offline}"));
     }
     fn set_transport(&mut self, t: &Transport) {
-        log(format!(
-            "transport playing={} tempo={} sig={}/{} qn={} pos={}",
-            t.playing, t.tempo, t.numerator, t.denominator, t.quarter_notes, t.sample_pos
-        ));
+        log(format!("transport playing={} tempo={} sig={}/{} qn={} pos={}", t.playing, t.tempo, t.numerator, t.denominator, t.quarter_notes, t.sample_pos));
     }
     fn note_on_channel(&mut self, offset: usize, channel: u8, note: u8, velocity: u8) {
         log(format!("on {offset} {channel} {note} {velocity}"));
@@ -157,11 +142,7 @@ impl Plugin for Inst {
     }
 }
 
-static NOTE_LAYOUTS: [IoConfig; 1] = [IoConfig {
-    input: SpeakerLayout::Absent,
-    output: SpeakerLayout::Absent,
-    sidechain: None,
-}];
+static NOTE_LAYOUTS: [IoConfig; 1] = [IoConfig { input: SpeakerLayout::Absent, output: SpeakerLayout::Absent, sidechain: None }];
 #[derive(Default)]
 struct NoteFx;
 impl Plugin for NoteFx {
@@ -258,21 +239,23 @@ fn notes_midi_in_sorted_and_split_midi_out_pulled_in_pages() {
     let input = [0.5f32; 64];
     let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
     // Out of order on purpose; the two at offset 10 keep their given order.
-    let events = [
-        note_off(40, 61),
-        note_on(10, 3, 60, 100),
-        raw(5, 0xB0, 7, 99),
-        raw(10, 0x91, 62, 80),
-        note_on(63, 0, 1, 1),
-    ];
+    let events = [note_off(40, 61), note_on(10, 3, 60, 100), raw(5, 0xB0, 7, 99), raw(10, 0x91, 62, 80), note_on(63, 0, 1, 1)];
     let mut b = Block { inputs: vec![&input, &input], outputs: vec![&mut l, &mut r], side: vec![], events: &events, transport: None };
     assert_eq!(run(i, 64, &mut b), 1);
     assert_eq!(l[17], 0.5);
     assert_eq!(
         take_log(),
         [
-            "block 5", "midi 0 176 7 99", "block 5", "on 0 3 60 100", "on 0 1 62 80", "block 30",
-            "off 0 61", "block 23", "on 0 0 1 1", "block 1",
+            "block 5",
+            "midi 0 176 7 99",
+            "block 5",
+            "on 0 3 60 100",
+            "on 0 1 62 80",
+            "block 30",
+            "off 0 61",
+            "block 23",
+            "on 0 0 1 1",
+            "block 1",
         ]
     );
     // Offsets are block offsets, read in two pages.

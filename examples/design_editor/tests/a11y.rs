@@ -38,10 +38,13 @@ mod mac {
             assert_eq!(group_role(rig.raw()), ("AXGroup".to_string(), true));
             let kids = children(rig.raw());
             assert_eq!(kids.len(), 5);
-            let tree: Vec<(String, String, String)> = kids.iter().map(|&k| {
-                let s = seen(k);
-                (s.role, s.label, s.value)
-            }).collect();
+            let tree: Vec<(String, String, String)> = kids
+                .iter()
+                .map(|&k| {
+                    let s = seen(k);
+                    (s.role, s.label, s.value)
+                })
+                .collect();
             let want = [
                 ("AXSlider", "Input", "0.0 dB"),
                 ("AXSlider", "Tone", "12.00 kHz"),

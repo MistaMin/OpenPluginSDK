@@ -3,10 +3,7 @@
 //! against theory, and flanger/chorus behaviour.
 
 use openplugin_core::Transport;
-use openplugin_dsp::{
-    group_delay, phase_delay, Chorus, Feel, Flanger, Interpolation, Lfo, LfoRate, LfoShape,
-    ModDelay, NoteDivision, Phaser,
-};
+use openplugin_dsp::{group_delay, phase_delay, Chorus, Feel, Flanger, Interpolation, Lfo, LfoRate, LfoShape, ModDelay, NoteDivision, Phaser};
 use std::f64::consts::PI;
 
 /// DFT of `h` at angular frequency `w`: `(re, im)`.
@@ -178,12 +175,7 @@ fn swept_delay_has_no_clicks() {
     // (1 + max |dd/dn|). A click would exceed that by a large factor.
     let tone = 1000.0;
     let w = 2.0 * PI * tone / 48_000.0;
-    for interp in [
-        Interpolation::Linear,
-        Interpolation::Hermite,
-        Interpolation::Lagrange(3),
-        Interpolation::Lagrange(5),
-    ] {
+    for interp in [Interpolation::Linear, Interpolation::Hermite, Interpolation::Lagrange(3), Interpolation::Lagrange(5)] {
         // Depth 5 ms at 2 Hz: delay slope about 0.97 samples per sample / 100.
         let (jump, rate) = max_jump(interp, tone, 2.0, 12.0, 5.0);
         let bound = w * (1.0 + rate) * 1.03;
@@ -410,8 +402,7 @@ fn phaser_notches_sit_where_the_theory_puts_them() {
                 p.set_range(break_hz, break_hz);
                 p.set_feedback(0.0);
                 p.set_mix(0.5);
-                let ir: Vec<f32> =
-                    (0..16_384).map(|i| p.process_sample(0, if i == 0 { 1.0 } else { 0.0 })).collect();
+                let ir: Vec<f32> = (0..16_384).map(|i| p.process_sample(0, if i == 0 { 1.0 } else { 0.0 })).collect();
                 let mut want = [0.0f32; 8];
                 let count = Phaser::notch_frequencies(fs, break_hz, stages, &mut want);
                 assert_eq!(count, stages / 2);

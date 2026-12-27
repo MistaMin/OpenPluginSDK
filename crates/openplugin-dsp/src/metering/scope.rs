@@ -144,11 +144,7 @@ impl ScopeWriter {
     /// Current smoothed correlation without waiting for a frame.
     pub fn correlation(&self) -> f32 {
         let denom = (self.ll * self.rr).sqrt();
-        if denom > 1e-12 {
-            (self.lr / denom).clamp(-1.0, 1.0) as f32
-        } else {
-            1.0
-        }
+        if denom > 1e-12 { (self.lr / denom).clamp(-1.0, 1.0) as f32 } else { 1.0 }
     }
 }
 

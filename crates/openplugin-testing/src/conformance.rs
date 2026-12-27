@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use openplugin_core::session_data::{decode_record, encode_record, MAX_SESSION_DATA};
 use openplugin_core::{
-    decode_params, encode_params, restore_params, Channels, ChannelsMut, IoConfig, ParamFlags, ParamInfo, Plugin, PluginInfo,
-    SessionData, Tail, Transport, STEREO_LAYOUTS,
+    decode_params, encode_params, restore_params, Channels, ChannelsMut, IoConfig, ParamFlags, ParamInfo, Plugin, PluginInfo, SessionData, Tail, Transport,
+    STEREO_LAYOUTS,
 };
 
 use crate::alloc;
@@ -14,8 +14,7 @@ use crate::report::{Check, Recorder, Report};
 use crate::rng::{derive_seed, Rng};
 
 /// Sample rates hosts run at, in hertz.
-pub const HOST_SAMPLE_RATES: [f32; 8] =
-    [22_050.0, 44_100.0, 48_000.0, 88_200.0, 96_000.0, 176_400.0, 192_000.0, 384_000.0];
+pub const HOST_SAMPLE_RATES: [f32; 8] = [22_050.0, 44_100.0, 48_000.0, 88_200.0, 96_000.0, 176_400.0, 192_000.0, 384_000.0];
 
 /// Block sizes hosts use, including the awkward ones.
 pub const HOST_BLOCK_SIZES: [usize; 11] = [1, 2, 3, 7, 16, 64, 333, 512, 1024, 4096, 8192];
@@ -191,8 +190,7 @@ enum Stimulus {
     Denormal,
 }
 
-const ALL_STIMULI: [Stimulus; 6] =
-    [Stimulus::Silence, Stimulus::Dc, Stimulus::Noise, Stimulus::Sweep, Stimulus::NonFinite, Stimulus::Denormal];
+const ALL_STIMULI: [Stimulus; 6] = [Stimulus::Silence, Stimulus::Dc, Stimulus::Noise, Stimulus::Sweep, Stimulus::NonFinite, Stimulus::Denormal];
 
 impl Stimulus {
     fn name(self) -> &'static str {
@@ -555,10 +553,7 @@ impl<'s, P: Plugin> Session<'s, P> {
             Ok(v) => {
                 if self.alloc {
                     if counts.allocs > 0 || counts.frees > 0 {
-                        self.fail(
-                            Check::NoAlloc,
-                            format!("{what} made {} allocations and {} frees", counts.allocs, counts.frees),
-                        );
+                        self.fail(Check::NoAlloc, format!("{what} made {} allocations and {} frees", counts.allocs, counts.frees));
                     } else {
                         self.rec.pass(Check::NoAlloc);
                     }
@@ -611,10 +606,9 @@ impl<'s, P: Plugin> Session<'s, P> {
         let eps = 1e-4 * (p.max - p.min).abs() + 1e-6;
         match read {
             None => self.fail(Check::ParamFuzz, format!("param({:?}) is None for a known parameter", p.id)),
-            Some(v) if !v.is_finite() || v < p.min - eps || v > p.max + eps => self.fail(
-                Check::ParamFuzz,
-                format!("after set_param({:?}, {value}) param() is {v}, outside {}..{}", p.id, p.min, p.max),
-            ),
+            Some(v) if !v.is_finite() || v < p.min - eps || v > p.max + eps => {
+                self.fail(Check::ParamFuzz, format!("after set_param({:?}, {value}) param() is {v}, outside {}..{}", p.id, p.min, p.max))
+            }
             Some(_) => self.rec.pass(Check::ParamFuzz),
         }
     }
@@ -685,12 +679,7 @@ impl<'s, P: Plugin> Session<'s, P> {
                     0..=2 => {
                         let note = self.rng.below(128) as u8;
                         self.held.push(note);
-                        events.push(Ev::NoteOn {
-                            offset,
-                            channel: self.rng.below(16) as u8,
-                            note,
-                            velocity: self.rng.below(128) as u8,
-                        });
+                        events.push(Ev::NoteOn { offset, channel: self.rng.below(16) as u8, note, velocity: self.rng.below(128) as u8 });
                     }
                     3 | 4 => {
                         let note = if !self.held.is_empty() && self.rng.chance(0.7) {
@@ -701,12 +690,8 @@ impl<'s, P: Plugin> Session<'s, P> {
                         events.push(Ev::NoteOff { offset, note });
                     }
                     5 | 6 => {
-                        let status = [0x80u8, 0x90, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0, 0xFE, 0x00][self.rng.below(10)]
-                            | self.rng.below(16) as u8 & 0x0F;
-                        events.push(Ev::Midi {
-                            offset,
-                            msg: [status, self.rng.below(256) as u8, self.rng.below(256) as u8],
-                        });
+                        let status = [0x80u8, 0x90, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0, 0xFE, 0x00][self.rng.below(10)] | self.rng.below(16) as u8 & 0x0F;
+                        events.push(Ev::Midi { offset, msg: [status, self.rng.below(256) as u8, self.rng.below(256) as u8] });
                     }
                     _ => events.push(Ev::AllOff),
                 }
@@ -860,9 +845,10 @@ impl<'s, P: Plugin> Session<'s, P> {
         });
         // Or this soon on the clock (`latency_settle_wall_ms`).
         let settling = settling
-            || self.moved_wall.zip(self.block_wall).is_some_and(|(at, start)| {
-                start.saturating_duration_since(at).as_secs_f64() * 1e3 <= self.opts.latency_settle_wall_ms
-            });
+            || self
+                .moved_wall
+                .zip(self.block_wall)
+                .is_some_and(|(at, start)| start.saturating_duration_since(at).as_secs_f64() * 1e3 <= self.opts.latency_settle_wall_ms);
         if now == self.latency {
             self.rec.pass(Check::Latency);
         } else if (had_params || settling) && self.opts.latency_depends_on_params {
@@ -919,11 +905,7 @@ impl<'s, P: Plugin> Session<'s, P> {
         let mut sg = Gen::new(cfg.stim);
         let opts = self.opts;
         let inspect = match cfg.stim {
-            Stimulus::NonFinite => Inspect {
-                finite: if opts.strict_hostile_output { Some(Check::HostileInput) } else { None },
-                denormals: false,
-                bound: false,
-            },
+            Stimulus::NonFinite => Inspect { finite: if opts.strict_hostile_output { Some(Check::HostileInput) } else { None }, denormals: false, bound: false },
             Stimulus::Denormal => Inspect { finite: Some(Check::FiniteOutput), denormals: opts.strict_denormals, bound: true },
             _ => Inspect::ALL,
         };
@@ -1125,14 +1107,7 @@ impl<'a, P: Plugin, F: Fn() -> P> Suite<'a, P, F> {
         }
     }
 
-    fn open(
-        &mut self,
-        label: String,
-        rate: f32,
-        max_block: usize,
-        layout: Option<IoConfig>,
-        offline: bool,
-    ) -> Option<Session<'_, P>> {
+    fn open(&mut self, label: String, rate: f32, max_block: usize, layout: Option<IoConfig>, offline: bool) -> Option<Session<'_, P>> {
         let make = self.make;
         let made: &dyn Fn() -> P = &|| make();
         self.sessions += 1;
@@ -1206,7 +1181,8 @@ impl<'a, P: Plugin, F: Fn() -> P> Suite<'a, P, F> {
         })) {
             Ok(v) => v,
             Err(e) => {
-                self.rec.fail(Check::NoPanic, "construct", self.opts.seed, self.opts.seed, format!("constructing the plugin panicked: {}", panic_message(&*e)));
+                self.rec
+                    .fail(Check::NoPanic, "construct", self.opts.seed, self.opts.seed, format!("constructing the plugin panicked: {}", panic_message(&*e)));
                 return;
             }
         };
@@ -1349,19 +1325,7 @@ impl<'a, P: Plugin, F: Fn() -> P> Suite<'a, P, F> {
                 continue;
             }
             let span = (p.max - p.min).abs().max(1.0);
-            let values = [
-                p.min,
-                p.max,
-                p.default,
-                f32::NAN,
-                f32::INFINITY,
-                f32::NEG_INFINITY,
-                f32::MAX,
-                f32::MIN,
-                p.min - span,
-                p.max + span,
-                0.0,
-            ];
+            let values = [p.min, p.max, p.default, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, f32::MIN, p.min - span, p.max + span, 0.0];
             for value in values {
                 s.apply_param(index, value);
                 // Both unsplit and following blocks must stay sane.
@@ -1517,9 +1481,7 @@ impl<'a, P: Plugin, F: Fn() -> P> Suite<'a, P, F> {
         }
         let blob = encode_params(info, &saved);
         match decode_params(info, &blob) {
-            Some(back) if back.iter().zip(&saved).all(|(x, y)| x.to_bits() == y.to_bits()) && back.len() == saved.len() => {
-                a.rec.pass(Check::State)
-            }
+            Some(back) if back.iter().zip(&saved).all(|(x, y)| x.to_bits() == y.to_bits()) && back.len() == saved.len() => a.rec.pass(Check::State),
             other => a.fail(Check::State, format!("encode_params/decode_params changed the values: {saved:?} became {other:?}")),
         }
 
@@ -1617,7 +1579,8 @@ impl<'a, P: Plugin, F: Fn() -> P> Suite<'a, P, F> {
                 b.fail(Check::State, format!("a listener of its session data (SessionData::on_load) panicked on {what}"));
             }
             if what == "its own session data" && *b.session_data.get() != *own {
-                b.rec.note(Check::State, "the plugin set new session data while its saved data loaded: a host sees a session it just opened as changed".to_string());
+                b.rec
+                    .note(Check::State, "the plugin set new session data while its saved data loaded: a host sees a session it just opened as changed".to_string());
             }
             b.run(Cfg::new(Stimulus::Noise, 1024, Plan::Fixed(256)));
         }

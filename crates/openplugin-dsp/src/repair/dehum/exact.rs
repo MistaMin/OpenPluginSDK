@@ -92,10 +92,7 @@ pub(super) fn settled(fault: u16, tone: &Tone) -> bool {
     if fault & FAULT_SETTLED == 0 {
         return tone.settled();
     }
-    tone.fast.iter().all(zero)
-        && tone.harm.iter().all(|h| zero(&h.p1))
-        && tone.harm[1..].iter().all(|h| zero(&h.p2))
-        && tone.harm[0].p2.re == 0.0
+    tone.fast.iter().all(zero) && tone.harm.iter().all(|h| zero(&h.p1)) && tone.harm[1..].iter().all(|h| zero(&h.p2)) && tone.harm[0].p2.re == 0.0
 }
 
 /// `FAULT_LANES`: the two tones swap their oscillator steps.
@@ -221,19 +218,7 @@ impl Sig {
         let hum = rng.pick(&[0.01, 0.1, 0.5]);
         let scale = rng.pick(&[1.0, 1.0, 1.0, 1.0, 1e-27, 1e-33, 1e-38, 1e30]);
         let gate = rng.pick(&[0, 0, 0, 3_000, 40_000]);
-        Sig {
-            rng,
-            t: 0,
-            sr,
-            noise,
-            tone,
-            hum_hz,
-            hum,
-            scale,
-            gate,
-            hostile,
-            shape: Shape::Drawn,
-        }
+        Sig { rng, t: 0, sr, noise, tone, hum_hz, hum, scale, gate, hostile, shape: Shape::Drawn }
     }
 
     /// One sample of a shape other than `Drawn`.
@@ -253,7 +238,13 @@ impl Sig {
                 }
             }
             Shape::Sine(hz, size) => (size * (tau * hz * t).sin()) as f32,
-            Shape::Spark(at, size) => if now == at { size as f32 } else { 0.0 },
+            Shape::Spark(at, size) => {
+                if now == at {
+                    size as f32
+                } else {
+                    0.0
+                }
+            }
             Shape::Tour(segment) => {
                 let part = (t / segment) as usize % 6;
                 let (hz, hum) = match part {
@@ -288,11 +279,7 @@ impl Sig {
             self.t += len as u64;
             return out;
         }
-        let burst = if self.hostile && self.rng.f() < 0.15 {
-            self.rng.range(9) + 1
-        } else {
-            0
-        };
+        let burst = if self.hostile && self.rng.f() < 0.15 { self.rng.range(9) + 1 } else { 0 };
         let tau = std::f32::consts::TAU;
         for i in 0..len {
             let now = self.t + i as u64;
@@ -300,26 +287,16 @@ impl Sig {
             let env = 0.5 + 0.5 * (tau * 0.7 * t).sin();
             let open = self.gate == 0 || (now / self.gate) & 1 == 0;
             for (c, o) in out.iter_mut().enumerate() {
-                let tone = self.tone
-                    * env
-                    * ((tau * (220.0 + 110.0 * c as f32) * t).sin()
-                        + 0.3 * (tau * 1375.0 * t).sin());
+                let tone = self.tone * env * ((tau * (220.0 + 110.0 * c as f32) * t).sin() + 0.3 * (tau * 1375.0 * t).sin());
                 let drift = self.hum_hz + 0.2 * (tau * 0.05 * t).sin();
-                let hum =
-                    self.hum * ((tau * drift * t).sin() + 0.3 * (tau * 3.0 * drift * t).sin());
+                let hum = self.hum * ((tau * drift * t).sin() + 0.3 * (tau * 3.0 * drift * t).sin());
                 let mut x = self.scale * (self.noise * self.rng.gauss() + tone + hum);
                 if !open {
                     x = 0.0;
                 }
                 match burst {
                     1 if i % 97 == 3 => x = f32::NAN,
-                    2 if i % 89 == 5 => {
-                        x = if c % 2 == 0 {
-                            f32::INFINITY
-                        } else {
-                            f32::NEG_INFINITY
-                        }
-                    }
+                    2 if i % 89 == 5 => x = if c % 2 == 0 { f32::INFINITY } else { f32::NEG_INFINITY },
                     3 if i % 31 < 4 => x = if i % 2 == 0 { f32::MAX } else { -f32::MAX },
                     4 => x = 1e-40 * self.rng.gauss(),
                     5 => x = 0.0,
@@ -337,9 +314,7 @@ impl Sig {
     }
 }
 
-const BLOCKS: [usize; 18] = [
-    1, 2, 3, 7, 8, 9, 31, 32, 33, 64, 97, 128, 255, 256, 257, 512, 1024, 4097,
-];
+const BLOCKS: [usize; 18] = [1, 2, 3, 7, 8, 9, 31, 32, 33, 64, 97, 128, 255, 256, 257, 512, 1024, 4097];
 const RATES: [f32; 5] = [44_100.0, 48_000.0, 96_000.0, 192_000.0, 384_000.0];
 
 fn to_frozen(p: DehumParams) -> frozen::DehumParams {
@@ -622,21 +597,7 @@ fn inside(d: &Dehum) -> u64 {
         h.word(c.active_until as u64);
         h.f(c.aimed_hz);
         for s in &c.sections {
-            for x in [
-                s.coeff.b0,
-                s.coeff.c,
-                s.coeff.r,
-                s.target.b0,
-                s.target.c,
-                s.target.r,
-                s.mix,
-                s.mix_target,
-                s.fundamental,
-                s.x1,
-                s.x2,
-                s.y1,
-                s.y2,
-            ] {
+            for x in [s.coeff.b0, s.coeff.c, s.coeff.r, s.target.b0, s.target.c, s.target.r, s.mix, s.mix_target, s.fundamental, s.x1, s.x2, s.y1, s.y2] {
                 h.f(x);
             }
             h.word(u64::from(s.ramping));
@@ -716,10 +677,7 @@ impl<A: Unit, B: Unit> Pair<A, B> {
     fn state(&self) -> Result<(), String> {
         let (oa, ob) = (self.a.observable(), self.b.observable());
         if let Some(i) = oa.iter().zip(&ob).position(|(p, q)| p != q) {
-            return Err(format!(
-                "observable state, word {i}: {:x} vs {:x}",
-                oa[i], ob[i]
-            ));
+            return Err(format!("observable state, word {i}: {:x} vs {:x}", oa[i], ob[i]));
         }
         let (ia, ib) = (self.a.inside(), self.b.inside());
         if ia.is_some() && ib.is_some() && ia != ib {
@@ -754,13 +712,7 @@ impl<A: Unit, B: Unit> Pair<A, B> {
 fn first_difference(ya: &[Vec<f32>], yb: &[Vec<f32>]) -> Option<String> {
     for (c, (a, b)) in ya.iter().zip(yb).enumerate() {
         if let Some(i) = a.iter().zip(b).position(|(p, q)| p.to_bits() != q.to_bits()) {
-            return Some(format!(
-                "ch {c} sample {i}: {:e} ({:08x}) vs {:e} ({:08x})",
-                a[i],
-                a[i].to_bits(),
-                b[i],
-                b[i].to_bits()
-            ));
+            return Some(format!("ch {c} sample {i}: {:e} ({:08x}) vs {:e} ({:08x})", a[i], a[i].to_bits(), b[i], b[i].to_bits()));
         }
     }
     None
@@ -769,22 +721,10 @@ fn first_difference(ya: &[Vec<f32>], yb: &[Vec<f32>]) -> Option<String> {
 /// Runs `case` on an `A` without faults and a `B` with the case's.
 fn run<A: Unit, B: Unit>(case: &Case, t: &mut Tally) {
     t.cases += 1;
-    let Case {
-        seed,
-        sr,
-        channels: ch,
-        ..
-    } = *case;
+    let Case { seed, sr, channels: ch, .. } = *case;
     let mut r = Rng::new(seed);
-    let mut pair = Pair {
-        a: A::create(sr, ch, 0),
-        b: B::create(sr, ch, case.fault),
-    };
-    let signal_rate = if sr.is_finite() && sr >= 1000.0 {
-        sr
-    } else {
-        48_000.0
-    };
+    let mut pair = Pair { a: A::create(sr, ch, 0), b: B::create(sr, ch, case.fault) };
+    let signal_rate = if sr.is_finite() && sr >= 1000.0 { sr } else { 48_000.0 };
     let mut sig = Sig::new(seed, signal_rate, case.hostile);
     sig.shape = case.shape;
     let mut changes = case.changes.iter().peekable();
@@ -792,30 +732,21 @@ fn run<A: Unit, B: Unit>(case: &Case, t: &mut Tally) {
     pair.a.set(case.first);
     pair.b.set(case.first);
     let fail = |t: &mut Tally, blk: usize, what: String| {
-        t.failures
-            .push(format!("seed {seed} sr {sr} ch {ch} block {blk}: {what}"));
+        t.failures.push(format!("seed {seed} sr {sr} ch {ch} block {blk}: {what}"));
     };
     for blk in 0..case.blocks {
         if case.stop > 0.0 && sig.t >= frames(case.stop) {
             break;
         }
         while let Some((_, fewer, width_hz)) = changes.next_if(|(at, _, _)| sig.t >= frames(*at)) {
-            let p = DehumParams {
-                harmonics: case.first.harmonics - fewer,
-                width_hz: *width_hz,
-                ..case.first
-            };
+            let p = DehumParams { harmonics: case.first.harmonics - fewer, width_hz: *width_hz, ..case.first };
             pair.a.set(p);
             pair.b.set(p);
         }
         let (len, method) = match case.calls {
             Calls::All(len) => (len, 3),
             Calls::Mixed => {
-                let len = if r.f() < 0.3 {
-                    r.range(4096) + 1
-                } else {
-                    r.pick(&BLOCKS)
-                };
+                let len = if r.f() < 0.3 { r.range(4096) + 1 } else { r.pick(&BLOCKS) };
                 (len, r.range(7))
             }
         };
@@ -840,20 +771,10 @@ fn run<A: Unit, B: Unit>(case: &Case, t: &mut Tally) {
             // fewer slices than channels.
             4 => {
                 let slices = r.pick(&[ch + 2, ch + 1, ch, ch, ch.saturating_sub(1).max(1)]);
-                let lens: Vec<usize> = (0..slices)
-                    .map(|_| if r.f() < 0.5 { len } else { r.range(len + 1) })
-                    .collect();
-                let mut ra: Vec<&mut [f32]> = ya
-                    .iter_mut()
-                    .zip(&lens)
-                    .map(|(v, n)| &mut v[..*n])
-                    .collect();
+                let lens: Vec<usize> = (0..slices).map(|_| if r.f() < 0.5 { len } else { r.range(len + 1) }).collect();
+                let mut ra: Vec<&mut [f32]> = ya.iter_mut().zip(&lens).map(|(v, n)| &mut v[..*n]).collect();
                 pair.a.all(&mut ra);
-                let mut rb: Vec<&mut [f32]> = yb
-                    .iter_mut()
-                    .zip(&lens)
-                    .map(|(v, n)| &mut v[..*n])
-                    .collect();
+                let mut rb: Vec<&mut [f32]> = yb.iter_mut().zip(&lens).map(|(v, n)| &mut v[..*n]).collect();
                 pair.b.all(&mut rb);
             }
             // Sample by sample across the channels, the out-of-range ones too.
@@ -875,17 +796,9 @@ fn run<A: Unit, B: Unit>(case: &Case, t: &mut Tally) {
                         break;
                     }
                     let c = r.pick(&open);
-                    let n = r
-                        .pick(&[1, 1, 2, 5, 31, 32, 33, 64, 100, 257, 4096])
-                        .min(len - at[c]);
+                    let n = r.pick(&[1, 1, 2, 5, 31, 32, 33, 64, 100, 257, 4096]).min(len - at[c]);
                     let span = at[c]..at[c] + n;
-                    pair.stretch(
-                        r.range(3),
-                        c,
-                        &x[c][span.clone()],
-                        &mut ya[c][span.clone()],
-                        &mut yb[c][span],
-                    );
+                    pair.stretch(r.range(3), c, &x[c][span.clone()], &mut ya[c][span.clone()], &mut yb[c][span]);
                     at[c] += n;
                     if case.events && r.f() < 0.02 {
                         t.events += 1;
@@ -935,12 +848,7 @@ fn golden(harmonics: &[usize], seconds: f32, cap: usize, fault: u16, t: &mut Tal
                             seed,
                             sr,
                             channels,
-                            first: DehumParams {
-                                mains,
-                                harmonics,
-                                width_hz,
-                                depth_db,
-                            },
+                            first: DehumParams { mains, harmonics, width_hz, depth_db },
                             blocks: frames / block,
                             calls: Calls::All(block),
                             events: false,
@@ -963,16 +871,7 @@ fn golden(harmonics: &[usize], seconds: f32, cap: usize, fault: u16, t: &mut Tal
 fn fuzz(cases: u64, max_blocks: usize, fault: u16, t: &mut Tally) {
     for s in 0..cases {
         let mut r = Rng::new(30_000 + s);
-        let sr = r.pick(&[
-            8_000.0,
-            44_100.0,
-            48_000.0,
-            96_000.0,
-            192_000.0,
-            384_000.0,
-            500.0,
-            f32::NAN,
-        ]);
+        let sr = r.pick(&[8_000.0, 44_100.0, 48_000.0, 96_000.0, 192_000.0, 384_000.0, 500.0, f32::NAN]);
         let channels = r.pick(&[1, 2, 2, 3, 6]);
         let first = random_params(&mut r);
         let case = Case {
@@ -998,28 +897,8 @@ const LAYOUTS: [(usize, Calls); 3] = [(2, Calls::All(512)), (1, Calls::All(97)),
 
 /// A case that plays `shape` for `stop` seconds at 8 kHz, where the time
 /// constants of the detector and of the glides take few samples.
-fn scripted(
-    seed: u64,
-    (channels, calls): (usize, Calls),
-    first: DehumParams,
-    shape: Shape,
-    stop: f64,
-    fault: u16,
-) -> Case {
-    Case {
-        seed,
-        sr: 8_000.0,
-        channels,
-        first,
-        blocks: usize::MAX,
-        calls,
-        events: false,
-        hostile: false,
-        fault,
-        shape,
-        changes: &[],
-        stop,
-    }
+fn scripted(seed: u64, (channels, calls): (usize, Calls), first: DehumParams, shape: Shape, stop: f64, fault: u16) -> Case {
+    Case { seed, sr: 8_000.0, channels, first, blocks: usize::MAX, calls, events: false, hostile: false, fault, shape, changes: &[], stop }
 }
 
 /// Glides that arrive. The notches fade in under a signal that leaves the
@@ -1033,16 +912,8 @@ fn arrivals(fault: u16, t: &mut Tally) {
         for harmonics in [16, 48] {
             for layout in LAYOUTS {
                 seed += 1;
-                let first = DehumParams {
-                    mains,
-                    harmonics,
-                    width_hz: 1.0,
-                    depth_db: 48.0,
-                };
-                let case = Case {
-                    changes: &[(0.6, 0, 3.0), (1.9, 4, 3.0), (2.4, 0, 3.0)],
-                    ..scripted(seed, layout, first, Shape::Still, 3.0, fault)
-                };
+                let first = DehumParams { mains, harmonics, width_hz: 1.0, depth_db: 48.0 };
+                let case = Case { changes: &[(0.6, 0, 3.0), (1.9, 4, 3.0), (2.4, 0, 3.0)], ..scripted(seed, layout, first, Shape::Still, 3.0, fault) };
                 both(&case, t);
             }
         }
@@ -1054,18 +925,10 @@ fn arrivals(fault: u16, t: &mut Tally) {
 /// of hum in sine phase, in automatic and in fixed mode.
 fn silences(seconds: f64, fault: u16, t: &mut Tally) {
     let mut seed = 51_000;
-    for (mains, hz) in [
-        (Mains::Auto, 50.0),
-        (Mains::Auto, 60.0),
-        (Mains::Hz50, 50.0),
-        (Mains::Hz60, 60.0),
-    ] {
+    for (mains, hz) in [(Mains::Auto, 50.0), (Mains::Auto, 60.0), (Mains::Hz50, 50.0), (Mains::Hz60, 60.0)] {
         for layout in [(2, Calls::All(512)), (2, Calls::All(32)), (1, Calls::Mixed)] {
             seed += 1;
-            let first = DehumParams {
-                mains,
-                ..DehumParams::default()
-            };
+            let first = DehumParams { mains, ..DehumParams::default() };
             let shape = Shape::Gap(hz, 2.0, 2.0 + seconds);
             both(&scripted(seed, layout, first, shape, 3.0 + seconds, fault), t);
         }
@@ -1081,10 +944,7 @@ fn whispers(fault: u16, t: &mut Tally) {
         for size in [1e-28, 2e-28, 5e-28, 2e-27] {
             for layout in [(1, Calls::All(512)), (2, Calls::All(64))] {
                 seed += 1;
-                let first = DehumParams {
-                    mains,
-                    ..DehumParams::default()
-                };
+                let first = DehumParams { mains, ..DehumParams::default() };
                 both(&scripted(seed, layout, first, Shape::Sine(hz, size), 0.5, fault), t);
             }
         }
@@ -1102,10 +962,7 @@ fn sparks(fault: u16, t: &mut Tally) {
         for size in [2.1e-28, 2.4e-28, 2.7e-28] {
             for layout in [(1, Calls::All(97)), (2, Calls::All(512))] {
                 seed += 1;
-                let first = DehumParams {
-                    mains,
-                    ..DehumParams::default()
-                };
+                let first = DehumParams { mains, ..DehumParams::default() };
                 both(&scripted(seed, layout, first, Shape::Spark(798, size), 1.0, fault), t);
             }
         }
@@ -1118,17 +975,7 @@ fn sparks(fault: u16, t: &mut Tally) {
 fn tour(seconds: f64, t: &mut Tally) {
     let case = Case {
         sr: 48_000.0,
-        ..scripted(
-            53_000,
-            (2, Calls::All(512)),
-            DehumParams {
-                harmonics: 48,
-                ..DehumParams::default()
-            },
-            Shape::Tour(seconds / 6.0),
-            seconds,
-            0,
-        )
+        ..scripted(53_000, (2, Calls::All(512)), DehumParams { harmonics: 48, ..DehumParams::default() }, Shape::Tour(seconds / 6.0), seconds, 0)
     };
     both(&case, t);
 }
@@ -1137,17 +984,7 @@ fn tour(seconds: f64, t: &mut Tally) {
 /// 16 harmonics and 60 Hz with 48.
 fn long(seconds: f32, t: &mut Tally) {
     let blocks = (seconds * 48_000.0) as usize / 512;
-    for (seed, first) in [
-        (40_000, DehumParams::default()),
-        (
-            40_001,
-            DehumParams {
-                mains: Mains::Hz60,
-                harmonics: 48,
-                ..DehumParams::default()
-            },
-        ),
-    ] {
+    for (seed, first) in [(40_000, DehumParams::default()), (40_001, DehumParams { mains: Mains::Hz60, harmonics: 48, ..DehumParams::default() })] {
         let case = Case {
             seed,
             sr: 48_000.0,
@@ -1167,13 +1004,7 @@ fn long(seconds: f32, t: &mut Tally) {
 }
 
 fn verdict(name: &str, t: &Tally) {
-    println!(
-        "dehum exact {name}: {} cases, {} samples, {} events, {} failures",
-        t.cases,
-        t.samples,
-        t.events,
-        t.failures.len()
-    );
+    println!("dehum exact {name}: {} cases, {} samples, {} events, {} failures", t.cases, t.samples, t.events, t.failures.len());
     for line in t.failures.iter().take(12) {
         println!("  {line}");
     }
@@ -1205,13 +1036,7 @@ fn full_matrix() {
     golden(&[1, 16, 48], 4.0, usize::MAX, 0, &mut t);
     verdict("golden", &t);
     // The counts around the edges of the section groups.
-    golden(
-        &[2, 3, 4, 5, 7, 8, 9, 15, 17, 31, 32, 33, 47],
-        1.0,
-        48_000,
-        0,
-        &mut t,
-    );
+    golden(&[2, 3, 4, 5, 7, 8, 9, 15, 17, 31, 32, 33, 47], 1.0, 48_000, 0, &mut t);
     verdict("golden and group edges", &t);
     fuzz(400, 200, 0, &mut t);
     verdict("golden, group edges and fuzz", &t);
@@ -1232,11 +1057,7 @@ fn full_matrix() {
 #[test]
 fn a_section_that_overflows_inside_a_run() {
     for fault in [0, FAULT_NO_REPLAY] {
-        let p = DehumParams {
-            mains: Mains::Hz50,
-            harmonics: 48,
-            ..DehumParams::default()
-        };
+        let p = DehumParams { mains: Mains::Hz50, harmonics: 48, ..DehumParams::default() };
         let mut plain = Ticked::create(48_000.0, 1, 0);
         let mut lanes = <Dehum as Unit>::create(48_000.0, 1, fault);
         plain.set(p);
@@ -1267,20 +1088,14 @@ fn a_section_that_overflows_inside_a_run() {
 /// the sample path, because every further overflow keeps its caution up.
 #[test]
 fn overflow_again_and_again() {
-    let p = DehumParams {
-        mains: Mains::Hz50,
-        harmonics: 48,
-        ..DehumParams::default()
-    };
+    let p = DehumParams { mains: Mains::Hz50, harmonics: 48, ..DehumParams::default() };
     let mut plain = Ticked::create(48_000.0, 2, 0);
     let mut lanes = <Dehum as Unit>::create(48_000.0, 2, 0);
     plain.set(p);
     lanes.set_params(p);
     let mut cautious = 0;
     for blk in 0..400_usize {
-        let x: Vec<f32> = (0..512)
-            .map(|i| if ((blk * 512 + i) / 7) & 1 == 0 { f32::MAX } else { -f32::MAX })
-            .collect();
+        let x: Vec<f32> = (0..512).map(|i| if ((blk * 512 + i) / 7) & 1 == 0 { f32::MAX } else { -f32::MAX }).collect();
         let (mut ya, mut yb) = (vec![x.clone(), x.clone()], vec![x.clone(), x]);
         let mut ra: Vec<&mut [f32]> = ya.iter_mut().map(|v| &mut v[..]).collect();
         plain.all(&mut ra);
@@ -1301,22 +1116,14 @@ fn negative_controls() {
     // One flipped output bit per run: every case must fail, in both pairings.
     let mut t = Tally::default();
     golden(&[16], 0.2, 9_600, FAULT_BIT, &mut t);
-    println!(
-        "dehum exact control, flipped bit: {} of {} cases fail",
-        t.failures.len(),
-        t.cases
-    );
+    println!("dehum exact control, flipped bit: {} of {} cases fail", t.failures.len(), t.cases);
     assert_eq!(t.failures.len(), t.cases as usize);
 
     // No second run after an overflowing output: hostile cases must fail.
     // `quick_matrix` runs the same cases without the fault, and they pass.
     let mut t = Tally::default();
     fuzz(48, 36, FAULT_NO_REPLAY, &mut t);
-    println!(
-        "dehum exact control, no replay: {} of {} cases fail",
-        t.failures.len(),
-        t.cases
-    );
+    println!("dehum exact control, no replay: {} of {} cases fail", t.failures.len(), t.cases);
     assert!(!t.failures.is_empty());
 
     // Arrivals of a glide ignored: the notches fade in at the start of every
@@ -1324,11 +1131,7 @@ fn negative_controls() {
     // cases), and most of those must fail.
     let mut t = Tally::default();
     golden(&[16], 1.5, 72_000, FAULT_NO_EVENT, &mut t);
-    println!(
-        "dehum exact control, glide arrivals ignored: {} of {} cases fail",
-        t.failures.len(),
-        t.cases
-    );
+    println!("dehum exact control, glide arrivals ignored: {} of {} cases fail", t.failures.len(), t.cases);
     assert!(t.failures.len() * 4 >= t.cases as usize);
 
     // The faults below sit in code that only some cases reach, so each is
@@ -1337,11 +1140,7 @@ fn negative_controls() {
     // every state, so at least a quarter of all runs must fail: half of that
     // pairing.
     let control = |name: &str, t: &Tally, least: usize| {
-        println!(
-            "dehum exact control, {name}: {} of {} cases fail",
-            t.failures.len(),
-            t.cases
-        );
+        println!("dehum exact control, {name}: {} of {} cases fail", t.failures.len(), t.cases);
         assert!(t.failures.len() >= least, "{name}");
     };
 
@@ -1527,14 +1326,8 @@ fn the_tone_lanes_equal_tick() {
 /// `entry` picks the calls on two channels: `process_in_place` channel after
 /// channel, one ragged `process_all`, or `tick` sample by sample across them.
 fn a_row_outlives_its_call(fault: u16, entry: usize) -> bool {
-    let p = DehumParams {
-        mains: Mains::Hz50,
-        harmonics: 4,
-        ..DehumParams::default()
-    };
-    let x: Vec<f32> = (0..1_000)
-        .map(|n| 0.3 * (std::f32::consts::TAU * 50.0 * n as f32 / 48_000.0).sin())
-        .collect();
+    let p = DehumParams { mains: Mains::Hz50, harmonics: 4, ..DehumParams::default() };
+    let x: Vec<f32> = (0..1_000).map(|n| 0.3 * (std::f32::consts::TAU * 50.0 * n as f32 / 48_000.0).sin()).collect();
     let calls = |d: &mut Dehum, [y0, y1]: &mut [Vec<f32>; 2]| match entry {
         0 => {
             d.process_in_place(0, y0);
@@ -1559,8 +1352,7 @@ fn a_row_outlives_its_call(fault: u16, entry: usize) -> bool {
         calls(&mut twice, &mut ya);
         calls(&mut once, &mut yb);
     });
-    inside(&twice) != inside(&once)
-        || ya.iter().flatten().zip(yb.iter().flatten()).any(|(p, q)| p.to_bits() != q.to_bits())
+    inside(&twice) != inside(&once) || ya.iter().flatten().zip(yb.iter().flatten()).any(|(p, q)| p.to_bits() != q.to_bits())
 }
 
 /// The part of the quick matrix that every mode runs with the other tests.

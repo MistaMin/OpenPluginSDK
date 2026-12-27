@@ -131,11 +131,7 @@ fn analyses_each_source_once_and_plays_back_per_region() {
     let mut plugin = AraExample::default();
     plugin.prepare(RATE as f32, BLOCK, 2);
     plugin.set_ara(entry::link(id).unwrap());
-    until_plays(
-        &mut plugin,
-        frames,
-        &expected(frames, &[(&a, 0.5, 0.25, 0.5, target / peak_a), (&b, 2.0, 0.5, 0.25, target / peak_b)]),
-    );
+    until_plays(&mut plugin, frames, &expected(frames, &[(&a, 0.5, 0.25, 0.5, target / peak_a), (&b, 2.0, 0.5, 0.25, target / peak_b)]));
     assert!(report().contains("measured=2 clips=2"), "{}", report());
     let data = entry::link(id).unwrap().document().unwrap();
     assert_eq!(data.source_data(SourceKey(1)).and_then(decode_peak), Some(peak_a), "the result is in the archive");

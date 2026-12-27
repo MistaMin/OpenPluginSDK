@@ -125,7 +125,11 @@ impl Field {
         let total = stops.last().copied().unwrap_or(0.0);
         let inner = (width - 2.0 * PAD).max(1.0);
         // Centred while it fits; then the caret stays in sight.
-        let start = if total <= inner { (width - total) * 0.5 } else { PAD - (stops[self.caret.min(self.chars.len())] - inner).max(0.0) };
+        let start = if total <= inner {
+            (width - total) * 0.5
+        } else {
+            PAD - (stops[self.caret.min(self.chars.len())] - inner).max(0.0)
+        };
         stops.iter().map(|s| start + s).collect()
     }
 

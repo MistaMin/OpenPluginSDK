@@ -93,9 +93,8 @@ const AUTO_END: usize = 22;
 const FINE_STEP_HZ: f64 = 0.06;
 
 const DFS_ALL: [f64; 29] = [
-    -1.25, -0.96, -0.72, -0.66, -0.60, -0.54, -0.48, -0.42, -0.36, -0.30, -0.24, -0.18, -0.12,
-    -0.06, 0.00, 0.06, 0.12, 0.18, 0.24, 0.30, 0.36, 0.42, 0.48, 0.54, 0.60, 0.66, 0.72, 0.96,
-    1.25,
+    -1.25, -0.96, -0.72, -0.66, -0.60, -0.54, -0.48, -0.42, -0.36, -0.30, -0.24, -0.18, -0.12, -0.06, 0.00, 0.06, 0.12, 0.18, 0.24, 0.30, 0.36, 0.42, 0.48, 0.54, 0.60,
+    0.66, 0.72, 0.96, 1.25,
 ];
 
 /// Sideband offsets around each harmonic so 2 Hz periodic kick/beat lines
@@ -129,12 +128,7 @@ pub struct DehumParams {
 
 impl Default for DehumParams {
     fn default() -> Self {
-        Self {
-            mains: Mains::Auto,
-            harmonics: 16,
-            width_hz: 1.0,
-            depth_db: 48.0,
-        }
+        Self { mains: Mains::Auto, harmonics: 16, width_hz: 1.0, depth_db: 48.0 }
     }
 }
 
@@ -152,11 +146,7 @@ impl Coeff {
         let w = TAU * freq / sample_rate;
         let alpha = (0.5 * TAU * width / sample_rate).tan();
         let inv = 1.0 / (1.0 + alpha);
-        Self {
-            b0: inv,
-            c: -2.0 * w.cos() * inv,
-            r: (1.0 - alpha) * inv,
-        }
+        Self { b0: inv, c: -2.0 * w.cos() * inv, r: (1.0 - alpha) * inv }
     }
 }
 
@@ -179,23 +169,8 @@ struct Section {
 
 impl Section {
     const IDLE: Self = {
-        let zero = Coeff {
-            b0: 0.0,
-            c: 0.0,
-            r: 0.0,
-        };
-        Self {
-            coeff: zero,
-            target: zero,
-            mix: 0.0,
-            mix_target: 0.0,
-            fundamental: 0.0,
-            ramping: false,
-            x1: 0.0,
-            x2: 0.0,
-            y1: 0.0,
-            y2: 0.0,
-        }
+        let zero = Coeff { b0: 0.0, c: 0.0, r: 0.0 };
+        Self { coeff: zero, target: zero, mix: 0.0, mix_target: 0.0, fundamental: 0.0, ramping: false, x1: 0.0, x2: 0.0, y1: 0.0, y2: 0.0 }
     };
 
     /// Moves the notch, or switches it off with `None`. A notch that was off
@@ -208,15 +183,7 @@ impl Section {
             return true;
         };
         if self.mix == 0.0 {
-            *self = Self {
-                coeff: target,
-                target,
-                mix: 0.0,
-                mix_target: mix,
-                fundamental,
-                ramping: mix != 0.0,
-                ..Self::IDLE
-            };
+            *self = Self { coeff: target, target, mix: 0.0, mix_target: mix, fundamental, ramping: mix != 0.0, ..Self::IDLE };
             return true;
         }
         if (fundamental - self.fundamental).abs() > MAX_GLIDE_HZ {
@@ -247,11 +214,7 @@ impl Section {
             if (self.mix - self.mix_target).abs() < 1e-5 {
                 self.mix = self.mix_target;
             }
-            if self.mix == self.mix_target
-                && (c.b0 - self.target.b0).abs() < 1e-11
-                && (c.c - self.target.c).abs() < 1e-11
-                && (c.r - self.target.r).abs() < 1e-11
-            {
+            if self.mix == self.mix_target && (c.b0 - self.target.b0).abs() < 1e-11 && (c.c - self.target.c).abs() < 1e-11 && (c.r - self.target.r).abs() < 1e-11 {
                 *c = self.target;
                 self.ramping = false;
             }
@@ -305,14 +268,7 @@ struct Harm {
 }
 
 impl Harm {
-    const ZERO: Self = Self {
-        p1: Cpx::ZERO,
-        p2: Cpx::ZERO,
-        c1: [Cpx::ZERO; 29],
-        c2: [Cpx::ZERO; 29],
-        bg1: [Cpx::ZERO; 8],
-        bg2: [Cpx::ZERO; 8],
-    };
+    const ZERO: Self = Self { p1: Cpx::ZERO, p2: Cpx::ZERO, c1: [Cpx::ZERO; 29], c2: [Cpx::ZERO; 29], bg1: [Cpx::ZERO; 8], bg2: [Cpx::ZERO; 8] };
 }
 
 /// Quadrature demodulator for harmonics 1..=4 of a nominal mains frequency (50 or
@@ -446,20 +402,12 @@ impl Tone {
         let amp1 = fi.hypot(fq);
         self.mean1 = flush(self.mean1 + self.g_ripple * (amp1 - self.mean1));
         self.dev1 = flush(self.dev1 + self.g_ripple * ((amp1 - self.mean1).abs() - self.dev1));
-        let rip1 = if amp1 > FLOOR && self.mean1 > 0.0 {
-            self.dev1 / self.mean1
-        } else {
-            f64::INFINITY
-        };
+        let rip1 = if amp1 > FLOOR && self.mean1 > 0.0 { self.dev1 / self.mean1 } else { f64::INFINITY };
 
         let dot = self.prev_fast.re * fi + self.prev_fast.im * fq;
         let cross = self.prev_fast.re * fq - self.prev_fast.im * fi;
         self.prev_fast = Cpx { re: fi, im: fq };
-        let inst1 = if dot * dot + cross * cross > 1e-20 {
-            cross.atan2(dot) / (TAU * self.dt)
-        } else {
-            99.0
-        };
+        let inst1 = if dot * dot + cross * cross > 1e-20 { cross.atan2(dot) / (TAU * self.dt) } else { 99.0 };
 
         let mut raw_scores = [0.0_f64; 29];
         let mut cap_scores = [0.0_f64; 29];
@@ -505,12 +453,7 @@ impl Tone {
                 base_bg
             };
 
-            for ((c, sv_slot), (raw, cap)) in harm
-                .c2
-                .iter()
-                .zip(row.iter_mut())
-                .zip(raw_scores.iter_mut().zip(&mut cap_scores))
-            {
+            for ((c, sv_slot), (raw, cap)) in harm.c2.iter().zip(row.iter_mut()).zip(raw_scores.iter_mut().zip(&mut cap_scores)) {
                 let sv = c.re.hypot(c.im) / bg;
                 *sv_slot = sv;
                 *raw += sv * sv;
@@ -526,14 +469,8 @@ impl Tone {
 
         // Only consider fine tracking if peak across the wider band stays in range.
         let out_of_range = !(FINE_START..FINE_END).contains(&best_all);
-        let m1_best = self.harm[0].c2[best_fine]
-            .re
-            .hypot(self.harm[0].c2[best_fine].im);
-        let fast_clean = !out_of_range
-            && rip1 < 0.02
-            && inst1.abs() <= TRACK_RANGE_HZ + 0.03
-            && amp1 > FLOOR
-            && m1_best > 3.5 * bg1;
+        let m1_best = self.harm[0].c2[best_fine].re.hypot(self.harm[0].c2[best_fine].im);
+        let fast_clean = !out_of_range && rip1 < 0.02 && inst1.abs() <= TRACK_RANGE_HZ + 0.03 && amp1 > FLOOR && m1_best > 3.5 * bg1;
 
         if inst1.abs() <= TRACK_RANGE_HZ + 0.05 && rip1 < 0.15 && amp1 > FLOOR {
             let prev_df = self.df_fast;
@@ -567,8 +504,7 @@ impl Tone {
             self.held_vel = 0.0;
         }
 
-        let auto_in_band = (AUTO_START..AUTO_END).contains(&best_all)
-            && f_bank.abs() <= DETECT_RANGE_HZ + 0.02;
+        let auto_in_band = (AUTO_START..AUTO_END).contains(&best_all) && f_bank.abs() <= DETECT_RANGE_HZ + 0.02;
         let mut comb_cnt = 0_usize;
         for row in &h_snrs {
             if row[best_auto] >= 2.2 {
@@ -579,19 +515,12 @@ impl Tone {
         let snr1 = h_snrs[0][best_auto];
         let pure_1h = snr1 >= 8.0 && rip1 < 0.12 && amp1 > FLOOR;
         let auto_on = auto_in_band && ((comb_cnt >= 2 && tot_snr >= 9.5) || pure_1h);
-        let auto_keep =
-            auto_in_band && (tot_snr >= 7.0 || (snr1 >= 5.0 && rip1 < 0.15 && amp1 > FLOOR));
+        let auto_keep = auto_in_band && (tot_snr >= 7.0 || (snr1 >= 5.0 && rip1 < 0.15 && amp1 > FLOOR));
 
         let out_df = (self.held_df + self.lead_out * self.held_vel).clamp(-TRACK_RANGE_HZ, TRACK_RANGE_HZ);
         let notch_df = (self.held_df + self.lead_notch * self.held_vel).clamp(-TRACK_RANGE_HZ, TRACK_RANGE_HZ);
 
-        ToneReading {
-            freq_hz: self.nominal_hz + out_df,
-            notch_hz: self.nominal_hz + notch_df,
-            snr: tot_snr,
-            auto_on,
-            auto_keep,
-        }
+        ToneReading { freq_hz: self.nominal_hz + out_df, notch_hz: self.nominal_hz + notch_df, snr: tot_snr, auto_on, auto_keep }
     }
 }
 
@@ -618,20 +547,8 @@ impl Default for ChannelVote {
     fn default() -> Self {
         Self {
             seen: false,
-            r50: ToneReading {
-                freq_hz: 50.0,
-                notch_hz: 50.0,
-                snr: 0.0,
-                auto_on: false,
-                auto_keep: false,
-            },
-            r60: ToneReading {
-                freq_hz: 60.0,
-                notch_hz: 60.0,
-                snr: 0.0,
-                auto_on: false,
-                auto_keep: false,
-            },
+            r50: ToneReading { freq_hz: 50.0, notch_hz: 50.0, snr: 0.0, auto_on: false, auto_keep: false },
+            r60: ToneReading { freq_hz: 60.0, notch_hz: 60.0, snr: 0.0, auto_on: false, auto_keep: false },
         }
     }
 }
@@ -649,15 +566,7 @@ struct SharedTracker {
 
 impl SharedTracker {
     fn new(mode: Mains) -> Self {
-        let mut s = Self {
-            mode,
-            selected: None,
-            on_cnt: [0; 2],
-            off_cnt: 0,
-            block_idx: 0,
-            freq_hz: [50.0, 60.0],
-            notch_hz: [50.0, 60.0],
-        };
+        let mut s = Self { mode, selected: None, on_cnt: [0; 2], off_cnt: 0, block_idx: 0, freq_hz: [50.0, 60.0], notch_hz: [50.0, 60.0] };
         s.configure(mode);
         s
     }
@@ -742,8 +651,7 @@ impl SharedTracker {
     }
 
     fn detected(&self) -> Option<Mains> {
-        self.selected
-            .map(|i| if i == 0 { Mains::Hz50 } else { Mains::Hz60 })
+        self.selected.map(|i| if i == 0 { Mains::Hz50 } else { Mains::Hz60 })
     }
 }
 
@@ -776,10 +684,7 @@ impl Channel {
     }
 
     fn reset_tones(&mut self) {
-        self.tones = [
-            Tone::new(50.0, self.sample_rate),
-            Tone::new(60.0, self.sample_rate),
-        ];
+        self.tones = [Tone::new(50.0, self.sample_rate), Tone::new(60.0, self.sample_rate)];
         self.vote = ChannelVote::default();
         self.block_idx = 0;
     }
@@ -858,11 +763,7 @@ pub struct Dehum {
 impl Dehum {
     /// Allocates a processor at `sample_rate` for `channels` (at least one).
     pub fn new(sample_rate: f32, channels: usize) -> Self {
-        let sample_rate = if sample_rate.is_finite() && sample_rate >= 1000.0 {
-            f64::from(sample_rate)
-        } else {
-            48_000.0
-        };
+        let sample_rate = if sample_rate.is_finite() && sample_rate >= 1000.0 { f64::from(sample_rate) } else { 48_000.0 };
         let n_ch = channels.max(1);
         let params = DehumParams::default();
         Self {
@@ -887,8 +788,7 @@ impl Dehum {
         let params = DehumParams {
             mains: params.mains,
             harmonics: params.harmonics.clamp(1, MAX_HUM_HARMONICS),
-            width_hz: finite(params.width_hz, old.width_hz)
-                .clamp(MIN_HUM_WIDTH_HZ, MAX_HUM_WIDTH_HZ),
+            width_hz: finite(params.width_hz, old.width_hz).clamp(MIN_HUM_WIDTH_HZ, MAX_HUM_WIDTH_HZ),
             depth_db: finite(params.depth_db, old.depth_db).clamp(0.0, MAX_HUM_DEPTH_DB),
         };
         if params == old {
@@ -929,22 +829,14 @@ impl Dehum {
     /// The tracked fundamental in hertz, or zero while automatic mode is still
     /// searching. Returns zero for a channel that does not exist.
     pub fn tracked_hz(&self, channel: usize) -> f32 {
-        if channel < self.channels.len() {
-            self.tracker.output_hz().unwrap_or(0.0) as f32
-        } else {
-            0.0
-        }
+        if channel < self.channels.len() { self.tracker.output_hz().unwrap_or(0.0) as f32 } else { 0.0 }
     }
 
     /// The mains setting in force on `channel`: `Some(Hz50)` or `Some(Hz60)`.
     /// In fixed mode this is the setting; in automatic mode it is `None` until
     /// a hum is found.
     pub fn detected_mains(&self, channel: usize) -> Option<Mains> {
-        if channel < self.channels.len() {
-            self.tracker.detected()
-        } else {
-            None
-        }
+        if channel < self.channels.len() { self.tracker.detected() } else { None }
     }
 
     #[inline]

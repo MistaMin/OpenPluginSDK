@@ -11,9 +11,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openplugin_dsp::utility::*;
-use openplugin_dsp::{
-    scope_feed, EbuMeter, KMeter, KScale, Loudness, PanLaw, Panner, Ppm, PpmType, TruePeakMeter, VuIec,
-};
+use openplugin_dsp::{scope_feed, EbuMeter, KMeter, KScale, Loudness, PanLaw, Panner, Ppm, PpmType, TruePeakMeter, VuIec};
 
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 thread_local! {
@@ -90,12 +88,7 @@ fn utility_and_metering_do_not_allocate() {
     let mut gain = Gain::new(rate, 0.0);
     let mut panner = Panner::new(rate, PanLaw::Minus4p5);
     let mut peak = TruePeakMeter::new(rate, 2);
-    let mut ppms = [
-        Ppm::new(rate, PpmType::Ebu),
-        Ppm::new(rate, PpmType::Din),
-        Ppm::new(rate, PpmType::Nordic),
-        Ppm::new(rate, PpmType::Bbc),
-    ];
+    let mut ppms = [Ppm::new(rate, PpmType::Ebu), Ppm::new(rate, PpmType::Din), Ppm::new(rate, PpmType::Nordic), Ppm::new(rate, PpmType::Bbc)];
     let mut k = KMeter::new(rate, KScale::K20, 2);
     let mut vu = VuIec::new(rate);
     let mut loud = Loudness::new(rate);

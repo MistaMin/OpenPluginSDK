@@ -109,10 +109,7 @@ pub fn param_index(info: &PluginInfo, key: &str) -> Option<usize> {
     if key.is_empty() {
         return None;
     }
-    info.params
-        .iter()
-        .position(|p| fold(p.id) == key)
-        .or_else(|| info.params.iter().position(|p| fold(p.name) == key))
+    info.params.iter().position(|p| fold(p.id) == key).or_else(|| info.params.iter().position(|p| fold(p.name) == key))
 }
 
 /// Parse one preset file. The error names the line at fault. A file with no
@@ -137,9 +134,7 @@ pub fn parse(info: &PluginInfo, text: &str, fallback_name: &str) -> Result<Prese
         }
         let index = param_index(info, key).ok_or_else(|| PresetError::UnknownParameter { line: at, key: key.to_string() })?;
         let param = &info.params[index];
-        values[index] = param
-            .parse(value)
-            .ok_or_else(|| PresetError::BadValue { line: at, param: param.name, value: value.to_string() })?;
+        values[index] = param.parse(value).ok_or_else(|| PresetError::BadValue { line: at, param: param.name, value: value.to_string() })?;
     }
     let name = name.unwrap_or_else(|| fallback_name.to_string());
     if name.is_empty() {

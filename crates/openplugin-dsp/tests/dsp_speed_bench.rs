@@ -118,11 +118,6 @@ fn kmeter_worst_block() {
         }
         let worst = times.iter().copied().fold(0.0, f64::max);
         let mean = times.iter().sum::<f64>() / blocks as f64;
-        println!(
-            "| {channels} channels | {:.2} us | {:.1} us | {:.0} us |",
-            mean * 1e6,
-            worst * 1e6,
-            32.0 / rate * 1e6
-        );
+        println!("| {channels} channels | {:.2} us | {:.1} us | {:.0} us |", mean * 1e6, worst * 1e6, 32.0 / rate * 1e6);
     }
 }

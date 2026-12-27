@@ -99,14 +99,7 @@ fn instrument_plays_notes_at_their_offsets_and_sends_midi_out() {
     assert_eq!(events_out.kind(), host.urid(SEQUENCE));
     assert_eq!(events_out.size(), 8 + 3 * 24);
     let events = events_out.events();
-    assert_eq!(
-        events,
-        vec![
-            (100, midi, vec![0x95, 72, 100]),
-            (150, midi, vec![0xB0, 7, 99]),
-            (300, midi, vec![0x80, 72, 0]),
-        ]
-    );
+    assert_eq!(events, vec![(100, midi, vec![0x95, 72, 100]), (150, midi, vec![0xB0, 7, 99]), (300, midi, vec![0x80, 72, 0]),]);
     assert!(events_out.sentinel_intact());
     // A block with no input writes an empty sequence, not stale events.
     let mut quiet = Seq::new(&mut host).buf();
@@ -324,11 +317,7 @@ fn generated_ttl_passes_lv2_validate_when_installed() {
         let dir = root.join(format!("{name}.lv2"));
         std::fs::create_dir_all(&dir).unwrap();
         lv2::write_bundle(plugin.as_ref(), &dir, name, false).unwrap();
-        let Ok(output) = std::process::Command::new("lv2_validate")
-            .current_dir(&dir)
-            .args(["manifest.ttl", &format!("{name}.ttl")])
-            .output()
-        else {
+        let Ok(output) = std::process::Command::new("lv2_validate").current_dir(&dir).args(["manifest.ttl", &format!("{name}.ttl")]).output() else {
             eprintln!("lv2_validate is not installed; skipped");
             return;
         };

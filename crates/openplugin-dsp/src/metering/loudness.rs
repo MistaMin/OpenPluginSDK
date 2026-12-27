@@ -57,11 +57,7 @@ fn rate_of(sample_rate: f32) -> f64 {
 /// Mean square energy to LUFS: `-0.691 + 10 log10(energy)`.
 #[doc(hidden)]
 pub fn lufs_of(energy: f64) -> f64 {
-    if energy > 0.0 {
-        -0.691 + 10.0 * energy.log10()
-    } else {
-        f64::NEG_INFINITY
-    }
+    if energy > 0.0 { -0.691 + 10.0 * energy.log10() } else { f64::NEG_INFINITY }
 }
 
 /// LUFS to mean square energy.
@@ -136,11 +132,7 @@ impl KWeighting {
         let q = 0.500_327_037_323_877_3;
         let k = (std::f64::consts::PI * f0 / fs).tan();
         let a0 = 1.0 + k / q + k * k;
-        let high_pass = Section {
-            b: [1.0, -2.0, 1.0],
-            a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
-            z: [0.0; 2],
-        };
+        let high_pass = Section { b: [1.0, -2.0, 1.0], a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0], z: [0.0; 2] };
         Self { shelf, high_pass }
     }
 
@@ -303,27 +295,23 @@ impl Histogram {
 
     /// First bin at or above the relative gate `gate_lu` below the mean.
     fn first_bin(&self, gate_lu: f64) -> Option<usize> {
-        let (count, energy) =
-            self.counts.iter().zip(self.energies.iter()).fold((0u64, 0.0f64), |(c, e), (n, x)| (c + n, e + x));
+        let (count, energy) = self.counts.iter().zip(self.energies.iter()).fold((0u64, 0.0f64), |(c, e), (n, x)| (c + n, e + x));
         if count == 0 {
             return None;
         }
         let threshold = lufs_of(energy / count as f64) + gate_lu;
-        Some(if threshold <= HIST_LOW { 0 } else { (((threshold - HIST_LOW) / BIN_LU).ceil() as usize).min(BINS) })
+        Some(if threshold <= HIST_LOW {
+            0
+        } else {
+            (((threshold - HIST_LOW) / BIN_LU).ceil() as usize).min(BINS)
+        })
     }
 
     /// Gated mean loudness (BS.1770 integrated), `None` if nothing passes.
     fn gated_mean(&self, gate_lu: f64) -> Option<f64> {
         let first = self.first_bin(gate_lu)?;
-        let (count, energy) = self.counts[first..]
-            .iter()
-            .zip(self.energies[first..].iter())
-            .fold((0u64, 0.0f64), |(c, e), (n, x)| (c + n, e + x));
-        if count == 0 {
-            None
-        } else {
-            Some(lufs_of(energy / count as f64))
-        }
+        let (count, energy) = self.counts[first..].iter().zip(self.energies[first..].iter()).fold((0u64, 0.0f64), |(c, e), (n, x)| (c + n, e + x));
+        if count == 0 { None } else { Some(lufs_of(energy / count as f64)) }
     }
 
     /// EBU Tech 3342 loudness range: 95th minus 10th percentile above the
@@ -652,11 +640,7 @@ impl LoudnessMatch {
 
     /// The gain it is gliding to, dB (zero while disabled).
     pub fn target_db(&self) -> f32 {
-        if self.enabled {
-            self.target_db as f32
-        } else {
-            0.0
-        }
+        if self.enabled { self.target_db as f32 } else { 0.0 }
     }
 
     /// Forget the measurement and return to unity at once.
@@ -679,9 +663,7 @@ impl LoudnessMatch {
     }
 
     fn update_target(&mut self) {
-        let (Some(reference), Some(processed)) =
-            (self.reference_window.mean(self.window_steps), self.processed_window.mean(self.window_steps))
-        else {
+        let (Some(reference), Some(processed)) = (self.reference_window.mean(self.window_steps), self.processed_window.mean(self.window_steps)) else {
             return;
         };
         let (reference, processed) = (lufs_of(reference), lufs_of(processed));
@@ -699,10 +681,7 @@ impl LoudnessMatch {
         for frame in 0..frames {
             if !self.frozen {
                 let r = self.reference.push(reference, frame);
-                let measured: [&[f32]; 2] = [
-                    io.first().map(|c| &c[frame..=frame]).unwrap_or(&[]),
-                    io.get(1).map(|c| &c[frame..=frame]).unwrap_or(&[]),
-                ];
+                let measured: [&[f32]; 2] = [io.first().map(|c| &c[frame..=frame]).unwrap_or(&[]), io.get(1).map(|c| &c[frame..=frame]).unwrap_or(&[])];
                 let count = io.len().min(2);
                 let p = self.processed.push(&measured[..count], 0);
                 if let (Some(r), Some(p)) = (r, p) {
@@ -774,11 +753,9 @@ pub struct Target {
 
 impl Target {
     /// EBU R 128: -23 LUFS ± 0.5 LU, true peak at most -1 dBTP.
-    pub const EBU_R128: Self =
-        Self { name: "EBU R 128", loudness_lufs: -23.0, tolerance_lu: 0.5, max_true_peak_dbtp: -1.0 };
+    pub const EBU_R128: Self = Self { name: "EBU R 128", loudness_lufs: -23.0, tolerance_lu: 0.5, max_true_peak_dbtp: -1.0 };
     /// ATSC A/85: -24 LKFS ± 2 dB, true peak at most -2 dBTP.
-    pub const ATSC_A85: Self =
-        Self { name: "ATSC A/85", loudness_lufs: -24.0, tolerance_lu: 2.0, max_true_peak_dbtp: -2.0 };
+    pub const ATSC_A85: Self = Self { name: "ATSC A/85", loudness_lufs: -24.0, tolerance_lu: 2.0, max_true_peak_dbtp: -2.0 };
 
     /// Every built-in target, for a menu.
     pub const ALL: [Self; 2] = [Self::EBU_R128, Self::ATSC_A85];
@@ -880,11 +857,7 @@ impl EbuMeter {
     }
 
     fn rel(&self, lufs: f32) -> f32 {
-        if lufs.is_finite() {
-            lufs - self.target_lufs
-        } else {
-            f32::NEG_INFINITY
-        }
+        if lufs.is_finite() { lufs - self.target_lufs } else { f32::NEG_INFINITY }
     }
 
     /// Momentary loudness (400 ms), LUFS; [`f32::NEG_INFINITY`] with no signal.

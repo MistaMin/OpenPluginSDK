@@ -68,8 +68,7 @@ struct Counts {
 }
 
 impl Counts {
-    const ZERO: Counts =
-        Counts { skipped: 0, series: 0, series_fell_back: 0, parked: 0, same: 0, close: 0, fell_back: 0 };
+    const ZERO: Counts = Counts { skipped: 0, series: 0, series_fell_back: 0, parked: 0, same: 0, close: 0, fell_back: 0 };
 
     fn every_path_ran(&self) -> bool {
         self.skipped > 0
@@ -188,9 +187,7 @@ impl Sig {
             let env = 0.5 + 0.5 * (tau * 0.7 * t).sin();
             let level = if self.sweep { 10f32.powf(-2.0 - 2.0 * (tau * 0.9 * t).sin()) } else { 1.0 };
             for (c, o) in out.iter_mut().enumerate() {
-                let tone = self.tone
-                    * env
-                    * ((tau * (220.0 + 110.0 * c as f32) * t).sin() + 0.3 * (tau * 1375.0 * t).sin());
+                let tone = self.tone * env * ((tau * (220.0 + 110.0 * c as f32) * t).sin() + 0.3 * (tau * 1375.0 * t).sin());
                 let drift = self.hum_hz + 0.2 * (tau * 0.05 * t).sin();
                 let hum = self.hum * ((tau * drift * t).sin() + 0.3 * (tau * 3.0 * drift * t).sin());
                 let mut x = self.gain * (level * (self.noise * self.rng.gauss() + tone) + hum);
@@ -280,24 +277,12 @@ fn state_words(m: &SpectralRepair, out: &mut Vec<u64>) {
         f(out, &s.track_smooth);
         f(out, &s.min_hist);
         f(out, &s.sub_sum);
-        out.extend([
-            s.sub_count as u64,
-            s.finalized as u64,
-            s.track_ready as u64,
-            s.min_phase as u64,
-            s.min_slot as u64,
-        ]);
+        out.extend([s.sub_count as u64, s.finalized as u64, s.track_ready as u64, s.min_phase as u64, s.min_slot as u64]);
     }
     f(out, &c.raw);
     f(out, &c.sm);
     f(out, &[c.att, c.rel, c.g_min, c.g_floor, c.xi_min, c.track_smoothing, c.thr, c.sample_rate]);
-    out.extend([
-        c.learning as u64,
-        c.bins as u64,
-        c.warm_frames as u64,
-        c.hold_frames as u64,
-        c.hop as u64,
-    ]);
+    out.extend([c.learning as u64, c.bins as u64, c.warm_frames as u64, c.hold_frames as u64, c.hop as u64]);
     m.stft.state_words(out);
 }
 
@@ -306,13 +291,7 @@ fn same(a: &[f32], b: &[f32]) -> bool {
 }
 
 /// Compares what a caller can observe and, when `deep`, every internal word.
-fn compare_state(
-    a: &r::SpectralRepair,
-    b: &SpectralRepair,
-    deep: bool,
-    wa: &mut Vec<u64>,
-    wb: &mut Vec<u64>,
-) -> Result<(), String> {
+fn compare_state(a: &r::SpectralRepair, b: &SpectralRepair, deep: bool, wa: &mut Vec<u64>, wb: &mut Vec<u64>) -> Result<(), String> {
     if a.save_profile() != b.save_profile() {
         return Err("saved profile bytes".into());
     }
@@ -379,13 +358,7 @@ fn rand_params(r: &mut Rng, lsa_only: bool) -> RepairParams {
     let rule = if lsa_only {
         r.pick(&[GainRule::LogSpectralAmplitude, GainRule::OmLsa])
     } else {
-        r.pick(&[
-            GainRule::SpectralSubtraction,
-            GainRule::Wiener,
-            GainRule::MmseStsa,
-            GainRule::LogSpectralAmplitude,
-            GainRule::OmLsa,
-        ])
+        r.pick(&[GainRule::SpectralSubtraction, GainRule::Wiener, GainRule::MmseStsa, GainRule::LogSpectralAmplitude, GainRule::OmLsa])
     };
     RepairParams {
         enabled: r.f() < 0.9,
@@ -446,9 +419,7 @@ fn run_inner(c: &Run, t: &mut Tally) {
             return;
         }
     };
-    let fail = |t: &mut Tally, what: String| {
-        t.failures.push(format!("seed {seed} sr {sr} ch {ch} frame {frame} hop {hop}: {what}"))
-    };
+    let fail = |t: &mut Tally, what: String| t.failures.push(format!("seed {seed} sr {sr} ch {ch} frame {frame} hop {hop}: {what}"));
     let (mut wa, mut wb) = (Vec::new(), Vec::new());
     if let Err(e) = compare_state(&a, &b, true, &mut wa, &mut wb) {
         return fail(t, e);
@@ -468,13 +439,7 @@ fn run_inner(c: &Run, t: &mut Tally) {
         if c.learn_blocks > 0 && blk == c.learn_blocks && a.stop_learning() != b.stop_learning() {
             return fail(t, "stop_learning result".into());
         }
-        let len = c.block.unwrap_or_else(|| {
-            if rng.f() < 0.3 {
-                rng.range(4096) + 1
-            } else {
-                rng.pick(&BLOCKS)
-            }
-        });
+        let len = c.block.unwrap_or_else(|| if rng.f() < 0.3 { rng.range(4096) + 1 } else { rng.pick(&BLOCKS) });
         // Half the scripted cases get 20 dB louder after the learn period, so
         // that bins well above the noise (large v) occur.
         if !c.events && seed % 2 == 1 && blk == c.learn_blocks.max(c.blocks / 4) {
@@ -498,10 +463,7 @@ fn run_inner(c: &Run, t: &mut Tally) {
                     b.process_in_place(cc, &mut yb);
                     (ya, yb)
                 }
-                _ => (
-                    xc.iter().map(|&s| a.tick(cc, s)).collect::<Vec<_>>(),
-                    xc.iter().map(|&s| b.tick(cc, s)).collect::<Vec<_>>(),
-                ),
+                _ => (xc.iter().map(|&s| a.tick(cc, s)).collect::<Vec<_>>(), xc.iter().map(|&s| b.tick(cc, s)).collect::<Vec<_>>()),
             };
             t.samples += len as u64;
             for y in &ya {
@@ -572,8 +534,7 @@ fn run_inner(c: &Run, t: &mut Tally) {
                 }
                 _ => {
                     // A profile of another frame size: both refuse it.
-                    let other =
-                        r::SpectralRepair::new(r::RepairConfig::new(sr, ch, frame * 2)).unwrap().save_profile();
+                    let other = r::SpectralRepair::new(r::RepairConfig::new(sr, ch, frame * 2)).unwrap().save_profile();
                     let ea = a.load_profile(&other).map_err(|e| format!("{e:?}"));
                     let eb = b.load_profile(&other).map_err(|e| format!("{e:?}"));
                     if ea != eb {
@@ -604,13 +565,7 @@ fn golden_params(lsa_only: bool) -> Vec<RepairParams> {
             if !lsa_only {
                 v.push(RepairParams { mode: RepairMode::Gate, ..base });
             }
-            for rule in [
-                GainRule::SpectralSubtraction,
-                GainRule::Wiener,
-                GainRule::MmseStsa,
-                GainRule::LogSpectralAmplitude,
-                GainRule::OmLsa,
-            ] {
+            for rule in [GainRule::SpectralSubtraction, GainRule::Wiener, GainRule::MmseStsa, GainRule::LogSpectralAmplitude, GainRule::OmLsa] {
                 if lsa_only && !matches!(rule, GainRule::LogSpectralAmplitude | GainRule::OmLsa) {
                     continue;
                 }
@@ -707,16 +662,7 @@ fn long(secs: f32, fault: u32, t: &mut Tally) {
     let cases = [
         (RepairParams { rule: GainRule::OmLsa, decision_directed: true, noise_source: tracked, ..d }, false),
         (RepairParams { rule: GainRule::LogSpectralAmplitude, decision_directed: true, ..d }, false),
-        (
-            RepairParams {
-                rule: GainRule::MmseStsa,
-                decision_directed: true,
-                noise_source: tracked,
-                track_window_ms: 700.0,
-                ..d
-            },
-            false,
-        ),
+        (RepairParams { rule: GainRule::MmseStsa, decision_directed: true, noise_source: tracked, track_window_ms: 700.0, ..d }, false),
         (RepairParams { rule: GainRule::OmLsa, decision_directed: true, ..d }, true),
         (RepairParams { rule: GainRule::LogSpectralAmplitude, noise_source: tracked, ..d }, true),
     ];
@@ -741,14 +687,7 @@ fn long(secs: f32, fault: u32, t: &mut Tally) {
 }
 
 fn report(name: &str, t: &Tally) {
-    println!(
-        "{name}: cases {} samples {} events {} internal-state checks {} failures {}",
-        t.cases,
-        t.samples,
-        t.events,
-        t.state_checks,
-        t.failures.len()
-    );
+    println!("{name}: cases {} samples {} events {} internal-state checks {} failures {}", t.cases, t.samples, t.events, t.state_checks, t.failures.len());
     for f in t.failures.iter().take(8) {
         println!("  FAIL {f}");
     }
@@ -923,8 +862,7 @@ fn kernel_gains_have_the_reference_bits() {
             bin_at(&mut rng, goal)
         })
         .collect();
-    let mut parked: Vec<Parked> =
-        bins.iter().map(|&(_, _, ratio, v)| Parked { v, ratio, ..Parked::default() }).collect();
+    let mut parked: Vec<Parked> = bins.iter().map(|&(_, _, ratio, v)| Parked { v, ratio, ..Parked::default() }).collect();
     for chunk in 0..parked.len() / 4 {
         fractions_bracketed(&mut parked, &[chunk * 4, chunk * 4 + 1, chunk * 4 + 2, chunk * 4 + 3], 1, 0);
     }
@@ -940,9 +878,7 @@ fn kernel_gains_have_the_reference_bits() {
 /// comparison above would have seen it.
 #[test]
 fn kernel_tests_see_the_faults() {
-    let short = kernel_differences(if DEBUG { 20_000 } else { 400_000 }, 11, FAULT_SHORT_SERIES, |r, _| {
-        r.log(1e-3, 1.0)
-    });
+    let short = kernel_differences(if DEBUG { 20_000 } else { 400_000 }, 11, FAULT_SHORT_SERIES, |r, _| r.log(1e-3, 1.0));
     println!("series cut to four terms: {short} gains differ");
     assert!(short > 0);
     let shallow = kernel_differences(if DEBUG { 4_000 } else { 400_000 }, 12, FAULT_SHALLOW, |r, _| r.log(4.0, 300.0));
@@ -1026,16 +962,11 @@ fn floor_skip_is_sound() {
         below += u64::from(gain < floor);
         if lsa_below_floor(ratio, v, om_bound, floor, SKIP_MARGIN) {
             skipped += 1;
-            assert_eq!(
-                gain.max(floor).to_bits(),
-                floor.to_bits(),
-                "xi {xi:e} gamma {gamma:e} presence {presence} g_floor {g_floor:e}: gain {gain:e} floor {floor:e}"
-            );
+            assert_eq!(gain.max(floor).to_bits(), floor.to_bits(), "xi {xi:e} gamma {gamma:e} presence {presence} g_floor {g_floor:e}: gain {gain:e} floor {floor:e}");
             least = least.min((floor as f64 - gain as f64) / floor as f64);
         }
         // The control: a bound four times too low skips bins it must not.
-        if lsa_below_floor(ratio, v, om_bound, floor, SKIP_MARGIN / 16.0) && gain.max(floor).to_bits() != floor.to_bits()
-        {
+        if lsa_below_floor(ratio, v, om_bound, floor, SKIP_MARGIN / 16.0) && gain.max(floor).to_bits() != floor.to_bits() {
             unsound += 1;
         }
     }
@@ -1294,7 +1225,9 @@ fn bench_interleaved_pairs() {
         files.push(("generated/partials_30db".into(), generated(20.0, 30.0, 2)));
     }
     println!("# pairs {pairs}; block 512; stereo; debug build: {}", cfg!(debug_assertions));
-    println!("# job\tfile\tmedian ratio\tmin ratio\tmax ratio\tref best ns/stereo-sample\tnew best ns/stereo-sample\tsame bits\tskipped\tseries\tseries fell back\tparked\tbracket same\tbracket close\tbracket fell back\tload before\tload after");
+    println!(
+        "# job\tfile\tmedian ratio\tmin ratio\tmax ratio\tref best ns/stereo-sample\tnew best ns/stereo-sample\tsame bits\tskipped\tseries\tseries fell back\tparked\tbracket same\tbracket close\tbracket fell back\tload before\tload after"
+    );
     for (name, frame, p) in jobs().into_iter().filter(|j| j.0.contains(&only)) {
         for (file, (l, rr, sr)) in &files {
             let learned = p.noise_source == NoiseSource::Learned;
@@ -1308,12 +1241,8 @@ fn bench_interleaved_pairs() {
                 let mut ob = [vec![0.0f32; l.len()], vec![0.0f32; l.len()]];
                 let mut a = r::SpectralRepair::new(r::RepairConfig::new(*sr, 2, frame)).unwrap();
                 let mut b = SpectralRepair::new(RepairConfig::new(*sr, 2, frame)).unwrap();
-                let run_ref = |a: &mut r::SpectralRepair, oa: &mut [Vec<f32>; 2]| {
-                    timed(a, learned, |m| m.set_params(conv(p)), l, rr, *sr, oa)
-                };
-                let run_new = |b: &mut SpectralRepair, ob: &mut [Vec<f32>; 2]| {
-                    timed(b, learned, |m| m.set_params(p), l, rr, *sr, ob)
-                };
+                let run_ref = |a: &mut r::SpectralRepair, oa: &mut [Vec<f32>; 2]| timed(a, learned, |m| m.set_params(conv(p)), l, rr, *sr, oa);
+                let run_new = |b: &mut SpectralRepair, ob: &mut [Vec<f32>; 2]| timed(b, learned, |m| m.set_params(p), l, rr, *sr, ob);
                 take_counts();
                 let (ta, tb) = if pair % 2 == 0 {
                     let ta = run_ref(&mut a, &mut oa);

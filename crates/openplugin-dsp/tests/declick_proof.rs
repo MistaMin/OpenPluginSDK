@@ -128,15 +128,7 @@ enum Kind {
 }
 
 /// `count` clicks of 1 to `max_len` samples, peak `lo..hi`, at least 20 ms apart.
-fn with_clicks(
-    clean: &[f32],
-    count: usize,
-    max_len: usize,
-    lo: f32,
-    hi: f32,
-    kind: Kind,
-    seed: u64,
-) -> (Vec<f32>, Vec<Click>) {
+fn with_clicks(clean: &[f32], count: usize, max_len: usize, lo: f32, hi: f32, kind: Kind, seed: u64) -> (Vec<f32>, Vec<Click>) {
     let mut rng = Rng(seed);
     let mut x = clean.to_vec();
     let mut clicks = Vec::new();

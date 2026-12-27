@@ -513,11 +513,7 @@ impl DiodeParams {
 
 #[inline]
 fn sanitize(a: f64) -> f64 {
-    if a.is_finite() {
-        a
-    } else {
-        0.0
-    }
+    if a.is_finite() { a } else { 0.0 }
 }
 
 /// Antiparallel diode pair, the nonlinear root of a tree.
@@ -632,10 +628,7 @@ impl DiodeClipper {
     }
     /// A clipper with chosen resistance (ohms), capacitance (farads) and diodes.
     pub fn with_components(sample_rate: f32, ohms: f64, farads: f64, diode: DiodeParams) -> Self {
-        Self {
-            tree: Parallel::new(ResistiveVoltageSource::new(ohms), Capacitor::new(farads, sample_rate)),
-            root: DiodePair::new(diode),
-        }
+        Self { tree: Parallel::new(ResistiveVoltageSource::new(ohms), Capacitor::new(farads, sample_rate)), root: DiodePair::new(diode) }
     }
     /// Sets the host rate (clamped by [`effective_rate`]).
     pub fn set_sample_rate(&mut self, sample_rate: f32) {

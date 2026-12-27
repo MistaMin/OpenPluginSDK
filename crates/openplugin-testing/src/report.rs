@@ -251,16 +251,12 @@ impl fmt::Display for Report {
         writeln!(f, "conformance: {} (seed {:#018x}, {} sessions)", self.plugin, self.seed, self.sessions)?;
         for r in &self.checks {
             let warn = r.status == Status::Warn;
-            let failed = if r.failures > 0 { format!(", {} {}", r.failures, if warn { "over the bound" } else { "failed" }) } else { String::new() };
-            writeln!(
-                f,
-                "  [{}] {:<15} {} ({} assertions{})",
-                r.status.label(),
-                r.check.id(),
-                r.check.title(),
-                r.cases,
-                failed
-            )?;
+            let failed = if r.failures > 0 {
+                format!(", {} {}", r.failures, if warn { "over the bound" } else { "failed" })
+            } else {
+                String::new()
+            };
+            writeln!(f, "  [{}] {:<15} {} ({} assertions{})", r.status.label(), r.check.id(), r.check.title(), r.cases, failed)?;
             if let Some(n) = &r.note {
                 writeln!(f, "         note: {n}")?;
             }
@@ -277,7 +273,11 @@ impl fmt::Display for Report {
             writeln!(f, "  sample rates refused by the plugin (skipped): {}", rates.join(", "))?;
         }
         let warnings = self.warned_checks().len();
-        let with = if warnings > 0 { format!(" ({warnings} warning{})", if warnings == 1 { "" } else { "s" }) } else { String::new() };
+        let with = if warnings > 0 {
+            format!(" ({warnings} warning{})", if warnings == 1 { "" } else { "s" })
+        } else {
+            String::new()
+        };
         writeln!(f, "  result: {}{with}", if self.passed() { "PASS" } else { "FAIL" })
     }
 }
@@ -356,14 +356,7 @@ impl Recorder {
                 } else {
                     Status::Pass
                 };
-                CheckResult {
-                    check,
-                    status,
-                    cases: self.cases[i],
-                    failures: self.failures[i],
-                    first_failure: self.first[i].clone(),
-                    note: self.notes[i].clone(),
-                }
+                CheckResult { check, status, cases: self.cases[i], failures: self.failures[i], first_failure: self.first[i].clone(), note: self.notes[i].clone() }
             })
             .collect();
         Report { plugin, seed, checks, rates_run, rates_skipped, sessions }

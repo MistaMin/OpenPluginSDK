@@ -68,16 +68,9 @@ pub const OUT: f32 = 0.25;
 
 pub static PARAMS: [ParamInfo; 1] = [ParamInfo::new("level", "Level", 0.0, 1.0, 0.5, Unit::None)];
 
-pub static INFO: PluginInfo = PluginInfo::new(
-    "urn:openplugin:test-fp-probe",
-    "FP Probe",
-    "Test",
-    "0.1.0",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://example.com")
-.with_email("a@b.c");
+pub static INFO: PluginInfo = PluginInfo::new("urn:openplugin:test-fp-probe", "FP Probe", "Test", "0.1.0", Category::Utility, &PARAMS)
+    .with_url("https://example.com")
+    .with_email("a@b.c");
 
 pub struct FpProbe {
     level: f32,
@@ -144,9 +137,5 @@ pub fn assert_flushed(seen: Option<Seen>, word: u64, what: &str) {
     let seen = seen.unwrap_or_else(|| panic!("{what}: the plugin was not called"));
     assert!(seen.flushing, "{what}: flush bits not set inside the plugin ({:#x})", seen.control);
     assert!(seen.flushed_math, "{what}: a subnormal result was not flushed");
-    assert_eq!(
-        seen.control & !DenormalGuard::flush_bits(),
-        word & !DenormalGuard::flush_bits(),
-        "{what}: the rest of the host's mode changed inside the plugin"
-    );
+    assert_eq!(seen.control & !DenormalGuard::flush_bits(), word & !DenormalGuard::flush_bits(), "{what}: the rest of the host's mode changed inside the plugin");
 }

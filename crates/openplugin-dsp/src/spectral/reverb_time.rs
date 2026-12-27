@@ -47,13 +47,7 @@ pub struct ReverbTimeConfig {
 
 impl Default for ReverbTimeConfig {
     fn default() -> Self {
-        Self {
-            segment: 0.2,
-            step: 0.02,
-            sub_blocks: 3,
-            min_level_db: 6.0,
-            percentile: 0.1,
-        }
+        Self { segment: 0.2, step: 0.02, sub_blocks: 3, min_level_db: 6.0, percentile: 0.1 }
     }
 }
 
@@ -76,12 +70,7 @@ const T_MAX: f64 = 20.0;
 
 /// Estimate the T60 of `channels` (summed in power) in the bands between
 /// consecutive `edges_hz` (ascending; two edges give one band).
-pub fn estimate_reverb_time(
-    channels: &[&[f32]],
-    sample_rate: f32,
-    edges_hz: &[f32],
-    config: &ReverbTimeConfig,
-) -> Vec<BandReverbTime> {
+pub fn estimate_reverb_time(channels: &[&[f32]], sample_rate: f32, edges_hz: &[f32], config: &ReverbTimeConfig) -> Vec<BandReverbTime> {
     let fs = sample_rate as f64;
     if channels.is_empty() || fs.is_nan() || fs <= 0.0 || edges_hz.len() < 2 {
         return Vec::new();
@@ -136,21 +125,13 @@ pub fn estimate_reverb_time(
             let p = &power[b];
             let mut sorted = p.clone();
             sorted.sort_by(|a, c| a.total_cmp(c));
-            let floor = sorted
-                .get(sorted.len() / 10)
-                .copied()
-                .unwrap_or(0.0)
-                .max(1e-30);
+            let floor = sorted.get(sorted.len() / 10).copied().unwrap_or(0.0).max(1e-30);
             let mut estimates = Vec::new();
             let mut start = 0;
             while start + n <= p.len() {
                 let seg = &p[start..start + n];
                 start += step;
-                let blocks: Vec<f64> = seg
-                    .chunks(n / sub)
-                    .take(sub)
-                    .map(|c| c.iter().sum())
-                    .collect();
+                let blocks: Vec<f64> = seg.chunks(n / sub).take(sub).map(|c| c.iter().sum()).collect();
                 if blocks.windows(2).any(|w| w[1] >= w[0]) || seg[0] < floor * level {
                     continue;
                 }
@@ -163,12 +144,7 @@ pub fn estimate_reverb_time(
                 let i = (config.percentile.clamp(0.0, 1.0) * (estimates.len() - 1) as f32).round();
                 estimates[i as usize]
             });
-            BandReverbTime {
-                low_hz: edges_hz[b],
-                high_hz: edges_hz[b + 1],
-                t60,
-                estimates,
-            }
+            BandReverbTime { low_hz: edges_hz[b], high_hz: edges_hz[b + 1], t60, estimates }
         })
         .collect()
 }
@@ -178,12 +154,7 @@ fn fit(seg: &[f64], grid: &[(f64, f64)]) -> Option<f64> {
     let n = seg.len() as f64;
     let mut best = (f64::NEG_INFINITY, 0usize);
     for (i, &(_, ln_r)) in grid.iter().enumerate() {
-        let mean = seg
-            .iter()
-            .enumerate()
-            .map(|(t, p)| p * (-ln_r * t as f64).exp())
-            .sum::<f64>()
-            / n;
+        let mean = seg.iter().enumerate().map(|(t, p)| p * (-ln_r * t as f64).exp()).sum::<f64>() / n;
         let l = -n * mean.ln() - ln_r * n * (n - 1.0) / 2.0;
         if l > best.0 {
             best = (l, i);
@@ -201,9 +172,7 @@ mod tests {
         let fs = 16_000.0f32;
         let mut s = 7u64;
         let mut noise = || {
-            s = s
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             ((s >> 33) as f32 / (1u64 << 31) as f32) - 0.5
         };
         for t60 in [0.5f32, 1.0] {
@@ -213,15 +182,10 @@ mod tests {
             let mut env = 0.0f32;
             let decay = (-6.9078 / (t60 * fs)).exp();
             for (n, v) in x.iter_mut().enumerate() {
-                env = if (n / 8_000) % 4 == 0 {
-                    1.0
-                } else {
-                    env * decay
-                };
+                env = if (n / 8_000) % 4 == 0 { 1.0 } else { env * decay };
                 *v = env * noise();
             }
-            let bands =
-                estimate_reverb_time(&[&x], fs, &[100.0, 7_000.0], &ReverbTimeConfig::default());
+            let bands = estimate_reverb_time(&[&x], fs, &[100.0, 7_000.0], &ReverbTimeConfig::default());
             let got = bands[0].t60.unwrap();
             assert!((got / t60 - 1.0).abs() < 0.15, "T60 {t60}: got {got}");
         }
@@ -230,20 +194,9 @@ mod tests {
     #[test]
     fn silence_and_bad_input_give_nothing() {
         let z = vec![0.0f32; 20_000];
-        let b = estimate_reverb_time(
-            &[&z],
-            48_000.0,
-            &[100.0, 1_000.0],
-            &ReverbTimeConfig::default(),
-        );
+        let b = estimate_reverb_time(&[&z], 48_000.0, &[100.0, 1_000.0], &ReverbTimeConfig::default());
         assert_eq!(b[0].t60, None);
-        assert!(
-            estimate_reverb_time(&[], 48_000.0, &[1.0, 2.0], &ReverbTimeConfig::default())
-                .is_empty()
-        );
-        assert!(
-            estimate_reverb_time(&[&z], f32::NAN, &[1.0, 2.0], &ReverbTimeConfig::default())
-                .is_empty()
-        );
+        assert!(estimate_reverb_time(&[], 48_000.0, &[1.0, 2.0], &ReverbTimeConfig::default()).is_empty());
+        assert!(estimate_reverb_time(&[&z], f32::NAN, &[1.0, 2.0], &ReverbTimeConfig::default()).is_empty());
     }
 }

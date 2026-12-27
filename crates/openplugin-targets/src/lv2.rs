@@ -69,9 +69,8 @@ use openplugin_core::midi::{self, Message, Parser};
 use openplugin_core::mpe::{self, MpeReceiver};
 use openplugin_core::DenormalGuard;
 use openplugin_core::{
-    Channels, ChannelsMut,
-    sample_rate_supported, Category, EditorFactory, IoConfig, MeterFrame, MeterRelay, ParamCursor, ParamInfo, ParamPlane,
-    Plugin, PluginGate, Seqlock, Taper, Transport, Unit,
+    Channels, ChannelsMut, sample_rate_supported, Category, EditorFactory, IoConfig, MeterFrame, MeterRelay, ParamCursor, ParamInfo, ParamPlane, Plugin, PluginGate,
+    Seqlock, Taper, Transport, Unit,
 };
 
 use openplugin_core::EditorState;
@@ -691,7 +690,11 @@ unsafe extern "C" fn lv2_work(handle: *mut c_void, respond: Option<RespondFn>, r
     guarded(0, || {
         let Some(bridge) = bridge_of(handle) else { return WORKER_ERR_UNKNOWN };
         // Our requests are exactly one `u32` task number; anything else is not ours.
-        let index = if size == 4 && !data.is_null() && data as usize % 4 == 0 { Some(unsafe { *(data as *const u32) } as usize) } else { None };
+        let index = if size == 4 && !data.is_null() && data as usize % 4 == 0 {
+            Some(unsafe { *(data as *const u32) } as usize)
+        } else {
+            None
+        };
         let Some(slot) = index.and_then(|i| bridge.slots.get(i)) else {
             bridge.rejected.fetch_add(1, Ordering::Relaxed);
             return WORKER_ERR_UNKNOWN;
@@ -1145,21 +1148,14 @@ fn guarded_on<R>(handle: *mut c_void, fail: R, body: impl FnOnce() -> R) -> R {
     }
 }
 
-extern "C" fn lv2_instantiate(
-    _descriptor: *const Lv2Descriptor,
-    sample_rate: f64,
-    _bundle_path: *const c_char,
-    features: *const *const Lv2Feature,
-) -> *mut c_void {
-    guarded(std::ptr::null_mut(), || {
-        match new_instance(sample_rate, features) {
-            Some(mut instance) => {
-                instance.handle_key = &*instance as *const Instance as usize;
-                BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).push((instance.handle_key, instance.bridge.clone()));
-                Box::into_raw(instance) as *mut c_void
-            }
-            None => std::ptr::null_mut(),
+extern "C" fn lv2_instantiate(_descriptor: *const Lv2Descriptor, sample_rate: f64, _bundle_path: *const c_char, features: *const *const Lv2Feature) -> *mut c_void {
+    guarded(std::ptr::null_mut(), || match new_instance(sample_rate, features) {
+        Some(mut instance) => {
+            instance.handle_key = &*instance as *const Instance as usize;
+            BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).push((instance.handle_key, instance.bridge.clone()));
+            Box::into_raw(instance) as *mut c_void
         }
+        None => std::ptr::null_mut(),
     })
 }
 
@@ -1406,13 +1402,7 @@ unsafe fn state_target(handle: *mut c_void) -> Result<Option<*mut Instance>, u32
 
 /// `state:interface` `save`: the plugin's chunk as one `atom:Chunk` property. A plugin
 /// without a chunk stores nothing; the control ports are its state.
-unsafe extern "C" fn lv2_state_save(
-    handle: *mut c_void,
-    store: Option<StoreFn>,
-    store_handle: *mut c_void,
-    _flags: u32,
-    _features: *const *const Lv2Feature,
-) -> u32 {
+unsafe extern "C" fn lv2_state_save(handle: *mut c_void, store: Option<StoreFn>, store_handle: *mut c_void, _flags: u32, _features: *const *const Lv2Feature) -> u32 {
     guarded_on(handle, STATE_ERR_UNKNOWN, || {
         let raw = match unsafe { state_target(handle) } {
             Ok(Some(raw)) => raw,
@@ -1462,9 +1452,7 @@ unsafe extern "C" fn lv2_state_restore(
         let instance = unsafe { &mut *raw };
         // Loaders made while loading run on the host's worker, as at instantiation.
         let loaded = match instance.schedule {
-            Some(_) => worker::with_executor(Arc::new(BridgeHandle(instance.bridge.clone())), || {
-                instance.inner.load_state(bytes)
-            }),
+            Some(_) => worker::with_executor(Arc::new(BridgeHandle(instance.bridge.clone())), || instance.inner.load_state(bytes)),
             None => instance.inner.load_state(bytes),
         };
         if !loaded {
@@ -1683,8 +1671,7 @@ mod ui {
 
     fn ui_uri() -> &'static CStr {
         static URI: OnceLock<CString> = OnceLock::new();
-        URI.get_or_init(|| CString::new(format!("{}#ui", uri().to_string_lossy())).unwrap_or_default())
-            .as_c_str()
+        URI.get_or_init(|| CString::new(format!("{}#ui", uri().to_string_lossy())).unwrap_or_default()).as_c_str()
     }
 
     unsafe extern "C" fn instantiate(
@@ -1932,11 +1919,7 @@ fn class_of(category: Category, instrument: bool) -> &'static str {
 /// `minor.micro` for LV2 from a version such as `1.2.3-beta`. LV2 orders
 /// releases by these two numbers only.
 fn lv2_version(version: &str) -> (u32, u32) {
-    let numbers: Vec<u32> = version
-        .split(['.', '-', '+'])
-        .take(3)
-        .map(|part| part.parse().unwrap_or(0))
-        .collect();
+    let numbers: Vec<u32> = version.split(['.', '-', '+']).take(3).map(|part| part.parse().unwrap_or(0)).collect();
     (numbers.get(1).copied().unwrap_or(0), numbers.get(2).copied().unwrap_or(0))
 }
 
@@ -2052,9 +2035,7 @@ pub fn plugin_ttl_sized(plugin: &dyn Plugin, ui: Option<bool>) -> String {
     let mut ports: Vec<String> = audio
         .iter()
         .enumerate()
-        .map(|(index, (kind, sym, name))| {
-            format!("    [ a lv2:AudioPort , {kind} ; lv2:index {index} ; lv2:symbol \"{sym}\" ; lv2:name \"{name}\" ]")
-        })
+        .map(|(index, (kind, sym, name))| format!("    [ a lv2:AudioPort , {kind} ; lv2:index {index} ; lv2:symbol \"{sym}\" ; lv2:name \"{name}\" ]"))
         .collect();
     for (i, p) in info.params.iter().enumerate() {
         let mut lines = vec![
@@ -2150,9 +2131,7 @@ pub fn plugin_ttl_sized(plugin: &dyn Plugin, ui: Option<bool>) -> String {
             out.push_str("    lv2:optionalFeature <http://lv2plug.in/ns/ext/instance-access> , ui:parent , ui:touch , ui:resize ;\n");
             out.push_str("    lv2:extensionData ui:resize .\n");
         } else {
-            out.push_str(
-                "    lv2:optionalFeature <http://lv2plug.in/ns/ext/instance-access> , ui:parent , ui:touch , ui:resize , ui:noUserResize .\n",
-            );
+            out.push_str("    lv2:optionalFeature <http://lv2plug.in/ns/ext/instance-access> , ui:parent , ui:touch , ui:resize , ui:noUserResize .\n");
         }
     }
     out
@@ -2185,15 +2164,8 @@ pub fn write_bundle(plugin: &dyn Plugin, dir: &std::path::Path, binary_stem: &st
 /// no editor is described. The editor is made once with a detached host to
 /// read its size and dropped, so call this from a build step on the main
 /// thread, not inside a host. Errors as [`write_bundle`].
-pub fn write_bundle_for_editor(
-    plugin: &dyn Plugin,
-    dir: &std::path::Path,
-    binary_stem: &str,
-    editor: Option<EditorFactory>,
-) -> std::io::Result<()> {
-    let resizable = editor
-        .and_then(|make| make(openplugin_core::EditorHost::detached()))
-        .map(|e| !e.size_range().is_fixed());
+pub fn write_bundle_for_editor(plugin: &dyn Plugin, dir: &std::path::Path, binary_stem: &str, editor: Option<EditorFactory>) -> std::io::Result<()> {
+    let resizable = editor.and_then(|make| make(openplugin_core::EditorHost::detached())).map(|e| !e.size_range().is_fixed());
     let ui = if cfg!(any(target_os = "macos", target_os = "linux", windows)) { resizable } else { None };
     std::fs::write(dir.join("manifest.ttl"), manifest_ttl(plugin, binary_stem, ui.is_some()))?;
     std::fs::write(dir.join(format!("{binary_stem}.ttl")), plugin_ttl_sized(plugin, ui))
@@ -2288,9 +2260,7 @@ macro_rules! __export_lv2_editor {
 #[macro_export]
 macro_rules! __export_lv2_editor {
     ($plugin:ty, $editor:path) => {
-        ::core::compile_error!(
-            "enable the `editor` feature on openplugin-targets (or `dri` on openplugin) to export an editor"
-        );
+        ::core::compile_error!("enable the `editor` feature on openplugin-targets (or `dri` on openplugin) to export an editor");
     };
 }
 
@@ -2332,16 +2302,9 @@ mod tests {
 
     static PARAMS: [ParamInfo; 1] = [ParamInfo::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Db)];
 
-    static INFO: PluginInfo = PluginInfo::new(
-        "urn:openplugin:test-gain",
-        "Test Gain",
-        "OpenGrid",
-        "0.1.0-beta.1",
-        Category::Utility,
-        &PARAMS,
-    )
-    .with_url("https://github.com/MistaMin/OpenPluginSDK")
-    .with_email("contact@mistamin.com");
+    static INFO: PluginInfo = PluginInfo::new("urn:openplugin:test-gain", "Test Gain", "OpenGrid", "0.1.0-beta.1", Category::Utility, &PARAMS)
+        .with_url("https://github.com/MistaMin/OpenPluginSDK")
+        .with_email("contact@mistamin.com");
 
     impl Plugin for Gain {
         fn info(&self) -> &'static PluginInfo {
@@ -2433,10 +2396,9 @@ mod tests {
             ParamInfo::new("on", "On", 0.0, 1.0, 1.0, Unit::Toggle),
             ParamInfo::new("2freq", "Freq", 20.0, 20_000.0, 1_000.0, Unit::Hz).with_taper(openplugin_core::Taper::Log),
         ];
-        static MORE_INFO: PluginInfo =
-            PluginInfo::new("urn:openplugin:test-gain", "Test Gain", "OpenGrid", "1.4.2-beta", Category::Reverb, &MORE)
-                .with_url("https://github.com/MistaMin/OpenPluginSDK")
-                .with_email("contact@mistamin.com");
+        static MORE_INFO: PluginInfo = PluginInfo::new("urn:openplugin:test-gain", "Test Gain", "OpenGrid", "1.4.2-beta", Category::Reverb, &MORE)
+            .with_url("https://github.com/MistaMin/OpenPluginSDK")
+            .with_email("contact@mistamin.com");
         struct Wide;
         impl Plugin for Wide {
             fn info(&self) -> &'static PluginInfo {

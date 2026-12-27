@@ -33,17 +33,8 @@ pub struct ParamPlane {
 impl ParamPlane {
     /// One slot per parameter, initialised to the clamped default.
     pub fn new(info: &'static PluginInfo) -> Self {
-        let values = info
-            .params
-            .iter()
-            .map(|param| AtomicU32::new(param.clamp(param.default).to_bits()))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        Self {
-            values,
-            infos: info.params,
-            revision: AtomicU64::new(1),
-        }
+        let values = info.params.iter().map(|param| AtomicU32::new(param.clamp(param.default).to_bits())).collect::<Vec<_>>().into_boxed_slice();
+        Self { values, infos: info.params, revision: AtomicU64::new(1) }
     }
 
     /// Number of parameters.
@@ -104,9 +95,7 @@ impl ParamPlane {
     }
 
     pub(crate) fn bits(&self, index: usize) -> Option<u32> {
-        self.values
-            .get(index)
-            .map(|slot| slot.load(Ordering::Relaxed))
+        self.values.get(index).map(|slot| slot.load(Ordering::Relaxed))
     }
 
     /// Copy the plugin's current values into the plane. Call from the thread
@@ -160,10 +149,7 @@ impl ParamCursor {
     /// A cursor for `count` slots, every one unseen. Allocates: make it
     /// before the audio callback starts.
     pub fn new(count: usize) -> Self {
-        Self {
-            seen: vec![u32::MAX; count].into_boxed_slice(),
-            revision: 0,
-        }
+        Self { seen: vec![u32::MAX; count].into_boxed_slice(), revision: 0 }
     }
 
     /// Forget every slot so the next pull calls `set_param` again.
@@ -226,14 +212,7 @@ mod tests {
         ParamInfo::new("drive", "Drive", 1.0, 10.0, 1.0, Unit::None).with_taper(Taper::Log),
     ];
 
-    static INFO: PluginInfo = PluginInfo::new(
-        "com.example.plane",
-        "Plane",
-        "Test",
-        "0",
-        Category::Utility,
-        &PARAMS,
-    )
+    static INFO: PluginInfo = PluginInfo::new("com.example.plane", "Plane", "Test", "0", Category::Utility, &PARAMS)
         .with_url("https://example.com")
         .with_email("a@b.c");
 
@@ -257,10 +236,7 @@ mod tests {
             true
         }
         fn param(&self, id: &str) -> Option<f32> {
-            PARAMS
-                .iter()
-                .position(|param| param.id == id)
-                .map(|index| self.values[index])
+            PARAMS.iter().position(|param| param.id == id).map(|index| self.values[index])
         }
         fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
     }
@@ -284,10 +260,7 @@ mod tests {
     fn cursor_applies_each_slot_once_until_it_changes() {
         let plane = ParamPlane::new(&INFO);
         plane.store_id("gain", 6.0);
-        let mut plugin = Gain {
-            values: [0.0, 1.0],
-            sets: 0,
-        };
+        let mut plugin = Gain { values: [0.0, 1.0], sets: 0 };
         let mut cursor = ParamCursor::new(plane.len());
         assert_eq!(cursor.pull(&plane, &mut plugin), 2);
         assert_eq!(plugin.values[0], 6.0);

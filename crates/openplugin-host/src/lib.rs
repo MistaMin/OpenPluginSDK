@@ -101,9 +101,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use openplugin_core::{
-    decode_session, encode_session, has_state_chunk, release_momentary, sample_rate_supported, AudioHold, BusMeters, Channels,
-    ChannelsMut, DenormalGuard, EditorState, HostNotifier, HostSpace, MeterFrame, MeterRelay, ParamCursor, ParamFlags, ParamInfo, ParamPlane,
-    PluginGate, PluginInfo, Seqlock, SessionData, Tail, MAX_AUDIO_CHANNELS,
+    decode_session, encode_session, has_state_chunk, release_momentary, sample_rate_supported, AudioHold, BusMeters, Channels, ChannelsMut, DenormalGuard, EditorState,
+    HostNotifier, HostSpace, MeterFrame, MeterRelay, ParamCursor, ParamFlags, ParamInfo, ParamPlane, PluginGate, PluginInfo, Seqlock, SessionData, Tail,
+    MAX_AUDIO_CHANNELS,
 };
 use openplugin_core::session_data::decode_record;
 
@@ -149,12 +149,7 @@ impl std::error::Error for UnsupportedRate {}
 
 fn collect_presets(plugin: &dyn Plugin) -> Vec<PresetEntry> {
     (0..plugin.preset_count())
-        .filter_map(|index| {
-            plugin.preset_values(index).map(|values| PresetEntry {
-                name: plugin.preset_name(index),
-                values,
-            })
-        })
+        .filter_map(|index| plugin.preset_values(index).map(|values| PresetEntry { name: plugin.preset_name(index), values }))
         .collect()
 }
 
@@ -325,34 +320,18 @@ impl HostSession {
     /// `max_block` and `channels` are clamped to 1..=65536 and 1..=[`MAX_AUDIO_CHANNELS`].
     ///
     /// Message thread. Allocates the scratch buffers and event queues the audio side then uses.
-    pub fn new(
-        plugin: Box<dyn Plugin>,
-        sample_rate: f64,
-        max_block: usize,
-        channels: usize,
-    ) -> Result<Self, UnsupportedRate> {
+    pub fn new(plugin: Box<dyn Plugin>, sample_rate: f64, max_block: usize, channels: usize) -> Result<Self, UnsupportedRate> {
         Self::build(plugin, sample_rate, max_block, channels, true)
     }
 
     /// [`Self::new`] without the `prepare`, for a shell that has the host's layout, state and values
     /// for the plugin first: select, load and store them, then call [`Self::prepare_held`]. No block
     /// runs before that.
-    pub(crate) fn new_unprepared(
-        plugin: Box<dyn Plugin>,
-        sample_rate: f64,
-        max_block: usize,
-        channels: usize,
-    ) -> Result<Self, UnsupportedRate> {
+    pub(crate) fn new_unprepared(plugin: Box<dyn Plugin>, sample_rate: f64, max_block: usize, channels: usize) -> Result<Self, UnsupportedRate> {
         Self::build(plugin, sample_rate, max_block, channels, false)
     }
 
-    fn build(
-        mut plugin: Box<dyn Plugin>,
-        sample_rate: f64,
-        max_block: usize,
-        channels: usize,
-        prepare: bool,
-    ) -> Result<Self, UnsupportedRate> {
+    fn build(mut plugin: Box<dyn Plugin>, sample_rate: f64, max_block: usize, channels: usize, prepare: bool) -> Result<Self, UnsupportedRate> {
         if !sample_rate_supported(sample_rate) || !plugin.accepts_sample_rate(sample_rate as f32) {
             return Err(UnsupportedRate(sample_rate));
         }
@@ -367,13 +346,7 @@ impl HostSession {
         plane.seed_from(plugin.as_ref());
         let max_block = max_block.clamp(1, 65_536);
         let channels = channels.clamp(1, MAX_AUDIO_CHANNELS);
-        let side_channels = plugin
-            .supported_layouts()
-            .iter()
-            .map(|layout| layout.sidechain_channels())
-            .max()
-            .unwrap_or(0)
-            .min(MAX_AUDIO_CHANNELS);
+        let side_channels = plugin.supported_layouts().iter().map(|layout| layout.sidechain_channels()).max().unwrap_or(0).min(MAX_AUDIO_CHANNELS);
         let rate = sample_rate as f32;
         let mut cursor = ParamCursor::new(plane.len());
         if prepare {
@@ -532,10 +505,7 @@ impl HostSession {
     /// The name of factory preset `index`, or `""` for an index at or past
     /// [`HostSession::preset_count`]. Any thread; never allocates.
     pub fn preset_name(&self, index: usize) -> &'static str {
-        self.presets
-            .get(index)
-            .map(|entry| entry.name)
-            .unwrap_or("")
+        self.presets.get(index).map(|entry| entry.name).unwrap_or("")
     }
 
     /// Write a plain value (the parameter's own units, such as dB or Hz) onto the parameter
@@ -581,11 +551,7 @@ impl HostSession {
         let Some(param) = self.info.params.get(index) else {
             return false;
         };
-        let travel = if normalized.is_finite() {
-            normalized
-        } else {
-            param.to_normalized(param.default)
-        };
+        let travel = if normalized.is_finite() { normalized } else { param.to_normalized(param.default) };
         self.plane.store(index, param.from_normalized(travel))
     }
 
@@ -635,9 +601,7 @@ impl HostSession {
             self.info_pending.store(false, Ordering::Release);
             flags |= HostNotifier::PARAM_INFO;
         }
-        if flags & HostNotifier::LATENCY != 0
-            && self.latency.load(Ordering::Acquire) == self.told_latency.load(Ordering::Acquire)
-        {
+        if flags & HostNotifier::LATENCY != 0 && self.latency.load(Ordering::Acquire) == self.told_latency.load(Ordering::Acquire) {
             flags &= !HostNotifier::LATENCY;
         }
         flags
@@ -647,9 +611,7 @@ impl HostSession {
     /// `prepare`: [`Plugin::max_latency`], or the latency, whichever is
     /// larger. Any thread; never blocks, never allocates.
     pub fn max_latency(&self) -> u32 {
-        self.declared_max_latency
-            .load(Ordering::Acquire)
-            .max(self.latency.load(Ordering::Acquire))
+        self.declared_max_latency.load(Ordering::Acquire).max(self.latency.load(Ordering::Acquire))
     }
 
     /// The latency as of the last block, without counting as the host's read
@@ -809,8 +771,7 @@ impl HostSession {
     pub fn set_offline(&self, offline: bool) {
         // Offline a block waits for a state call instead of passing dry.
         self.gate.set_offline(offline);
-        self.offline
-            .store(if offline { 2 } else { 1 }, Ordering::Release);
+        self.offline.store(if offline { 2 } else { 1 }, Ordering::Release);
     }
 
     /// Prepares the plugin again for a new sample rate (Hz), largest block (frames) and
@@ -835,14 +796,7 @@ impl HostSession {
         if !audio.inner.accepts_sample_rate(rate) {
             return false;
         }
-        let side_channels = audio
-            .inner
-            .supported_layouts()
-            .iter()
-            .map(|layout| layout.sidechain_channels())
-            .max()
-            .unwrap_or(0)
-            .min(MAX_AUDIO_CHANNELS);
+        let side_channels = audio.inner.supported_layouts().iter().map(|layout| layout.sidechain_channels()).max().unwrap_or(0).min(MAX_AUDIO_CHANNELS);
         audio.inner.prepare(rate, max_block, channels);
         audio.buffers = (0..channels).map(|_| vec![0.0; max_block]).collect();
         audio.sidechain = (0..side_channels).map(|_| vec![0.0; max_block]).collect();
@@ -854,12 +808,9 @@ impl HostSession {
         audio.rate = rate;
         audio.cursor.invalidate();
         audio.cursor.pull(&self.plane, audio.inner.as_mut());
-        self.latency
-            .store(audio.inner.latency() as u32, Ordering::Release);
-        self.declared_max_latency
-            .store(declared_max(audio.inner.as_ref()), Ordering::Release);
-        self.tail
-            .store(tail_seconds_of(audio.inner.tail(), rate).to_bits(), Ordering::Release);
+        self.latency.store(audio.inner.latency() as u32, Ordering::Release);
+        self.declared_max_latency.store(declared_max(audio.inner.as_ref()), Ordering::Release);
+        self.tail.store(tail_seconds_of(audio.inner.tail(), rate).to_bits(), Ordering::Release);
         true
     }
 
@@ -895,10 +846,8 @@ impl HostSession {
             audio.cursor.pull(&self.plane, audio.inner.as_mut());
             self.note_latency(audio.inner.latency());
             self.note_info(audio.inner.info());
-            self.declared_max_latency
-                .store(declared_max(audio.inner.as_ref()), Ordering::Release);
-            self.tail
-                .store(tail_seconds_of(audio.inner.tail(), audio.rate).to_bits(), Ordering::Release);
+            self.declared_max_latency.store(declared_max(audio.inner.as_ref()), Ordering::Release);
+            self.tail.store(tail_seconds_of(audio.inner.tail(), audio.rate).to_bits(), Ordering::Release);
         })
         .is_some()
     }
@@ -952,9 +901,7 @@ impl HostSession {
                 // The chunk should describe the values the plane holds now.
                 audio.cursor.pull(&self.plane, audio.inner.as_mut());
                 let chunk = audio.inner.save_state().unwrap_or_default();
-                let values: Vec<f32> = (0..self.plane.len())
-                    .map(|index| self.load_param(index))
-                    .collect();
+                let values: Vec<f32> = (0..self.plane.len()).map(|index| self.load_param(index)).collect();
                 encode_session(self.info, &values, &chunk)
             }))
             .ok()
@@ -992,24 +939,25 @@ impl HostSession {
         // to `load_state`, which would refuse it and the whole session with it.
         let record = decode_record(&session.chunk);
         let chunk: &[u8] = if record.is_some() { &[] } else { &session.chunk };
-        let loaded = self.with_exclusive(|audio| {
-            let applied = catch_unwind(AssertUnwindSafe(|| chunk.is_empty() || audio.inner.load_state(chunk)));
-            if !matches!(applied, Ok(true)) {
-                return false;
-            }
-            if !audio.prepared {
-                audio.chunk = chunk.to_vec();
-            }
-            for (index, value) in session.values.iter().enumerate() {
-                self.plane.store(index, *value);
-            }
-            // The chunk may have moved plugin parameters; push the plane again.
-            audio.cursor.invalidate();
-            self.note_latency(audio.inner.latency());
-            self.note_info(audio.inner.info());
-            true
-        })
-        .unwrap_or(false);
+        let loaded = self
+            .with_exclusive(|audio| {
+                let applied = catch_unwind(AssertUnwindSafe(|| chunk.is_empty() || audio.inner.load_state(chunk)));
+                if !matches!(applied, Ok(true)) {
+                    return false;
+                }
+                if !audio.prepared {
+                    audio.chunk = chunk.to_vec();
+                }
+                for (index, value) in session.values.iter().enumerate() {
+                    self.plane.store(index, *value);
+                }
+                // The chunk may have moved plugin parameters; push the plane again.
+                audio.cursor.invalidate();
+                self.note_latency(audio.inner.latency());
+                self.note_info(audio.inner.info());
+                true
+            })
+            .unwrap_or(false);
         if let (true, Some(record), Some(data)) = (loaded, record, self.session_data()) {
             data.load(record);
         }
@@ -1122,11 +1070,7 @@ impl HostSession {
     /// Audio thread; never blocks, never allocates. Non-finite input samples
     /// are read as zero.
     pub fn process_planar_f64(&self, channels: &mut [&mut [f64]]) -> bool {
-        if channels.is_empty()
-            || channels
-                .iter()
-                .any(|channel| channel.len() != channels[0].len())
-        {
+        if channels.is_empty() || channels.iter().any(|channel| channel.len() != channels[0].len()) {
             return false;
         }
         let frames = channels[0].len();
@@ -1192,11 +1136,7 @@ impl HostSession {
     ///
     /// Audio thread; never blocks, never allocates. Non-finite input samples
     /// are read as zero.
-    pub fn process_with_sidechain_f64(
-        &self,
-        main: &mut [&mut [f64]],
-        sidechain: &[&[f64]],
-    ) -> bool {
+    pub fn process_with_sidechain_f64(&self, main: &mut [&mut [f64]], sidechain: &[&[f64]]) -> bool {
         if main.is_empty() || main.iter().any(|channel| channel.len() != main[0].len()) {
             return false;
         }
@@ -1240,11 +1180,7 @@ impl HostSession {
     /// Returns true for a block skipped while a state call holds the plugin (dry). Audio
     /// thread; never blocks, never allocates. Non-finite input samples are read as zero.
     pub fn process_planar(&self, channels: &mut [&mut [f32]]) -> bool {
-        if channels.is_empty()
-            || channels
-                .iter()
-                .any(|channel| channel.len() != channels[0].len())
-        {
+        if channels.is_empty() || channels.iter().any(|channel| channel.len() != channels[0].len()) {
             return false;
         }
         let frames = channels[0].len();
@@ -1379,11 +1315,7 @@ impl HostSession {
     }
 
     fn publish(&self, audio: &mut Audio) {
-        let (latency, meters, bus) = (
-            audio.inner.latency(),
-            audio.inner.meters(),
-            audio.inner.bus_meters(),
-        );
+        let (latency, meters, bus) = (audio.inner.latency(), audio.inner.meters(), audio.inner.bus_meters());
         let tail = tail_seconds_of(audio.inner.tail(), audio.rate);
         self.tail.store(tail.to_bits(), Ordering::Release);
         self.note_latency(latency);
@@ -1397,12 +1329,7 @@ impl HostSession {
         self.apply_offline(audio);
         audio.cursor.pull(&self.plane, audio.inner.as_mut());
         {
-            let Audio {
-                inner,
-                buffers,
-                sidechain,
-                ..
-            } = audio;
+            let Audio { inner, buffers, sidechain, .. } = audio;
             let side = Channels::new(sidechain);
             let side = (with_sidechain && !side.is_empty()).then_some(&*side);
             inner.process_buses(&mut ChannelsMut::new(&mut buffers[..channels]), side, frames);
@@ -1419,37 +1346,20 @@ impl HostSession {
         self.apply_offline(audio);
         audio.cursor.pull(&self.plane, audio.inner.as_mut());
         if audio.inner.supports_f64() {
-            let Audio {
-                inner,
-                buffers64,
-                sidechain64,
-                ..
-            } = audio;
-            let mut main: [&mut [f64]; MAX_AUDIO_CHANNELS] =
-                std::array::from_fn(|_| Default::default());
+            let Audio { inner, buffers64, sidechain64, .. } = audio;
+            let mut main: [&mut [f64]; MAX_AUDIO_CHANNELS] = std::array::from_fn(|_| Default::default());
             for (slot, buffer) in main.iter_mut().zip(buffers64.iter_mut()).take(channels) {
                 *slot = &mut buffer[..frames];
             }
             let mut side: [&[f64]; MAX_AUDIO_CHANNELS] = [&[]; MAX_AUDIO_CHANNELS];
-            let side_len = if with_sidechain {
-                sidechain64.len().min(MAX_AUDIO_CHANNELS)
-            } else {
-                0
-            };
+            let side_len = if with_sidechain { sidechain64.len().min(MAX_AUDIO_CHANNELS) } else { 0 };
             for (slot, buffer) in side.iter_mut().zip(sidechain64.iter()).take(side_len) {
                 *slot = &buffer[..frames];
             }
             let side = (side_len > 0).then_some(&side[..side_len]);
             inner.process_buses_f64(&mut main[..channels], side, frames);
         } else {
-            let Audio {
-                inner,
-                buffers,
-                sidechain,
-                buffers64,
-                sidechain64,
-                ..
-            } = audio;
+            let Audio { inner, buffers, sidechain, buffers64, sidechain64, .. } = audio;
             for (dst, src) in buffers.iter_mut().zip(buffers64.iter()).take(channels) {
                 f64_to_f32(&src[..frames], &mut dst[..frames]);
             }
@@ -1474,7 +1384,6 @@ fn copy_in(src: &[f32], dst: &mut [f32]) {
         *out = if sample.is_finite() { *sample } else { 0.0 };
     }
 }
-
 
 fn copy_in_f64(src: &[f64], dst: &mut [f64]) {
     for (out, sample) in dst.iter_mut().zip(src) {
@@ -1512,16 +1421,9 @@ mod tests {
     static PRESET_FLAT: [f32; 2] = [0.0, 0.0];
     static PRESET_HOT: [f32; 2] = [6.0, 2.0];
 
-    static INFO: PluginInfo = PluginInfo::new(
-        "com.example.ffi-gain",
-        "FFI Gain",
-        "Test",
-        "0",
-        Category::Utility,
-        &PARAMS,
-    )
-    .with_url("https://example.com")
-    .with_email("a@b.c");
+    static INFO: PluginInfo = PluginInfo::new("com.example.ffi-gain", "FFI Gain", "Test", "0", Category::Utility, &PARAMS)
+        .with_url("https://example.com")
+        .with_email("a@b.c");
 
     impl Plugin for Gain {
         fn info(&self) -> &'static PluginInfo {
@@ -1578,11 +1480,7 @@ mod tests {
     }
 
     fn gain() -> Box<dyn Plugin> {
-        Box::new(Gain {
-            db: 0.0,
-            linear: 1.0,
-            offline: false,
-        })
+        Box::new(Gain { db: 0.0, linear: 1.0, offline: false })
     }
 
     #[test]

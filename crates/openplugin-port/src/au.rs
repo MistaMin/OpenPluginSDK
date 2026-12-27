@@ -261,7 +261,9 @@ fn read_param(unit: AudioComponentInstance, id: u32) -> Option<Param> {
         let v = value as f32;
         let mut q = AudioUnitParameterStringFromValue { param_id: id, value: &v, out_string: std::ptr::null() };
         let mut size = std::mem::size_of::<AudioUnitParameterStringFromValue>() as u32;
-        let st = unsafe { AudioUnitGetProperty(unit, AU_PROP_PARAMETER_STRING_FROM_VALUE, AU_SCOPE_GLOBAL, 0, (&mut q as *mut AudioUnitParameterStringFromValue).cast(), &mut size) };
+        let st = unsafe {
+            AudioUnitGetProperty(unit, AU_PROP_PARAMETER_STRING_FROM_VALUE, AU_SCOPE_GLOBAL, 0, (&mut q as *mut AudioUnitParameterStringFromValue).cast(), &mut size)
+        };
         if st != 0 || q.out_string.is_null() {
             return String::new();
         }

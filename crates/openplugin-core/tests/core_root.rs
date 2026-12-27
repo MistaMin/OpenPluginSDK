@@ -34,8 +34,12 @@ fn host_space_is_plain_unless_asked() {
     assert!(!HostSpace::PLAIN.contains(HostSpace::PLAIN));
 }
 
-fn pct_text(v: f32) -> String { format!("{} %", (v * 100.0).round()) }
-fn pct_parse(t: &str) -> Option<f32> { t.trim_end_matches('%').trim().parse::<f32>().ok().map(|v| v / 100.0) }
+fn pct_text(v: f32) -> String {
+    format!("{} %", (v * 100.0).round())
+}
+fn pct_parse(t: &str) -> Option<f32> {
+    t.trim_end_matches('%').trim().parse::<f32>().ok().map(|v| v / 100.0)
+}
 
 #[test]
 fn own_text_prints_and_reads_clamped_values() {
@@ -83,14 +87,20 @@ fn parse_reads_what_format_prints() {
 fn a_value_that_prints_as_zero_has_no_minus_sign() {
     let text = |unit, v: f32| ParamInfo::new("p", "P", -100.0, 100.0, 0.0, unit).format(v);
     let printed = [
-        text(Unit::Db, -0.04), text(Unit::Db, -0.0), text(Unit::Db, -0.06), text(Unit::Percent, -0.4),
-        text(Unit::Semitones, -0.4), text(Unit::Cents, -0.4), text(Unit::None, -0.004), text(Unit::Hz, -0.04),
-        text(Unit::Seconds, -0.004), text(Unit::Ms, -0.004), text(Unit::Semitones, -12.0), text(Unit::None, -0.01),
+        text(Unit::Db, -0.04),
+        text(Unit::Db, -0.0),
+        text(Unit::Db, -0.06),
+        text(Unit::Percent, -0.4),
+        text(Unit::Semitones, -0.4),
+        text(Unit::Cents, -0.4),
+        text(Unit::None, -0.004),
+        text(Unit::Hz, -0.04),
+        text(Unit::Seconds, -0.004),
+        text(Unit::Ms, -0.004),
+        text(Unit::Semitones, -12.0),
+        text(Unit::None, -0.01),
     ];
-    assert_eq!(
-        printed,
-        ["0.0 dB", "0.0 dB", "-0.1 dB", "0%", "0 st", "0 ct", "0.00", "0.0 Hz", "0.00 s", "0.00 ms", "-12 st", "-0.01"]
-    );
+    assert_eq!(printed, ["0.0 dB", "0.0 dB", "-0.1 dB", "0%", "0 st", "0 ct", "0.00", "0.0 Hz", "0.00 s", "0.00 ms", "-12 st", "-0.01"]);
 }
 
 #[test]

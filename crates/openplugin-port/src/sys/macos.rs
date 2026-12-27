@@ -39,7 +39,11 @@ pub fn open_library(path: &Path) -> Result<*mut c_void, String> {
     let h = unsafe { dlopen(c.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
     if h.is_null() {
         let e = unsafe { dlerror() };
-        let text = if e.is_null() { "dlopen failed".to_string() } else { unsafe { CStr::from_ptr(e) }.to_string_lossy().into_owned() };
+        let text = if e.is_null() {
+            "dlopen failed".to_string()
+        } else {
+            unsafe { CStr::from_ptr(e) }.to_string_lossy().into_owned()
+        };
         return Err(text);
     }
     Ok(h)

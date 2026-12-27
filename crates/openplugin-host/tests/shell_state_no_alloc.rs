@@ -114,16 +114,7 @@ fn armed_blocks(instance: Handle, blocks: usize) -> (usize, usize, usize) {
         let before = counts();
         ARMED.with(|armed| armed.set(true));
         for round in 0..blocks {
-            results[0] = unsafe {
-                shell::process(
-                    instance.ptr(),
-                    input.as_ptr(),
-                    input.as_ptr(),
-                    out.as_mut_ptr(),
-                    out.as_mut_ptr(),
-                    128,
-                )
-            };
+            results[0] = unsafe { shell::process(instance.ptr(), input.as_ptr(), input.as_ptr(), out.as_mut_ptr(), out.as_mut_ptr(), 128) };
             if results[0] != 1 {
                 break;
             }
@@ -198,16 +189,7 @@ fn the_audio_thread_does_not_allocate_during_a_save_or_a_load() {
             let before = counts();
             ARMED.with(|armed| armed.set(true));
             while !stop.load(Ordering::SeqCst) {
-                let result = unsafe {
-                    shell::process(
-                        a.ptr(),
-                        input.as_ptr(),
-                        input.as_ptr(),
-                        out.as_mut_ptr(),
-                        out.as_mut_ptr(),
-                        128,
-                    )
-                };
+                let result = unsafe { shell::process(a.ptr(), input.as_ptr(), input.as_ptr(), out.as_mut_ptr(), out.as_mut_ptr(), 128) };
                 assert_eq!(result, 1);
                 ran += 1;
                 started.store(true, Ordering::SeqCst);

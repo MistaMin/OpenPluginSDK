@@ -42,11 +42,7 @@ impl GainComp {
     /// limit falls back to 12. This trim is not the plugin's output knob.
     pub fn with_limit(sample_rate: f32, limit_db: f32) -> Self {
         let rate = f64::from(crate::rate::effective_rate(sample_rate));
-        let limit = if limit_db.is_finite() {
-            f64::from(limit_db.clamp(0.0, 60.0))
-        } else {
-            12.0
-        };
+        let limit = if limit_db.is_finite() { f64::from(limit_db.clamp(0.0, 60.0)) } else { 12.0 };
         Self {
             input_power: 0.0,
             output_power: 0.0,
@@ -80,27 +76,18 @@ impl GainComp {
         let power = |frame: [f32; 2]| {
             let left = f64::from(frame[0]);
             let right = f64::from(frame[1]);
-            if left.is_finite() && right.is_finite() {
-                (left * left + right * right) * 0.5
-            } else {
-                0.0
-            }
+            if left.is_finite() && right.is_finite() { (left * left + right * right) * 0.5 } else { 0.0 }
         };
         self.input_power += (power(input) - self.input_power) * self.power_alpha;
         self.output_power += (power(output) - self.output_power) * self.power_alpha;
         let target = if !enabled {
             0.0
         } else if self.input_power > 1e-6 && self.output_power > 1e-12 {
-            (10.0 * (self.input_power / self.output_power).log10())
-                .clamp(-self.limit_db, self.limit_db)
+            (10.0 * (self.input_power / self.output_power).log10()).clamp(-self.limit_db, self.limit_db)
         } else {
             self.correction_db
         };
-        let alpha = if enabled {
-            self.match_alpha
-        } else {
-            self.off_alpha
-        };
+        let alpha = if enabled { self.match_alpha } else { self.off_alpha };
         self.correction_db += (target - self.correction_db) * alpha;
         if self.correction_db.abs() < 1e-12 {
             self.correction_db = 0.0;

@@ -141,11 +141,7 @@ fn the_generated_table_carries_the_pins() {
 #[test]
 fn the_generated_identity_maps_onto_the_plugin_pins() {
     let ids_of = |controller: Option<&str>| Ids {
-        vst3: Some(Vst3Ids {
-            class_id: "A1B2C3D4E5F60718293A4B5C6D7E8F90".into(),
-            controller_class_id: controller.map(str::to_string),
-            ..Vst3Ids::default()
-        }),
+        vst3: Some(Vst3Ids { class_id: "A1B2C3D4E5F60718293A4B5C6D7E8F90".into(), controller_class_id: controller.map(str::to_string), ..Vst3Ids::default() }),
         au: Some(AuIds { component_type: "aumf".into(), subtype: "OldF".into(), manufacturer: "Acme".into(), ..AuIds::default() }),
         aax: Some(AaxIds { manufacturer: "Acme".into(), product: "OldF".into(), plugin_ids: vec!["OldM".into(), "OldS".into()], found_in: "page-table".into() }),
         clap: None,

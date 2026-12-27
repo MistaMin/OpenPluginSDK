@@ -149,11 +149,7 @@ impl TapeHysteresis {
 
     fn update(&mut self) {
         self.k = 0.3 + 1.7 * self.width;
-        self.dc_a = if self.dc_hz > 0.0 {
-            (-2.0 * PI * self.dc_hz / self.sample_rate).exp()
-        } else {
-            0.0
-        };
+        self.dc_a = if self.dc_hz > 0.0 { (-2.0 * PI * self.dc_hz / self.sample_rate).exp() } else { 0.0 };
     }
 
     /// Sets the (possibly oversampled) rate.

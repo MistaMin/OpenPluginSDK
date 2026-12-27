@@ -36,10 +36,7 @@ pub struct DelayLine {
 impl DelayLine {
     /// `max_delay` is the largest delay, in samples, that `process_sample` will honour.
     pub fn new(max_delay: usize) -> Self {
-        Self {
-            buf: vec![0.0; max_delay.max(1)],
-            write: 0,
-        }
+        Self { buf: vec![0.0; max_delay.max(1)], write: 0 }
     }
 
     /// The largest delay in samples (at least 1).

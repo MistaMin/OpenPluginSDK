@@ -27,10 +27,7 @@ mod string_tests {
     #[test]
     fn settings_string() {
         let s = crate::spectrum_draw::SpectrumSettings::default();
-        assert_eq!(
-            s.to_string(),
-            "1,3,standard,1,3,24,0.85,1,ff8fe0c0,ffff3b4a,ffff9a1f,ffffe23a,ff5be85a,ff35e0d0,ff3f8ff0,ffc05cff,0,0"
-        );
+        assert_eq!(s.to_string(), "1,3,standard,1,3,24,0.85,1,ff8fe0c0,ffff3b4a,ffff9a1f,ffffe23a,ff5be85a,ff35e0d0,ff3f8ff0,ffc05cff,0,0");
     }
 }
 pub mod meters;

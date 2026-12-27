@@ -11,11 +11,7 @@
 /// a rate the format bridges accept is the rate the DSP uses.
 pub fn effective_rate(sample_rate: f32) -> f32 {
     use openplugin_core::{MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
-    if sample_rate.is_finite() {
-        sample_rate.clamp(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE)
-    } else {
-        48_000.0
-    }
+    if sample_rate.is_finite() { sample_rate.clamp(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE) } else { 48_000.0 }
 }
 
 /// A checked host rate and oversampling factor, from [`plan_rate`].
@@ -72,11 +68,7 @@ pub fn plan_rate(host_hz: u32, factor: u32) -> Result<RatePlan, RateError> {
         return Err(RateError::UnsupportedFactor);
     }
     let internal_hz = host_hz.checked_mul(factor).ok_or(RateError::Overflow)?;
-    Ok(RatePlan {
-        host_hz,
-        factor,
-        internal_hz,
-    })
+    Ok(RatePlan { host_hz, factor, internal_hz })
 }
 
 #[cfg(test)]

@@ -22,6 +22,7 @@ A pure-Rust audio plugin SDK targeting CLAP, LV2, VST3, Audio Unit, and AAX.
 - `cargo run -p op-docgen -- check` (docs drift, token budgets, API completeness, links, crate headers)
 - `cargo test -p example-recipes` and `cargo test --doc -p example-recipes`
 - `cargo test --workspace --no-fail-fast`
+- `cargo fmt --all --check` (settings in `rustfmt.toml`)
 - `cargo +1.100.0 clippy --workspace --all-targets -- -D warnings`
 - `cargo +1.85.0 check --workspace`
 - After touching `native/`: build the shell and run `ctest` ([docs/BUILD.md](docs/BUILD.md)).

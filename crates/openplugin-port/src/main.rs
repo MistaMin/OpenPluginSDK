@@ -432,8 +432,7 @@ fn run_licenses(args: &[String]) -> ExitCode {
     let (Some(manifest), Some(out)) = (manifest, out) else {
         return usage("licenses needs --manifest-path <Cargo.toml> and --out <file>");
     };
-    let written = licenses::collect(&manifest, &features, &allow)
-        .and_then(|text| std::fs::write(&out, text).map_err(|e| format!("cannot write {}: {e}", out.display())));
+    let written = licenses::collect(&manifest, &features, &allow).and_then(|text| std::fs::write(&out, text).map_err(|e| format!("cannot write {}: {e}", out.display())));
     match written {
         Ok(()) => {
             print!("wrote {}\n{}", out.display(), licenses::NOT_COVERED);

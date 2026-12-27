@@ -186,7 +186,11 @@ fn int_obj(v: u64) -> Vec<u8> {
 }
 
 fn marker(hi: u8, n: usize) -> Vec<u8> {
-    if n < 15 { vec![(hi << 4) | n as u8] } else { [&[(hi << 4) | 0xF][..], &int_obj(n as u64)].concat() }
+    if n < 15 {
+        vec![(hi << 4) | n as u8]
+    } else {
+        [&[(hi << 4) | 0xF][..], &int_obj(n as u64)].concat()
+    }
 }
 
 fn s(text: &str) -> Obj {
@@ -420,7 +424,12 @@ fn key_value_records_both_byte_orders() {
         let gain: [u8; 4] = if big { (-3.0f32).to_be_bytes() } else { (-3.0f32).to_le_bytes() };
         let mode: [u8; 4] = if big { 2u32.to_be_bytes() } else { 2u32.to_le_bytes() };
         let blob = kv_blob(&[("gain", &gain), ("mode", &mode), ("name", b"Init")], big, true);
-        let layout = Layout { endian: if big { Endian::Big } else { Endian::Little }, key_len: LenWidth::U32, value_len: LenWidth::U32, count: Some(LenWidth::U32) };
+        let layout = Layout {
+            endian: if big { Endian::Big } else { Endian::Little },
+            key_len: LenWidth::U32,
+            value_len: LenWidth::U32,
+            count: Some(LenWidth::U32),
+        };
         let p = kv::read_pairs(&blob, &layout, &Limits::default()).expect("pairs");
         assert_eq!(p.entries.len(), 3);
         assert_eq!(p.f32("gain"), Some(-3.0));
@@ -530,7 +539,11 @@ fn mutated_documents_never_panic() {
         seed ^= seed << 17;
         seed
     };
-    let corpus: Vec<(&str, Vec<u8>)> = vec![("xml", GOOD_XML.as_bytes().to_vec()), ("bplist", good_bplist()), ("xml plist", br#"<plist><dict><key>a</key><array><integer>1</integer></array></dict></plist>"#.to_vec())];
+    let corpus: Vec<(&str, Vec<u8>)> = vec![
+        ("xml", GOOD_XML.as_bytes().to_vec()),
+        ("bplist", good_bplist()),
+        ("xml plist", br#"<plist><dict><key>a</key><array><integer>1</integer></array></dict></plist>"#.to_vec()),
+    ];
     let limits = Limits { max_total: 16 << 20, ..Limits::default() };
     for (name, base) in &corpus {
         for _ in 0..20_000 {

@@ -21,13 +21,22 @@ type CGFloat = f32;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct CGPoint { x: CGFloat, y: CGFloat }
+struct CGPoint {
+    x: CGFloat,
+    y: CGFloat,
+}
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct CGSize { w: CGFloat, h: CGFloat }
+struct CGSize {
+    w: CGFloat,
+    h: CGFloat,
+}
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct CGRect { origin: CGPoint, size: CGSize }
+struct CGRect {
+    origin: CGPoint,
+    size: CGSize,
+}
 
 #[cfg(target_pointer_width = "64")]
 const RECT_ENC: &[u8] = b"{CGRect={CGPoint=dd}{CGSize=dd}}\0";
@@ -55,7 +64,19 @@ extern "C" {
     fn CGColorSpaceRelease(cs: *mut c_void);
     fn CGDataProviderCreateWithData(info: *mut c_void, data: *const c_void, size: usize, release: *const c_void) -> *mut c_void;
     fn CGDataProviderRelease(p: *mut c_void);
-    fn CGImageCreate(w: usize, h: usize, bpc: usize, bpp: usize, bpr: usize, cs: *mut c_void, info: u32, provider: *mut c_void, decode: *const CGFloat, interp: u8, intent: i32) -> *mut c_void;
+    fn CGImageCreate(
+        w: usize,
+        h: usize,
+        bpc: usize,
+        bpp: usize,
+        bpr: usize,
+        cs: *mut c_void,
+        info: u32,
+        provider: *mut c_void,
+        decode: *const CGFloat,
+        interp: u8,
+        intent: i32,
+    ) -> *mut c_void;
     fn CGImageRelease(i: *mut c_void);
     fn CGContextDrawImage(ctx: *mut c_void, rect: CGRect, img: *mut c_void);
     fn CGContextSaveGState(ctx: *mut c_void);
@@ -64,8 +85,12 @@ extern "C" {
     fn CGContextScaleCTM(ctx: *mut c_void, sx: CGFloat, sy: CGFloat);
 }
 
-fn sel(name: &[u8]) -> Sel { unsafe { sel_registerName(name.as_ptr() as *const c_char) } }
-fn class(name: &[u8]) -> Class { unsafe { objc_getClass(name.as_ptr() as *const c_char) } }
+fn sel(name: &[u8]) -> Sel {
+    unsafe { sel_registerName(name.as_ptr() as *const c_char) }
+}
+fn class(name: &[u8]) -> Class {
+    unsafe { objc_getClass(name.as_ptr() as *const c_char) }
+}
 
 /// `send!(Ret, receiver, b"selector:\0", ArgType = value, ...)`
 macro_rules! send {
@@ -102,7 +127,11 @@ static mut CORE: *mut Core = null_mut();
 
 unsafe fn core<'a>() -> Option<&'a mut Core> {
     let p = CORE;
-    if p.is_null() { None } else { Some(&mut *p) }
+    if p.is_null() {
+        None
+    } else {
+        Some(&mut *p)
+    }
 }
 
 unsafe fn backing_scale(view: Id) -> f32 {
@@ -111,7 +140,9 @@ unsafe fn backing_scale(view: Id) -> f32 {
         let win = send!(Id, view, b"window\0");
         if !win.is_null() && send!(i8, win, b"respondsToSelector:\0", Sel = sel(b"backingScaleFactor\0")) != 0 {
             let s = send!(f64, win, b"backingScaleFactor\0");
-            if s >= 1.0 { return s as f32; }
+            if s >= 1.0 {
+                return s as f32;
+            }
         }
     }
     let _ = view;
@@ -121,17 +152,24 @@ unsafe fn backing_scale(view: Id) -> f32 {
 unsafe fn sync_size(view: Id) -> (CGRect, f32) {
     let b = send_rect(view, b"bounds\0");
     let scale = backing_scale(view);
-    if let Some(c) = core() { c.resize(b.size.w as f32, b.size.h as f32, scale); }
+    if let Some(c) = core() {
+        c.resize(b.size.w as f32, b.size.h as f32, scale);
+    }
     (b, scale)
 }
 
 extern "C" fn draw_rect(this: Id, _cmd: Sel, _dirty: CGRect) {
     unsafe {
         let (bounds, _) = sync_size(this);
-        let c = match core() { Some(c) => c, None => return };
+        let c = match core() {
+            Some(c) => c,
+            None => return,
+        };
         let fb = c.render();
         let ctx_obj = send!(Id, class(b"NSGraphicsContext\0") as Id, b"currentContext\0");
-        if ctx_obj.is_null() { return; }
+        if ctx_obj.is_null() {
+            return;
+        }
         let ctx = send!(*mut c_void, ctx_obj, b"graphicsPort\0");
         let cs = CGColorSpaceCreateDeviceRGB();
         let provider = CGDataProviderCreateWithData(null_mut(), fb.pixels.as_ptr() as *const c_void, fb.pixels.len() * 4, std::ptr::null());
@@ -161,12 +199,20 @@ unsafe fn mouse_event(this: Id, event: Id, kind: u8) {
             1 => Event::MouseDown { x, y },
             _ => Event::MouseUp { x, y },
         };
-        if c.event(e) { send!((), this, b"setNeedsDisplay:\0", i8 = 1); }
+        if c.event(e) {
+            send!((), this, b"setNeedsDisplay:\0", i8 = 1);
+        }
     }
 }
-extern "C" fn mouse_moved(this: Id, _c: Sel, e: Id) { unsafe { mouse_event(this, e, 0) } }
-extern "C" fn mouse_down(this: Id, _c: Sel, e: Id) { unsafe { mouse_event(this, e, 1) } }
-extern "C" fn mouse_up(this: Id, _c: Sel, e: Id) { unsafe { mouse_event(this, e, 2) } }
+extern "C" fn mouse_moved(this: Id, _c: Sel, e: Id) {
+    unsafe { mouse_event(this, e, 0) }
+}
+extern "C" fn mouse_down(this: Id, _c: Sel, e: Id) {
+    unsafe { mouse_event(this, e, 1) }
+}
+extern "C" fn mouse_up(this: Id, _c: Sel, e: Id) {
+    unsafe { mouse_event(this, e, 2) }
+}
 /// `scrollWheel:` deltaY is positive when content moves down. The shell's `dy` is the reverse.
 extern "C" fn scroll_wheel(this: Id, _c: Sel, e: Id) {
     unsafe {
@@ -175,7 +221,9 @@ extern "C" fn scroll_wheel(this: Id, _c: Sel, e: Id) {
         let h = send_rect(this, b"bounds\0").size.h;
         if let Some(c) = core() {
             let ev = Event::MouseWheel { x: p.x as f32, y: (h - p.y) as f32, dy: -dy as f32 };
-            if c.event(ev) { send!((), this, b"setNeedsDisplay:\0", i8 = 1); }
+            if c.event(ev) {
+                send!((), this, b"setNeedsDisplay:\0", i8 = 1);
+            }
         }
     }
 }
@@ -195,22 +243,36 @@ extern "C" fn key_down(this: Id, _c: Sel, e: Id) {
             _ => return,
         };
         if let Some(c) = core() {
-            if c.event(Event::Key { key, shift }) { send!((), this, b"setNeedsDisplay:\0", i8 = 1); }
+            if c.event(Event::Key { key, shift }) {
+                send!((), this, b"setNeedsDisplay:\0", i8 = 1);
+            }
         }
     }
 }
 
-extern "C" fn is_flipped(_this: Id, _c: Sel) -> i8 { 1 }
-extern "C" fn yes_responder(_this: Id, _c: Sel) -> i8 { 1 }
-extern "C" fn terminate_after_last(_this: Id, _c: Sel, _app: Id) -> i8 { 1 }
+extern "C" fn is_flipped(_this: Id, _c: Sel) -> i8 {
+    1
+}
+extern "C" fn yes_responder(_this: Id, _c: Sel) -> i8 {
+    1
+}
+extern "C" fn terminate_after_last(_this: Id, _c: Sel, _app: Id) -> i8 {
+    1
+}
 extern "C" fn window_will_close(_this: Id, _c: Sel, _n: Id) {
-    unsafe { CORE = null_mut(); }
+    unsafe {
+        CORE = null_mut();
+    }
 }
 extern "C" fn tick(this: Id, _c: Sel, _timer: Id) {
     unsafe {
         if let Some(c) = core() {
-            if let Some(code) = c.smoke_result() { std::process::exit(code); }
-            if c.tick() { send!((), this, b"setNeedsDisplay:\0", i8 = 1); }
+            if let Some(code) = c.smoke_result() {
+                std::process::exit(code);
+            }
+            if c.tick() {
+                send!((), this, b"setNeedsDisplay:\0", i8 = 1);
+            }
         }
     }
 }
@@ -249,8 +311,14 @@ pub(crate) fn run(mut core_state: Core) -> i32 {
         let bar_item = send!(Id, send!(Id, class(b"NSMenuItem\0") as Id, b"alloc\0"), b"init\0");
         send!((), bar, b"addItem:\0", Id = bar_item);
         let app_menu = send!(Id, send!(Id, class(b"NSMenu\0") as Id, b"alloc\0"), b"init\0");
-        let quit = send!(Id, send!(Id, class(b"NSMenuItem\0") as Id, b"alloc\0"), b"initWithTitle:action:keyEquivalent:\0",
-            Id = nsstring("Quit"), Sel = sel(b"terminate:\0"), Id = nsstring("q"));
+        let quit = send!(
+            Id,
+            send!(Id, class(b"NSMenuItem\0") as Id, b"alloc\0"),
+            b"initWithTitle:action:keyEquivalent:\0",
+            Id = nsstring("Quit"),
+            Sel = sel(b"terminate:\0"),
+            Id = nsstring("q")
+        );
         send!((), app_menu, b"addItem:\0", Id = quit);
         send!((), bar_item, b"setSubmenu:\0", Id = app_menu);
         send!((), app, b"setMainMenu:\0", Id = bar);
@@ -263,8 +331,15 @@ pub(crate) fn run(mut core_state: Core) -> i32 {
         let cls = make_view_class();
         let view = send!(Id, send!(Id, cls as Id, b"alloc\0"), b"initWithFrame:\0", CGRect = frame);
         // titled | closable | miniaturizable | resizable, buffered backing.
-        let window = send!(Id, send!(Id, class(b"NSWindow\0") as Id, b"alloc\0"), b"initWithContentRect:styleMask:backing:defer:\0",
-            CGRect = frame, usize = 15, usize = 2, i8 = 0);
+        let window = send!(
+            Id,
+            send!(Id, class(b"NSWindow\0") as Id, b"alloc\0"),
+            b"initWithContentRect:styleMask:backing:defer:\0",
+            CGRect = frame,
+            usize = 15,
+            usize = 2,
+            i8 = 0
+        );
         if window.is_null() || view.is_null() {
             CORE = null_mut();
             eprintln!("goodlookindri-shell: could not create the window");
@@ -279,8 +354,16 @@ pub(crate) fn run(mut core_state: Core) -> i32 {
         send!((), window, b"makeFirstResponder:\0", Id = view);
         send!((), app, b"setDelegate:\0", Id = view);
         send!((), app, b"activateIgnoringOtherApps:\0", i8 = 1);
-        send!(Id, class(b"NSTimer\0") as Id, b"scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:\0",
-            f64 = 0.016, Id = view, Sel = sel(b"tick:\0"), Id = null_mut(), i8 = 1);
+        send!(
+            Id,
+            class(b"NSTimer\0") as Id,
+            b"scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:\0",
+            f64 = 0.016,
+            Id = view,
+            Sel = sel(b"tick:\0"),
+            Id = null_mut(),
+            i8 = 1
+        );
 
         send!((), app, b"run\0");
         send!((), pool, b"drain\0");

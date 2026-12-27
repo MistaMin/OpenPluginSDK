@@ -301,20 +301,8 @@ impl Sizes {
 
     fn tuning(&self, p: DeclickParams) -> Tuning {
         match p.mode {
-            DeclickMode::Clicks => Tuning {
-                threshold: 9.5 - 5.0 * p.sensitivity,
-                max_gap: self.at(96.0),
-                guard: self.at(2.0),
-                merge: self.at(8.0),
-                rounds: 2,
-            },
-            DeclickMode::Crackle => Tuning {
-                threshold: 5.7 - 2.0 * p.sensitivity,
-                max_gap: self.at(24.0),
-                guard: self.at(1.0),
-                merge: self.at(3.0),
-                rounds: 3,
-            },
+            DeclickMode::Clicks => Tuning { threshold: 9.5 - 5.0 * p.sensitivity, max_gap: self.at(96.0), guard: self.at(2.0), merge: self.at(8.0), rounds: 2 },
+            DeclickMode::Crackle => Tuning { threshold: 5.7 - 2.0 * p.sensitivity, max_gap: self.at(24.0), guard: self.at(1.0), merge: self.at(3.0), rounds: 3 },
         }
     }
 }
@@ -440,11 +428,7 @@ impl Declick {
     /// Applies parameters: mode and sensitivity from the next step on, the
     /// monitor at once, over 5 ms. Realtime-safe.
     pub fn set_params(&mut self, p: DeclickParams) {
-        let sensitivity = if p.sensitivity.is_finite() {
-            p.sensitivity.clamp(0.0, 1.0)
-        } else {
-            self.params.sensitivity
-        };
+        let sensitivity = if p.sensitivity.is_finite() { p.sensitivity.clamp(0.0, 1.0) } else { self.params.sensitivity };
         self.params = DeclickParams { sensitivity, ..p };
     }
 
@@ -511,8 +495,7 @@ impl Declick {
                             diff.clamp(f64::from(-f32::MAX), f64::from(f32::MAX)) as f32
                         }
                     } else {
-                        let val = f64::from(fixed) * f64::from(1.0 - monitor)
-                            + (f64::from(raw) - f64::from(fixed)) * f64::from(monitor);
+                        let val = f64::from(fixed) * f64::from(1.0 - monitor) + (f64::from(raw) - f64::from(fixed)) * f64::from(monitor);
                         val.clamp(f64::from(-f32::MAX), f64::from(f32::MAX)) as f32
                     };
                     *o = flush_f32(mixed);
@@ -593,11 +576,7 @@ impl Declick {
                 }
                 fit_chunk(&c.work, &mut c.ar, sub, round, self.sizes, s);
             } else {
-                let edge_thr = if round > 0 && self.tuning.max_gap > self.sizes.at(24.0) {
-                    self.tuning.threshold
-                } else {
-                    0.0
-                };
+                let edge_thr = if round > 0 && self.tuning.max_gap > self.sizes.at(24.0) { self.tuning.threshold } else { 0.0 };
                 score_chunk(c, &self.kernels, self.sizes, sub - FIT_CHUNKS, edge_thr, s);
             }
         } else {
@@ -771,11 +750,7 @@ fn flush_f32(x: f32) -> f32 {
 }
 
 fn glide(value: f32, target: f32, step: f32) -> f32 {
-    if value < target {
-        (value + step).min(target)
-    } else {
-        (value - step).max(target)
-    }
+    if value < target { (value + step).min(target) } else { (value - step).max(target) }
 }
 
 fn median(values: &mut [f32]) -> f32 {
@@ -951,16 +926,8 @@ fn score_chunk(c: &mut Channel, kernels: &Kernels, sizes: Sizes, sub: usize, edg
         3 => kernels.fir(&mut s.forward[order + mid_fir..], &x[mid_fir..], &s.taps_reversed),
         4 => kernels.fir(&mut s.backward[..mid_fir], &x[..mid_fir + order], &s.taps),
         5 => kernels.fir(&mut s.backward[mid_fir..n_fir], &x[mid_fir..], &s.taps),
-        6 => kernels.fir(
-            &mut s.matched[order..order + mid_match],
-            &s.forward[order..order + mid_match + order],
-            &s.taps,
-        ),
-        7 => kernels.fir(
-            &mut s.matched[order + mid_match..block - order],
-            &s.forward[order + mid_match..],
-            &s.taps,
-        ),
+        6 => kernels.fir(&mut s.matched[order..order + mid_match], &s.forward[order..order + mid_match + order], &s.taps),
+        7 => kernels.fir(&mut s.matched[order + mid_match..block - order], &s.forward[order + mid_match..], &s.taps),
         8 => {
             for (j, errors) in s.forward[order..].chunks(segment).enumerate() {
                 let select = &mut s.select[..errors.len()];
@@ -1112,14 +1079,7 @@ fn score_edges(level: &[f32], sizes: Sizes, threshold: f32, s: &mut Scratch) {
 /// Turns the scores over `threshold` into events: widens by guard and faint
 /// edges, joins nearby runs, and rejects events whose core exceeds `max_gap`
 /// or marks an onset.
-fn mark(
-    range: std::ops::Range<usize>,
-    threshold: f32,
-    tuning: &Tuning,
-    channels: &[Channel],
-    sizes: Sizes,
-    s: &mut Scratch,
-) {
+fn mark(range: std::ops::Range<usize>, threshold: f32, tuning: &Tuning, channels: &[Channel], sizes: Sizes, s: &mut Scratch) {
     s.found.fill(false);
     for n in range.clone() {
         if s.score[n] > threshold {
@@ -1180,13 +1140,7 @@ fn mark(
 }
 
 /// Flags exact-zero and 16-bit-dithered muted dropouts with audio on both sides.
-fn mark_dropouts(
-    range: std::ops::Range<usize>,
-    max_gap: usize,
-    channels: &[Channel],
-    sizes: Sizes,
-    found: &mut [bool],
-) {
+fn mark_dropouts(range: std::ops::Range<usize>, max_gap: usize, channels: &[Channel], sizes: Sizes, found: &mut [bool]) {
     let shortest_zero = sizes.at(3.0).max(3);
     let shortest_dither = sizes.at(4.0).max(4);
     let loud = |c: &Channel, segment: usize| c.level.get(segment).is_some_and(|l| *l > DROPOUT_LEVEL);
@@ -1210,11 +1164,7 @@ fn mark_dropouts(
                 let right = x.get(n..(n + 2).min(x.len())).map_or(0.0, |sl| sl.iter().fold(0.0_f32, |m, v| m.max(v.abs())));
                 len >= shortest_dither && left > DROPOUT_SHOULDER && right > DROPOUT_SHOULDER
             };
-            if len <= max_gap
-                && shoulder_ok
-                && loud(c, (start / sizes.segment).saturating_sub(1))
-                && loud(c, n / sizes.segment + 1)
-            {
+            if len <= max_gap && shoulder_ok && loud(c, (start / sizes.segment).saturating_sub(1)) && loud(c, n / sizes.segment + 1) {
                 found[start..n].fill(true);
             }
             n = n.max(start + 1);
@@ -1599,9 +1549,7 @@ mod tests {
         for &rate in &[8_000.0f32, 44_100.0, 48_000.0, 96_000.0, 120_000.0, 192_000.0, 705_600.0] {
             let sizes = Sizes::new(rate);
             let n = sizes.block;
-            let x: Vec<f64> = (0..n)
-                .map(|_| (next_u64(&mut state) >> 11) as f64 / (1u64 << 53) as f64 - 0.5)
-                .collect();
+            let x: Vec<f64> = (0..n).map(|_| (next_u64(&mut state) >> 11) as f64 / (1u64 << 53) as f64 - 0.5).collect();
             let lags = sizes.order + 1;
             let mut lag = 0;
             while lag + 4 <= lags {
@@ -1643,13 +1591,7 @@ mod tests {
             .collect()
     }
 
-    fn compare_skip_with_plain(
-        config: DeclickConfig,
-        initial: DeclickParams,
-        blocks: &[Vec<Vec<f32>>],
-        resets: &[usize],
-        changes: &[(usize, DeclickParams)],
-    ) {
+    fn compare_skip_with_plain(config: DeclickConfig, initial: DeclickParams, blocks: &[Vec<Vec<f32>>], resets: &[usize], changes: &[(usize, DeclickParams)]) {
         let mut fast = Declick::new(config);
         let mut plain = Declick::new(config);
         fast.set_params(initial);
@@ -1719,13 +1661,7 @@ mod tests {
                 silence.clone(),
                 music,
             ];
-            compare_skip_with_plain(
-                DeclickConfig::new(rate, channels),
-                clicks,
-                &blocks,
-                &[2, 8],
-                &[(6, crackle), (9, clicks)],
-            );
+            compare_skip_with_plain(DeclickConfig::new(rate, channels), clicks, &blocks, &[2, 8], &[(6, crackle), (9, clicks)]);
         }
     }
 
@@ -1758,4 +1694,3 @@ mod tests {
         assert_eq!(median(&mut special).to_bits(), median_total_cmp(&mut plain).to_bits());
     }
 }
-

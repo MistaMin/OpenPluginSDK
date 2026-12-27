@@ -2,9 +2,7 @@
 //! cents, time stretch pitch and duration, phase locking against the plain
 //! vocoder, transient smearing on a click train, latency.
 
-use openplugin_dsp::{
-    PitchShifter, TimeStretch, VocoderConfig, WindowKind,
-};
+use openplugin_dsp::{PitchShifter, TimeStretch, VocoderConfig, WindowKind};
 use rustfft::num_complex::Complex;
 use rustfft::FftPlanner;
 use std::f64::consts::PI;
@@ -29,9 +27,7 @@ fn spectrum(x: &[f32]) -> Vec<f64> {
     let n = x.len();
     let m = (n * 8).next_power_of_two();
     let w = WindowKind::Hann.to_vec(n, true);
-    let mut buf: Vec<Complex<f64>> = (0..m)
-        .map(|i| if i < n { Complex::new(f64::from(x[i]) * f64::from(w[i]), 0.0) } else { Complex::new(0.0, 0.0) })
-        .collect();
+    let mut buf: Vec<Complex<f64>> = (0..m).map(|i| if i < n { Complex::new(f64::from(x[i]) * f64::from(w[i]), 0.0) } else { Complex::new(0.0, 0.0) }).collect();
     FftPlanner::<f64>::new().plan_fft_forward(m).process(&mut buf);
     buf[..m / 2].iter().map(|c| c.norm()).collect()
 }

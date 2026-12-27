@@ -70,15 +70,8 @@ const fn same(layout: SpeakerLayout) -> IoConfig {
 // One parameter: the VST3 shell refuses a library without any.
 static PARAMS: [ParamInfo; 1] = [ParamInfo::new("spare", "Spare", 0.0, 1.0, 0.0, Unit::Toggle)];
 
-pub static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.test.role-tags",
-    "Role Tags",
-    "OpenGrid",
-    "1.0.0",
-    Category::Utility,
-    &PARAMS,
-)
-.with_url("https://github.com/MistaMin/OpenPluginSDK");
+pub static INFO: PluginInfo =
+    PluginInfo::new("com.opengrid.test.role-tags", "Role Tags", "OpenGrid", "1.0.0", Category::Utility, &PARAMS).with_url("https://github.com/MistaMin/OpenPluginSDK");
 
 pub struct RoleTags {
     layout: IoConfig,

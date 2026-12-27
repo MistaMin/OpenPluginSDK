@@ -91,7 +91,9 @@ fn widgets_frame_matches_golden() {
     assert!(
         (far as f64) / (total as f64) < 0.001,
         "{} of {} channel values differ by more than 3 (worst {}); rerun with GLDRI_UPDATE_GOLDEN=1 if the change is intended",
-        far, total, worst
+        far,
+        total,
+        worst
     );
 }
 

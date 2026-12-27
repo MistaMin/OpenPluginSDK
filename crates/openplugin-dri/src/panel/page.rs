@@ -70,12 +70,7 @@ impl Cell {
     /// The control without the name above it. The rest of the cell for a control without one.
     pub fn body(&self) -> Rect {
         match self.kind {
-            Kind::Segments(_) | Kind::Field { .. } => Rect::new(
-                self.rect.x,
-                self.rect.y + NAME,
-                self.rect.w,
-                self.rect.h - NAME,
-            ),
+            Kind::Segments(_) | Kind::Field { .. } => Rect::new(self.rect.x, self.rect.y + NAME, self.rect.w, self.rect.h - NAME),
             _ => self.rect,
         }
     }
@@ -93,46 +88,28 @@ fn fit(name: &str, size: f32, room: f32) -> String {
     }
     record::note(Finding {
         kind: FindingKind::TextCut,
-        text: format!(
-            "\"{name}\" is cut off: it needs {:.0} points and has {room:.0}. Use a shorter name, or give it more room.",
-            needs.ceil()
-        ),
+        text: format!("\"{name}\" is cut off: it needs {:.0} points and has {room:.0}. Use a shorter name, or give it more room.", needs.ceil()),
         at: None,
     });
     text::ellipsize(name, size, room)
 }
 
 fn widest(texts: impl IntoIterator<Item = String>, size: f32) -> f32 {
-    texts
-        .into_iter()
-        .map(|t| text::width(&t, size))
-        .fold(0.0, f32::max)
+    texts.into_iter().map(|t| text::width(&t, size)).fold(0.0, f32::max)
 }
 
 /// Value texts over the whole range, the default included.
 fn samples(info: &ParamInfo) -> Vec<String> {
-    (0..=8)
-        .map(|i| info.from_normalized(i as f32 / 8.0))
-        .chain([info.default])
-        .map(|v| info.format(v))
-        .collect()
+    (0..=8).map(|i| info.from_normalized(i as f32 / 8.0)).chain([info.default]).map(|v| info.format(v)).collect()
 }
 
 fn is_bypass(info: &ParamInfo) -> bool {
-    info.unit == Unit::Toggle
-        && info.flags.contains(ParamFlags::BYPASS)
-        && !info.flags.contains(ParamFlags::READ_ONLY)
-        && !info.flags.contains(ParamFlags::MOMENTARY)
+    info.unit == Unit::Toggle && info.flags.contains(ParamFlags::BYPASS) && !info.flags.contains(ParamFlags::READ_ONLY) && !info.flags.contains(ParamFlags::MOMENTARY)
 }
 
 /// The control for a parameter, at 0, 0. `knob` is the cell a knob gets here.
 fn cell(info: &ParamInfo, param: usize, knob: (f32, f32)) -> Cell {
-    let made = |kind, label, w: f32, h| Cell {
-        param: Some(param),
-        kind,
-        label,
-        rect: Rect::new(0.0, 0.0, w, h),
-    };
+    let made = |kind, label, w: f32, h| Cell { param: Some(param), kind, label, rect: Rect::new(0.0, 0.0, w, h) };
     let above = |kind, w: f32| {
         let label = fit(info.name, LABEL, CHOICE_MAX);
         let w = up4(w.max(text::width(&label, LABEL)));
@@ -155,18 +132,13 @@ fn cell(info: &ParamInfo, param: usize, knob: (f32, f32)) -> Cell {
     if info.unit == Unit::Choice {
         let keys = (info.max - info.min).round().max(0.0) as usize + 1;
         // More keys than this never fit in a row.
-        let names: Vec<String> = (0..keys.min(64))
-            .map(|i| info.format(info.min + i as f32))
-            .collect();
+        let names: Vec<String> = (0..keys.min(64)).map(|i| info.format(info.min + i as f32)).collect();
         let name = widest(names.iter().cloned(), BODY);
         let row = up4(keys as f32 * (name + 16.0));
         return if row <= CHOICE_MAX {
             above(Kind::Segments(names), row)
         } else {
-            above(
-                Kind::Field { arrows: true },
-                (name + 36.0).clamp(96.0, CHOICE_MAX),
-            )
+            above(Kind::Field { arrows: true }, (name + 36.0).clamp(96.0, CHOICE_MAX))
         };
     }
     knob_cell(info, param, knob, KNOB_MAX)
@@ -176,28 +148,14 @@ fn knob_cell(info: &ParamInfo, param: usize, (w, h): (f32, f32), most: f32) -> C
     let size = if h >= KNOB_L.1 { VALUE } else { BODY };
     let label = fit(info.name, LABEL, most - 8.0);
     let text = text::width(&label, LABEL).max(widest(samples(info), size));
-    let from = if info.min < 0.0 && info.max > 0.0 {
-        info.to_normalized(0.0)
-    } else {
-        0.0
-    };
-    Cell {
-        param: Some(param),
-        kind: Kind::Knob { from },
-        label,
-        rect: Rect::new(0.0, 0.0, up4(text + 8.0).clamp(w, most.max(w)), h),
-    }
+    let from = if info.min < 0.0 && info.max > 0.0 { info.to_normalized(0.0) } else { 0.0 };
+    Cell { param: Some(param), kind: Kind::Knob { from }, label, rect: Rect::new(0.0, 0.0, up4(text + 8.0).clamp(w, most.max(w)), h) }
 }
 
 /// A place on the page for an id that the plugin does not have.
 fn missing(id: &str) -> Cell {
     let label = text::ellipsize(&format!("no parameter \"{id}\""), LABEL, CHOICE_MAX - 16.0);
-    Cell {
-        param: None,
-        kind: Kind::Switch,
-        rect: Rect::new(0.0, 0.0, up4(text::width(&label, LABEL) + 16.0), ROW),
-        label,
-    }
+    Cell { param: None, kind: Kind::Switch, rect: Rect::new(0.0, 0.0, up4(text::width(&label, LABEL) + 16.0), ROW), label }
 }
 
 /// What the author asked for, with every id looked up and every parameter in one place.
@@ -219,10 +177,7 @@ pub(super) fn unknown(who: &str, id: &str, params: &[ParamInfo]) -> Finding {
     let ids: Vec<&str> = params.iter().map(|p| p.id).collect();
     Finding {
         kind: FindingKind::BadId,
-        text: format!(
-            "{who} \"{id}\", but the plugin has no such parameter. Its ids are: {}.",
-            ids.join(", ")
-        ),
+        text: format!("{who} \"{id}\", but the plugin has no such parameter. Its ids are: {}.", ids.join(", ")),
         at: None,
     }
 }
@@ -246,22 +201,14 @@ impl Content {
                 let id = params[at].id;
                 let text = format!("\"{id}\" is used twice: {first} and {place}. Remove one.");
                 log::warn!("{text}");
-                record::note(Finding {
-                    kind: FindingKind::BadId,
-                    text,
-                    at: None,
-                });
+                record::note(Finding { kind: FindingKind::BadId, text, at: None });
                 return false;
             }
             used.push((at, place));
             true
         };
 
-        let hidden: Vec<usize> = panel
-            .hidden
-            .iter()
-            .filter_map(|id| find(id, "Panel::hide names"))
-            .collect();
+        let hidden: Vec<usize> = panel.hidden.iter().filter_map(|id| find(id, "Panel::hide names")).collect();
         for &i in &hidden {
             record::hidden(params[i].id);
         }
@@ -333,11 +280,7 @@ impl Content {
             sections,
             left,
             right,
-            graphs: panel
-                .graphs
-                .iter()
-                .map(|g| matches!(g.kind, GraphKind::Transfer))
-                .collect(),
+            graphs: panel.graphs.iter().map(|g| matches!(g.kind, GraphKind::Transfer)).collect(),
         }
     }
 }
@@ -367,24 +310,15 @@ impl Grid {
     fn new(title: &str, cells: &[Cell], rows: usize) -> Self {
         let n = cells.len().div_ceil(rows.max(1)).max(1);
         let fold = |cells: &mut dyn Iterator<Item = f32>| cells.fold(0.0, f32::max);
-        let cols: Vec<f32> = (0..n)
-            .map(|c| fold(&mut cells.iter().skip(c).step_by(n).map(|x| x.rect.w)))
-            .collect();
+        let cols: Vec<f32> = (0..n).map(|c| fold(&mut cells.iter().skip(c).step_by(n).map(|x| x.rect.w))).collect();
         let knobs = cells.iter().all(Cell::knob_like);
         let gaps: Vec<f32> = (1..n)
             .map(|i| {
                 let pair = cells[i - 1].knob_like() && cells[i].knob_like();
-                if knobs || (n == cells.len() && pair) {
-                    0.0
-                } else {
-                    GAP
-                }
+                if knobs || (n == cells.len() && pair) { 0.0 } else { GAP }
             })
             .collect();
-        let rows: Vec<f32> = cells
-            .chunks(n)
-            .map(|row| fold(&mut row.iter().map(|x| x.rect.h)))
-            .collect();
+        let rows: Vec<f32> = cells.chunks(n).map(|row| fold(&mut row.iter().map(|x| x.rect.h))).collect();
         let inner = cols.iter().sum::<f32>() + gaps.iter().sum::<f32>();
         Self {
             w: inner.max(up4(text::width(title, LABEL))) + 2.0 * PAD,
@@ -397,9 +331,7 @@ impl Grid {
 
     /// One row if it fits, else the fewest rows that do. `None` when a single column is too wide.
     fn fit(title: &str, cells: &[Cell], width: f32) -> Option<Self> {
-        (1..=cells.len())
-            .map(|rows| Self::new(title, cells, rows))
-            .find(|grid| grid.w <= width)
+        (1..=cells.len()).map(|rows| Self::new(title, cells, rows)).find(|grid| grid.w <= width)
     }
 
     /// Puts the cells into the card `r`: columns share the extra width, a control stands in the
@@ -413,9 +345,7 @@ impl Grid {
         let mut y = r.y + STRIP + ((r.h - STRIP - PAD - high) * 0.5).max(0.0).floor();
         for (row, &h) in cells.chunks_mut(n).zip(&self.rows) {
             let k = row.len();
-            let w = self.cols[..k].iter().sum::<f32>()
-                + self.gaps[..k - 1].iter().sum::<f32>()
-                + grow * k as f32;
+            let w = self.cols[..k].iter().sum::<f32>() + self.gaps[..k - 1].iter().sum::<f32>() + grow * k as f32;
             let mut x = r.x + PAD + (inner - w) * 0.5;
             for (i, cell) in row.iter_mut().enumerate() {
                 let col = self.cols[i] + grow;
@@ -499,13 +429,7 @@ type Section = (String, Vec<Cell>);
 impl Try {
     /// `None` when the content does not fit `width`. `beside` puts the graph left of the first
     /// section, whose cells then stand in that many rows.
-    fn new(
-        content: &Content,
-        sections: &[Section],
-        width: f32,
-        beside: Option<usize>,
-        bar: f32,
-    ) -> Option<Self> {
+    fn new(content: &Content, sections: &[Section], width: f32, beside: Option<usize>, bar: f32) -> Option<Self> {
         let meters = content.left.len() + content.right.len();
         let page = 2.0 * MARGIN + (METER_W + GAP) * meters as f32 + width;
         let least = if meters > 0 { METER_H } else { 0.0 };
@@ -526,10 +450,7 @@ impl Try {
             }
         };
         let rest = &sections[usize::from(lead.is_some())..];
-        let grids: Vec<Grid> = rest
-            .iter()
-            .map(|(title, cells)| Grid::fit(title, cells, width))
-            .collect::<Option<_>>()?;
+        let grids: Vec<Grid> = rest.iter().map(|(title, cells)| Grid::fit(title, cells, width)).collect::<Option<_>>()?;
         let rows = flow(&grids.iter().map(|g| g.w).collect::<Vec<_>>(), width);
         let mut strip = 0.0;
         if lead.is_none() && !content.graphs.is_empty() {
@@ -547,15 +468,7 @@ impl Try {
         }
         let high = (high - GAP).max(least);
         let shape = page / (BAR + high + MARGIN);
-        Some(Self {
-            score: (shape / 1.5).ln().abs(),
-            width,
-            high,
-            lead,
-            strip,
-            grids,
-            rows,
-        })
+        Some(Self { score: (shape / 1.5).ln().abs(), width, high, lead, strip, grids, rows })
     }
 }
 
@@ -565,13 +478,7 @@ fn row_height(grids: &[Grid], row: &Range<usize>) -> f32 {
 
 /// Whether section `i` gets large knobs: only the one that leads the page.
 fn leads(sections: &[(String, Vec<Result<usize, String>>)], params: &[ParamInfo]) -> bool {
-    let knobs = |cells: &[Result<usize, String>]| {
-        cells
-            .iter()
-            .flatten()
-            .filter(|&&i| cell(&params[i], i, KNOB_M).knob_like())
-            .count()
-    };
+    let knobs = |cells: &[Result<usize, String>]| cells.iter().flatten().filter(|&&i| cell(&params[i], i, KNOB_M).knob_like()).count();
     let Some(((_, first), rest)) = sections.split_first() else {
         return false;
     };
@@ -598,14 +505,8 @@ impl Page {
             })
             .collect();
 
-        let mut switches: Vec<Cell> = content
-            .bar
-            .iter()
-            .map(|&i| cell(&params[i], i, KNOB_M))
-            .collect();
-        let bar = 2.0 * INDENT
-            + text::width(content.name, TITLE)
-            + switches.iter().map(|c| c.rect.w + 2.0 * GAP).sum::<f32>();
+        let mut switches: Vec<Cell> = content.bar.iter().map(|&i| cell(&params[i], i, KNOB_M)).collect();
+        let bar = 2.0 * INDENT + text::width(content.name, TITLE) + switches.iter().map(|c| c.rect.w + 2.0 * GAP).sum::<f32>();
 
         // The shape nearest to 3:2; of two equal ones the narrower.
         let best = |beside: Option<usize>| {
@@ -618,10 +519,7 @@ impl Page {
             let rows = if sections[0].1.len() <= 4 { 1 } else { 2 };
             (rows..rows + 3).find_map(|rows| best(Some(rows)))
         });
-        let t = tries
-            .flatten()
-            .or_else(|| best(None))
-            .expect("every cell fits the widest centre");
+        let t = tries.flatten().or_else(|| best(None)).expect("every cell fits the widest centre");
 
         let left = MARGIN + (METER_W + GAP) * content.left.len() as f32;
         let meters = content.left.len() + content.right.len();

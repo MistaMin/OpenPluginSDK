@@ -45,11 +45,7 @@ fn menu_size(label: &str) -> (f32, f32) {
 }
 
 fn title_height(label: &str) -> f32 {
-    if label.is_empty() {
-        0.0
-    } else {
-        TITLE
-    }
+    if label.is_empty() { 0.0 } else { TITLE }
 }
 
 /// The item at a place in the menu, in points.

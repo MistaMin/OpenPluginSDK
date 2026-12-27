@@ -88,11 +88,7 @@ fn fdn_rt60_matches_the_setting_at_low_mid_and_high() {
     let rts = [3.0f32, 2.0, 1.0];
     let mut worst = 0.0f64;
     for &fs in &[44_100.0f32, 48_000.0, 96_000.0] {
-        for &(lines, mat, modulation) in &[
-            (8, FdnMatrix::Householder, 0.0f32),
-            (16, FdnMatrix::Hadamard, 0.0),
-            (8, FdnMatrix::Householder, 0.25),
-        ] {
+        for &(lines, mat, modulation) in &[(8, FdnMatrix::Householder, 0.0f32), (16, FdnMatrix::Hadamard, 0.0), (8, FdnMatrix::Householder, 0.25)] {
             let (l, _) = fdn_ir(
                 fs,
                 lines,
@@ -119,7 +115,15 @@ fn fdn_rt60_matches_the_setting_at_low_mid_and_high() {
 fn fdn_rt60_flat_and_inverted_settings() {
     let fs = 48_000.0;
     for rts in [[1.5f32, 1.5, 1.5], [0.8, 2.0, 3.5], [4.0, 1.0, 0.4]] {
-        let (l, _) = fdn_ir(fs, 8, |r| { r.set_modulation(0.0, 1.0); r.set_rt60(rts[0], rts[1], rts[2]) }, 9.0);
+        let (l, _) = fdn_ir(
+            fs,
+            8,
+            |r| {
+                r.set_modulation(0.0, 1.0);
+                r.set_rt60(rts[0], rts[1], rts[2])
+            },
+            9.0,
+        );
         for (centre, want) in [(125.0, rts[0]), (1000.0, rts[1]), (8000.0, rts[2])] {
             let got = measure(&l, fs, centre);
             let err = (got - f64::from(want)) / f64::from(want);
@@ -134,7 +138,16 @@ fn fdn_size_changes_decay_time_not() {
     // Jot's rule: RT60 is independent of the delay lengths.
     let fs = 48_000.0;
     for size in [0.5f32, 2.0] {
-        let (l, _) = fdn_ir(fs, 8, |r| { r.set_modulation(0.0, 1.0); r.set_size(size); r.set_rt60(2.0, 2.0, 2.0) }, 6.0);
+        let (l, _) = fdn_ir(
+            fs,
+            8,
+            |r| {
+                r.set_modulation(0.0, 1.0);
+                r.set_size(size);
+                r.set_rt60(2.0, 2.0, 2.0)
+            },
+            6.0,
+        );
         let got = measure(&l, fs, 1000.0);
         println!("size {size}: {got:.3}");
         assert!((got - 2.0).abs() / 2.0 < 0.10, "size {size}: {got}");
@@ -326,7 +339,15 @@ fn echo_density(x: &[f32], centre: usize, half: usize) -> f64 {
 #[test]
 fn echo_density_grows_to_the_gaussian_value() {
     let fs = 48_000.0;
-    let (l, _) = fdn_ir(fs, 16, |r| { r.set_modulation(0.0, 1.0); r.set_rt60(3.0, 3.0, 3.0) }, 1.5);
+    let (l, _) = fdn_ir(
+        fs,
+        16,
+        |r| {
+            r.set_modulation(0.0, 1.0);
+            r.set_rt60(3.0, 3.0, 3.0)
+        },
+        1.5,
+    );
     let half = (0.01 * fs) as usize;
     let at = |ms: f32| echo_density(&l, (ms * 0.001 * fs) as usize, half);
     let (a, b, c, d) = (at(30.0), at(80.0), at(200.0), at(700.0));

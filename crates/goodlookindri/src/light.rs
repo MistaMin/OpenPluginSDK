@@ -17,7 +17,11 @@ pub struct LightRig {
     pub fill_color: [f32; 3],
 }
 
-impl Default for LightRig { fn default() -> Self { Self::studio() } }
+impl Default for LightRig {
+    fn default() -> Self {
+        Self::studio()
+    }
+}
 
 impl LightRig {
     /// Key 20° left of straight up on screen, 65° above the panel; warm key, cool fill.
@@ -33,13 +37,19 @@ impl LightRig {
     }
 
     /// Elevation above the panel, radians.
-    pub fn elevation(&self) -> f32 { self.key_dir[2].clamp(-1.0, 1.0).asin() }
+    pub fn elevation(&self) -> f32 {
+        self.key_dir[2].clamp(-1.0, 1.0).asin()
+    }
 
     /// Unit on-screen direction toward the light; (0, 0) when it is straight in front.
     pub fn screen_dir(&self) -> Point {
         let [x, y, _] = self.key_dir;
         let l = (x * x + y * y).sqrt();
-        if l < 1e-6 { Point::new(0.0, 0.0) } else { Point::new(x / l, y / l) }
+        if l < 1e-6 {
+            Point::new(0.0, 0.0)
+        } else {
+            Point::new(x / l, y / l)
+        }
     }
 
     /// Where the shadow of something `height` above the panel lands, relative to it: away from
@@ -51,10 +61,14 @@ impl LightRig {
     }
 
     /// Blur for that shadow, for [`crate::scene::Cmd::Shadow`].
-    pub fn shadow_sigma(&self, height: f32) -> f32 { (height * self.softness).max(0.5) }
+    pub fn shadow_sigma(&self, height: f32) -> f32 {
+        (height * self.softness).max(0.5)
+    }
 
     /// Lambert term for a unit normal, 0..1.
-    pub fn diffuse(&self, n: [f32; 3]) -> f32 { dot(n, self.key_dir).max(0.0) }
+    pub fn diffuse(&self, n: [f32; 3]) -> f32 {
+        dot(n, self.key_dir).max(0.0)
+    }
 
     /// Blinn-Phong highlight toward a viewer on +z.
     pub fn specular(&self, n: [f32; 3], shininess: f32) -> f32 {
@@ -72,7 +86,9 @@ impl LightRig {
     }
 }
 
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
 
 #[cfg(test)]
 mod tests {

@@ -2,10 +2,7 @@
 //! floor converges and follows steps, a held tone survives, and each gain rule
 //! is measured on a music-like signal and for musical noise.
 
-use openplugin_dsp::{
-    Complex, GainRule, Identity, NoiseSource, PinkNoise, RepairConfig, RepairParams,
-    SpectralRepair, Stft, StftConfig, WhiteNoise,
-};
+use openplugin_dsp::{Complex, GainRule, Identity, NoiseSource, PinkNoise, RepairConfig, RepairParams, SpectralRepair, Stft, StftConfig, WhiteNoise};
 
 const SR: f32 = 48_000.0;
 const FRAME: usize = 2048;
@@ -46,11 +43,7 @@ fn run(r: &mut SpectralRepair, x: &[f32]) -> Vec<f32> {
 
 fn tracked(p: RepairParams) -> SpectralRepair {
     let mut r = SpectralRepair::new(RepairConfig::new(SR, 1, FRAME)).unwrap();
-    r.set_params(RepairParams {
-        noise_source: NoiseSource::Tracked,
-        decision_directed: true,
-        ..p
-    });
+    r.set_params(RepairParams { noise_source: NoiseSource::Tracked, decision_directed: true, ..p });
     r
 }
 
@@ -63,9 +56,7 @@ fn music(n: usize) -> Vec<f32> {
             let t = i as f64 / SR as f64;
             let chord = ((t / 0.75) as usize) % chords.len();
             let f0 = chords[chord];
-            let harmonics: f64 = (1..=5)
-                .map(|k| (2.0 * std::f64::consts::PI * f0 * k as f64 * t).sin() / k as f64)
-                .sum();
+            let harmonics: f64 = (1..=5).map(|k| (2.0 * std::f64::consts::PI * f0 * k as f64 * t).sin() / k as f64).sum();
             let envelope = 0.6 + 0.4 * (2.0 * std::f64::consts::PI * 0.5 * t).sin();
             (0.2 * envelope * harmonics) as f32
         })
@@ -161,10 +152,7 @@ fn tracked_follows_a_10_db_noise_step() {
     let before = reduction(&noise, &y, 1.0, 2.0);
     let after = reduction(&noise, &y, 7.0, 8.0);
     let settle = settling_time(&noise, &y, 2.0, after, 1.0);
-    let level_step = db(
-        power(&y[(7.0 * SR) as usize..(8.0 * SR) as usize])
-            / power(&y[(1.0 * SR) as usize..(2.0 * SR) as usize]),
-    );
+    let level_step = db(power(&y[(7.0 * SR) as usize..(8.0 * SR) as usize]) / power(&y[(1.0 * SR) as usize..(2.0 * SR) as usize]));
     println!(
         "tracked, 10 dB step: reduction {before:.2} dB before, {after:.2} dB after; \
          settling {settle:.2} s; output level step {level_step:.2} dB"
@@ -284,14 +272,7 @@ fn each_rule_on_music_like_noise() {
         ("OmLsa", GainRule::OmLsa),
     ];
     for (name, rule) in rules {
-        let p = RepairParams {
-            amount_db: 30.0,
-            rule,
-            decision_directed: true,
-            over_subtraction: 1.0,
-            spectral_floor: 0.0,
-            ..RepairParams::default()
-        };
+        let p = RepairParams { amount_db: 30.0, rule, decision_directed: true, over_subtraction: 1.0, spectral_floor: 0.0, ..RepairParams::default() };
         let m = measure(&clean, &noise, p);
         println!(
             "{name:22} in {:6.2} dB  out {:6.2} dB  gain {:+6.2} dB  noise -{:5.1} dB  SDR {:6.1} dB",
@@ -352,10 +333,7 @@ fn musical_noise_per_rule() {
             ..RepairParams::default()
         };
         let mut stats = Vec::new();
-        for p in [
-            base,
-            RepairParams { attack_ms: 20.0, release_ms: 120.0, ..base },
-        ] {
+        for p in [base, RepairParams { attack_ms: 20.0, release_ms: 120.0, ..base }] {
             let mut r = SpectralRepair::new(RepairConfig::new(SR, 1, FRAME)).unwrap();
             r.set_params(p);
             r.start_learning();
@@ -365,10 +343,7 @@ fn musical_noise_per_rule() {
             let (k, cv) = power_stats(&y[(SR * 1.0) as usize..]);
             stats.push((k / k_in, cv));
         }
-        println!(
-            "{name:22} off kurtosis {:6.2} cv {:5.2}   time 20/120 ms kurtosis {:6.2} cv {:5.2}",
-            stats[0].0, stats[0].1, stats[1].0, stats[1].1
-        );
+        println!("{name:22} off kurtosis {:6.2} cv {:5.2}   time 20/120 ms kurtosis {:6.2} cv {:5.2}", stats[0].0, stats[0].1, stats[1].0, stats[1].1);
         // The figure is the point here, not a promise that time smoothing lowers
         // both measures for every rule on every take: the kurtosis of a
         // decision-directed Wiener residual can rise when its on/off events get

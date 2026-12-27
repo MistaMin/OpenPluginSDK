@@ -9,10 +9,7 @@ fn single_point_holds_for_linear_and_discrete() {
         lane.set_interpolation(interpolation);
         for sample in [0_u64, 500, 1000, 2000] {
             let got = lane.curve(sample);
-            assert!(
-                (got - 0.80).abs() < 1e-4,
-                "{interpolation:?} curve({sample}) = {got}"
-            );
+            assert!((got - 0.80).abs() < 1e-4, "{interpolation:?} curve({sample}) = {got}");
         }
         assert_eq!(lane.points().len(), 1);
         assert_eq!(lane.points()[0].0, 1000);

@@ -208,10 +208,7 @@ fn run_matrix(label: &str, make: impl Fn(f32, f32, &mut [f32]) + Sync) -> Vec<Re
             .collect();
         for h in handles {
             for (fs, ceiling_db, r) in h.join().unwrap() {
-                eprintln!(
-                    "{label} {fs:>6} Hz ceiling {ceiling_db:+.0} dB {:>18}: 16x reference {:+.3} dB, meter {:+.3} dB",
-                    r.name, r.reference, r.meter
-                );
+                eprintln!("{label} {fs:>6} Hz ceiling {ceiling_db:+.0} dB {:>18}: 16x reference {:+.3} dB, meter {:+.3} dB", r.name, r.reference, r.meter);
                 all.push(r);
             }
         }

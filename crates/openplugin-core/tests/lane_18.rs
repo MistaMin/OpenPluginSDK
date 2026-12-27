@@ -11,11 +11,7 @@ fn rolling_write_at_3072() -> AutomationLane {
 }
 
 fn point_value(lane: &AutomationLane, sample: u64) -> f32 {
-    lane.points()
-        .iter()
-        .find(|point| point.0 == sample)
-        .map(|point| point.1)
-        .unwrap_or_else(|| panic!("no point at {sample}"))
+    lane.points().iter().find(|point| point.0 == sample).map(|point| point.1).unwrap_or_else(|| panic!("no point at {sample}"))
 }
 
 #[test]
@@ -36,8 +32,5 @@ fn finite_gesture_above_upper_limit_is_stored_clamped() {
     assert!((got - 1.0).abs() < 1e-4, "point 3072 = {got}, expected 1.0");
     assert!(lane.points().iter().any(|point| point.0 == 3008));
     let end = point_value(&lane, 48_000);
-    assert!(
-        (end - 0.80).abs() < 1e-4,
-        "point 48000 = {end}, expected 0.80"
-    );
+    assert!((end - 0.80).abs() < 1e-4, "point 48000 = {end}, expected 0.80");
 }

@@ -272,7 +272,12 @@ pub(crate) fn shade(l: &Lights, n: V3, v: V3, t: V3, m: &Mat, ao: f32, sh: f32, 
     let rig = &l.rig;
     let ndl = clamp01((dot(n, l.key) + 0.25) / 1.25);
     // (the low frontal fill keeps the walls that face the viewer alive)
-    let amb = (grey(0.20) * (0.5 + 0.5 * n.y) + grey(0.13) * n.z.max(0.0) + grey(0.30) * (0.25 * n.z - 0.9 * n.y).max(0.0) + grey(0.05) + (l.floor * 0.55 + grey(0.02)) * (0.5 - 0.5 * n.z)) * rig.ambient;
+    let amb = (grey(0.20) * (0.5 + 0.5 * n.y)
+        + grey(0.13) * n.z.max(0.0)
+        + grey(0.30) * (0.25 * n.z - 0.9 * n.y).max(0.0)
+        + grey(0.05)
+        + (l.floor * 0.55 + grey(0.02)) * (0.5 - 0.5 * n.z))
+        * rig.ambient;
     let fd = 1.0 - schlick_r(grey(0.04), nv, 0.0).x;
     let light = grey(0.78 * rig.key_intensity * ndl * sh) + amb * (ao * mixf(1.0, sh, 0.2));
     let mut diffuse = m.diff * light * fd;

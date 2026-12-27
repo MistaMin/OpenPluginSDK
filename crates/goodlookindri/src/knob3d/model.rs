@@ -38,7 +38,21 @@ pub struct Material {
 impl Material {
     /// Bare metal with an sRGB tint.
     pub fn metal(r: f32, g: f32, b: f32, roughness: f32) -> Self {
-        Self { base: [to_linear(r), to_linear(g), to_linear(b)], metallic: 1.0, roughness, f0: 0.04, anisotropy: 0.0, clear_coat: 0.0, grain: 0.0, accent: 0.0, accent_shade: 1.0, rings: 0.0, wood: 0.0, sheen: 0.0, translucency: 0.0 }
+        Self {
+            base: [to_linear(r), to_linear(g), to_linear(b)],
+            metallic: 1.0,
+            roughness,
+            f0: 0.04,
+            anisotropy: 0.0,
+            clear_coat: 0.0,
+            grain: 0.0,
+            accent: 0.0,
+            accent_shade: 1.0,
+            rings: 0.0,
+            wood: 0.0,
+            sheen: 0.0,
+            translucency: 0.0,
+        }
     }
     /// Paint or plastic with an sRGB colour.
     pub fn plastic(r: f32, g: f32, b: f32, roughness: f32) -> Self {
@@ -456,7 +470,19 @@ pub struct Sprite {
 impl KnobModel {
     /// Round body from a radial profile; everything else is added with the `with_*` calls.
     pub fn new(profile: Vec<Segment>) -> Self {
-        Self { profile, under: Vec::new(), angular: Vec::new(), pointer: None, height: 1.0, edge: 0.015, plan: Plan::Round, parts: Vec::new(), marks: Vec::new(), insert: None, screw: None }
+        Self {
+            profile,
+            under: Vec::new(),
+            angular: Vec::new(),
+            pointer: None,
+            height: 1.0,
+            edge: 0.015,
+            plan: Plan::Round,
+            parts: Vec::new(),
+            marks: Vec::new(),
+            insert: None,
+            screw: None,
+        }
     }
     /// Stepped two-tier body: a wide lower ring of radius 1 and height `lower_h`, and a
     /// cap of radius `upper_r` that stands `upper_h` tall, each with a small chamfer.

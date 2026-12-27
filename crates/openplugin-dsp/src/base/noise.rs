@@ -59,9 +59,7 @@ impl WhiteNoise {
     /// Any seed works; the state is never zero (xorshift needs that).
     pub const fn new(seed: u64) -> Self {
         let mixed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03;
-        Self {
-            state: if mixed == 0 { 0x2545_F491_4F6C_DD1D } else { mixed },
-        }
+        Self { state: if mixed == 0 { 0x2545_F491_4F6C_DD1D } else { mixed } }
     }
 
     /// Next sample, uniform in `[-1, 1)`, mean 0, variance 1/3.
@@ -131,24 +129,14 @@ fn warp(f_hz: f64, sr: f64) -> f64 {
 impl PinkNoise {
     /// A generator for `sample_rate` (clamped to 1 kHz..2 MHz) and `seed`.
     pub fn new(sample_rate: f32, seed: u64) -> Self {
-        let mut p = Self {
-            white: WhiteNoise::new(seed),
-            sections: [Section::default(); MAX_SECTIONS],
-            count: 0,
-            gain: 1.0,
-            sample_rate: 48_000.0,
-        };
+        let mut p = Self { white: WhiteNoise::new(seed), sections: [Section::default(); MAX_SECTIONS], count: 0, gain: 1.0, sample_rate: 48_000.0 };
         p.set_sample_rate(sample_rate);
         p
     }
 
     /// Redesign for a new rate. Keeps the filter state (a short transient only).
     pub fn set_sample_rate(&mut self, sample_rate: f32) {
-        let sr = if sample_rate.is_finite() {
-            sample_rate.clamp(1_000.0, 2_000_000.0)
-        } else {
-            48_000.0
-        };
+        let sr = if sample_rate.is_finite() { sample_rate.clamp(1_000.0, 2_000_000.0) } else { 48_000.0 };
         self.sample_rate = sr;
         let srd = f64::from(sr);
         let nyq = 0.5 * srd;
@@ -164,12 +152,7 @@ impl PinkNoise {
             let cz = 2.0 * srd / (wp * RHO.sqrt());
             // H(z) = ((1+cz) + (1-cz) z^-1) / ((1+cp) + (1-cp) z^-1), unity gain at DC.
             let a0 = 1.0 + cp;
-            self.sections[count] = Section {
-                b0: (1.0 + cz) / a0,
-                b1: (1.0 - cz) / a0,
-                a1: (1.0 - cp) / a0,
-                z: self.sections[count].z,
-            };
+            self.sections[count] = Section { b0: (1.0 + cz) / a0, b1: (1.0 - cz) / a0, a1: (1.0 - cp) / a0, z: self.sections[count].z };
             count += 1;
             p_hz *= RHO;
         }

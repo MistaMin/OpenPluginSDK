@@ -28,8 +28,7 @@ pub fn knob(scene: &mut Scene, bounds: Rect, proportion: f64, item: &Item, activ
 
 /// Compatibility wrapper: false selects classic, true selects flat; prefixes override it.
 pub fn knob_named(scene: &mut Scene, style: &str, c: Point, r: f32, angle: f32, accent: Color, dark_marks: bool, flat: bool) {
-    knob_named_mode(scene, style, c, r, angle, accent, dark_marks,
-        if flat { KnobMode::Flat } else { KnobMode::Classic });
+    knob_named_mode(scene, style, c, r, angle, accent, dark_marks, if flat { KnobMode::Flat } else { KnobMode::Classic });
 }
 
 static MODE: AtomicU8 = AtomicU8::new(0);
@@ -45,23 +44,33 @@ pub fn set_knob_mode(mode: KnobMode) {
 
 /// Direct writes to FLAT_KNOBS still override the default tier.
 pub fn knob_mode() -> KnobMode {
-    if FLAT_KNOBS.load(Ordering::Relaxed) { KnobMode::Flat }
-    else if MODE.load(Ordering::Relaxed) == 1 { KnobMode::Lit }
-    else { KnobMode::Classic }
+    if FLAT_KNOBS.load(Ordering::Relaxed) {
+        KnobMode::Flat
+    } else if MODE.load(Ordering::Relaxed) == 1 {
+        KnobMode::Lit
+    } else {
+        KnobMode::Classic
+    }
 }
 
 /// Device pixels per logical unit (default 2). Invalid scales are ignored.
 pub fn set_knob_scale(scale: f32) {
-    if scale.is_finite() && scale > 0.0 { SCALE.store(scale.to_bits(), Ordering::Relaxed); }
+    if scale.is_finite() && scale > 0.0 {
+        SCALE.store(scale.to_bits(), Ordering::Relaxed);
+    }
 }
 
 /// Panel colour used for reflected and bounced light (default mid grey).
-pub fn set_knob_floor(floor: Color) { FLOOR.store(floor.0, Ordering::Relaxed); }
+pub fn set_knob_floor(floor: Color) {
+    FLOOR.store(floor.0, Ordering::Relaxed);
+}
 
 /// Preset behind a code: the 15 presets map to themselves. The style mappings are the
 /// older shared look; drawing uses [`crate::knob3d::style_model`] for catalogue styles.
 pub fn lit_preset_for(code: &str) -> Option<&'static str> {
-    if let Some(code) = crate::knob3d::PRESETS.iter().find(|&&p| p == code) { return Some(*code); }
+    if let Some(code) = crate::knob3d::PRESETS.iter().find(|&&p| p == code) {
+        return Some(*code);
+    }
     Some(match code {
         "Mtl" | "metal" | "Knl" | "Rck" => "spun",
         "Bk" | "Pie" => "bakelite",
@@ -93,7 +102,11 @@ fn lit_sprite(code: &str, r: f32, angle: f32, accent: Color) -> Option<Arc<Sprit
 
 /// Printed scale of a lit knob, as on the classic drawing of the style.
 #[derive(Clone, Copy, PartialEq)]
-enum LitScale { None, Dots(usize), Ticks }
+enum LitScale {
+    None,
+    Dots(usize),
+    Ticks,
+}
 
 fn lit_scale(code: &str) -> LitScale {
     match code {
@@ -111,7 +124,9 @@ fn lit_scale(code: &str) -> LitScale {
 fn lit_frame(code: &str) -> (f32, f32) {
     static FRAMES: OnceLock<Mutex<HashMap<String, (f32, f32)>>> = OnceLock::new();
     let mut frames = FRAMES.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
-    if let Some(f) = frames.get(code) { return *f; }
+    if let Some(f) = frames.get(code) {
+        return *f;
+    }
     let model = crate::knob3d::preset(code)
         .or_else(|| crate::knob3d::style_model(code))
         .or_else(|| lit_preset_for(code).and_then(crate::knob3d::preset));
@@ -191,8 +206,7 @@ pub fn knob_named_mode(scene: &mut Scene, style: &str, c: Point, r: f32, angle: 
             let scale = f32::from_bits(SCALE.load(Ordering::Relaxed));
             draw_lit_scale(scene, code, c, r, dark_marks);
             let img = sprite_image(&sprite);
-            let dest = Rect::new(c.x - sprite.origin.0 / scale, c.y - sprite.origin.1 / scale,
-                sprite.w as f32 / scale, sprite.h as f32 / scale);
+            let dest = Rect::new(c.x - sprite.origin.0 / scale, c.y - sprite.origin.1 / scale, sprite.w as f32 / scale, sprite.h as f32 / scale);
             scene.image(&img, dest, 1.0);
             return;
         }
@@ -200,4 +214,6 @@ pub fn knob_named_mode(scene: &mut Scene, style: &str, c: Point, r: f32, angle: 
     knobs::draw_style(scene, code, c, r, angle, accent, dark_marks);
 }
 
-pub fn style_count() -> usize { design::KNOB_STYLES.len() }
+pub fn style_count() -> usize {
+    design::KNOB_STYLES.len()
+}

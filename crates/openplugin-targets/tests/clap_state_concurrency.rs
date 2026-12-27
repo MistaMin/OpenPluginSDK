@@ -70,22 +70,12 @@ unsafe impl GlobalAlloc for CountingAllocator {
 static GLOBAL_ALLOCATOR: CountingAllocator = CountingAllocator;
 
 static LEVEL: [ParamInfo; 1] = [ParamInfo::new("level", "Level", 0.0, 1.0, 0.0, Unit::None)];
-static PAIR: [ParamInfo; 2] = [
-    ParamInfo::new("p0", "P0", 0.0, 100_000.0, 0.0, Unit::None),
-    ParamInfo::new("p1", "P1", 0.0, 100_000.0, 0.0, Unit::None),
-];
+static PAIR: [ParamInfo; 2] = [ParamInfo::new("p0", "P0", 0.0, 100_000.0, 0.0, Unit::None), ParamInfo::new("p1", "P1", 0.0, 100_000.0, 0.0, Unit::None)];
 
 const fn info(id: &'static str, params: &'static [ParamInfo]) -> PluginInfo {
-    PluginInfo::new(
-        id,
-        "State",
-        "OpenGrid",
-        "0.3.0-beta",
-        Category::Utility,
-        params,
-    )
-    .with_url("https://github.com/MistaMin/OpenPluginSDK")
-    .with_email("contact@mistamin.com")
+    PluginInfo::new(id, "State", "OpenGrid", "0.3.0-beta", Category::Utility, params)
+        .with_url("https://github.com/MistaMin/OpenPluginSDK")
+        .with_email("contact@mistamin.com")
 }
 static STATEFUL_INFO: PluginInfo = info("com.opengrid.test.clap-state-chunk", &LEVEL);
 static PAIR_INFO: PluginInfo = info("com.opengrid.test.clap-state-pair", &PAIR);

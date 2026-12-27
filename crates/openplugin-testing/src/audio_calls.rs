@@ -63,9 +63,7 @@ impl Calls {
 /// ```
 pub fn check_audio_calls<P: Plugin>(make: impl Fn() -> P) -> Result<(), Vec<String>> {
     if !alloc::is_installed() {
-        return Err(vec![
-            "the counting allocator is not in this binary: add `openplugin_testing::install_allocator!();` at the top level of the test file".to_string(),
-        ]);
+        return Err(vec!["the counting allocator is not in this binary: add `openplugin_testing::install_allocator!();` at the top level of the test file".to_string()]);
     }
     let mut rig = Rig::new(make(), 48_000.0, BLOCK);
     let params = rig.plugin.info().params;

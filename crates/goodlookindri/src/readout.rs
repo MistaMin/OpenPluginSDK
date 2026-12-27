@@ -11,12 +11,7 @@ struct Bin {
 }
 impl Default for Bin {
     fn default() -> Self {
-        Self {
-            energy: 0.0,
-            heard: 0,
-            crest: -100.0,
-            samples: 0,
-        }
+        Self { energy: 0.0, heard: 0, crest: -100.0, samples: 0 }
     }
 }
 pub struct ReadoutWindow {
@@ -33,16 +28,8 @@ impl ReadoutWindow {
     /// Forty rounded 50 ms bins: retained history is 1.95–2 seconds at typical rates.
     /// Invalid rates fall back to 48 kHz. No allocations in construction or update.
     pub fn new(sample_rate: f64) -> Self {
-        let rate = if sample_rate.is_finite() && sample_rate > 0.0 {
-            sample_rate
-        } else {
-            48000.0
-        };
-        Self {
-            bins: [Bin::default(); BINS],
-            current: 0,
-            bin_samples: (rate.clamp(1.0, 768000.0) * 0.05).round().max(1.0) as u64,
-        }
+        let rate = if sample_rate.is_finite() && sample_rate > 0.0 { sample_rate } else { 48000.0 };
+        Self { bins: [Bin::default(); BINS], current: 0, bin_samples: (rate.clamp(1.0, 768000.0) * 0.05).round().max(1.0) as u64 }
     }
     pub fn reset(&mut self) {
         self.bins.fill(Bin::default());

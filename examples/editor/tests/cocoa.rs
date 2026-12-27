@@ -117,59 +117,71 @@ mod mac {
         fn op_shell_destroy(instance: Id);
     }
 
-    unsafe fn new_view(w: f64, h: f64) -> Id { unsafe {
-        let frame = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { w, h } };
-        send!(Id, send!(Id, class(c"NSView"), c"alloc"), c"initWithFrame:", CGRect = frame)
-    }}
+    unsafe fn new_view(w: f64, h: f64) -> Id {
+        unsafe {
+            let frame = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { w, h } };
+            send!(Id, send!(Id, class(c"NSView"), c"alloc"), c"initWithFrame:", CGRect = frame)
+        }
+    }
 
     /// Pump the main run loop so timers fire.
-    unsafe fn run_loop(seconds: f64) { unsafe {
-        let date = send!(Id, class(c"NSDate"), c"dateWithTimeIntervalSinceNow:", f64 = seconds);
-        let run_loop = send!(Id, class(c"NSRunLoop"), c"currentRunLoop");
-        send!((), run_loop, c"runUntilDate:", Id = date);
-    }}
+    unsafe fn run_loop(seconds: f64) {
+        unsafe {
+            let date = send!(Id, class(c"NSDate"), c"dateWithTimeIntervalSinceNow:", f64 = seconds);
+            let run_loop = send!(Id, class(c"NSRunLoop"), c"currentRunLoop");
+            send!((), run_loop, c"runUntilDate:", Id = date);
+        }
+    }
 
     /// The view's size in points, as its bounds say.
-    unsafe fn bounds_size(view: Id) -> (u32, u32) { unsafe {
-        #[cfg(target_arch = "x86_64")]
-        let rect = {
-            let f: unsafe extern "C" fn(*mut CGRect, Id, Sel) = std::mem::transmute(objc_msgSend_stret as unsafe extern "C" fn());
-            let mut rect = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { w: 0.0, h: 0.0 } };
-            f(&mut rect, view, sel(c"bounds"));
-            rect
-        };
-        #[cfg(not(target_arch = "x86_64"))]
-        let rect = {
-            let f: unsafe extern "C" fn(Id, Sel) -> CGRect = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-            f(view, sel(c"bounds"))
-        };
-        (rect.size.w.round() as u32, rect.size.h.round() as u32)
-    }}
+    unsafe fn bounds_size(view: Id) -> (u32, u32) {
+        unsafe {
+            #[cfg(target_arch = "x86_64")]
+            let rect = {
+                let f: unsafe extern "C" fn(*mut CGRect, Id, Sel) = std::mem::transmute(objc_msgSend_stret as unsafe extern "C" fn());
+                let mut rect = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { w: 0.0, h: 0.0 } };
+                f(&mut rect, view, sel(c"bounds"));
+                rect
+            };
+            #[cfg(not(target_arch = "x86_64"))]
+            let rect = {
+                let f: unsafe extern "C" fn(Id, Sel) -> CGRect = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+                f(view, sel(c"bounds"))
+            };
+            (rect.size.w.round() as u32, rect.size.h.round() as u32)
+        }
+    }
 
     /// Give a view a size, as a host does with the parent it hands out.
-    unsafe fn set_size(view: Id, (w, h): (u32, u32)) { unsafe {
-        send!((), view, c"setFrameSize:", CGSize = CGSize { w: w as f64, h: h as f64 });
-    }}
+    unsafe fn set_size(view: Id, (w, h): (u32, u32)) {
+        unsafe {
+            send!((), view, c"setFrameSize:", CGSize = CGSize { w: w as f64, h: h as f64 });
+        }
+    }
 
     /// A left mouse button event at a point in window coordinates (y up).
-    unsafe fn mouse(kind: usize, x: f64, y: f64) -> Id { unsafe { mouse_n(kind, x, y, 1) }}
+    unsafe fn mouse(kind: usize, x: f64, y: f64) -> Id {
+        unsafe { mouse_n(kind, x, y, 1) }
+    }
 
-    unsafe fn mouse_n(kind: usize, x: f64, y: f64, clicks: isize) -> Id { unsafe {
-        send!(
-            Id,
-            class(c"NSEvent"),
-            c"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
-            usize = kind,
-            CGPoint = CGPoint { x, y },
-            usize = 0,
-            f64 = 0.0,
-            isize = 0,
-            Id = std::ptr::null_mut(),
-            isize = 0,
-            isize = clicks,
-            f32 = 1.0
-        )
-    }}
+    unsafe fn mouse_n(kind: usize, x: f64, y: f64, clicks: isize) -> Id {
+        unsafe {
+            send!(
+                Id,
+                class(c"NSEvent"),
+                c"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
+                usize = kind,
+                CGPoint = CGPoint { x, y },
+                usize = 0,
+                f64 = 0.0,
+                isize = 0,
+                Id = std::ptr::null_mut(),
+                isize = 0,
+                isize = clicks,
+                f32 = 1.0
+            )
+        }
+    }
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
@@ -182,53 +194,61 @@ mod mac {
 
     /// A turn of the wheel by `lines` at a point in window coordinates (y up). With no window the
     /// location of an event is its place on the screen, which Core Graphics counts from the top.
-    unsafe fn wheel(x: f64, y: f64, lines: i32) -> Id { unsafe {
-        let event = CGEventCreateScrollWheelEvent2(std::ptr::null_mut(), 1, 1, lines, 0, 0);
-        CGEventSetLocation(event, CGPoint { x, y: CGDisplayPixelsHigh(CGMainDisplayID()) as f64 - y });
-        let out = send!(Id, class(c"NSEvent"), c"eventWithCGEvent:", Id = event);
-        CFRelease(event);
-        out
-    }}
+    unsafe fn wheel(x: f64, y: f64, lines: i32) -> Id {
+        unsafe {
+            let event = CGEventCreateScrollWheelEvent2(std::ptr::null_mut(), 1, 1, lines, 0, 0);
+            CGEventSetLocation(event, CGPoint { x, y: CGDisplayPixelsHigh(CGMainDisplayID()) as f64 - y });
+            let out = send!(Id, class(c"NSEvent"), c"eventWithCGEvent:", Id = event);
+            CFRelease(event);
+            out
+        }
+    }
 
     /// The view's pixel at a point in editor coordinates (y down), as 0xRRGGBB.
-    unsafe fn pixel(view: Id, x: f64, y: f64) -> u32 { unsafe {
-        let (width, height) = bounds_size(view);
-        let bounds = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { w: width as f64, h: height as f64 } };
-        let rep = send!(Id, view, c"bitmapImageRepForCachingDisplayInRect:", CGRect = bounds);
-        send!((), view, c"cacheDisplayInRect:toBitmapImageRep:", CGRect = bounds, Id = rep);
-        let scale = send!(isize, rep, c"pixelsWide") as f64 / width as f64;
-        let color = send!(Id, rep, c"colorAtX:y:", isize = (x * scale) as isize, isize = (y * scale) as isize);
-        let srgb = send!(Id, class(c"NSColorSpace"), c"sRGBColorSpace");
-        let color = send!(Id, color, c"colorUsingColorSpace:", Id = srgb);
-        let c = |name: &CStr| (send!(f64, color, name) * 255.0).round() as u32;
-        (c(c"redComponent") << 16) | (c(c"greenComponent") << 8) | c(c"blueComponent")
-    }}
+    unsafe fn pixel(view: Id, x: f64, y: f64) -> u32 {
+        unsafe {
+            let (width, height) = bounds_size(view);
+            let bounds = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { w: width as f64, h: height as f64 } };
+            let rep = send!(Id, view, c"bitmapImageRepForCachingDisplayInRect:", CGRect = bounds);
+            send!((), view, c"cacheDisplayInRect:toBitmapImageRep:", CGRect = bounds, Id = rep);
+            let scale = send!(isize, rep, c"pixelsWide") as f64 / width as f64;
+            let color = send!(Id, rep, c"colorAtX:y:", isize = (x * scale) as isize, isize = (y * scale) as isize);
+            let srgb = send!(Id, class(c"NSColorSpace"), c"sRGBColorSpace");
+            let color = send!(Id, color, c"colorUsingColorSpace:", Id = srgb);
+            let c = |name: &CStr| (send!(f64, color, name) * 255.0).round() as u32;
+            (c(c"redComponent") << 16) | (c(c"greenComponent") << 8) | c(c"blueComponent")
+        }
+    }
 
     /// Pixels on a ring inside the knob, where the pointer sweeps.
-    unsafe fn knob_ring(view: Id) -> Vec<u32> { unsafe {
-        let (width, height) = bounds_size(view);
-        let (x, y, w, h) = layout(width, height).knob;
-        let (cx, cy, r) = (x + w * 0.5, y + h * 0.5, w * 0.25);
-        (0..24)
-            .map(|i| {
-                let a = i as f32 / 24.0 * std::f32::consts::TAU;
-                pixel(view, (cx + r * a.sin()) as f64, (cy - r * a.cos()) as f64)
-            })
-            .collect()
-    }}
+    unsafe fn knob_ring(view: Id) -> Vec<u32> {
+        unsafe {
+            let (width, height) = bounds_size(view);
+            let (x, y, w, h) = layout(width, height).knob;
+            let (cx, cy, r) = (x + w * 0.5, y + h * 0.5, w * 0.25);
+            (0..24)
+                .map(|i| {
+                    let a = i as f32 / 24.0 * std::f32::consts::TAU;
+                    pixel(view, (cx + r * a.sin()) as f64, (cy - r * a.cos()) as f64)
+                })
+                .collect()
+        }
+    }
 
     /// A grid of pixels over the toggle.
-    unsafe fn switch_area(view: Id) -> Vec<u32> { unsafe {
-        let (width, height) = bounds_size(view);
-        let (x, y, w, h) = layout(width, height).switch;
-        let mut out = Vec::new();
-        for j in 1..8 {
-            for i in 1..5 {
-                out.push(pixel(view, (x + w * i as f32 / 5.0) as f64, (y + h * j as f32 / 8.0) as f64));
+    unsafe fn switch_area(view: Id) -> Vec<u32> {
+        unsafe {
+            let (width, height) = bounds_size(view);
+            let (x, y, w, h) = layout(width, height).switch;
+            let mut out = Vec::new();
+            for j in 1..8 {
+                for i in 1..5 {
+                    out.push(pixel(view, (x + w * i as f32 / 5.0) as f64, (y + h * j as f32 / 8.0) as f64));
+                }
             }
+            out
         }
-        out
-    }}
+    }
 
     fn green(p: u32) -> bool {
         let (r, g, b) = ((p >> 16) & 255, (p >> 8) & 255, p & 255);
@@ -252,15 +272,15 @@ mod mac {
     }
 
     /// The meter's bottom lamp is lit (green) and its top lamp is not.
-    unsafe fn meter_is_upright(view: Id) -> bool { unsafe {
-        let (width, height) = bounds_size(view);
-        let (mx, my, mw, mh) = layout(width, height).meter;
-        // A lamp can sit between two sample rows at a small size: scan the end quarters.
-        let lit = |from: f32, to: f32| {
-            (0..12).any(|i| green(pixel(view, (mx + mw * 0.5) as f64, (from + (to - from) * i as f32 / 11.0) as f64)))
-        };
-        lit(my + mh * 0.75, my + mh - 2.0) && !lit(my + 2.0, my + mh * 0.25)
-    }}
+    unsafe fn meter_is_upright(view: Id) -> bool {
+        unsafe {
+            let (width, height) = bounds_size(view);
+            let (mx, my, mw, mh) = layout(width, height).meter;
+            // A lamp can sit between two sample rows at a small size: scan the end quarters.
+            let lit = |from: f32, to: f32| (0..12).any(|i| green(pixel(view, (mx + mw * 0.5) as f64, (from + (to - from) * i as f32 / 11.0) as f64)));
+            lit(my + mh * 0.75, my + mh - 2.0) && !lit(my + 2.0, my + mh * 0.25)
+        }
+    }
 
     thread_local! {
         static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -334,13 +354,15 @@ mod mac {
         FLUSHES.fetch_add(1, Ordering::Relaxed);
     }
     static HOST_PARAMS: clap_host_params = clap_host_params { rescan: Some(host_rescan), clear: Some(host_clear), request_flush: Some(host_flush) };
-    unsafe extern "C" fn host_extension(_h: *const clap_host, id: *const c_char) -> *const c_void { unsafe {
-        if CStr::from_ptr(id).to_bytes_with_nul() == EXT_PARAMS {
-            &HOST_PARAMS as *const clap_host_params as *const c_void
-        } else {
-            std::ptr::null()
+    unsafe extern "C" fn host_extension(_h: *const clap_host, id: *const c_char) -> *const c_void {
+        unsafe {
+            if CStr::from_ptr(id).to_bytes_with_nul() == EXT_PARAMS {
+                &HOST_PARAMS as *const clap_host_params as *const c_void
+            } else {
+                std::ptr::null()
+            }
         }
-    }}
+    }
     unsafe extern "C" fn host_noop(_h: *const clap_host) {}
 
     pub fn clap_gui_lifecycle() {
@@ -398,9 +420,9 @@ mod mac {
             unsafe extern "C" fn one_size(_l: *const clap_input_events) -> u32 {
                 1
             }
-            unsafe extern "C" fn one_get(l: *const clap_input_events, _i: u32) -> *const clap_event_header { unsafe {
-                &(*((*l).ctx as *const One)).event.header
-            }}
+            unsafe extern "C" fn one_get(l: *const clap_input_events, _i: u32) -> *const clap_event_header {
+                unsafe { &(*((*l).ctx as *const One)).event.header }
+            }
             let one = One {
                 event: clap_event_param_value {
                     header: clap_event_header { size: std::mem::size_of::<clap_event_param_value>() as u32, time: 0, space_id: 0, type_: EVENT_PARAM_VALUE, flags: 0 },
@@ -458,11 +480,13 @@ mod mac {
             ];
             let list = [&features[0] as *const Lv2Feature, &features[1], std::ptr::null()];
             static WRITES: AtomicU32 = AtomicU32::new(0);
-            unsafe extern "C" fn write(_c: *mut c_void, port: u32, size: u32, protocol: u32, buffer: *const c_void) { unsafe {
-                assert_eq!((port, size, protocol), (AUDIO_PORTS + 1, 4, 0));
-                assert_eq!(*(buffer as *const f32), 1.0);
-                WRITES.fetch_add(1, Ordering::Relaxed);
-            }}
+            unsafe extern "C" fn write(_c: *mut c_void, port: u32, size: u32, protocol: u32, buffer: *const c_void) {
+                unsafe {
+                    assert_eq!((port, size, protocol), (AUDIO_PORTS + 1, 4, 0));
+                    assert_eq!(*(buffer as *const f32), 1.0);
+                    WRITES.fetch_add(1, Ordering::Relaxed);
+                }
+            }
             let mut widget: Id = std::ptr::null_mut();
             let handle = (ui.instantiate)(ui, desc.uri, c"".as_ptr(), Some(write), std::ptr::null_mut(), &mut widget, list.as_ptr());
             assert!(!handle.is_null());
@@ -486,14 +510,16 @@ mod mac {
     /// Check the view at `size`: bounds, the lit meter where this size puts
     /// it, and a click at the switch writing one gesture set. Returns nothing;
     /// panics with the context on a mismatch.
-    unsafe fn check_drawn_at(view: Id, size: (u32, u32), what: &str) { unsafe {
-        assert_eq!(bounds_size(view), size, "{what}: the view's size");
-        assert!(meter_is_upright(view), "{what}: the meter is drawn where this size puts it");
-        // The plate reaches the far corner at this size, not a stretched or stale image.
-        let corner = pixel(view, size.0 as f64 - 3.0, size.1 as f64 - 3.0);
-        let near = pixel(view, size.0 as f64 - 8.0, size.1 as f64 - 8.0);
-        assert!(!green(corner) && !green(near), "{what}: corner");
-    }}
+    unsafe fn check_drawn_at(view: Id, size: (u32, u32), what: &str) {
+        unsafe {
+            assert_eq!(bounds_size(view), size, "{what}: the view's size");
+            assert!(meter_is_upright(view), "{what}: the meter is drawn where this size puts it");
+            // The plate reaches the far corner at this size, not a stretched or stale image.
+            let corner = pixel(view, size.0 as f64 - 3.0, size.1 as f64 - 3.0);
+            let near = pixel(view, size.0 as f64 - 8.0, size.1 as f64 - 8.0);
+            assert!(!green(corner) && !green(near), "{what}: corner");
+        }
+    }
 
     thread_local! {
         static ASKED: RefCell<Vec<(u32, u32)>> = const { RefCell::new(Vec::new()) };
@@ -591,15 +617,17 @@ mod mac {
 
     unsafe extern "C" fn host_hints_changed(_h: *const clap_host) {}
     /// The host agrees and calls `set_size` inside the request, as CLAP hosts may.
-    unsafe extern "C" fn host_request_resize(_h: *const clap_host, w: u32, h: u32) -> bool { unsafe {
-        ASKED.with(|a| a.borrow_mut().push((w, h)));
-        let (plugin, gui) = GUI_PLUGIN.with(|p| p.get());
-        if plugin == 0 {
-            return false;
+    unsafe extern "C" fn host_request_resize(_h: *const clap_host, w: u32, h: u32) -> bool {
+        unsafe {
+            ASKED.with(|a| a.borrow_mut().push((w, h)));
+            let (plugin, gui) = GUI_PLUGIN.with(|p| p.get());
+            if plugin == 0 {
+                return false;
+            }
+            let gui = &*(gui as *const clap_plugin_gui);
+            gui.set_size.unwrap()(plugin as *const clap_plugin, w, h)
         }
-        let gui = &*(gui as *const clap_plugin_gui);
-        gui.set_size.unwrap()(plugin as *const clap_plugin, w, h)
-    }}
+    }
     unsafe extern "C" fn host_show_hide(_h: *const clap_host) -> bool {
         true
     }
@@ -611,13 +639,15 @@ mod mac {
         request_hide: Some(host_show_hide),
         closed: Some(host_closed),
     };
-    unsafe extern "C" fn host_extension_gui(_h: *const clap_host, id: *const c_char) -> *const c_void { unsafe {
-        match CStr::from_ptr(id).to_bytes_with_nul() {
-            EXT_PARAMS => &HOST_PARAMS as *const clap_host_params as *const c_void,
-            EXT_GUI => &HOST_GUI as *const clap_host_gui as *const c_void,
-            _ => std::ptr::null(),
+    unsafe extern "C" fn host_extension_gui(_h: *const clap_host, id: *const c_char) -> *const c_void {
+        unsafe {
+            match CStr::from_ptr(id).to_bytes_with_nul() {
+                EXT_PARAMS => &HOST_PARAMS as *const clap_host_params as *const c_void,
+                EXT_GUI => &HOST_GUI as *const clap_host_gui as *const c_void,
+                _ => std::ptr::null(),
+            }
         }
-    }}
+    }
 
     pub fn clap_gui_resizes() {
         unsafe {
@@ -755,11 +785,13 @@ mod mac {
             ];
             let list = [&features[0] as *const Lv2Feature, &features[1], &features[2], std::ptr::null()];
             static WRITES: AtomicU32 = AtomicU32::new(0);
-            unsafe extern "C" fn write(_c: *mut c_void, port: u32, size: u32, protocol: u32, buffer: *const c_void) { unsafe {
-                assert_eq!((port, size, protocol), (AUDIO_PORTS + 1, 4, 0));
-                assert_eq!(*(buffer as *const f32), 1.0);
-                WRITES.fetch_add(1, Ordering::Relaxed);
-            }}
+            unsafe extern "C" fn write(_c: *mut c_void, port: u32, size: u32, protocol: u32, buffer: *const c_void) {
+                unsafe {
+                    assert_eq!((port, size, protocol), (AUDIO_PORTS + 1, 4, 0));
+                    assert_eq!(*(buffer as *const f32), 1.0);
+                    WRITES.fetch_add(1, Ordering::Relaxed);
+                }
+            }
             ASKED.with(|a| a.borrow_mut().clear());
             let mut widget: Id = std::ptr::null_mut();
             let handle = (ui.instantiate)(ui, desc.uri, c"".as_ptr(), Some(write), std::ptr::null_mut(), &mut widget, list.as_ptr());
@@ -831,55 +863,61 @@ mod mac {
     }
 
     /// A responder that counts the key events it is handed, standing in for the host.
-    unsafe fn make_recorder() -> Id { unsafe {
-        let cls = objc_allocateClassPair(class(c"NSResponder"), c"OpKeyRecorder".as_ptr(), 0);
-        assert!(!cls.is_null());
-        class_addMethod(cls, sel(c"keyDown:"), next_key_down as *const c_void, c"v@:@".as_ptr());
-        class_addMethod(cls, sel(c"keyUp:"), next_key_up as *const c_void, c"v@:@".as_ptr());
-        class_addMethod(cls, sel(c"flagsChanged:"), next_flags as *const c_void, c"v@:@".as_ptr());
-        objc_registerClassPair(cls);
-        send!(Id, send!(Id, cls, c"alloc"), c"init")
-    }}
+    unsafe fn make_recorder() -> Id {
+        unsafe {
+            let cls = objc_allocateClassPair(class(c"NSResponder"), c"OpKeyRecorder".as_ptr(), 0);
+            assert!(!cls.is_null());
+            class_addMethod(cls, sel(c"keyDown:"), next_key_down as *const c_void, c"v@:@".as_ptr());
+            class_addMethod(cls, sel(c"keyUp:"), next_key_up as *const c_void, c"v@:@".as_ptr());
+            class_addMethod(cls, sel(c"flagsChanged:"), next_flags as *const c_void, c"v@:@".as_ptr());
+            objc_registerClassPair(cls);
+            send!(Id, send!(Id, cls, c"alloc"), c"init")
+        }
+    }
 
     const SHIFT_FLAG: usize = 1 << 17;
     const CMD_FLAG: usize = 1 << 20;
 
     /// A key event: `down` or up, the virtual key code, what it types, and modifier flags.
-    unsafe fn key(down: bool, code: u16, typed: &CStr, flags: usize) -> Id { unsafe {
-        let text = send!(Id, class(c"NSString"), c"stringWithUTF8String:", *const c_char = typed.as_ptr());
-        send!(
-            Id,
-            class(c"NSEvent"),
-            c"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
-            usize = if down { 10 } else { 11 },
-            CGPoint = CGPoint { x: 0.0, y: 0.0 },
-            usize = flags,
-            f64 = 0.0,
-            isize = 0,
-            Id = std::ptr::null_mut(),
-            Id = text,
-            Id = text,
-            i8 = 0,
-            u16 = code
-        )
-    }}
+    unsafe fn key(down: bool, code: u16, typed: &CStr, flags: usize) -> Id {
+        unsafe {
+            let text = send!(Id, class(c"NSString"), c"stringWithUTF8String:", *const c_char = typed.as_ptr());
+            send!(
+                Id,
+                class(c"NSEvent"),
+                c"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
+                usize = if down { 10 } else { 11 },
+                CGPoint = CGPoint { x: 0.0, y: 0.0 },
+                usize = flags,
+                f64 = 0.0,
+                isize = 0,
+                Id = std::ptr::null_mut(),
+                Id = text,
+                Id = text,
+                i8 = 0,
+                u16 = code
+            )
+        }
+    }
 
-    unsafe fn mouse_flags(kind: usize, x: f64, y: f64, flags: usize) -> Id { unsafe {
-        send!(
-            Id,
-            class(c"NSEvent"),
-            c"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
-            usize = kind,
-            CGPoint = CGPoint { x, y },
-            usize = flags,
-            f64 = 0.0,
-            isize = 0,
-            Id = std::ptr::null_mut(),
-            isize = 0,
-            isize = 1,
-            f32 = 1.0
-        )
-    }}
+    unsafe fn mouse_flags(kind: usize, x: f64, y: f64, flags: usize) -> Id {
+        unsafe {
+            send!(
+                Id,
+                class(c"NSEvent"),
+                c"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
+                usize = kind,
+                CGPoint = CGPoint { x, y },
+                usize = flags,
+                f64 = 0.0,
+                isize = 0,
+                Id = std::ptr::null_mut(),
+                isize = 0,
+                isize = 1,
+                f32 = 1.0
+            )
+        }
+    }
 
     /// The plain values of the `perform` calls logged so far, for one parameter.
     fn performed(param: u32) -> Vec<f64> {
@@ -1032,7 +1070,7 @@ mod mac {
             assert!(logged().is_empty());
 
             // The focus ring: a click on the knob draws one around it.
-                        send!((), view, c"mouseDown:", Id = mouse(1, kx, ky));
+            send!((), view, c"mouseDown:", Id = mouse(1, kx, ky));
             send!((), view, c"mouseUp:", Id = mouse(2, kx, ky));
             logged();
             let ring_on = pixel(view, rx as f64, ry as f64);

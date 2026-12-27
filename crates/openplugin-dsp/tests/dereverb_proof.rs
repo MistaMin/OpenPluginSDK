@@ -11,10 +11,7 @@
 //!
 //! `RESTORATION_BENCH=<folder> cargo test --release -p openplugin-dsp --test dereverb_proof -- --ignored --nocapture`
 
-use openplugin_dsp::{
-    dereverb_strong, suggest_t60, wpe, Complex, Dereverb, DereverbParams, Identity, SpectralRepair,
-    Stft, WhiteNoise, WpeConfig,
-};
+use openplugin_dsp::{dereverb_strong, suggest_t60, wpe, Complex, Dereverb, DereverbParams, Identity, SpectralRepair, Stft, WhiteNoise, WpeConfig};
 use rustfft::FftPlanner;
 
 const SR: f32 = 48_000.0;
@@ -42,9 +39,7 @@ fn notes() -> Vec<f32> {
             }
             let f = scale[(b * 3) % scale.len()];
             let env = (t / 0.005).min(1.0) * (-t / 0.15).exp() * ((0.25 - t) / 0.01).min(1.0);
-            let tone: f64 = (1..=10)
-                .map(|k| (std::f64::consts::TAU * f * k as f64 * t).sin() / k as f64)
-                .sum();
+            let tone: f64 = (1..=10).map(|k| (std::f64::consts::TAU * f * k as f64 * t).sin() / k as f64).sum();
             let hit = if b % 2 == 0 { hit * (-t / 0.02).exp() } else { 0.0 };
             ((0.2 * tone + 0.2 * hit) * env) as f32
         })
@@ -185,9 +180,7 @@ fn rests(x: &[f32]) -> f64 {
 /// `q = 10^(-6 R / T60)`, and the gain at `sqrt(1 - amount L / P)`.
 #[test]
 fn a_steady_tone_gets_the_gain_of_the_model() {
-    let x: Vec<f32> = (0..N)
-        .map(|i| 0.3 * (std::f64::consts::TAU * 40.0 * (i % 2048) as f64 / 2048.0).sin() as f32)
-        .collect();
+    let x: Vec<f32> = (0..N).map(|i| 0.3 * (std::f64::consts::TAU * 40.0 * (i % 2048) as f64 / 2048.0).sin() as f32).collect();
     let (hop, frames, kappa) = (512.0 / SR as f64, 5.0, 0.25);
     for (t60, amount) in [(0.5, 1.0), (1.0, 1.0), (2.0, 1.0), (1.0, 2.0), (5.0, 2.0)] {
         let q = 10f64.powf(-6.0 * hop / t60);
@@ -215,10 +208,7 @@ fn raises_the_direct_to_reverberant_ratio() {
             let y = run(params(set), &wet);
             let after = (drr(&dry, &tail, &y), ratio(&dry, &y));
             let drop = db(rests(&wet), rests(&y));
-            println!(
-                "{t60:>3} {set:>3} s   | {:+6.1} {:+6.1}     | {:+6.1} {:+6.1}         | {drop:5.1} dB",
-                before.0, after.0, before.1, after.1
-            );
+            println!("{t60:>3} {set:>3} s   | {:+6.1} {:+6.1}     | {:+6.1} {:+6.1}         | {drop:5.1} dB", before.0, after.0, before.1, after.1);
             assert!(after.0 > before.0 + 0.5, "DRR {} -> {}", before.0, after.0);
             assert!(after.1 > before.1 + 1.0, "dry/rest {} -> {}", before.1, after.1);
             assert!(drop > 3.0, "tail only {drop} dB down");
@@ -248,10 +238,7 @@ fn zero_amount_or_floor_is_the_plain_stft() {
     let mut stft = Stft::new(1, SpectralRepair::stft_config(2048, 512)).unwrap();
     let mut want = x.clone();
     stft.process_in_place(0, &mut want, &mut Identity);
-    for p in [
-        DereverbParams { amount: 0.0, ..params(1.0) },
-        DereverbParams { floor_db: 0.0, ..params(1.0) },
-    ] {
+    for p in [DereverbParams { amount: 0.0, ..params(1.0) }, DereverbParams { floor_db: 0.0, ..params(1.0) }] {
         let mut d = Dereverb::new(SR, 1).unwrap();
         d.set_params(p);
         let mut y = x.clone();
@@ -350,10 +337,7 @@ fn offline_wpe_raises_the_drr_and_its_floor_sets_how_much() {
     let after = [0.7f32, 0.5, 0.3].map(|floor| {
         let y = offline(floor, &wet);
         let after = drr(&dry, &tail, &y[0]);
-        println!(
-            "WPE floor {floor}: DRR {before:+.1} -> {after:+.1} dB, tail drop {:.1} dB",
-            db(rests(&wet[0]), rests(&y[0]))
-        );
+        println!("WPE floor {floor}: DRR {before:+.1} -> {after:+.1} dB, tail drop {:.1} dB", db(rests(&wet[0]), rests(&y[0])));
         after
     });
     assert!(after[0] < after[1] && after[1] < after[2], "{after:?}");
@@ -390,10 +374,7 @@ fn the_suggested_reverb_time_is_close_up_to_a_second() {
             let y = run(params(t), &wet[0]);
             (drr(&dry, &tail, &y), ratio(&dry, &y))
         });
-        println!(
-            "{t60:>4} | {suggested:9.2} | {:+8.1} {:+8.1} | {:+9.1} {:+9.1}",
-            known.0, auto.0, known.1, auto.1
-        );
+        println!("{t60:>4} | {suggested:9.2} | {:+8.1} {:+8.1} | {:+9.1} {:+9.1}", known.0, auto.0, known.1, auto.1);
         if t60 <= 1.0 {
             assert!((suggested / t60 - 1.0).abs() < 0.2, "room {t60}: suggested {suggested}");
             assert!(auto.0 > known.0 - 0.5, "room {t60}: DRR {} against {}", auto.0, known.0);

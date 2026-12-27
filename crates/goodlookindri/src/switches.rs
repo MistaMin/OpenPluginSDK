@@ -13,31 +13,57 @@ use crate::scene::{Blend, Cmd, Paint, Point, Rect, Scene, Shape, Stops};
 const HALF_PI: f32 = std::f32::consts::FRAC_PI_2;
 const PI: f32 = std::f32::consts::PI;
 
-fn solid_round(scene: &mut Scene, r: Rect, radius: f32, c: Color) { scene.fill_round(r, radius, c, c, true); }
-fn hline(scene: &mut Scene, y: f32, x0: f32, x1: f32, c: Color, w: f32) { scene.line(Point::new(x0, y), Point::new(x1, y), c, w); }
-fn text_c(scene: &mut Scene, r: Rect, text: &str, c: Color, size: f32) { scene.text(r.center(), text, c, size, true); }
-fn box_at(w: f32, h: f32, c: Point) -> Rect { Rect::new(c.x - w * 0.5, c.y - h * 0.5, w, h) }
+fn solid_round(scene: &mut Scene, r: Rect, radius: f32, c: Color) {
+    scene.fill_round(r, radius, c, c, true);
+}
+fn hline(scene: &mut Scene, y: f32, x0: f32, x1: f32, c: Color, w: f32) {
+    scene.line(Point::new(x0, y), Point::new(x1, y), c, w);
+}
+fn text_c(scene: &mut Scene, r: Rect, text: &str, c: Color, size: f32) {
+    scene.text(r.center(), text, c, size, true);
+}
+fn box_at(w: f32, h: f32, c: Point) -> Rect {
+    Rect::new(c.x - w * 0.5, c.y - h * 0.5, w, h)
+}
 
-struct Rot { cx: f32, cy: f32, sin: f32, cos: f32, ang: f32 }
+struct Rot {
+    cx: f32,
+    cy: f32,
+    sin: f32,
+    cos: f32,
+    ang: f32,
+}
 impl Rot {
-    fn around(cx: f32, cy: f32, ang: f32) -> Self { Self { cx, cy, sin: ang.sin(), cos: ang.cos(), ang } }
+    fn around(cx: f32, cy: f32, ang: f32) -> Self {
+        Self { cx, cy, sin: ang.sin(), cos: ang.cos(), ang }
+    }
     fn pt(&self, p: Point) -> Point {
         let x = p.x - self.cx;
         let y = p.y - self.cy;
         Point::new(self.cos * x - self.sin * y + self.cx, self.sin * x + self.cos * y + self.cy)
     }
     fn rect(&self, r: Rect) -> Rect {
-        let p = [self.pt(Point::new(r.x, r.y)), self.pt(Point::new(r.right(), r.y)), self.pt(Point::new(r.x, r.bottom())), self.pt(Point::new(r.right(), r.bottom()))];
+        let p = [
+            self.pt(Point::new(r.x, r.y)),
+            self.pt(Point::new(r.right(), r.y)),
+            self.pt(Point::new(r.x, r.bottom())),
+            self.pt(Point::new(r.right(), r.bottom())),
+        ];
         let minx = p.iter().map(|q| q.x).fold(f32::MAX, f32::min);
         let miny = p.iter().map(|q| q.y).fold(f32::MAX, f32::min);
         let maxx = p.iter().map(|q| q.x).fold(f32::MIN, f32::max);
         let maxy = p.iter().map(|q| q.y).fold(f32::MIN, f32::max);
         Rect::new(minx, miny, maxx - minx, maxy - miny)
     }
-    fn vec(&self, v: Point) -> Point { Point::new(self.cos * v.x - self.sin * v.y, self.sin * v.x + self.cos * v.y) }
+    fn vec(&self, v: Point) -> Point {
+        Point::new(self.cos * v.x - self.sin * v.y, self.sin * v.x + self.cos * v.y)
+    }
     /// Shapes stay axis-aligned, so this is exact for quarter turns and a bounding box otherwise.
     fn shape(&self, s: Shape) -> Shape {
-        match s { Shape::Ellipse(r) => Shape::Ellipse(self.rect(r)), Shape::Round(r, k) => Shape::Round(self.rect(r), k) }
+        match s {
+            Shape::Ellipse(r) => Shape::Ellipse(self.rect(r)),
+            Shape::Round(r, k) => Shape::Round(self.rect(r), k),
+        }
     }
     fn paint(&self, p: Paint) -> Paint {
         match p {
@@ -62,7 +88,9 @@ fn blit(scene: &mut Scene, tmp: Scene, rot: &Rot) {
             Cmd::Line { a, b, color, width } => Cmd::Line { a: rot.pt(a), b: rot.pt(b), color, width },
             Cmd::FillPoly { pts, top, bottom, diagonal } => Cmd::FillPoly { pts: pts.into_iter().map(|p| rot.pt(p)).collect(), top, bottom, diagonal },
             Cmd::StrokePoly { pts, color, width, closed } => Cmd::StrokePoly { pts: pts.into_iter().map(|p| rot.pt(p)).collect(), color, width, closed },
-            Cmd::StrokeArc { center, radius, from, to, color, width } => Cmd::StrokeArc { center: rot.pt(center), radius, from: from + rot.ang, to: to + rot.ang, color, width },
+            Cmd::StrokeArc { center, radius, from, to, color, width } => {
+                Cmd::StrokeArc { center: rot.pt(center), radius, from: from + rot.ang, to: to + rot.ang, color, width }
+            }
             Cmd::Text { at, text, color, size, center } => Cmd::Text { at: rot.pt(at), text, color, size, center },
             Cmd::ClipRound { rect, radius } => Cmd::ClipRound { rect: rot.rect(rect), radius },
             Cmd::PopClip => Cmd::PopClip,
@@ -74,7 +102,6 @@ fn blit(scene: &mut Scene, tmp: Scene, rot: &Rot) {
         });
     }
 }
-
 
 const BLACK: Color = Color(0xff000000);
 const WHITE: Color = Color(0xffffffff);
@@ -91,7 +118,11 @@ fn rig_in(ang: f32) -> LightRig {
 /// Linear gradient angle whose first stop faces the key light.
 fn lit_angle(rig: &LightRig) -> f32 {
     let d = rig.screen_dir();
-    if d.x == 0.0 && d.y == 0.0 { HALF_PI } else { (-d.y).atan2(-d.x) }
+    if d.x == 0.0 && d.y == 0.0 {
+        HALF_PI
+    } else {
+        (-d.y).atan2(-d.x)
+    }
 }
 fn unit(v: [f32; 3]) -> [f32; 3] {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
@@ -121,7 +152,12 @@ fn conic_start(rig: &LightRig) -> f32 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RockerStyle { Lamp, Classic, Slim, Neon }
+pub enum RockerStyle {
+    Lamp,
+    Classic,
+    Slim,
+    Neon,
+}
 pub static ROCKER_NAMES: [&str; 4] = ["Lamp rocker", "Classic rocker", "Slim rocker", "Neon rocker"];
 
 pub fn draw_rocker(scene: &mut Scene, r: Rect, on: bool, lamp: Color, style: RockerStyle, horizontal: bool, glow: bool) {
@@ -176,19 +212,26 @@ pub fn draw_rocker(scene: &mut Scene, r: Rect, on: bool, lamp: Color, style: Roc
     // Gradient along a half: `slope(u)` is the rise of the surface per unit of distance from the
     // pivot, u = 0 at the pivot and 1 at the end.
     let along = |rect: Rect, toward: f32, col: Color, slope: &dyn Fn(f32) -> f32| -> Paint {
-        let st: Vec<(f32, Color)> = (0..6).map(|i| {
-            let p = i as f32 / 5.0;
-            let u = if toward < 0.0 { 1.0 - p } else { p };
-            let _ = rect;
-            // Slopes are exaggerated so the curvature reads at plugin sizes.
-            (p, shade_col(&rig, col, [0.0, -slope(u) * toward * 1.9, 1.0], gloss))
-        }).collect();
+        let st: Vec<(f32, Color)> = (0..6)
+            .map(|i| {
+                let p = i as f32 / 5.0;
+                let u = if toward < 0.0 { 1.0 - p } else { p };
+                let _ = rect;
+                // Slopes are exaggerated so the curvature reads at plugin sizes.
+                (p, shade_col(&rig, col, [0.0, -slope(u) * toward * 1.9, 1.0], gloss))
+            })
+            .collect();
         Paint::Linear { stops: Stops::new(&st), angle: HALF_PI }
     };
     // Pressed half first: it lies under everything else.
     let sunk_slope = |u: f32| -0.80 + 0.55 * u * u;
     g.fill_shape(Shape::Round(sunk, 1.6), along(sunk, -dir, body.darker(0.10), &sunk_slope), 0.0, Blend::Over);
-    g.fill_round_linear(sunk, 1.6, Stops::new(&[(0.0, WHITE.with_alpha(0.08)), (0.08, WHITE.with_alpha(0.0)), (0.88, BLACK.with_alpha(0.0)), (1.0, BLACK.with_alpha(0.5))]), 0.0);
+    g.fill_round_linear(
+        sunk,
+        1.6,
+        Stops::new(&[(0.0, WHITE.with_alpha(0.08)), (0.08, WHITE.with_alpha(0.0)), (0.88, BLACK.with_alpha(0.0)), (1.0, BLACK.with_alpha(0.5))]),
+        0.0,
+    );
     // Shadow thrown across the pivot by the raised half, deeper when that half is on the lit side.
     let pv = if lit_side { 0.62 } else { 0.34 };
     let pv_stops = if on {
@@ -198,7 +241,11 @@ pub fn draw_rocker(scene: &mut Scene, r: Rect, on: bool, lamp: Color, style: Roc
     };
     g.fill_shape(Shape::Round(sunk, 1.6), Paint::Linear { stops: pv_stops, angle: HALF_PI }, 0.0, Blend::Over);
     // It sits below the bezel and takes the bezel's shadow.
-    let sunk_zone = if on { Rect::new(well.x, split, well.w, well.bottom() - split) } else { Rect::new(well.x, well.y, well.w, split - well.y) };
+    let sunk_zone = if on {
+        Rect::new(well.x, split, well.w, well.bottom() - split)
+    } else {
+        Rect::new(well.x, well.y, well.w, split - well.y)
+    };
     g.clip_round(sunk_zone, 0.0);
     g.inner_shadow(Shape::Round(well, 2.8), rig.shadow_offset(5.0), 2.6, BLACK.with_alpha(0.85));
     g.pop_clip();
@@ -207,7 +254,11 @@ pub fn draw_rocker(scene: &mut Scene, r: Rect, on: bool, lamp: Color, style: Roc
     // Raised half: shadow onto the bezel, the end wall, then the face.
     drop_shadow(g, Shape::Round(raised, 2.0), &rig, 3.5, 0.6);
     let wall_h = 2.6;
-    let wall = if on { Rect::new(raised.x, raised.y - 0.2, raised.w, wall_h + 1.5) } else { Rect::new(raised.x, raised.bottom() - wall_h - 1.3, raised.w, wall_h + 1.5) };
+    let wall = if on {
+        Rect::new(raised.x, raised.y - 0.2, raised.w, wall_h + 1.5)
+    } else {
+        Rect::new(raised.x, raised.bottom() - wall_h - 1.3, raised.w, wall_h + 1.5)
+    };
     // Side walls: the block under the face, lit on the side toward the key.
     let wall_base = body.brighter(if light { 0.0 } else { 0.10 });
     let side_l = shade_col(&rig, wall_base, [-0.92, 0.0, 0.38], 0.5);
@@ -216,16 +267,39 @@ pub fn draw_rocker(scene: &mut Scene, r: Rect, on: bool, lamp: Color, style: Roc
     let wall_c = shade_col(&rig, wall_base, [0.0, dir * 0.92, 0.38], 0.9);
     g.fill_round_linear(wall, 2.0, Stops::two(wall_c.brighter(0.10), wall_c.darker(0.25)), HALF_PI);
     let sw = 1.3;
-    let face = if on { Rect::new(raised.x + sw, raised.y + wall_h * 0.55, raised.w - sw * 2.0, raised.h - wall_h * 0.55) } else { Rect::new(raised.x + sw, raised.y, raised.w - sw * 2.0, raised.h - wall_h * 0.55) };
+    let face = if on {
+        Rect::new(raised.x + sw, raised.y + wall_h * 0.55, raised.w - sw * 2.0, raised.h - wall_h * 0.55)
+    } else {
+        Rect::new(raised.x + sw, raised.y, raised.w - sw * 2.0, raised.h - wall_h * 0.55)
+    };
     // Nearly flat, a small dip at the pivot, rolling over into the end wall.
-    let raised_slope = |u: f32| if u < 0.30 { 0.46 - 1.3 * u } else if u < 0.66 { 0.07 } else { 0.07 - 2.6 * (u - 0.66) };
+    let raised_slope = |u: f32| {
+        if u < 0.30 {
+            0.46 - 1.3 * u
+        } else if u < 0.66 {
+            0.07
+        } else {
+            0.07 - 2.6 * (u - 0.66)
+        }
+    };
     g.fill_shape(Shape::Round(face, 1.8), along(face, dir, body, &raised_slope), 0.0, Blend::Over);
     // Rounded long edges: a cylinder-like falloff across the width, lit edge first.
     let edge = if light { 0.30 } else { 0.55 };
-    g.fill_round_linear(face, 1.8, Stops::new(&[(0.0, WHITE.with_alpha(0.20)), (0.07, WHITE.with_alpha(0.0)), (0.88, BLACK.with_alpha(0.0)), (1.0, BLACK.with_alpha(edge))]), 0.0);
+    g.fill_round_linear(
+        face,
+        1.8,
+        Stops::new(&[(0.0, WHITE.with_alpha(0.20)), (0.07, WHITE.with_alpha(0.0)), (0.88, BLACK.with_alpha(0.0)), (1.0, BLACK.with_alpha(edge))]),
+        0.0,
+    );
     // Sheen pooled on the flat of the face.
     let sheen_y = face.y + face.h * if on { 0.52 } else { 0.48 };
-    g.glow_round(box_at(face.w - 3.0, face.h * 0.42, Point::new(cx, sheen_y)), face.h * 0.2, WHITE.with_alpha(if light { 0.20 } else { 0.085 }), face.h * 0.2, Blend::Screen);
+    g.glow_round(
+        box_at(face.w - 3.0, face.h * 0.42, Point::new(cx, sheen_y)),
+        face.h * 0.2,
+        WHITE.with_alpha(if light { 0.20 } else { 0.085 }),
+        face.h * 0.2,
+        Blend::Screen,
+    );
     g.stroke_round(face, 1.8, BLACK.with_alpha(0.5), 0.6);
     // Crease at the pivot: a dark line, and the raised half's edge catching light beside it.
     let crease = split;
@@ -233,7 +307,22 @@ pub fn draw_rocker(scene: &mut Scene, r: Rect, on: bool, lamp: Color, style: Roc
     hline(g, crease + dir * 1.0, face.x + 1.0, face.right() - 1.0, WHITE.with_alpha(if light { 0.45 } else { 0.16 }), 0.6);
     // Edge where the face turns into the end wall.
     let turn = if on { face.y + 0.3 } else { face.bottom() - 0.3 };
-    hline(g, turn, face.x + 1.2, face.right() - 1.2, WHITE.with_alpha(if lit_side { if light { 0.7 } else { 0.38 } } else { 0.10 }), 0.6);
+    hline(
+        g,
+        turn,
+        face.x + 1.2,
+        face.right() - 1.2,
+        WHITE.with_alpha(if lit_side {
+            if light {
+                0.7
+            } else {
+                0.38
+            }
+        } else {
+            0.10
+        }),
+        0.6,
+    );
 
     let ink = if light { Color(0xff222426) } else { Color(0xfff2f2ee) };
     let mark = w.min(h) * 0.15;
@@ -275,7 +364,11 @@ pub fn draw_rocker(scene: &mut Scene, r: Rect, on: bool, lamp: Color, style: Roc
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ToggleStyle { Bat, Lever, Mini }
+pub enum ToggleStyle {
+    Bat,
+    Lever,
+    Mini,
+}
 pub static TOGGLE_NAMES: [&str; 3] = ["Bat toggle", "Lever toggle", "Mini toggle"];
 
 pub fn draw_toggle(scene: &mut Scene, r: Rect, on: bool, style: ToggleStyle, accent: Color) {
@@ -302,7 +395,10 @@ pub fn draw_toggle_at(scene: &mut Scene, r: Rect, pos: f32, style: ToggleStyle, 
 
     // Hex nut: chamfer facets shaded from their normals, flat top with a soft reflection.
     let steel = Color(0xffc3c9cd);
-    let corner = |i: usize, k: f32| { let a = i as f32 * PI / 3.0; Point::new(c.x + a.cos() * rr * k, c.y + a.sin() * rr * k) };
+    let corner = |i: usize, k: f32| {
+        let a = i as f32 * PI / 3.0;
+        Point::new(c.x + a.cos() * rr * k, c.y + a.sin() * rr * k)
+    };
     let outer: Vec<Point> = (0..6).map(|i| corner(i, 1.0)).collect();
     let inner: Vec<Point> = (0..6).map(|i| corner(i, 0.80)).collect();
     drop_shadow(scene, Shape::Ellipse(Scene::ellipse_at(c, rr * 0.93)), &rig, 3.0, 0.6);
@@ -313,7 +409,9 @@ pub fn draw_toggle_at(scene: &mut Scene, r: Rect, pos: f32, style: ToggleStyle, 
         let j = (i + 1) % 6;
         scene.fill_poly(vec![outer[i], outer[j], inner[j], inner[i]], col, col);
     }
-    for i in 0..6 { scene.line(outer[i], inner[i], Color(0xff14171a).with_alpha(0.35), 0.5); }
+    for i in 0..6 {
+        scene.line(outer[i], inner[i], Color(0xff14171a).with_alpha(0.35), 0.5);
+    }
     scene.fill_poly(inner.clone(), Color(0xfff4f6f7), Color(0xff9aa2a8));
     scene.stroke_poly(inner, WHITE.with_alpha(0.45), 0.5, true);
     scene.stroke_poly(outer, Color(0xff14171a), 0.7, true);
@@ -340,13 +438,40 @@ pub fn draw_toggle_at(scene: &mut Scene, r: Rect, pos: f32, style: ToggleStyle, 
     let tip_h = len / sin_max * cos_t;
     let near = 0.86 + 0.22 * cos_t;
     let tip = Point::new(c.x, c.y - pos * len);
-    let w0 = s * if bat { 0.105 } else if mini { 0.07 } else { 0.085 };
-    let w1 = s * if bat { 0.20 } else if mini { 0.095 } else { 0.12 } * near;
+    let w0 = s * if bat {
+        0.105
+    } else if mini {
+        0.07
+    } else {
+        0.085
+    };
+    let w1 =
+        s * if bat {
+            0.20
+        } else if mini {
+            0.095
+        } else {
+            0.12
+        } * near;
     let black = bat;
     let ramp = if black {
-        Stops::new(&[(0.0, Color(0xff040405)), (0.14, Color(0xff303438)), (0.27, Color(0xffaab0b5)), (0.40, Color(0xff2a2d30)), (0.78, Color(0xff060607)), (1.0, Color(0xff34383c))])
+        Stops::new(&[
+            (0.0, Color(0xff040405)),
+            (0.14, Color(0xff303438)),
+            (0.27, Color(0xffaab0b5)),
+            (0.40, Color(0xff2a2d30)),
+            (0.78, Color(0xff060607)),
+            (1.0, Color(0xff34383c)),
+        ])
     } else {
-        Stops::new(&[(0.0, Color(0xff4d555b)), (0.12, Color(0xffb4bbc0)), (0.28, Color(0xffffffff)), (0.46, Color(0xffb0b7bc)), (0.78, Color(0xff343a3f)), (1.0, Color(0xff8b9399))])
+        Stops::new(&[
+            (0.0, Color(0xff4d555b)),
+            (0.12, Color(0xffb4bbc0)),
+            (0.28, Color(0xffffffff)),
+            (0.46, Color(0xffb0b7bc)),
+            (0.78, Color(0xff343a3f)),
+            (1.0, Color(0xff8b9399)),
+        ])
     };
 
     // Cast shadow: the rod's shadow runs from the socket to where the tip's lands.
@@ -417,11 +542,22 @@ pub fn draw_toggle_at(scene: &mut Scene, r: Rect, pos: f32, style: ToggleStyle, 
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PushStyle { Square, Round, Dome, Chamfer, Neon, Flat, Arcade, Pill }
+pub enum PushStyle {
+    Square,
+    Round,
+    Dome,
+    Chamfer,
+    Neon,
+    Flat,
+    Arcade,
+    Pill,
+}
 pub static PUSH_NAMES: [&str; 8] = ["Square key", "Round chrome", "Illuminated dome", "Chamfer pad", "Neon outline", "Flat label", "Arcade", "Pill"];
 pub const NUM_PUSH_STYLES: i32 = 8;
 
-fn key_size(face: Rect) -> f32 { (face.h * 0.42).min(13.0) }
+fn key_size(face: Rect) -> f32 {
+    (face.h * 0.42).min(13.0)
+}
 
 /// Recess a key sits in: dark at the lit side where the rim shades it, a lip of light opposite.
 fn key_well(scene: &mut Scene, well: Rect, radius: f32, rig: &LightRig) {
@@ -438,13 +574,33 @@ fn key_well(scene: &mut Scene, well: Rect, radius: f32, rig: &LightRig) {
 fn lamp_glow(scene: &mut Scene, shape: Shape, colour: Color, glow: bool) {
     let r = shape.rect();
     let c = r.center();
-    let fall = Paint::Radial { stops: Stops::new(&[(0.0, BLACK.with_alpha(0.0)), (0.5, BLACK.with_alpha(0.08)), (1.0, BLACK.with_alpha(0.48))]), center: c, rx: r.w * 0.60, ry: r.h * 0.95, focus: c };
+    let fall = Paint::Radial {
+        stops: Stops::new(&[(0.0, BLACK.with_alpha(0.0)), (0.5, BLACK.with_alpha(0.08)), (1.0, BLACK.with_alpha(0.48))]),
+        center: c,
+        rx: r.w * 0.60,
+        ry: r.h * 0.95,
+        focus: c,
+    };
     scene.fill_shape(shape, fall, 0.0, Blend::Over);
     let warm = colour.brighter(0.45);
     let hot = colour.mix(Color(0xfffff6e6), 0.80);
-    let paint = Paint::Radial { stops: Stops::new(&[(0.0, hot.with_alpha(0.98)), (0.30, hot.mix(warm, 0.4).with_alpha(0.82)), (0.60, warm.with_alpha(0.40)), (0.85, warm.with_alpha(0.10)), (1.0, warm.with_alpha(0.0))]), center: c, rx: r.w * 0.50, ry: r.h * 0.72, focus: c };
+    let paint = Paint::Radial {
+        stops: Stops::new(&[
+            (0.0, hot.with_alpha(0.98)),
+            (0.30, hot.mix(warm, 0.4).with_alpha(0.82)),
+            (0.60, warm.with_alpha(0.40)),
+            (0.85, warm.with_alpha(0.10)),
+            (1.0, warm.with_alpha(0.0)),
+        ]),
+        center: c,
+        rx: r.w * 0.50,
+        ry: r.h * 0.72,
+        focus: c,
+    };
     scene.fill_shape(shape, paint, 0.0, Blend::Over);
-    if glow { spill(scene, shape, colour, 1.0); }
+    if glow {
+        spill(scene, shape, colour, 1.0);
+    }
 }
 
 /// Bloom around a lit part: tinted wash, then additive light.
@@ -489,12 +645,18 @@ fn facet_pad(scene: &mut Scene, outer: &[Point], inner: &[Point], base: Color, t
         scene.fill_poly(vec![outer[i], outer[j], inner[j], inner[i]], col, col);
         face.push(nx * rig.screen_dir().x + ny * rig.screen_dir().y);
     }
-    for i in 0..n { scene.line(outer[i], inner[i], BLACK.with_alpha(0.28), 0.5); }
+    for i in 0..n {
+        scene.line(outer[i], inner[i], BLACK.with_alpha(0.28), 0.5);
+    }
     scene.fill_poly(inner.to_vec(), top.0, top.1);
     for i in 0..n {
         let j = (i + 1) % n;
         // Crease between facet and top: bright where the facet faces the light, dark opposite.
-        if face[i] > 0.0 { scene.line(inner[i], inner[j], WHITE.with_alpha(0.34 * face[i]), 0.6); } else { scene.line(inner[i], inner[j], BLACK.with_alpha(0.30 * -face[i]), 0.6); }
+        if face[i] > 0.0 {
+            scene.line(inner[i], inner[j], WHITE.with_alpha(0.34 * face[i]), 0.6);
+        } else {
+            scene.line(inner[i], inner[j], BLACK.with_alpha(0.30 * -face[i]), 0.6);
+        }
     }
     scene.stroke_poly(outer.to_vec(), BLACK.with_alpha(0.7), 0.7, true);
 }
@@ -516,10 +678,14 @@ fn facet_well(scene: &mut Scene, path: &[Point], rig: &LightRig) {
 fn cap_key(scene: &mut Scene, r: Rect, text: &str, radius: f32, base: Color, ink: Color, colour: Color, lit: bool, down: bool, glow: bool, travel: f32, concave: bool) {
     let rig = LightRig::studio();
     let la = lit_angle(&rig);
-    if lit && glow { lit_surround(scene, Shape::Round(r.expanded(2.0), radius + 1.5)); }
+    if lit && glow {
+        lit_surround(scene, Shape::Round(r.expanded(2.0), radius + 1.5));
+    }
     key_well(scene, r.expanded(2.0), radius + 1.5, &rig);
     // Light leaking past the cap into the well.
-    if lit { scene.glow_round(r.expanded(2.0), radius + 1.5, colour.brighter(0.3).with_alpha(0.60), 2.6, Blend::Add); }
+    if lit {
+        scene.glow_round(r.expanded(2.0), radius + 1.5, colour.brighter(0.3).with_alpha(0.60), 2.6, Blend::Add);
+    }
     let face = Rect::new(r.x, r.y + if down { travel * 0.75 } else { 0.0 }, r.w, r.h - travel);
     let cap = Rect::new(r.x, face.y, r.w, r.bottom() - face.y);
     drop_shadow(scene, Shape::Round(cap, radius), &rig, if down { 1.0 } else { 2.0 + travel }, if down { 0.5 } else { 0.7 });
@@ -530,23 +696,49 @@ fn cap_key(scene: &mut Scene, r: Rect, text: &str, radius: f32, base: Color, ink
     let bev = (face.h * 0.055).clamp(1.0, 2.2);
     let inner = face.reduced(bev, bev);
     let ir = (radius - bev).max(0.5);
-    let stops = if concave { Stops::new(&[(0.0, body.darker(0.20)), (0.5, body.darker(0.04)), (1.0, body.brighter(0.16))]) } else { Stops::new(&[(0.0, body.brighter(0.22)), (0.5, body), (1.0, body.darker(0.26))]) };
+    let stops = if concave {
+        Stops::new(&[(0.0, body.darker(0.20)), (0.5, body.darker(0.04)), (1.0, body.brighter(0.16))])
+    } else {
+        Stops::new(&[(0.0, body.brighter(0.22)), (0.5, body), (1.0, body.darker(0.26))])
+    };
     scene.fill_round_linear(inner, ir, stops, la);
     let c = inner.center();
     if concave {
         // Dish: the centre is deepest, so it is the darkest away from the lamp inside.
-        let paint = Paint::Radial { stops: Stops::new(&[(0.0, BLACK.with_alpha(0.16)), (1.0, BLACK.with_alpha(0.0))]), center: c, rx: inner.w * 0.6, ry: inner.h * 0.75, focus: Point::new(c.x, c.y - inner.h * 0.1) };
+        let paint = Paint::Radial {
+            stops: Stops::new(&[(0.0, BLACK.with_alpha(0.16)), (1.0, BLACK.with_alpha(0.0))]),
+            center: c,
+            rx: inner.w * 0.6,
+            ry: inner.h * 0.75,
+            focus: Point::new(c.x, c.y - inner.h * 0.1),
+        };
         scene.fill_shape(Shape::Round(inner, ir), paint, 0.0, Blend::Over);
     }
-    if lit { lamp_glow(scene, Shape::Round(inner, ir), colour, glow); }
+    if lit {
+        lamp_glow(scene, Shape::Round(inner, ir), colour, glow);
+    }
     // Gloss: on a barrelled cap the side toward the light, on a dished one the far slope.
     let gh = inner.h * 0.36;
     let gy = if concave { inner.bottom() - gh - 0.5 } else { inner.y + 0.5 };
-    scene.glow_round(Rect::new(inner.x + 1.0, gy, inner.w - 2.0, gh), ir.min(gh * 0.5), WHITE.with_alpha(if down { 0.06 } else if lit { 0.20 } else { 0.11 }), gh * 0.45, Blend::Screen);
+    scene.glow_round(
+        Rect::new(inner.x + 1.0, gy, inner.w - 2.0, gh),
+        ir.min(gh * 0.5),
+        WHITE.with_alpha(if down {
+            0.06
+        } else if lit {
+            0.20
+        } else {
+            0.11
+        }),
+        gh * 0.45,
+        Blend::Screen,
+    );
     scene.stroke_round(face, radius, BLACK.with_alpha(0.45), 0.6);
     if down {
         scene.inner_shadow(Shape::Round(face, radius), rig.shadow_offset(travel + 2.0), 1.8, BLACK.with_alpha(if lit { 0.30 } else { 0.55 }));
-        if !lit { scene.fill_round(face, radius, BLACK.with_alpha(0.10), BLACK.with_alpha(0.10), true); }
+        if !lit {
+            scene.fill_round(face, radius, BLACK.with_alpha(0.10), BLACK.with_alpha(0.10), true);
+        }
     }
     if lit {
         // The rim of the cap is thinnest: light leaks through it as a bright line.
@@ -609,32 +801,60 @@ pub fn draw_push(scene: &mut Scene, r: Rect, text: &str, style: PushStyle, colou
             let cc = cap.center();
             drop_shadow(scene, Shape::Ellipse(cap), &rig, if down { 0.8 } else { 3.0 }, if down { 0.45 } else { 0.65 });
             let dim = if down { 0.14 } else { 0.0 };
-            scene.fill_ellipse_radial(cap, Stops::new(&[(0.0, WHITE.darker(dim)), (0.45, Color(0xffd0d5d8).darker(dim)), (0.85, Color(0xff838b91).darker(dim)), (1.0, Color(0xff4a5056).darker(dim))]), cc.add(ld.mul(cap.w * 0.24)));
+            scene.fill_ellipse_radial(
+                cap,
+                Stops::new(&[
+                    (0.0, WHITE.darker(dim)),
+                    (0.45, Color(0xffd0d5d8).darker(dim)),
+                    (0.85, Color(0xff838b91).darker(dim)),
+                    (1.0, Color(0xff4a5056).darker(dim)),
+                ]),
+                cc.add(ld.mul(cap.w * 0.24)),
+            );
             scene.stroke_ellipse(cap, BLACK.with_alpha(0.55), 0.6);
             scene.stroke_ellipse(cap.reduced(0.9, 0.9), WHITE.with_alpha(0.45), 0.6);
             // Finger dish.
             let dish = cap.reduced(cap.w * 0.15, cap.w * 0.15);
-            scene.fill_ellipse_linear(dish, Stops::new(&[(0.0, Color(0xff8c949a).darker(dim)), (0.55, Color(0xffcfd4d7).darker(dim)), (1.0, Color(0xfff7f8f9).darker(dim))]), la);
+            scene.fill_ellipse_linear(
+                dish,
+                Stops::new(&[(0.0, Color(0xff8c949a).darker(dim)), (0.55, Color(0xffcfd4d7).darker(dim)), (1.0, Color(0xfff7f8f9).darker(dim))]),
+                la,
+            );
             scene.inner_shadow(Shape::Ellipse(dish), rig.shadow_offset(1.2), 0.9, BLACK.with_alpha(0.35));
-            if down { scene.inner_shadow(Shape::Ellipse(cap), rig.shadow_offset(3.0), 1.5, BLACK.with_alpha(0.5)); }
+            if down {
+                scene.inner_shadow(Shape::Ellipse(cap), rig.shadow_offset(3.0), 1.5, BLACK.with_alpha(0.5));
+            }
             text_c(scene, cap, text, Color(0xff1d2124), (cap.h * 0.40).min(13.0));
         }
         PushStyle::Dome => {
             let d = r.w.min(r.h);
             let cir = box_at(d, d, r.center()).translated(0.0, off * 0.5);
-            if lit && glow { lit_surround(scene, Shape::Ellipse(box_at(d + 6.0, d + 6.0, r.center()))); }
+            if lit && glow {
+                lit_surround(scene, Shape::Ellipse(box_at(d + 6.0, d + 6.0, r.center())));
+            }
             dark_bezel(scene, box_at(d + 6.0, d + 6.0, r.center()), box_at(d + 1.6, d + 1.6, r.center()), &rig);
             let c = cir.center();
             if lit {
-                scene.fill_ellipse_radial(cir, Stops::new(&[(0.0, colour.brighter(0.92)), (0.30, colour.brighter(0.5)), (0.72, colour), (1.0, colour.darker(0.5))]), Point::new(c.x, c.y + d * 0.04));
+                scene.fill_ellipse_radial(
+                    cir,
+                    Stops::new(&[(0.0, colour.brighter(0.92)), (0.30, colour.brighter(0.5)), (0.72, colour), (1.0, colour.darker(0.5))]),
+                    Point::new(c.x, c.y + d * 0.04),
+                );
             } else {
                 let base = colour.darker(0.68);
                 scene.fill_ellipse_radial(cir, Stops::new(&[(0.0, base.brighter(0.30)), (0.5, base), (1.0, base.darker(0.7))]), c.add(ld.mul(d * 0.2)));
             }
             scene.stroke_ellipse(cir, BLACK.with_alpha(0.6), 0.7);
             // Light through the lens gathers low on the side away from the key.
-            scene.glow_ellipse(box_at(d * 0.62, d * 0.34, c.sub(ld.mul(d * 0.24))), colour.brighter(0.55).with_alpha(if lit { 0.40 } else { 0.16 }), d * 0.15, Blend::Screen);
-            if down { scene.inner_shadow(Shape::Ellipse(cir), rig.shadow_offset(3.0), 1.6, BLACK.with_alpha(0.5)); }
+            scene.glow_ellipse(
+                box_at(d * 0.62, d * 0.34, c.sub(ld.mul(d * 0.24))),
+                colour.brighter(0.55).with_alpha(if lit { 0.40 } else { 0.16 }),
+                d * 0.15,
+                Blend::Screen,
+            );
+            if down {
+                scene.inner_shadow(Shape::Ellipse(cir), rig.shadow_offset(3.0), 1.6, BLACK.with_alpha(0.5));
+            }
             let gl = box_at(d * 0.50, d * 0.30, c.add(ld.mul(d * 0.25)));
             scene.glow_ellipse(gl, WHITE.with_alpha(if lit { 0.75 } else { 0.40 }), d * 0.11, Blend::Screen);
             if lit && glow {
@@ -647,9 +867,13 @@ pub fn draw_push(scene: &mut Scene, r: Rect, text: &str, style: PushStyle, colou
             let ch = face.h * 0.28;
             let pad = face.reduced(1.0, 1.0);
             let approx = Shape::Round(pad, ch * 1.7);
-            if lit && glow { lit_surround(scene, Shape::Round(r.expanded(2.0), ch * 1.7 + 2.0)); }
+            if lit && glow {
+                lit_surround(scene, Shape::Round(r.expanded(2.0), ch * 1.7 + 2.0));
+            }
             facet_well(scene, &retro::chamfer(r.expanded(2.0), r.h * 0.28 + 1.0, false), &rig);
-            if lit { scene.glow_round(r.expanded(1.5), ch * 1.7, colour.brighter(0.3).with_alpha(0.45), 2.4, Blend::Add); }
+            if lit {
+                scene.glow_round(r.expanded(1.5), ch * 1.7, colour.brighter(0.3).with_alpha(0.45), 2.4, Blend::Add);
+            }
             drop_shadow(scene, approx, &rig, if down { 1.0 } else { 4.5 }, if down { 0.5 } else { 0.7 });
             drop_shadow(scene, approx, &rig, 0.8, 0.45);
             let base = if lit { colour.darker(0.22) } else { Color(0xff3a4047) };
@@ -662,14 +886,35 @@ pub fn draw_push(scene: &mut Scene, r: Rect, text: &str, style: PushStyle, colou
             facet_pad(scene, &outer, &inner, base, (base.brighter(k + 0.06), base.darker(0.24)), &rig, 0.9);
             // The top is very slightly crowned: shade from the light across it.
             let top = Shape::Round(inner_r.reduced(0.4, 0.4), ich * 1.7);
-            scene.fill_shape(top, Paint::Linear { stops: Stops::new(&[(0.0, WHITE.with_alpha(0.10)), (0.45, WHITE.with_alpha(0.0)), (1.0, BLACK.with_alpha(0.16))]), angle: la }, 0.0, Blend::Over);
-            if lit { lamp_glow(scene, top, colour, glow); }
+            scene.fill_shape(
+                top,
+                Paint::Linear { stops: Stops::new(&[(0.0, WHITE.with_alpha(0.10)), (0.45, WHITE.with_alpha(0.0)), (1.0, BLACK.with_alpha(0.16))]), angle: la },
+                0.0,
+                Blend::Over,
+            );
+            if lit {
+                lamp_glow(scene, top, colour, glow);
+            }
             let gh = inner_r.h * 0.34;
-            scene.glow_round(Rect::new(inner_r.x + ich, inner_r.y + 0.6, inner_r.w - ich * 2.0, gh), gh * 0.5, WHITE.with_alpha(if down { 0.05 } else if lit { 0.20 } else { 0.11 }), gh * 0.45, Blend::Screen);
+            scene.glow_round(
+                Rect::new(inner_r.x + ich, inner_r.y + 0.6, inner_r.w - ich * 2.0, gh),
+                gh * 0.5,
+                WHITE.with_alpha(if down {
+                    0.05
+                } else if lit {
+                    0.20
+                } else {
+                    0.11
+                }),
+                gh * 0.45,
+                Blend::Screen,
+            );
             // Coloured inlay line round the top.
             let inlay = retro::chamfer(inner_r.reduced(1.3, 1.3), (ich - 0.76).max(0.3), false);
             scene.stroke_poly(inlay, if lit { colour.mix(WHITE, 0.6).with_alpha(0.85) } else { colour.with_alpha(0.42) }, 0.8, true);
-            if down { scene.inner_shadow(top, rig.shadow_offset(3.0), 1.6, BLACK.with_alpha(0.4)); }
+            if down {
+                scene.inner_shadow(top, rig.shadow_offset(3.0), 1.6, BLACK.with_alpha(0.4));
+            }
             text_c(scene, face, text, if lit { Color(0xff090b0d) } else { Color(0xffdbe0e2) }, key_size(face));
         }
         PushStyle::Neon => {
@@ -677,7 +922,9 @@ pub fn draw_push(scene: &mut Scene, r: Rect, text: &str, style: PushStyle, colou
             let ch = face.h * 0.3;
             let pad = face.reduced(1.0, 1.0);
             let approx = Shape::Round(pad, ch * 1.7);
-            if lit && glow { lit_surround(scene, Shape::Round(r.expanded(2.0), ch * 1.7 + 2.0)); }
+            if lit && glow {
+                lit_surround(scene, Shape::Round(r.expanded(2.0), ch * 1.7 + 2.0));
+            }
             drop_shadow(scene, approx, &rig, if down { 0.8 } else { 3.5 }, if down { 0.5 } else { 0.7 });
             drop_shadow(scene, approx, &rig, 0.8, 0.5);
             let base = Color(0xff141b22);
@@ -688,17 +935,35 @@ pub fn draw_push(scene: &mut Scene, r: Rect, text: &str, style: PushStyle, colou
             facet_pad(scene, &outer, &retro::chamfer(inner_r, ich, false), base, (Color(0xff0b1016), Color(0xff04070a)), &rig, 1.4);
             let top = Shape::Round(inner_r.reduced(0.4, 0.4), ich * 1.7);
             // Gloss: a reflection band across the upper part of the acrylic.
-            scene.fill_shape(top, Paint::Linear { stops: Stops::new(&[(0.0, WHITE.with_alpha(0.10)), (0.30, WHITE.with_alpha(0.03)), (0.42, WHITE.with_alpha(0.0)), (1.0, WHITE.with_alpha(0.0))]), angle: la }, 0.0, Blend::Screen);
+            scene.fill_shape(
+                top,
+                Paint::Linear {
+                    stops: Stops::new(&[(0.0, WHITE.with_alpha(0.10)), (0.30, WHITE.with_alpha(0.03)), (0.42, WHITE.with_alpha(0.0)), (1.0, WHITE.with_alpha(0.0))]),
+                    angle: la,
+                },
+                0.0,
+                Blend::Screen,
+            );
             let tube = retro::chamfer(inner_r.reduced(1.8, 1.8), (ich - 1.05).max(0.3), false);
             if lit {
                 // The tube lights the acrylic inside it, strongest near the tube.
                 let c = inner_r.center();
-                let wash = Paint::Radial { stops: Stops::new(&[(0.0, colour.with_alpha(0.10)), (0.6, colour.with_alpha(0.20)), (1.0, colour.with_alpha(0.42))]), center: c, rx: inner_r.w * 0.55, ry: inner_r.h * 0.62, focus: c };
+                let wash = Paint::Radial {
+                    stops: Stops::new(&[(0.0, colour.with_alpha(0.10)), (0.6, colour.with_alpha(0.20)), (1.0, colour.with_alpha(0.42))]),
+                    center: c,
+                    rx: inner_r.w * 0.55,
+                    ry: inner_r.h * 0.62,
+                    focus: c,
+                };
                 scene.fill_shape(Shape::Round(inner_r.reduced(1.8, 1.8), ich * 1.7), wash, 0.0, Blend::Over);
-                if glow { spill(scene, approx, colour, 0.75); }
+                if glow {
+                    spill(scene, approx, colour, 0.75);
+                }
             }
             retro::glow_stroke(scene, &tube, if lit { colour } else { colour.with_alpha(0.4) }, 1.4, if lit { 1.0 } else { 0.15 }, glow, true);
-            if down { scene.inner_shadow(top, rig.shadow_offset(3.0), 1.6, BLACK.with_alpha(0.45)); }
+            if down {
+                scene.inner_shadow(top, rig.shadow_offset(3.0), 1.6, BLACK.with_alpha(0.45));
+            }
             if lit {
                 halo_text(scene, face, text, colour.brighter(0.85), colour, key_size(face));
             } else {
@@ -708,20 +973,30 @@ pub fn draw_push(scene: &mut Scene, r: Rect, text: &str, style: PushStyle, colou
         PushStyle::Arcade => {
             let d = r.w.min(r.h);
             let cir = box_at(d, d, r.center());
-            if lit && glow { lit_surround(scene, Shape::Ellipse(cir.expanded(2.0))); }
+            if lit && glow {
+                lit_surround(scene, Shape::Ellipse(cir.expanded(2.0)));
+            }
             dark_bezel(scene, cir.expanded(2.0), cir.reduced(d * 0.08, d * 0.08), &rig);
             let cap = cir.reduced(d * 0.12, d * 0.12).translated(0.0, off * 0.7);
             let cc = cap.center();
             let base = if lit { colour } else { colour.darker(0.55) };
             drop_shadow(scene, Shape::Ellipse(cap), &rig, if down { 0.8 } else { 3.5 }, if down { 0.5 } else { 0.7 });
-            scene.fill_ellipse_radial(cap, Stops::new(&[(0.0, base.brighter(0.70)), (0.35, base.brighter(0.15)), (0.8, base.darker(0.25)), (1.0, base.darker(0.62))]), cc.add(ld.mul(cap.w * 0.30)));
+            scene.fill_ellipse_radial(
+                cap,
+                Stops::new(&[(0.0, base.brighter(0.70)), (0.35, base.brighter(0.15)), (0.8, base.darker(0.25)), (1.0, base.darker(0.62))]),
+                cc.add(ld.mul(cap.w * 0.30)),
+            );
             scene.stroke_ellipse(cap, BLACK.with_alpha(0.55), 0.6);
             // Concave plunger face inside the rolled rim.
             let dish = cap.reduced(cap.w * 0.13, cap.w * 0.13);
             scene.fill_ellipse_linear(dish, Stops::new(&[(0.0, base.darker(0.42)), (0.5, base.darker(0.08)), (1.0, base.brighter(0.30))]), la);
-            if lit { lamp_glow(scene, Shape::Ellipse(dish), colour, glow); }
+            if lit {
+                lamp_glow(scene, Shape::Ellipse(dish), colour, glow);
+            }
             scene.glow_ellipse(box_at(cap.w * 0.42, cap.h * 0.16, cc.add(ld.mul(cap.w * 0.40))), WHITE.with_alpha(0.55), cap.h * 0.07, Blend::Screen);
-            if down { scene.inner_shadow(Shape::Ellipse(cap), rig.shadow_offset(3.0), 1.5, BLACK.with_alpha(0.5)); }
+            if down {
+                scene.inner_shadow(Shape::Ellipse(cap), rig.shadow_offset(3.0), 1.5, BLACK.with_alpha(0.5));
+            }
             text_c(scene, cap, text, if lit { Color(0xff0d0f11) } else { Color(0xffe6e2dc).with_alpha(0.85) }, (cap.h * 0.42).min(13.0));
         }
     }
@@ -730,7 +1005,9 @@ pub fn draw_push(scene: &mut Scene, r: Rect, text: &str, style: PushStyle, colou
 /// Row of latching keys in one frame; the selected key is lit and stays down.
 pub fn draw_key_bank(scene: &mut Scene, r: Rect, names: &[&str], selected: i32, style: PushStyle, colour: Color, glow: bool) {
     let n = names.len();
-    if n == 0 { return; }
+    if n == 0 {
+        return;
+    }
     let gap = 4.0;
     let w = (r.w - gap * (n - 1) as f32) / n as f32;
     let cell = |i: usize| Rect::new(r.x + i as f32 * (w + gap), r.y, w, r.h);
@@ -743,9 +1020,13 @@ pub fn draw_key_bank(scene: &mut Scene, r: Rect, names: &[&str], selected: i32, 
     }
     // Unselected keys first, so the lit key's bloom lies over its neighbours.
     for (i, name) in names.iter().enumerate() {
-        if i as i32 != selected { draw_push(scene, cell(i), name, style, colour, false, false, glow); }
+        if i as i32 != selected {
+            draw_push(scene, cell(i), name, style, colour, false, false, glow);
+        }
     }
     for (i, name) in names.iter().enumerate() {
-        if i as i32 == selected { draw_push(scene, cell(i), name, style, colour, true, true, glow); }
+        if i as i32 == selected {
+            draw_push(scene, cell(i), name, style, colour, true, true, glow);
+        }
     }
 }

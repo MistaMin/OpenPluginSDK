@@ -9,10 +9,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use openplugin_dsp::{
-    Detection, Domain, Dynamics, DynamicsMode, DynamicsParams, EnvelopeFollower, Limiter, Link, Smoothing, Topology,
-    TruePeak, UpwardCurve, UpwardMode,
-};
+use openplugin_dsp::{Detection, Domain, Dynamics, DynamicsMode, DynamicsParams, EnvelopeFollower, Limiter, Link, Smoothing, Topology, TruePeak, UpwardCurve, UpwardMode};
 
 thread_local! {
     // Armed per thread: the test harness's own threads (output capture, the
@@ -79,9 +76,7 @@ fn dynamics_and_limiter_process_without_allocating() {
 
     // Setup, unmeasured.
     let frames = 512;
-    let mut sig: Vec<Vec<f32>> = (0..6)
-        .map(|c| (0..frames).map(|n| 1.5 * ((n + 7 * c) as f32 * 0.07).sin()).collect())
-        .collect();
+    let mut sig: Vec<Vec<f32>> = (0..6).map(|c| (0..frames).map(|n| 1.5 * ((n + 7 * c) as f32 * 0.07).sin()).collect()).collect();
     let key: Vec<f32> = (0..frames).map(|n| (n as f32 * 0.3).sin()).collect();
     let mut dynamics = Dynamics::new(48_000.0);
     let mut limiter = Limiter::prepare_with_hold(48_000.0, 6, 2.0, 80.0, 20.0);
@@ -108,8 +103,7 @@ fn dynamics_and_limiter_process_without_allocating() {
                         ..DynamicsParams::default()
                     });
                     let [a, b, c, d, e, f] = &mut sig[..] else { unreachable!() };
-                    let mut chans: [&mut [f32]; 6] =
-                        [a.as_mut_slice(), b.as_mut_slice(), c.as_mut_slice(), d.as_mut_slice(), e.as_mut_slice(), f.as_mut_slice()];
+                    let mut chans: [&mut [f32]; 6] = [a.as_mut_slice(), b.as_mut_slice(), c.as_mut_slice(), d.as_mut_slice(), e.as_mut_slice(), f.as_mut_slice()];
                     dynamics.process(&mut chans);
                     dynamics.process_sidechain(&mut chans, &[&key]);
                     dynamics.process_filtered(&mut chans, None, |ch, x| {
@@ -119,8 +113,7 @@ fn dynamics_and_limiter_process_without_allocating() {
                 }
             }
             let [a, b, c, d, e, f] = &mut sig[..] else { unreachable!() };
-            let mut chans: [&mut [f32]; 6] =
-                [a.as_mut_slice(), b.as_mut_slice(), c.as_mut_slice(), d.as_mut_slice(), e.as_mut_slice(), f.as_mut_slice()];
+            let mut chans: [&mut [f32]; 6] = [a.as_mut_slice(), b.as_mut_slice(), c.as_mut_slice(), d.as_mut_slice(), e.as_mut_slice(), f.as_mut_slice()];
             limiter.set_ceiling_db(-1.0 - round as f32);
             limiter.set_hold_ms(10.0 * round as f32);
             limiter.process(&mut chans);

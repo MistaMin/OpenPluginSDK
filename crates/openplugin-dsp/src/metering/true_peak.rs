@@ -124,13 +124,27 @@ impl TruePeak {
     /// The BS.1770-4 structure: 4 phases of 12 taps. See the module docs for
     /// its measured accuracy.
     pub fn new() -> Self {
-        Self { taps: tap_major(4, STANDARD_TAPS, STANDARD_BETA), phases: 4, refine: false, tail: [0.0; 2], n: STANDARD_TAPS, hist: [0.0; MAX_TAPS] }
+        Self {
+            taps: tap_major(4, STANDARD_TAPS, STANDARD_BETA),
+            phases: 4,
+            refine: false,
+            tail: [0.0; 2],
+            n: STANDARD_TAPS,
+            hist: [0.0; MAX_TAPS],
+        }
     }
 
     /// 8 phases of 16 taps with crest refinement: about 2.7 times the cost and
     /// 3 more samples of delay for much better accuracy below 0.4 fs.
     pub fn precise() -> Self {
-        Self { taps: tap_major(PRECISE_PHASES, PRECISE_TAPS, PRECISE_BETA), phases: PRECISE_PHASES, refine: true, tail: [0.0; 2], n: PRECISE_TAPS, hist: [0.0; MAX_TAPS] }
+        Self {
+            taps: tap_major(PRECISE_PHASES, PRECISE_TAPS, PRECISE_BETA),
+            phases: PRECISE_PHASES,
+            refine: true,
+            tail: [0.0; 2],
+            n: PRECISE_TAPS,
+            hist: [0.0; MAX_TAPS],
+        }
     }
 
     /// Delay in input samples: a reading returned for sample `n` describes the

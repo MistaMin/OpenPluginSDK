@@ -31,7 +31,10 @@ pub fn face() -> &'static Font {
 }
 
 /// Registered faces, `FontId` order, and the bytes of the `&'static` ones (to hand the same id back).
-struct Faces { faces: Vec<&'static Font>, statics: Vec<(usize, usize, FontId)> }
+struct Faces {
+    faces: Vec<&'static Font>,
+    statics: Vec<(usize, usize, FontId)>,
+}
 
 fn faces() -> MutexGuard<'static, Faces> {
     static FACES: OnceLock<Mutex<Faces>> = OnceLock::new();
@@ -128,10 +131,7 @@ pub fn line_height(size: f32) -> f32 {
 /// [`line_height`] in `font`.
 pub fn line_height_in(font: FontId, size: f32) -> f32 {
     let px = quantise(size);
-    face_of(font)
-        .horizontal_line_metrics(px)
-        .map(|m| m.new_line_size)
-        .unwrap_or(px * 1.2)
+    face_of(font).horizontal_line_metrics(px).map(|m| m.new_line_size).unwrap_or(px * 1.2)
 }
 
 /// Word-wraps `text` to `max_w`. `\n` starts a new line. A word wider than `max_w` is cut between

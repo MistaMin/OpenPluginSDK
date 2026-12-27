@@ -139,8 +139,8 @@ pub use menu::{MenuHook, PARAM_MENU_ITEMS};
 pub use tooltip::TOOLTIP_DELAY_MS;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::xproto::{
-    self, AtomEnum, ChangeWindowAttributesAux, ColormapAlloc, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask,
-    ImageFormat, ImageOrder, InputFocus, NotifyDetail, NotifyMode, PropMode, VisualClass, WindowClass,
+    self, AtomEnum, ChangeWindowAttributesAux, ColormapAlloc, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat, ImageOrder, InputFocus,
+    NotifyDetail, NotifyMode, PropMode, VisualClass, WindowClass,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -273,11 +273,7 @@ impl Keymap {
         let group = usize::from((state >> 13) & 3);
         let base = if group > 0 && self.sym(code, 2) != 0 { 2 } else { 0 };
         let (first, second) = (self.sym(code, base), self.sym(code, base + 1));
-        if state & self.num_lock != 0 && (0xff80..=0xffbd).contains(&second) {
-            second
-        } else {
-            first
-        }
+        if state & self.num_lock != 0 && (0xff80..=0xffbd).contains(&second) { second } else { first }
     }
 
     /// The symbol a key types with the modifiers in `state`, and the
@@ -1194,7 +1190,11 @@ impl EditorView {
                     continue;
                 }
                 // Source columns of a stretched frame, nearest pixel.
-                let columns: Vec<usize> = if stretched { (x..x + w).map(|c| (c * frame.width / ww).min(frame.width - 1)).collect() } else { Vec::new() };
+                let columns: Vec<usize> = if stretched {
+                    (x..x + w).map(|c| (c * frame.width / ww).min(frame.width - 1)).collect()
+                } else {
+                    Vec::new()
+                };
                 let stride = v.format.stride(w);
                 let rows_per = (v.max_request.saturating_sub(64) / stride.max(1)).max(1);
                 let mut row = 0;
@@ -1212,7 +1212,9 @@ impl EditorView {
                             v.format.write_row(source[x..x + w].iter().copied(), line);
                         }
                     }
-                    let put = v.conn.put_image(ImageFormat::Z_PIXMAP, v.window, v.gc, w as u16, rows as u16, x as i16, (y + row) as i16, 0, v.format.depth, &v.buf);
+                    let put = v
+                        .conn
+                        .put_image(ImageFormat::Z_PIXMAP, v.window, v.gc, w as u16, rows as u16, x as i16, (y + row) as i16, 0, v.format.depth, &v.buf);
                     if put.is_err() {
                         return false;
                     }
@@ -1415,8 +1417,12 @@ impl EditorView {
         self.conn.change_property8(PropMode::REPLACE, window, AtomEnum::WM_CLASS, AtomEnum::STRING, b"openplugin\0OpenPlugin\0").ok()?;
         self.conn.change_property32(PropMode::REPLACE, window, protocols, AtomEnum::ATOM, &[delete]).ok()?;
         // WM_HINTS: the input flag, input true (the window manager gives the window focus).
-        self.conn.change_property32(PropMode::REPLACE, window, AtomEnum::WM_HINTS, AtomEnum::WM_HINTS, &[1, 1, 0, 0, 0, 0, 0, 0, 0]).ok()?;
-        self.conn.change_property32(PropMode::REPLACE, window, AtomEnum::WM_NORMAL_HINTS, AtomEnum::WM_SIZE_HINTS, &self.size_hints()).ok()?;
+        self.conn
+            .change_property32(PropMode::REPLACE, window, AtomEnum::WM_HINTS, AtomEnum::WM_HINTS, &[1, 1, 0, 0, 0, 0, 0, 0, 0])
+            .ok()?;
+        self.conn
+            .change_property32(PropMode::REPLACE, window, AtomEnum::WM_NORMAL_HINTS, AtomEnum::WM_SIZE_HINTS, &self.size_hints())
+            .ok()?;
         self.wm_protocols = protocols;
         self.wm_delete = delete;
         self.top_level = true;
@@ -1484,11 +1490,7 @@ fn event_mask(keys: bool) -> EventMask {
         | EventMask::ENTER_WINDOW
         | EventMask::LEAVE_WINDOW
         | EventMask::FOCUS_CHANGE;
-    if keys {
-        mask | EventMask::KEY_PRESS | EventMask::KEY_RELEASE
-    } else {
-        mask
-    }
+    if keys { mask | EventMask::KEY_PRESS | EventMask::KEY_RELEASE } else { mask }
 }
 
 /// The server's keyboard mapping, and the modifier bits of Alt, Super and Num Lock.
@@ -1615,7 +1617,17 @@ mod tests {
 
     #[test]
     fn pixels_pack_through_the_visual() {
-        let direct = PixelFormat { depth: 24, bpp: 32, pad: 32, msb: false, red: Channel::of(0xff_0000), green: Channel::of(0xff00), blue: Channel::of(0xff), fill: 0, direct: true };
+        let direct = PixelFormat {
+            depth: 24,
+            bpp: 32,
+            pad: 32,
+            msb: false,
+            red: Channel::of(0xff_0000),
+            green: Channel::of(0xff00),
+            blue: Channel::of(0xff),
+            fill: 0,
+            direct: true,
+        };
         let mut line = [0u8; 8];
         direct.write_row([0xff11_2233, 0x0044_5566].into_iter(), &mut line);
         assert_eq!(line, [0x33, 0x22, 0x11, 0, 0x66, 0x55, 0x44, 0]);
@@ -1628,7 +1640,16 @@ mod tests {
         assert_eq!(line[..3], [0x11, 0x22, 0x33]);
         assert_eq!(bgr.stride(3), 12);
         // 5-6-5.
-        let rgb565 = PixelFormat { depth: 16, bpp: 16, pad: 32, red: Channel::of(0xf800), green: Channel::of(0x07e0), blue: Channel::of(0x001f), direct: false, ..direct };
+        let rgb565 = PixelFormat {
+            depth: 16,
+            bpp: 16,
+            pad: 32,
+            red: Channel::of(0xf800),
+            green: Channel::of(0x07e0),
+            blue: Channel::of(0x001f),
+            direct: false,
+            ..direct
+        };
         rgb565.write_row([0x00ff_ffff, 0x00ff_0000].into_iter(), &mut line[..4]);
         assert_eq!(line[..4], [0xff, 0xff, 0x00, 0xf8]);
         assert_eq!(rgb565.stride(3), 8);

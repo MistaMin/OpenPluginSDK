@@ -70,11 +70,7 @@ impl AutomationLane {
     /// Limits are inclusive. If `lower > upper`, they are swapped.
     /// Hand and heard start at `initial` clamped into those limits.
     pub fn new(lower: f32, upper: f32, initial: f32) -> Self {
-        let (lower, upper) = if lower > upper {
-            (upper, lower)
-        } else {
-            (lower, upper)
-        };
+        let (lower, upper) = if lower > upper { (upper, lower) } else { (lower, upper) };
         let initial = clamp_limit(lower, upper, initial);
         Self {
             lower,
@@ -186,11 +182,7 @@ impl AutomationLane {
         let (start, start_value) = points[index - 1];
         let (end, end_value) = points[index];
         if sample == end || self.interpolation == AutomationInterpolation::Discrete {
-            return if sample == end {
-                end_value
-            } else {
-                start_value
-            };
+            return if sample == end { end_value } else { start_value };
         }
         let span = (end - start) as f32;
         if span == 0.0 {
@@ -296,10 +288,7 @@ impl AutomationLane {
     }
 
     fn hears_curve_at_rest(&self) -> bool {
-        matches!(
-            self.mode,
-            AutomationMode::Play | AutomationMode::Touch | AutomationMode::Latch
-        )
+        matches!(self.mode, AutomationMode::Play | AutomationMode::Touch | AutomationMode::Latch)
     }
 
     fn hear_transport(&mut self) {
@@ -330,16 +319,8 @@ impl AutomationLane {
         if !self.points.iter().any(|point| point.0 > later) {
             return;
         }
-        let restore = self
-            .points
-            .iter()
-            .find(|point| point.0 > t)
-            .map(|point| point.1);
-        let earlier = if t >= RECORD_SPACING {
-            Some(self.curve(t - RECORD_SPACING))
-        } else {
-            None
-        };
+        let restore = self.points.iter().find(|point| point.0 > t).map(|point| point.1);
+        let earlier = if t >= RECORD_SPACING { Some(self.curve(t - RECORD_SPACING)) } else { None };
         let Some(restore) = restore else {
             return;
         };
@@ -379,18 +360,11 @@ mod tests {
     use super::*;
 
     fn approx(got: f32, expect: f32) {
-        assert!(
-            (got - expect).abs() <= 1e-4,
-            "{got} is not within 1e-4 of {expect}"
-        );
+        assert!((got - expect).abs() <= 1e-4, "{got} is not within 1e-4 of {expect}");
     }
 
     fn point(lane: &AutomationLane, sample: u64) -> f32 {
-        lane.points()
-            .iter()
-            .find(|point| point.0 == sample)
-            .map(|point| point.1)
-            .unwrap_or_else(|| panic!("no point at {sample}"))
+        lane.points().iter().find(|point| point.0 == sample).map(|point| point.1).unwrap_or_else(|| panic!("no point at {sample}"))
     }
 
     #[test]
@@ -470,68 +444,32 @@ mod tests {
         lane.points = vec![(0, 0.20), (1000, 0.80), (2000, 0.40)];
         let before = lane.points().to_vec();
 
-        let linear = [
-            (0, 0.20),
-            (500, 0.50),
-            (999, 0.7994),
-            (1000, 0.80),
-            (1500, 0.60),
-            (1999, 0.4004),
-            (2000, 0.40),
-            (2500, 0.40),
-        ];
+        let linear = [(0, 0.20), (500, 0.50), (999, 0.7994), (1000, 0.80), (1500, 0.60), (1999, 0.4004), (2000, 0.40), (2500, 0.40)];
         for &(sample, value) in &linear {
             let got = lane.curve(sample);
-            assert!(
-                (got - value).abs() <= 1e-4,
-                "linear curve({sample}) = {got}, expected {value}"
-            );
+            assert!((got - value).abs() <= 1e-4, "linear curve({sample}) = {got}, expected {value}");
         }
 
         lane.set_interpolation(AutomationInterpolation::Discrete);
         assert_eq!(lane.points(), before.as_slice());
-        let discrete = [
-            (0, 0.20),
-            (500, 0.20),
-            (999, 0.20),
-            (1000, 0.80),
-            (1500, 0.80),
-            (1999, 0.80),
-            (2000, 0.40),
-            (2500, 0.40),
-        ];
+        let discrete = [(0, 0.20), (500, 0.20), (999, 0.20), (1000, 0.80), (1500, 0.80), (1999, 0.80), (2000, 0.40), (2500, 0.40)];
         for &(sample, value) in &discrete {
             let got = lane.curve(sample);
-            assert!(
-                (got - value).abs() <= 1e-4,
-                "discrete curve({sample}) = {got}, expected {value}"
-            );
+            assert!((got - value).abs() <= 1e-4, "discrete curve({sample}) = {got}, expected {value}");
         }
         assert_eq!(lane.points().len(), 3);
-        assert_eq!(
-            lane.points()
-                .iter()
-                .map(|point| point.0)
-                .collect::<Vec<_>>(),
-            vec![0, 1000, 2000]
-        );
+        assert_eq!(lane.points().iter().map(|point| point.0).collect::<Vec<_>>(), vec![0, 1000, 2000]);
     }
 
     #[test]
     fn acceptance_05_single_point_hold() {
         let mut lane = AutomationLane::new(0.0, 1.0, 0.0);
         lane.points = vec![(1000, 0.80)];
-        for interpolation in [
-            AutomationInterpolation::Linear,
-            AutomationInterpolation::Discrete,
-        ] {
+        for interpolation in [AutomationInterpolation::Linear, AutomationInterpolation::Discrete] {
             lane.set_interpolation(interpolation);
             for sample in [0_u64, 500, 1000, 2000] {
                 let got = lane.curve(sample);
-                assert!(
-                    (got - 0.80).abs() <= 1e-4,
-                    "{interpolation:?} curve({sample}) = {got}"
-                );
+                assert!((got - 0.80).abs() <= 1e-4, "{interpolation:?} curve({sample}) = {got}");
             }
             assert_eq!(lane.points().len(), 1);
             assert_eq!(lane.points()[0].0, 1000);
@@ -621,11 +559,7 @@ mod tests {
 
     #[test]
     fn acceptance_11_rolling_gesture_punches_triplet() {
-        for (mode, hold) in [
-            (AutomationMode::Write, false),
-            (AutomationMode::Touch, true),
-            (AutomationMode::Latch, false),
-        ] {
+        for (mode, hold) in [(AutomationMode::Write, false), (AutomationMode::Touch, true), (AutomationMode::Latch, false)] {
             let mut lane = AutomationLane::new(0.0, 1.0, 0.20);
             lane.points = vec![(0, 0.20), (48_000, 0.80)];
             lane.set_mode(mode);
@@ -636,30 +570,17 @@ mod tests {
             lane.set_playhead(3072);
             lane.set_hand(0.55);
             assert_eq!(lane.points().len(), 5, "{mode:?}");
-            let checks = [
-                (0, 0.20),
-                (3008, 0.2376),
-                (3072, 0.55),
-                (3136, 0.80),
-                (48_000, 0.80),
-            ];
+            let checks = [(0, 0.20), (3008, 0.2376), (3072, 0.55), (3136, 0.80), (48_000, 0.80)];
             for &(sample, value) in &checks {
                 let got = point(&lane, sample);
-                assert!(
-                    (got - value).abs() <= 1e-4,
-                    "{mode:?} point {sample} = {got}, expected {value}"
-                );
+                assert!((got - value).abs() <= 1e-4, "{mode:?} point {sample} = {got}, expected {value}");
             }
         }
     }
 
     #[test]
     fn acceptance_12_isolated_triplets() {
-        for (mode, hold) in [
-            (AutomationMode::Write, false),
-            (AutomationMode::Touch, true),
-            (AutomationMode::Latch, false),
-        ] {
+        for (mode, hold) in [(AutomationMode::Write, false), (AutomationMode::Touch, true), (AutomationMode::Latch, false)] {
             let mut lane = AutomationLane::new(0.0, 1.0, 0.20);
             lane.points = vec![(0, 0.20), (48_000, 0.20)];
             lane.set_mode(mode);
@@ -687,17 +608,11 @@ mod tests {
             ];
             for &(sample, value) in &anchors {
                 let got = point(&lane, sample);
-                assert!(
-                    (got - value).abs() <= 1e-4,
-                    "{mode:?} point {sample} = {got}, expected {value}"
-                );
+                assert!((got - value).abs() <= 1e-4, "{mode:?} point {sample} = {got}, expected {value}");
             }
             for sample in [100_u64, 3000, 5000, 7000] {
                 let got = lane.curve(sample);
-                assert!(
-                    (got - 0.20).abs() <= 1e-4,
-                    "{mode:?} curve({sample}) = {got}, expected 0.20"
-                );
+                assert!((got - 0.20).abs() <= 1e-4, "{mode:?} curve({sample}) = {got}, expected 0.20");
             }
         }
     }

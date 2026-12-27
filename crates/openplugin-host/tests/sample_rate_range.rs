@@ -3,21 +3,12 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use openplugin_core::{
-    Category, ParamInfo, Plugin, PluginInfo, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE,
-};
+use openplugin_core::{Category, ParamInfo, Plugin, PluginInfo, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 use openplugin_host::{shell, HostSession};
 
 static PARAMS: [ParamInfo; 0] = [];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.test.sample-rate",
-    "Sample Rate Probe",
-    "OpenGrid",
-    "0.0.1",
-    Category::Utility,
-    &PARAMS,
-);
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.sample-rate", "Sample Rate Probe", "OpenGrid", "0.0.1", Category::Utility, &PARAMS);
 
 struct RateProbe {
     prepared: Arc<AtomicU32>,
@@ -70,17 +61,8 @@ fn shell_create_accepts_the_shared_range_and_rejects_just_outside_it() {
 #[test]
 fn ffi_new_keeps_an_accepted_rate_and_prepare_rejects_the_rest() {
     let shared = Arc::new(AtomicU32::new(0));
-    let instance = HostSession::new(
-        Box::new(RateProbe { prepared: shared.clone() }),
-        f64::from(MIN_SAMPLE_RATE),
-        64,
-        2,
-    ).unwrap();
-    assert_eq!(
-        f32::from_bits(shared.load(Ordering::Relaxed)),
-        MIN_SAMPLE_RATE,
-        "new must not substitute 48 kHz for an accepted rate"
-    );
+    let instance = HostSession::new(Box::new(RateProbe { prepared: shared.clone() }), f64::from(MIN_SAMPLE_RATE), 64, 2).unwrap();
+    assert_eq!(f32::from_bits(shared.load(Ordering::Relaxed)), MIN_SAMPLE_RATE, "new must not substitute 48 kHz for an accepted rate");
     assert!(instance.prepare(f64::from(MAX_SAMPLE_RATE), 64, 2));
     assert!(!instance.prepare(f64::from(MIN_SAMPLE_RATE) - 1.0, 64, 2));
     assert!(!instance.prepare(f64::from(MAX_SAMPLE_RATE) + 1.0, 64, 2));

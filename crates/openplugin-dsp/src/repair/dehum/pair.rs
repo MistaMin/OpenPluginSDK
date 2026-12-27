@@ -146,15 +146,9 @@ impl Two for Plain {
     }
 }
 
-#[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
-    all(target_arch = "x86_64", target_feature = "sse2")
-))]
+#[cfg(any(all(target_arch = "aarch64", target_feature = "neon"), all(target_arch = "x86_64", target_feature = "sse2")))]
 use wide::Wide;
-#[cfg(not(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
-    all(target_arch = "x86_64", target_feature = "sse2")
-)))]
+#[cfg(not(any(all(target_arch = "aarch64", target_feature = "neon"), all(target_arch = "x86_64", target_feature = "sse2"))))]
 use Plain as Wide;
 
 /// A complex value per lane.
@@ -167,19 +161,13 @@ struct Z<V> {
 impl<V: Two> Z<V> {
     #[inline(always)]
     fn two(a: Cpx, b: Cpx) -> Self {
-        Z {
-            re: V::two(a.re, b.re),
-            im: V::two(a.im, b.im),
-        }
+        Z { re: V::two(a.re, b.re), im: V::two(a.im, b.im) }
     }
 
     /// The value of lane `k`.
     #[inline(always)]
     fn lane(self, k: usize) -> Cpx {
-        Cpx {
-            re: self.re.get()[k],
-            im: self.im.get()[k],
-        }
+        Cpx { re: self.re.get()[k], im: self.im.get()[k] }
     }
 }
 
@@ -195,20 +183,12 @@ fn run<V: Two>(tones: &mut [Tone; 2], dry: &[f64]) {
     let mut c1 = V::two(a.osc_cos, b.osc_cos);
     let mut s1 = V::two(a.osc_sin, b.osc_sin);
     let mut fast: [Z<V>; 4] = core::array::from_fn(|i| Z::two(a.fast[i], b.fast[i]));
-    let mut harm: [(Z<V>, Z<V>); 4] = core::array::from_fn(|h| {
-        (
-            Z::two(a.harm[h].p1, b.harm[h].p1),
-            Z::two(a.harm[h].p2, b.harm[h].p2),
-        )
-    });
+    let mut harm: [(Z<V>, Z<V>); 4] = core::array::from_fn(|h| (Z::two(a.harm[h].p1, b.harm[h].p1), Z::two(a.harm[h].p2, b.harm[h].p2)));
     for x in dry {
         // The sample is negated first, as `-x * s1` is in the scalar code.
         let (x, minus_x) = (V::splat(*x), V::splat(-*x));
 
-        let mut input = Z {
-            re: x.mul(c1),
-            im: minus_x.mul(s1),
-        };
+        let mut input = Z { re: x.mul(c1), im: minus_x.mul(s1) };
         for stage in &mut fast {
             stage.re = stage.re.add(lp_fast.mul(input.re.sub(stage.re)));
             stage.im = stage.im.add(lp_fast.mul(input.im.sub(stage.im)));

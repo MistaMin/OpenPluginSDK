@@ -23,14 +23,7 @@ fn info() -> &'static PluginInfo {
                 ParamInfo::new(id, id, 0.0, 1.0, 0.0, Unit::None)
             })
             .collect();
-        PluginInfo::new(
-            "com.opengrid.test.parambench",
-            "Param Bench",
-            "OpenGrid",
-            "0.0.1",
-            Category::Utility,
-            Box::leak(params.into_boxed_slice()),
-        )
+        PluginInfo::new("com.opengrid.test.parambench", "Param Bench", "OpenGrid", "0.0.1", Category::Utility, Box::leak(params.into_boxed_slice()))
             .with_url("https://github.com/MistaMin/OpenPluginSDK")
             .with_email("contact@mistamin.com")
     })
@@ -121,19 +114,10 @@ impl Plugin for Driver {
     }
     fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
         self.turn ^= 1;
-        let events = clap_input_events {
-            ctx: &self.lists[self.turn] as *const Vec<clap_event_param_value> as *mut c_void,
-            size: Some(size),
-            get: Some(get),
-        };
+        let events = clap_input_events { ctx: &self.lists[self.turn] as *const Vec<clap_event_param_value> as *mut c_void, size: Some(size), get: Some(get) };
         let mut channels: Vec<*mut f32> = io.iter_mut().map(|channel| channel.as_mut_ptr()).collect();
-        let mut buffer = clap_audio_buffer {
-            data32: channels.as_mut_ptr(),
-            data64: std::ptr::null_mut(),
-            channel_count: channels.len() as u32,
-            latency: 0,
-            constant_mask: 0,
-        };
+        let mut buffer =
+            clap_audio_buffer { data32: channels.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: channels.len() as u32, latency: 0, constant_mask: 0 };
         let buffer = std::ptr::addr_of_mut!(buffer);
         let process = clap_process {
             steady_time: 0,
@@ -154,12 +138,7 @@ impl Plugin for Driver {
 #[test]
 #[ignore = "a measurement; run it in release by hand"]
 fn many_parameters_many_batches() {
-    let options = BenchOptions {
-        sample_rates: vec![48_000.0],
-        block_sizes: vec![BLOCK],
-        channel_counts: Some(vec![2]),
-        ..BenchOptions::default()
-    };
+    let options = BenchOptions { sample_rates: vec![48_000.0], block_sizes: vec![BLOCK], channel_counts: Some(vec![2]), ..BenchOptions::default() };
     println!("{PARAMS} parameters, {BATCHES} event batches per block");
     println!("{}", bench(Driver::new, &options).to_text());
 }

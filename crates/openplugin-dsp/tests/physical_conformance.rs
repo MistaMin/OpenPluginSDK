@@ -14,17 +14,10 @@ static PARAMS: [ParamInfo; 4] = [
     ParamInfo::new("pick", "Pick position", 0.0, 0.5, 0.15, Unit::None),
 ];
 
-static INFO: PluginInfo = PluginInfo::new(
-    "com.opengrid.test.pluck",
-    "Test Pluck",
-    "OpenGrid",
-    "1.0.0-beta.2",
-    Category::Instrument,
-    &PARAMS,
-)
-.with_url("https://github.com/MistaMin/OpenPluginSDK")
-.with_email("contact@mistamin.com")
-.with_instrument(true);
+static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.pluck", "Test Pluck", "OpenGrid", "1.0.0-beta.2", Category::Instrument, &PARAMS)
+    .with_url("https://github.com/MistaMin/OpenPluginSDK")
+    .with_email("contact@mistamin.com")
+    .with_instrument(true);
 
 const VOICES: usize = 6;
 const QUEUE: usize = 128;
@@ -58,14 +51,7 @@ struct TestPluck {
 
 impl Default for TestPluck {
     fn default() -> Self {
-        let mut p = Self {
-            values: [0.0; 4],
-            sample_rate: 48_000.0,
-            voices: Vec::new(),
-            clock: 0,
-            queue: [(0, Ev::Off(0)); QUEUE],
-            queued: 0,
-        };
+        let mut p = Self { values: [0.0; 4], sample_rate: 48_000.0, voices: Vec::new(), clock: 0, queue: [(0, Ev::Off(0)); QUEUE], queued: 0 };
         for (v, info) in p.values.iter_mut().zip(PARAMS.iter()) {
             *v = info.default;
         }
@@ -146,14 +132,8 @@ impl Plugin for TestPluck {
         self.queued = 0;
         self.voices.clear();
         for _ in 0..VOICES {
-            self.voices.push(Voice {
-                string: PluckedString::new(sample_rate, 25.0),
-                note: 0,
-                held: false,
-                sounding: false,
-                released_for: 0,
-                age: 0,
-            });
+            self.voices
+                .push(Voice { string: PluckedString::new(sample_rate, 25.0), note: 0, held: false, sounding: false, released_for: 0, age: 0 });
         }
         for i in 0..VOICES {
             self.configure(i);
