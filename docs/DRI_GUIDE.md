@@ -194,7 +194,7 @@ Behaviour, in gestures:
 - `param_changed` stores the host's value (clamped) and sends nothing. While the user holds a control on that parameter it is ignored, so a late echo cannot make the control jump; the host's value arrives again after the release.
 - `hovered()`, `pressed()`, `Control::hover()` and `Control::pressed()` give the state to draw. When the pointer leaves the view, the view sends `mouse_move(-1, -1)`, which clears the hover; `mouse_exit()` does the same for a host of your own.
 
-Why 200 points: it is about the height of a small plugin window and one hand movement on a trackpad, and it keeps one point under 0.5% of the range. A 150 point range (the old example) still works through `.drag_range(150.0)`.
+Why 200 points: it is about the height of a small plugin window and one hand movement on a trackpad, and it keeps one point under 0.5% of the range. `examples/editor` keeps the 150 points it had before the registry, through `.drag_range`.
 
 The modifier keys reach the editor through `Editor::modifiers_changed`, which the macOS view calls from the flags of every mouse, wheel and key event and from `flagsChanged:`. Forward it with `ControlSet::set_modifiers`. A view that does not report modifiers leaves them unset (none held).
 
@@ -269,4 +269,4 @@ Rows that cannot bind are reported, not dropped silently. A row with an empty `p
 
 `bindings()` gives each bound row, its parameter index and its control; `controls()` the `ControlSet` with the hit areas and values; `control_for("gain")` the control of a parameter.
 
-`examples/design_editor` is a working plugin: five rows of CSV give two knobs, a fader, a lever switch and a three-key bank. `cargo run -p example-design-editor --bin snapshot -- out.ppm 2` writes its editor to an image.
+`examples/design_editor` is a working plugin: five rows of CSV give two knobs, a fader, a lever switch and a three-key bank. `cargo run -p example-design-editor --bin design_snapshot -- out.ppm 2` writes its editor to an image.

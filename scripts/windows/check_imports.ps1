@@ -12,9 +12,10 @@ msvcp*, concrt*, vccorlib*, msvcr1*, and the debug Universal CRT ucrtbased.dll. 
 Universal CRT itself (ucrtbase.dll, api-ms-win-crt-*) is part of Windows 10 and 11
 and is allowed.
 
--Path takes files and folders. A folder is searched recursively for .dll, .exe,
-.clap, .vst3 and .aaxplugin files (a VST3 or AAX bundle folder is searched, its
-binary is checked); CMake's own CMakeFiles folders are skipped, and so is a file
+-Path takes files, folders and wildcards; every match of a wildcard counts as if it
+were given by name, and a wildcard without a match is an error. A folder is searched
+recursively for .dll, .exe, .clap, .vst3 and .aaxplugin files (a VST3 or AAX bundle
+folder is searched, its binary is checked); CMake's own CMakeFiles folders are skipped, and so is a file
 that is not a Windows image (no "MZ" header, such as a test's junk.clap). A
 folder with no binary in it, or a file given by name that is not an image, is an
 error, so a wrong path cannot pass.
@@ -90,8 +91,14 @@ function Test-Image([string]$file) {
 function Get-Binaries([string[]]$roots) {
     $extensions = @('.dll', '.exe', '.clap', '.vst3', '.aaxplugin')
     $found = @()
-    foreach ($root in $roots) {
-        if (-not (Test-Path -LiteralPath $root)) { Die "$root does not exist" }
+    # A name that exists is taken as it is, so a folder called [x] is not read as a pattern.
+    $named = @(foreach ($root in $roots) {
+        if (Test-Path -LiteralPath $root) { $root; continue }
+        $matched = @(Get-Item -Path $root -ErrorAction SilentlyContinue)
+        if ($matched.Count -eq 0) { Die "$root does not exist" }
+        $matched | ForEach-Object { $_.FullName }
+    })
+    foreach ($root in $named) {
         $item = Get-Item -LiteralPath $root
         if (-not $item.PSIsContainer) {
             if (-not (Test-Image $item.FullName)) { Die "$root is not a Windows image" }
@@ -161,7 +168,7 @@ extern "C" __declspec(dllexport) int control(char* buffer, int size) {
             } finally { $ErrorActionPreference = $previous }
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $out)) { Die "cl $($case.Flag) failed: $($log -join ' ')" }
             Write-Output "-- built with $($case.Flag): $out"
-            $bad = Invoke-Check @($out)
+            $bad = Invoke-Check @(Get-Binaries @(Join-Path $dir "$name*.dll")) # through a wildcard, so that is tested too
             if ($case.Clean -and $bad -ne 0) { Write-Output "SELF-TEST FAILED: the $($case.Flag) control was rejected"; $failed++ }
             elseif (-not $case.Clean -and $bad -eq 0) { Write-Output "SELF-TEST FAILED: the $($case.Flag) control was not caught"; $failed++ }
             elseif ($case.Clean) { Write-Output "self-test: the $($case.Flag) control passes, as it should" }

@@ -1,11 +1,11 @@
-//! Writes the example editor to a PPM: `snapshot out.ppm [scale]`.
+//! Writes the example editor to a PPM: `design_snapshot out.ppm [scale]`.
 use example_design_editor::make_editor;
 use openplugin::core::EditorHost;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let Some(out) = args.get(1) else {
-        eprintln!("usage: snapshot <out.ppm> [scale]");
+        eprintln!("usage: design_snapshot <out.ppm> [scale]");
         std::process::exit(2);
     };
     let scale: f32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(2.0);

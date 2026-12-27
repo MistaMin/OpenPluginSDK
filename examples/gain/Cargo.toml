@@ -8,6 +8,11 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]
 
+# Not the package's name: on Windows its .pdb would be the library's example_gain.pdb.
+[[bin]]
+name = "gain"
+path = "src/main.rs"
+
 [dependencies]
 openplugin = { workspace = true }
 
