@@ -82,7 +82,7 @@ const PAGES: &[PageSpec] = &[
     PageSpec {
         page: "dsp-base-util",
         crate_dir: "openplugin-dsp",
-        summary: "Rate, gain/pan/M-S, PCM, dither, bypass, delay, windows, SIMD, surround",
+        summary: "Rate, gain/pan/M-S, PCM, samples, dither, bypass, delay, windows, SIMD, surround",
         include_root: false,
         modules: &[
             "rate",
@@ -91,6 +91,7 @@ const PAGES: &[PageSpec] = &[
             "musical",
             "pitch",
             "pcm",
+            "samples",
             "dither",
             "bypass",
             "delta",

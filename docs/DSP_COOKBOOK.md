@@ -585,6 +585,35 @@ tan(w_k / 2) = tan(pi f / fs) * tan((2k + 1) pi / (2N))      for 2k + 1 < N
 - There is one coefficient computation (a `tan`) per phaser sample per channel; if that matters, drive the phaser from a control-rate sweep in your own wrapper.
 - Hermite and Lagrange change the delay of high frequencies, as the table shows; Thiran changes none of the magnitude but is not for sweeps.
 
+## Samples
+
+`openplugin_dsp::samples` turns the bytes of a WAV, RF64, AIFF or AIFF-C file into the file's sample rate and one planar `f32` buffer per channel. It does no file access, recognises the format from the bytes, and allocates in proportion to the audio bytes present, so read and decode off the audio thread.
+
+```rust
+use openplugin_dsp::samples::{decode, SampleError};
+
+// Main thread or a worker: read the whole file, then decode.
+let bytes = std::fs::read("kick.wav").unwrap();
+let audio = match decode(&bytes) {
+    Ok(audio) => audio,
+    Err(SampleError::Truncated) => panic!("the file is truncated"),
+    Err(error) => panic!("{error}"),
+};
+let rate = audio.sample_rate;          // f64 Hz; AIFF keeps the fraction
+let left = &audio.channels[0];         // planar f32, one Vec per channel
+let mono = audio.channels.len() == 1;  // mono stays one channel
+```
+
+Supported formats:
+
+- WAV: PCM 8-bit unsigned, 16, 24 and 32-bit integer, 32 and 64-bit IEEE float, plain and `WAVE_FORMAT_EXTENSIBLE` (the whole SubFormat GUID and `cbSize` are checked), plus RF64 with a `ds64` chunk. Chunks may appear in any order, unknown chunks are skipped, and odd chunk sizes are padded.
+- AIFF and AIFF-C: 8-bit signed, 16, 24 and 32-bit big-endian PCM (`NONE`, `twos`), little-endian PCM (`sowt`), and 32/64-bit big-endian float (`fl32`/`FL32`, `fl64`/`FL64`). The 80-bit sample rate keeps its fraction in `f64`.
+- Every channel count from 1 is returned in order.
+
+Integer samples follow the full scale of `pcm` (the half-open range [-1, 1), so `-32768` is `-1.0` for 16-bit PCM). Non-finite float samples read as `0.0`; a finite 64-bit sample beyond the `f32` range saturates to the largest finite `f32`.
+
+Errors are `SampleError`: `UnknownFormat`, `Truncated`, `UnsupportedCodec` or `DamagedHeader`. A truncated file is refused, including a data or SSND chunk that claims more bytes than are present, a partial last frame, or AIFF sound data shorter or longer than the frame count in `COMM`. A zero channel count, zero or non-finite rate, a block size or align that does not fit the format, and a missing header or data chunk are refused as well.
+
 ## Utility
 
 `openplugin_dsp::utility` holds the small blocks every plugin needs. They are plain functions or small structs; nothing allocates.
