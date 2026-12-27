@@ -411,6 +411,8 @@ def table(results):
 
 def main():
     global WORK
+    if sys.platform != "darwin":
+        sys.exit("host_smoke: macOS only (it drives REAPER.app and OpenGrid9.app in /Applications)")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build", required=True, help="folder with Example Gain.clap/.vst3/.component and ExampleGain.lv2")
     ap.add_argument("--work-root", default=os.path.join(tempfile.gettempdir(), "openplugin-host-smoke"),
