@@ -1,6 +1,7 @@
 //! The part of a stream that is the same on every system: its status, and the
 //! guard between the system's audio thread and the caller's callback.
 
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -9,16 +10,20 @@ use crate::{StreamFormat, sys};
 
 /// An open stream. Dropping it stops the device; the callback does not run
 /// again once the drop returns.
+///
+/// Drop it outside its own callback. Inside, the audio thread cannot wait for
+/// itself: the callback never runs again, but the device stays open and silent
+/// until the program ends.
 pub struct Stream {
-    // Dropped first: it stops the system's audio thread.
-    _inner: sys::Stream,
+    /// `None` only during the drop.
+    inner: Option<sys::Stream>,
     format: StreamFormat,
     status: Arc<Status>,
 }
 
 impl Stream {
     pub(crate) fn new(inner: sys::Stream, format: StreamFormat, status: Arc<Status>) -> Self {
-        Self { _inner: inner, format, status }
+        Self { inner: Some(inner), format, status }
     }
 
     /// The format the callback runs at.
@@ -39,6 +44,17 @@ impl Stream {
     }
 }
 
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let inner = self.inner.take();
+        if self.status.runs_here() {
+            self.status.stop();
+            // Freeing it would free the callback that is running.
+            std::mem::forget(inner);
+        }
+    }
+}
+
 impl std::fmt::Debug for Stream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Stream")
@@ -47,6 +63,11 @@ impl std::fmt::Debug for Stream {
             .field("glitches", &self.glitches())
             .finish()
     }
+}
+
+thread_local! {
+    /// The status of the stream whose callback runs on this thread.
+    static RUNS_HERE: Cell<*const Status> = const { Cell::new(std::ptr::null()) };
 }
 
 /// Written by the audio thread, read by [`Stream`].
@@ -69,11 +90,31 @@ impl Status {
         self.running.store(false, Ordering::Release);
     }
 
+    /// Whether this thread is inside this stream's callback.
+    fn runs_here(&self) -> bool {
+        std::ptr::eq(RUNS_HERE.get(), self)
+    }
+
+    /// Hand `blocks` to the callback until the stream stops. A panic stops it
+    /// and gives `false`.
+    fn run<T>(&self, blocks: impl Iterator<Item = T>, callback: impl FnMut(T)) -> bool {
+        RUNS_HERE.set(self);
+        let done = catch_unwind(AssertUnwindSafe(|| blocks.take_while(|_| self.is_running()).for_each(callback))).is_ok();
+        RUNS_HERE.set(std::ptr::null());
+        if !done {
+            self.stop();
+        }
+        done
+    }
+
     /// The system reported late or lost samples.
     pub(crate) fn glitch(&self) {
         self.glitches.fetch_add(1, Ordering::Relaxed);
     }
 }
+
+type OutputCallback = Box<dyn FnMut(&mut [f32]) + Send>;
+type InputCallback = Box<dyn FnMut(&[f32]) + Send>;
 
 /// Makes the callback side once the format is final. Called exactly once, off
 /// the audio thread, before the device starts.
@@ -84,13 +125,13 @@ pub(crate) type BuildInput<'a> = Box<dyn FnOnce(StreamFormat) -> InputSide + 'a>
 /// The caller's output callback behind its guard. A platform file calls
 /// [`OutputSide::render`] and never the callback itself.
 pub(crate) struct OutputSide {
-    callback: Box<dyn FnMut(&mut [f32]) + Send>,
+    callback: OutputCallback,
     status: Arc<Status>,
     max_samples: usize,
 }
 
 impl OutputSide {
-    pub(crate) fn new(format: StreamFormat, status: Arc<Status>, callback: Box<dyn FnMut(&mut [f32]) + Send>) -> Self {
+    pub(crate) fn new(format: StreamFormat, status: Arc<Status>, callback: OutputCallback) -> Self {
         Self { callback, status, max_samples: max_samples(format) }
     }
 
@@ -101,10 +142,7 @@ impl OutputSide {
         if !self.status.is_running() {
             return;
         }
-        let callback = &mut self.callback;
-        let blocks = out.chunks_mut(self.max_samples);
-        if catch_unwind(AssertUnwindSafe(|| blocks.for_each(callback))).is_err() {
-            self.status.stop();
+        if !self.status.run(out.chunks_mut(self.max_samples), &mut self.callback) {
             out.fill(0.0);
             return;
         }
@@ -118,13 +156,13 @@ impl OutputSide {
 
 /// The caller's input callback behind its guard.
 pub(crate) struct InputSide {
-    callback: Box<dyn FnMut(&[f32]) + Send>,
+    callback: InputCallback,
     status: Arc<Status>,
     max_samples: usize,
 }
 
 impl InputSide {
-    pub(crate) fn new(format: StreamFormat, status: Arc<Status>, callback: Box<dyn FnMut(&[f32]) + Send>) -> Self {
+    pub(crate) fn new(format: StreamFormat, status: Arc<Status>, callback: InputCallback) -> Self {
         Self { callback, status, max_samples: max_samples(format) }
     }
 
@@ -134,11 +172,7 @@ impl InputSide {
         if !self.status.is_running() {
             return;
         }
-        let callback = &mut self.callback;
-        let blocks = input.chunks(self.max_samples);
-        if catch_unwind(AssertUnwindSafe(|| blocks.for_each(callback))).is_err() {
-            self.status.stop();
-        }
+        self.status.run(input.chunks(self.max_samples), &mut self.callback);
     }
 }
 
@@ -194,6 +228,30 @@ mod tests {
             assert_eq!(buffer, [0.0; 8]);
             assert!(!status.is_running());
         }
+    }
+
+    #[test]
+    fn a_status_knows_when_its_own_callback_runs_on_this_thread() {
+        let (status, other) = (Arc::new(Status::new()), Arc::new(Status::new()));
+        let (own, foreign) = (Arc::clone(&status), Arc::clone(&other));
+        let mut blocks = 0;
+        let mut side = OutputSide::new(
+            FORMAT,
+            Arc::clone(&status),
+            Box::new(move |_| {
+                blocks += 1;
+                assert_eq!(blocks, 1, "called after the stop");
+                assert!(own.runs_here() && !foreign.runs_here());
+                own.stop();
+            }),
+        );
+        assert!(!status.runs_here());
+        side.render(&mut [9.0; 24]);
+        assert!(!status.runs_here());
+
+        let own = Arc::clone(&other);
+        InputSide::new(FORMAT, Arc::clone(&other), Box::new(move |_| panic!("{}", own.runs_here()))).deliver(&[0.0; 8]);
+        assert!(!other.runs_here() && !other.is_running());
     }
 
     #[test]
