@@ -47,8 +47,10 @@ const POLLHUP: i16 = 0x0010;
 const EFD_CLOEXEC: i32 = 0o2000000;
 const EFD_NONBLOCK: i32 = 0o4000;
 
-// `include/uapi/linux/sched.h`
+// `include/uapi/linux/sched.h`. `SCHED_RESET_ON_FORK` keeps a thread or program
+// that the callback starts from inheriting a realtime policy.
 const SCHED_FIFO: i32 = 1;
+const SCHED_RESET_ON_FORK: i32 = 0x4000_0000;
 
 // `dlfcn.h`. `RTLD_LOCAL` is 0 on Linux; 4 is `RTLD_NOLOAD`.
 const RTLD_NOW: i32 = 2;
@@ -106,6 +108,12 @@ unsafe extern "C" {
 }
 
 type SetHandler = unsafe extern "C" fn(unsafe extern "C" fn(*const c_char, i32, *const c_char, i32, *const c_char)) -> i32;
+type CardNextFn = unsafe extern "C" fn(*mut i32) -> i32;
+type CtlOpenFn = unsafe extern "C" fn(*mut *mut c_void, *const c_char, i32) -> i32;
+type CtlDevFn = unsafe extern "C" fn(*mut c_void, *mut i32) -> i32;
+type InfoSetU32Fn = unsafe extern "C" fn(*mut c_void, u32);
+type InfoSetStreamFn = unsafe extern "C" fn(*mut c_void, i32);
+type CardStrFn = unsafe extern "C" fn(*const c_void) -> *const c_char;
 type HintFn = unsafe extern "C" fn(i32, *const c_char, *mut *mut *mut c_void) -> i32;
 type FreeHintFn = unsafe extern "C" fn(*mut *mut c_void) -> i32;
 type GetHintFn = unsafe extern "C" fn(*const c_void, *const c_char) -> *mut c_char;
@@ -133,6 +141,22 @@ type PollReventsFn = unsafe extern "C" fn(*mut c_void, *mut PollFd, u32, *mut u1
 
 #[derive(Clone, Copy)]
 struct Alsa {
+    set_local: SetHandler,
+    card_next: CardNextFn,
+    ctl_open: CtlOpenFn,
+    ctl_close: PcmFn,
+    card_info_malloc: MallocFn,
+    card_info_free: FreeFn,
+    card_info: ParamsFn,
+    card_id: CardStrFn,
+    card_name: CardStrFn,
+    pcm_next: CtlDevFn,
+    pcm_info_malloc: MallocFn,
+    pcm_info_free: FreeFn,
+    info_set_device: InfoSetU32Fn,
+    info_set_subdevice: InfoSetU32Fn,
+    info_set_stream: InfoSetStreamFn,
+    ctl_pcm_info: ParamsFn,
     hint: HintFn,
     free_hint: FreeHintFn,
     get_hint: GetHintFn,
@@ -177,9 +201,20 @@ struct Alsa {
 
 fn library() -> Result<Alsa, DeviceError> {
     match ALSA.get_or_init(load_alsa) {
-        Some(alsa) => Ok(*alsa),
+        Some(alsa) => {
+            hush(*alsa);
+            Ok(*alsa)
+        }
         None => Err(DeviceError::NoSystem),
     }
+}
+
+/// `snd_lib_error_set_local` is this thread's handler. ALSA's default handler
+/// is the only one that reads it, so a handler the program installed stays.
+fn hush(alsa: Alsa) {
+    // SAFETY: `quiet_alsa` matches the fixed arguments of
+    // `snd_lib_error_handler_t` (error.h) and does not read the variadic tail.
+    unsafe { (alsa.set_local)(quiet_alsa) };
 }
 
 static ALSA: std::sync::OnceLock<Option<Alsa>> = std::sync::OnceLock::new();
@@ -191,11 +226,23 @@ fn load_alsa() -> Option<Alsa> {
     if lib.is_null() {
         return None;
     }
-    let set_handler: SetHandler = sym(lib, c"snd_lib_error_set_handler")?;
-    // SAFETY: `quiet_alsa` matches the fixed arguments of
-    // `snd_lib_error_handler_t` (error.h) and does not read the variadic tail.
-    unsafe { set_handler(quiet_alsa) };
     Some(Alsa {
+        set_local: sym(lib, c"snd_lib_error_set_local")?,
+        card_next: sym(lib, c"snd_card_next")?,
+        ctl_open: sym(lib, c"snd_ctl_open")?,
+        ctl_close: sym(lib, c"snd_ctl_close")?,
+        card_info_malloc: sym(lib, c"snd_ctl_card_info_malloc")?,
+        card_info_free: sym(lib, c"snd_ctl_card_info_free")?,
+        card_info: sym(lib, c"snd_ctl_card_info")?,
+        card_id: sym(lib, c"snd_ctl_card_info_get_id")?,
+        card_name: sym(lib, c"snd_ctl_card_info_get_name")?,
+        pcm_next: sym(lib, c"snd_ctl_pcm_next_device")?,
+        pcm_info_malloc: sym(lib, c"snd_pcm_info_malloc")?,
+        pcm_info_free: sym(lib, c"snd_pcm_info_free")?,
+        info_set_device: sym(lib, c"snd_pcm_info_set_device")?,
+        info_set_subdevice: sym(lib, c"snd_pcm_info_set_subdevice")?,
+        info_set_stream: sym(lib, c"snd_pcm_info_set_stream")?,
+        ctl_pcm_info: sym(lib, c"snd_ctl_pcm_info")?,
         hint: sym(lib, c"snd_device_name_hint")?,
         free_hint: sym(lib, c"snd_device_name_free_hint")?,
         get_hint: sym(lib, c"snd_device_name_get_hint")?,
@@ -283,16 +330,22 @@ fn check(rc: i32, call: &'static str, default_device: bool) -> Result<(), Device
     if rc < 0 { Err(error_from(call, rc, default_device)) } else { Ok(()) }
 }
 
-/// One hardware PCM, as `plughw`. The plug wrapper converts format and rate;
-/// `hw` is the same device without that, and `sysdefault` is one name per
-/// card, so the card's other devices would disappear. `front`, `surround`,
-/// `dmix`, `dsnoop`, `iec958` and the rest repeat one of those PCMs.
-/// `default`, PulseAudio, PipeWire and JACK are kept as themselves.
+/// One hardware PCM, as `plughw`, plus `default`, PulseAudio, PipeWire and
+/// JACK. `hw` is the same device without the plug, and `sysdefault` is one
+/// name per card, so the card's other devices would disappear. `front`,
+/// `surround`, `dmix`, `dsnoop`, `iec958` and the rest repeat one of those.
 fn listed_pcm(name: &str) -> bool {
     if name == "default" || name.starts_with("plughw:") {
         return true;
     }
     matches!(name.split(':').next().unwrap_or(name), "pulse" | "pipewire" | "jack")
+}
+
+/// Hints are not where `default` or `plughw` come from. Arch leaves extended
+/// name hints off, so those names are missing there, and without a sound
+/// server the default is named `default:CARD=…` instead of `default`.
+fn hint_server(name: &str) -> bool {
+    listed_pcm(name) && name != "default" && !name.starts_with("plughw:")
 }
 
 /// `IOID` is `"Input"` or `"Output"`. Absent means the device does both
@@ -304,12 +357,6 @@ fn serves(ioid: Option<&str>, playback: bool) -> bool {
         Some("Input") => !playback,
         Some(_) => false,
     }
-}
-
-/// A name with no hint may be opened, and ALSA then says it is missing. A name
-/// that appears only for the other direction is not opened.
-fn may_open(directions: &[Option<&str>], playback: bool) -> bool {
-    directions.is_empty() || directions.iter().any(|direction| serves(*direction, playback))
 }
 
 /// The first line of a hint `DESC`. That line carries the card's name.
@@ -335,7 +382,9 @@ fn own_rate(min: u32, max: u32) -> u32 {
     }
 }
 
-/// Two channels when the device accepts them, otherwise the smallest count it takes.
+/// Two channels when the opened PCM accepts them. A plug accepts 1 to 10000,
+/// so this is 2 for `plughw`; only [`own_rate`] is the device's own number.
+/// Otherwise the smallest count the PCM takes.
 fn own_channels(min: u32, max: u32) -> u16 {
     if min == 0 || max == 0 || min > max {
         return 2;
@@ -350,6 +399,34 @@ fn own_channels(min: u32, max: u32) -> u16 {
         max
     };
     u16::try_from(chosen).unwrap_or(2)
+}
+
+/// Whole periods that fit in the buffer. The threshold used to be the whole
+/// buffer, so a buffer of 1640 frames and a period of 480 never started again
+/// after an underrun: the loop stops writing once less than one period is free.
+fn start_threshold(buffer: usize, period: usize) -> usize {
+    buffer / period * period
+}
+
+/// A capture device left in `PREPARED` does not collect samples, and `poll`
+/// then waits for ever. Playback starts itself once a write crosses the threshold.
+fn capture_needs_start(playback: bool) -> bool {
+    !playback
+}
+
+/// `-EAGAIN` from `snd_pcm_resume` (errno 11) means the hardware is still
+/// suspended. The wait already listens for the stop descriptor.
+fn resume_again_counts(code: i32) -> bool {
+    code != -EAGAIN
+}
+
+/// An empty set of events is "poll again" (pcm.c on `snd_pcm_poll_descriptors_revents`).
+fn poll_wake(revents: u16, playback: bool) -> Wake {
+    if revents == 0 {
+        return Wake::Idle;
+    }
+    let want = if playback { POLLOUT as u16 } else { POLLIN as u16 };
+    if revents & want != 0 { Wake::Audio } else { Wake::Retry }
 }
 
 /// The period to ask for. A request is that many frames; otherwise about 10 ms.
@@ -481,20 +558,15 @@ fn convert_i32_to_f32(input: &[i32], output: &mut [f32]) {
 pub(crate) struct Stream {
     thread: Option<JoinHandle<()>>,
     stop_fd: i32,
-    pcm: *mut c_void,
-    alsa: Alsa,
 }
-
-// SAFETY: the audio thread uses `pcm` until the stop event, then returns.
-// Drop writes that event and joins before it calls `snd_pcm_drop` or `snd_pcm_close`.
-unsafe impl Send for Stream {}
 
 impl Drop for Stream {
     fn drop(&mut self) {
         if self.stop_fd >= 0 {
             let one = 1u64;
             // SAFETY: `stop_fd` is the eventfd this stream created. One store
-            // wakes `poll` so the thread can leave before the close below.
+            // wakes `poll`. The audio thread closes the PCM itself before it
+            // returns, including when this `Drop` never runs.
             unsafe {
                 let _ = write(self.stop_fd, (&one as *const u64).cast(), size_of::<u64>());
             }
@@ -502,20 +574,34 @@ impl Drop for Stream {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        if !self.pcm.is_null() {
-            // SAFETY: the thread has joined, so nothing else uses this handle.
-            unsafe {
-                (self.alsa.drop)(self.pcm);
-                (self.alsa.close)(self.pcm);
-            }
-            self.pcm = null_mut();
-        }
         if self.stop_fd >= 0 {
             // SAFETY: the thread has joined and no longer polls this fd.
             unsafe {
                 let _ = close(self.stop_fd);
             }
             self.stop_fd = -1;
+        }
+    }
+}
+
+/// Closes the PCM when the audio thread leaves. The address is a `usize` so
+/// the spawned closure stays `Send`. Drop of [`Stream`] does not close it.
+struct PcmRelease {
+    alsa: Alsa,
+    pcm: usize,
+}
+
+impl Drop for PcmRelease {
+    fn drop(&mut self) {
+        if self.pcm != 0 {
+            let pcm = self.pcm as *mut c_void;
+            // SAFETY: this thread is the only user of the handle, and the
+            // callback has already been dropped. Nothing else closes it.
+            unsafe {
+                (self.alsa.drop)(pcm);
+                (self.alsa.close)(pcm);
+            }
+            self.pcm = 0;
         }
     }
 }
@@ -530,44 +616,178 @@ pub(crate) fn inputs() -> Result<Vec<DeviceInfo>, DeviceError> {
 
 fn list_devices(playback: bool) -> Result<Vec<DeviceInfo>, DeviceError> {
     let alsa = library()?;
-    let mut hints: *mut *mut c_void = null_mut();
-    // SAFETY: `hints` is a place for the library to store a NULL-terminated
-    // array. The guard frees it, and every string is freed with `free`.
-    let rc = unsafe { (alsa.hint)(-1, c"pcm".as_ptr(), &mut hints) };
-    if rc < 0 {
-        return Err(error_from("snd_device_name_hint", rc, false));
-    }
-    let guard = HintGuard { alsa, hints };
     let mut devices = Vec::new();
-    if !hints.is_null() {
-        let mut index = 0usize;
-        while index < 4_096 {
-            // SAFETY: the array is NULL-terminated and `index` stops at the
-            // terminator or at 4096. `free_hint` still releases the rest.
-            let hint = unsafe { *hints.add(index) };
-            if hint.is_null() {
-                break;
-            }
-            index += 1;
-            let name = take_hint(alsa, hint, c"NAME");
-            let desc = take_hint(alsa, hint, c"DESC");
-            let ioid = take_hint(alsa, hint, c"IOID");
-            let Some(id) = name.filter(|id| listed_pcm(id)) else {
-                continue;
-            };
-            if !serves(ioid.as_deref(), playback) || devices.iter().any(|device: &DeviceInfo| device.id == id) {
-                continue;
-            }
-            // Opening a capture device can switch a microphone on, and a hint
-            // carries no channel count and no rate. An input is listed as
-            // 2 channels at 48000. An output is opened non-blocking only to
-            // read the hardware interval, then closed without starting it.
-            let (channels, sample_rate) = if playback { probe_layout(alsa, &id).unwrap_or((2, 48_000.0)) } else { (2, 48_000.0) };
-            devices.push(DeviceInfo { name: device_label(desc.as_deref().unwrap_or(""), &id), is_default: id == "default", id, channels, sample_rate });
+    // Cards come from the control interface. Hints on Arch do not list
+    // `plughw`, and without a sound server they do not list `default` either.
+    let saw_card = add_cards(alsa, playback, &mut devices);
+    add_sound_servers(alsa, playback, &mut devices);
+    if saw_card || default_playback_exists(alsa) {
+        push_device(alsa, "default".to_string(), "default", playback, true, &mut devices);
+    }
+    Ok(devices)
+}
+
+/// `SND_MAX_CARDS` in the kernel. Past this, `snd_card_next` is not a card.
+const MAX_CARDS: i32 = 32;
+
+fn add_cards(alsa: Alsa, playback: bool, devices: &mut Vec<DeviceInfo>) -> bool {
+    let mut saw = false;
+    let mut card = -1i32;
+    for _ in 0..MAX_CARDS {
+        // SAFETY: `card` starts at -1 and is only advanced by `snd_card_next`.
+        let rc = unsafe { (alsa.card_next)(&mut card) };
+        if rc < 0 || card < 0 {
+            break;
+        }
+        saw = true;
+        add_one_card(alsa, card, playback, devices);
+    }
+    saw
+}
+
+fn add_one_card(alsa: Alsa, card: i32, playback: bool, devices: &mut Vec<DeviceInfo>) {
+    let Ok(c_name) = CString::new(format!("hw:{card}")) else {
+        return;
+    };
+    let mut ctl = null_mut();
+    // SAFETY: `c_name` lives for the call. The guard closes the control handle.
+    // This is not a PCM, so it does not switch a microphone on.
+    let rc = unsafe { (alsa.ctl_open)(&mut ctl, c_name.as_ptr(), NONBLOCK) };
+    if rc < 0 || ctl.is_null() {
+        return;
+    }
+    let _ctl = CtlGuard { close: alsa.ctl_close, ctl };
+    let (id, label) = card_id_and_name(alsa, ctl);
+    let id = if id.is_empty() { card.to_string() } else { id };
+    let mut info = null_mut();
+    // SAFETY: the result is freed by the guard on every path.
+    let malloc_rc = unsafe { (alsa.pcm_info_malloc)(&mut info) };
+    if malloc_rc < 0 || info.is_null() {
+        return;
+    }
+    let _info = ParamsGuard { free: alsa.pcm_info_free, ptr: info };
+    let mut device = -1i32;
+    for _ in 0..MAX_CARDS {
+        // SAFETY: `device` starts at -1. A negative result or device ends the walk.
+        let rc = unsafe { (alsa.pcm_next)(ctl, &mut device) };
+        if rc < 0 || device < 0 {
+            break;
+        }
+        let stream = if playback { STREAM_PLAYBACK } else { STREAM_CAPTURE };
+        // SAFETY: `info` is the object just allocated. A failed query means
+        // this direction does not exist. The PCM itself is not opened.
+        let has = unsafe {
+            (alsa.info_set_device)(info, device as u32);
+            (alsa.info_set_subdevice)(info, 0);
+            (alsa.info_set_stream)(info, stream);
+            (alsa.ctl_pcm_info)(ctl, info) >= 0
+        };
+        if has {
+            push_device(alsa, format!("plughw:CARD={id},DEV={device}"), &label, playback, false, devices);
         }
     }
-    drop(guard);
-    Ok(devices)
+}
+
+fn card_id_and_name(alsa: Alsa, ctl: *mut c_void) -> (String, String) {
+    let mut info = null_mut();
+    // SAFETY: the result is freed by the guard. `get_id` points into it.
+    let rc = unsafe { (alsa.card_info_malloc)(&mut info) };
+    if rc < 0 || info.is_null() {
+        return (String::new(), String::new());
+    }
+    let _guard = ParamsGuard { free: alsa.card_info_free, ptr: info };
+    // SAFETY: `info` is the object just allocated, and `ctl` is open.
+    if unsafe { (alsa.card_info)(ctl, info) } < 0 {
+        return (String::new(), String::new());
+    }
+    // SAFETY: both pointers are into `info`, which the guard still owns.
+    let id = copy_c(unsafe { (alsa.card_id)(info) });
+    let name = copy_c(unsafe { (alsa.card_name)(info) });
+    (id, name)
+}
+
+fn copy_c(ptr: *const c_char) -> String {
+    if ptr.is_null() {
+        String::new()
+    } else {
+        // SAFETY: `ptr` is a C string returned by ALSA for an object we still hold.
+        unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
+    }
+}
+
+struct CtlGuard {
+    close: PcmFn,
+    ctl: *mut c_void,
+}
+
+impl Drop for CtlGuard {
+    fn drop(&mut self) {
+        if !self.ctl.is_null() {
+            // SAFETY: `ctl` came from `snd_ctl_open` and has not been closed.
+            unsafe { (self.close)(self.ctl) };
+            self.ctl = null_mut();
+        }
+    }
+}
+
+/// One card that disappears makes `snd_device_name_hint` fail. That must not
+/// empty the list: the control walk above already has the cards.
+fn add_sound_servers(alsa: Alsa, playback: bool, devices: &mut Vec<DeviceInfo>) {
+    let mut hints: *mut *mut c_void = null_mut();
+    // SAFETY: on success the guard frees the array. On failure it is not ours.
+    let rc = unsafe { (alsa.hint)(-1, c"pcm".as_ptr(), &mut hints) };
+    if rc < 0 {
+        return;
+    }
+    let _guard = HintGuard { alsa, hints };
+    if hints.is_null() {
+        return;
+    }
+    let mut index = 0usize;
+    while index < 4_096 {
+        // SAFETY: the array is NULL-terminated and `index` stops at the
+        // terminator or at 4096. `free_hint` still releases the rest.
+        let hint = unsafe { *hints.add(index) };
+        if hint.is_null() {
+            break;
+        }
+        index += 1;
+        let name = take_hint(alsa, hint, c"NAME");
+        let desc = take_hint(alsa, hint, c"DESC");
+        let ioid = take_hint(alsa, hint, c"IOID");
+        let Some(id) = name.filter(|id| hint_server(id)) else {
+            continue;
+        };
+        if !serves(ioid.as_deref(), playback) {
+            continue;
+        }
+        push_device(alsa, id, desc.as_deref().unwrap_or(""), playback, false, devices);
+    }
+}
+
+/// Playback only, closed without starting. Capture is never opened here:
+/// that can switch a microphone on. A card is enough when this open fails.
+fn default_playback_exists(alsa: Alsa) -> bool {
+    let mut pcm = null_mut();
+    // SAFETY: the name is a literal. The guard closes the handle. Nothing is installed or started.
+    let rc = unsafe { (alsa.open)(&mut pcm, c"default".as_ptr(), STREAM_PLAYBACK, NONBLOCK) };
+    if rc >= 0 && !pcm.is_null() {
+        let _guard = PcmGuard { alsa, pcm };
+        return true;
+    }
+    !matches!(-rc, ENOENT | ENODEV | ENXIO)
+}
+
+fn push_device(alsa: Alsa, id: String, label: &str, playback: bool, is_default: bool, devices: &mut Vec<DeviceInfo>) {
+    if devices.iter().any(|device| device.id == id) {
+        return;
+    }
+    // Opening a capture device can switch a microphone on, and the control
+    // interface carries no channel count and no rate. An input is listed as
+    // 2 channels at 48000. An output is opened non-blocking only to read the
+    // interval, then closed without starting it.
+    let (channels, sample_rate) = if playback { probe_layout(alsa, &id).unwrap_or((2, 48_000.0)) } else { (2, 48_000.0) };
+    devices.push(DeviceInfo { name: device_label(label, &id), is_default, id, channels, sample_rate });
 }
 
 struct HintGuard {
@@ -583,40 +803,6 @@ impl Drop for HintGuard {
             self.hints = null_mut();
         }
     }
-}
-
-/// `UnknownDevice` when `id` is listed only for the other direction. The PCM
-/// is not opened, so an output never starts a microphone.
-fn refuse_other_direction(alsa: Alsa, id: &str, playback: bool) -> Result<(), DeviceError> {
-    let mut hints: *mut *mut c_void = null_mut();
-    // SAFETY: `hints` is a place for the library to store a NULL-terminated
-    // array. The guard frees it, and every string is freed with `free`.
-    let rc = unsafe { (alsa.hint)(-1, c"pcm".as_ptr(), &mut hints) };
-    if rc < 0 {
-        return Err(error_from("snd_device_name_hint", rc, false));
-    }
-    let guard = HintGuard { alsa, hints };
-    let mut directions = Vec::new();
-    if !hints.is_null() {
-        let mut index = 0usize;
-        while index < 4_096 {
-            // SAFETY: the array is NULL-terminated and `index` stops at the
-            // terminator or at 4096. `free_hint` still releases the rest.
-            let hint = unsafe { *hints.add(index) };
-            if hint.is_null() {
-                break;
-            }
-            index += 1;
-            let name = take_hint(alsa, hint, c"NAME");
-            let ioid = take_hint(alsa, hint, c"IOID");
-            if name.as_deref() == Some(id) {
-                directions.push(ioid);
-            }
-        }
-    }
-    drop(guard);
-    let borrowed: Vec<Option<&str>> = directions.iter().map(|direction| direction.as_deref()).collect();
-    if may_open(&borrowed, playback) { Ok(()) } else { Err(DeviceError::UnknownDevice) }
 }
 
 fn take_hint(alsa: Alsa, hint: *const c_void, id: &CStr) -> Option<String> {
@@ -656,7 +842,9 @@ fn probe_layout(alsa: Alsa, name: &str) -> Option<(u16, f64)> {
     let mut rate_max = 0u32;
     let mut dir = 0i32;
     // SAFETY: `pcm` is open and `params` is a fresh object. Resampling stays
-    // off so the numbers are the device's own. The handle is closed after.
+    // off, so the rate is the device's own. The channel count is whatever this
+    // PCM accepts (a plug accepts 1 to 10000, so that is 2). Nothing is
+    // installed or started, and the handle is closed after.
     let ok = unsafe {
         (alsa.hw_any)(pcm, params) >= 0 && {
             let _ = (alsa.set_resample)(pcm, params, 0);
@@ -745,7 +933,6 @@ impl Pending {
         let alsa = library()?;
         let default_device = request.device.is_none();
         let name = request.device.clone().unwrap_or_else(|| "default".to_string());
-        refuse_other_direction(alsa, &name, playback)?;
         let c_name = CString::new(name).map_err(|_| DeviceError::UnknownDevice)?;
         let stream = if playback { STREAM_PLAYBACK } else { STREAM_CAPTURE };
         let mut pcm = null_mut();
@@ -793,7 +980,7 @@ impl Pending {
         })
     }
 
-    fn prefill(&self) -> Result<(), DeviceError> {
+    fn prefill(&self, default_device: bool) -> Result<(), DeviceError> {
         let ptr = match self.sample_format {
             SampleFormat::Float => self.float_buf.as_ptr().cast(),
             SampleFormat::S32 => self.i32_buf.as_ptr().cast(),
@@ -809,7 +996,7 @@ impl Pending {
                 if wrote == -(EAGAIN as isize) {
                     break;
                 }
-                return Err(error_from("snd_pcm_writei", wrote as i32, false));
+                return Err(error_from("snd_pcm_writei", wrote as i32, default_device));
             }
             if wrote == 0 {
                 break;
@@ -819,13 +1006,51 @@ impl Pending {
         Ok(())
     }
 
-    fn start(&self) -> Result<(), DeviceError> {
+    fn start(&self, default_device: bool) -> Result<(), DeviceError> {
+        if self.running_or_started(default_device)? {
+            return Ok(());
+        }
+        // An underrun between the prefill (which starts the device once the
+        // threshold is crossed) and this call. `prepare` clears the buffer,
+        // so the silence has to be written again: playback `start` on an
+        // empty buffer answers -EPIPE.
+        // SAFETY: `pcm` is the handle we own. No audio thread is using it yet.
+        let prepared = unsafe {
+            (self.alsa.recover)(self.pcm, -EPIPE, 1) >= 0 && {
+                let state = (self.alsa.state)(self.pcm);
+                state == STATE_PREPARED || state == STATE_RUNNING || (self.alsa.prepare)(self.pcm) == 0
+            }
+        };
+        if !prepared {
+            return Err(error_from("snd_pcm_start", -EPIPE, default_device));
+        }
+        // SAFETY: same handle. Already running means recover left it playing.
+        if unsafe { (self.alsa.state)(self.pcm) } == STATE_RUNNING {
+            return Ok(());
+        }
+        self.prefill(default_device)?;
+        if self.running_or_started(default_device)? {
+            Ok(())
+        } else {
+            Err(error_from("snd_pcm_start", -EPIPE, default_device))
+        }
+    }
+
+    /// `Ok(true)` when the device is running. `Ok(false)` when it underran
+    /// and the caller should prepare and try once more.
+    fn running_or_started(&self, default_device: bool) -> Result<bool, DeviceError> {
         // SAFETY: `pcm` is configured. Already running means the prefill
         // crossed the start threshold, so `start` itself may refuse.
         let rc = unsafe { (self.alsa.start)(self.pcm) };
         // SAFETY: `pcm` is the handle just started, or still the one we own.
-        let running = unsafe { (self.alsa.state)(self.pcm) } == STATE_RUNNING;
-        if rc == 0 || running { Ok(()) } else { Err(error_from("snd_pcm_start", rc, false)) }
+        let state = unsafe { (self.alsa.state)(self.pcm) };
+        if rc == 0 || state == STATE_RUNNING {
+            Ok(true)
+        } else if rc == -EPIPE || state == STATE_XRUN {
+            Ok(false)
+        } else {
+            Err(error_from("snd_pcm_start", rc, default_device))
+        }
     }
 
     fn into_stream(mut self, playback: bool, output: Option<OutputSide>, input: Option<InputSide>, status: Arc<Status>) -> Result<(Stream, StreamFormat), DeviceError> {
@@ -848,15 +1073,21 @@ impl Pending {
         };
         let slots = std::mem::take(&mut self.slots);
         // A raw pointer is not `Send`. The audio thread is the only user of
-        // this address until it returns; `Stream`'s drop joins that thread first.
+        // this address. It closes the PCM when it leaves; `Stream` does not.
         let pcm_bits = pcm as usize;
         let spawned = std::thread::Builder::new().name("alsa-pcm".into()).spawn(move || {
-            // `pcm_bits` is the open PCM. This thread alone uses it until `pump` returns.
             let pcm = pcm_bits as *mut c_void;
-            pump(Running { alsa, pcm, stop_fd, slots, io, status })
+            // Declared first so it drops after `run`: the callback is freed,
+            // then the PCM is closed. That still happens when the callback
+            // drops the stream, because that path never runs `Stream::drop`.
+            let close_pcm = PcmRelease { alsa, pcm: pcm_bits };
+            let mut run = Running { alsa, pcm, stop_fd, slots, io, status };
+            pump(&mut run);
+            drop(run);
+            drop(close_pcm);
         });
         match spawned {
-            Ok(thread) => Ok((Stream { thread: Some(thread), stop_fd, pcm, alsa }, format)),
+            Ok(thread) => Ok((Stream { thread: Some(thread), stop_fd }, format)),
             Err(error) => {
                 release(alsa, pcm, stop_fd);
                 Err(DeviceError::Os { call: "pthread_create", code: error.raw_os_error().unwrap_or(ENOMEM) })
@@ -904,7 +1135,7 @@ fn install_hw(alsa: Alsa, pcm: *mut c_void, request: &StreamRequest, default_dev
     unsafe { check((alsa.set_resample)(pcm, params, 1), "snd_pcm_hw_params_set_rate_resample", default_device)? };
     // SAFETY: interleaved access matches the buffers this file writes and reads.
     unsafe { check((alsa.set_access)(pcm, params, ACCESS_RW_INTERLEAVED), "snd_pcm_hw_params_set_access", default_device)? };
-    let sample_format = set_sample_format(alsa, pcm, params)?;
+    let sample_format = set_sample_format(alsa, pcm, params, default_device)?;
     let channels = own_channels(limits.ch_min, limits.ch_max);
     // SAFETY: `channels` is inside the interval read above, or the fallback of 2.
     unsafe { check((alsa.set_channels)(pcm, params, u32::from(channels)), "snd_pcm_hw_params_set_channels", default_device)? };
@@ -968,7 +1199,7 @@ fn read_limits(alsa: Alsa, params: *mut c_void, default_device: bool) -> Result<
     Ok(Limits { ch_min, ch_max, rate_min, rate_max })
 }
 
-fn set_sample_format(alsa: Alsa, pcm: *mut c_void, params: *mut c_void) -> Result<SampleFormat, DeviceError> {
+fn set_sample_format(alsa: Alsa, pcm: *mut c_void, params: *mut c_void, default_device: bool) -> Result<SampleFormat, DeviceError> {
     // SAFETY: `test_format` does not change the configuration space.
     let (float_ok, s32_ok, s16_ok) = unsafe {
         (
@@ -979,7 +1210,7 @@ fn set_sample_format(alsa: Alsa, pcm: *mut c_void, params: *mut c_void) -> Resul
     };
     let format = choose_format(float_ok, s32_ok, s16_ok).ok_or(DeviceError::Os { call: "snd_pcm_hw_params_set_format", code: -EINVAL })?;
     // SAFETY: `test_format` just accepted this format.
-    check(unsafe { (alsa.set_format)(pcm, params, alsa_format(format)) }, "snd_pcm_hw_params_set_format", false)?;
+    check(unsafe { (alsa.set_format)(pcm, params, alsa_format(format)) }, "snd_pcm_hw_params_set_format", default_device)?;
     Ok(format)
 }
 
@@ -995,7 +1226,7 @@ fn install_sw(alsa: Alsa, pcm: *mut c_void, period: usize, buffer: usize, playba
     unsafe {
         check((alsa.sw_current)(pcm, params), "snd_pcm_sw_params_current", default_device)?;
         check((alsa.set_avail_min)(pcm, params, period.min(buffer)), "snd_pcm_sw_params_set_avail_min", default_device)?;
-        let start_at = if playback { buffer } else { 1 };
+        let start_at = if playback { start_threshold(buffer, period) } else { 1 };
         check((alsa.set_start_threshold)(pcm, params, start_at), "snd_pcm_sw_params_set_start_threshold", default_device)?;
         check((alsa.sw_install)(pcm, params), "snd_pcm_sw_params", default_device)?;
     }
@@ -1005,15 +1236,16 @@ fn install_sw(alsa: Alsa, pcm: *mut c_void, period: usize, buffer: usize, playba
 pub(crate) fn open_output(request: &StreamRequest, status: Arc<Status>, build: BuildOutput<'_>) -> Result<(Stream, StreamFormat), DeviceError> {
     let pending = Pending::open(request, true)?;
     let side = build(pending.format);
-    pending.prefill()?;
-    pending.start()?;
+    let default_device = request.device.is_none();
+    pending.prefill(default_device)?;
+    pending.start(default_device)?;
     pending.into_stream(true, Some(side), None, status)
 }
 
 pub(crate) fn open_input(request: &StreamRequest, status: Arc<Status>, build: BuildInput<'_>) -> Result<(Stream, StreamFormat), DeviceError> {
     let pending = Pending::open(request, false)?;
     let side = build(pending.format);
-    pending.start()?;
+    pending.start(request.device.is_none())?;
     pending.into_stream(false, None, Some(side), status)
 }
 
@@ -1048,11 +1280,19 @@ enum Wake {
     Retry,
 }
 
-fn pump(mut run: Running) {
+fn pump(run: &mut Running) {
+    // This thread's handler. `library` set it on the thread that opened the device.
+    hush(run.alsa);
     try_fifo();
     let mut failures = 0u32;
     loop {
-        match wait(&mut run) {
+        // A callback that drops its stream stops the status and does not run
+        // `Stream::drop`, so the stop event is never written. Leave anyway,
+        // then the thread frees the callback and closes the PCM.
+        if !run.status.is_running() {
+            break;
+        }
+        match wait(run) {
             Wake::Stop => break,
             Wake::Idle => continue,
             Wake::Gone => {
@@ -1065,16 +1305,16 @@ fn pump(mut run: Running) {
                 }
             }
             Wake::Xrun => {
-                if !note_glitch(&run, &mut failures) {
+                if !note_glitch(run, &mut failures) {
                     break;
                 }
             }
             Wake::Suspended => {
-                if !note_suspend(&run, &mut failures) {
+                if !note_suspend(run, &mut failures) {
                     break;
                 }
             }
-            Wake::Audio => match transfer(&mut run) {
+            Wake::Audio => match transfer(run) {
                 Wake::Audio => failures = 0,
                 Wake::Stop | Wake::Idle => break,
                 Wake::Gone => {
@@ -1082,12 +1322,12 @@ fn pump(mut run: Running) {
                     break;
                 }
                 Wake::Xrun => {
-                    if !note_glitch(&run, &mut failures) {
+                    if !note_glitch(run, &mut failures) {
                         break;
                     }
                 }
                 Wake::Suspended => {
-                    if !note_suspend(&run, &mut failures) {
+                    if !note_suspend(run, &mut failures) {
                         break;
                     }
                 }
@@ -1117,8 +1357,10 @@ fn note_suspend(run: &Running, failures: &mut u32) -> bool {
             run.status.stop();
             false
         }
-        // A resume that never reaches a transfer still counts, so a suspend
-        // that comes straight back cannot spin. A later transfer clears it.
+        // `-EAGAIN` is the hardware still waking. It is not one of the eight.
+        // Any other resume that never reaches a transfer still counts, so a
+        // suspend that comes straight back cannot spin.
+        Wake::Idle => true,
         _ => !give_up(failures, &run.status),
     }
 }
@@ -1183,8 +1425,7 @@ fn wait(run: &mut Running) -> Wake {
             return Wake::Suspended;
         }
     }
-    let want = if run.io.playback { POLLOUT as u16 } else { POLLIN as u16 };
-    if revents & want != 0 { Wake::Audio } else { Wake::Retry }
+    poll_wake(revents, run.io.playback)
 }
 
 fn transfer(run: &mut Running) -> Wake {
@@ -1294,6 +1535,14 @@ fn write_frames(run: &Running, data: *const u8, frames: usize, frame_bytes: usiz
         // `done` stays below `frames`. `pcm` belongs to this thread.
         let wrote = unsafe { (run.alsa.writei)(run.pcm, data.add(step).cast(), frames - done) };
         if wrote < 0 {
+            // `-EAGAIN` after this block was rendered: the device took none or
+            // only a part, and the rest is not written. Those samples are late.
+            if wrote == -(EAGAIN as isize) {
+                run.status.glitch();
+                if done > 0 {
+                    return isize::try_from(done).unwrap_or(wrote);
+                }
+            }
             return wrote;
         }
         let Ok(wrote) = usize::try_from(wrote) else {
@@ -1346,41 +1595,75 @@ fn classify(code: isize) -> Wake {
 }
 
 fn recover(run: &Running, err: i32) -> bool {
-    // SAFETY: `pcm` belongs to this thread. These calls put it back to a
-    // state that can transfer, or they fail and the caller stops.
+    // SAFETY: `pcm` belongs to this thread. `snd_pcm_recover` already prepares
+    // an underrun, so a second prepare runs only when the state is neither
+    // running nor prepared. A capture device then has to be started: in
+    // `PREPARED` it collects nothing, and `poll` waits for samples that never come.
     unsafe {
         if (run.alsa.recover)(run.pcm, err, 1) < 0 {
             return false;
         }
         let state = (run.alsa.state)(run.pcm);
-        if state == STATE_RUNNING || state == STATE_PREPARED {
+        if state == STATE_RUNNING {
             return true;
         }
-        (run.alsa.prepare)(run.pcm) == 0
+        if state != STATE_PREPARED && (run.alsa.prepare)(run.pcm) != 0 {
+            return false;
+        }
     }
+    after_prepare(run)
+}
+
+/// `prepare` has left the device in `PREPARED`, or just did. Start a capture.
+fn after_prepare(run: &Running) -> bool {
+    if !capture_needs_start(run.io.playback) {
+        return true;
+    }
+    // SAFETY: `pcm` belongs to this thread and is prepared.
+    unsafe {
+        let rc = (run.alsa.start)(run.pcm);
+        rc == 0 || (run.alsa.state)(run.pcm) == STATE_RUNNING
+    }
+}
+
+fn prepare_for_transfer(run: &Running) -> bool {
+    // SAFETY: `pcm` belongs to this thread.
+    let prepared = unsafe { (run.alsa.prepare)(run.pcm) } == 0;
+    prepared && after_prepare(run)
 }
 
 fn resume(run: &Running) -> Wake {
     // SAFETY: `pcm` belongs to this thread. A suspended device is resumed here.
     let rc = unsafe { (run.alsa.resume)(run.pcm) };
-    if rc == 0 || rc == -ENOSYS {
-        // SAFETY: resume reported that `prepare` is the way back to running.
-        return if unsafe { (run.alsa.prepare)(run.pcm) } == 0 { Wake::Audio } else { Wake::Retry };
-    }
     if rc == -EAGAIN {
         let mut slot = PollFd { fd: run.stop_fd, events: POLLIN, revents: 0 };
         // SAFETY: one pollfd, our eventfd. A short wait lets a drop interrupt
-        // a suspend without spinning.
+        // a suspend without spinning. `-EAGAIN` is not counted.
         let _ = unsafe { poll(&mut slot, 1, 100) };
         if slot.revents & POLLIN != 0 {
             return Wake::Stop;
         }
-        return Wake::Retry;
+        return if resume_again_counts(rc) { Wake::Retry } else { Wake::Idle };
     }
     if rc == -ENODEV {
-        Wake::Gone
-    } else if recover(run, -ESTRPIPE) {
-        Wake::Audio
+        return Wake::Gone;
+    }
+    if rc == 0 {
+        // SAFETY: a running device answers -EBUSY to prepare. A plugin may
+        // return 0 from resume and stay unprepared, and that one does need it.
+        let state = unsafe { (run.alsa.state)(run.pcm) };
+        if state == STATE_RUNNING {
+            return Wake::Audio;
+        }
+        if state == STATE_PREPARED {
+            return if after_prepare(run) { Wake::Audio } else { Wake::Retry };
+        }
+    }
+    // `-ENOSYS` means this driver cannot resume. A plugin may also return 0
+    // and stay unprepared. `prepare` covers both. `snd_pcm_recover` of
+    // `-ESTRPIPE` waits a second at a time and does not listen for the stop event.
+    if rc == -ENOSYS || rc == 0 || rc < 0 {
+        if prepare_for_transfer(run) { Wake::Audio } else { Wake::Retry }
     } else {
         Wake::Retry
     }
@@ -1395,9 +1678,10 @@ fn try_fifo() {
     }
     let param = SchedParam { priority: min };
     // SAFETY: pid 0 is this thread, and `param` is the lowest FIFO priority.
-    // A failure leaves the normal scheduler in place.
+    // `SCHED_RESET_ON_FORK` stops a thread or program the callback starts from
+    // inheriting that policy. A failure leaves the normal scheduler in place.
     unsafe {
-        let _ = sched_setscheduler(0, SCHED_FIFO, &param);
+        let _ = sched_setscheduler(0, SCHED_FIFO | SCHED_RESET_ON_FORK, &param);
     }
 }
 
@@ -1448,17 +1732,48 @@ mod tests {
     }
 
     #[test]
-    fn the_other_direction_is_not_opened() {
-        // snd_device_name_get_hint: IOID "Input" or "Output", missing means both.
-        assert!(may_open(&[], true));
-        assert!(!may_open(&[Some("Input")], true));
-        assert!(may_open(&[Some("Input")], false));
-        assert!(!may_open(&[Some("Output")], false));
-        assert!(may_open(&[Some("Output")], true));
-        assert!(may_open(&[None], true) && may_open(&[None], false));
-        assert!(may_open(&[Some("")], true) && may_open(&[Some("")], false));
-        assert!(may_open(&[Some("Input"), Some("Output")], true));
-        assert!(may_open(&[Some("Input"), Some("Output")], false));
+    fn an_input_is_started_again_after_a_prepare() {
+        // A prepared capture collects nothing, so poll never becomes ready.
+        assert!(capture_needs_start(false));
+        assert!(!capture_needs_start(true));
+    }
+
+    #[test]
+    fn no_events_is_idle() {
+        // pcm.c: poll may return with an empty set of events. Poll again.
+        assert!(matches!(poll_wake(0, true), Wake::Idle));
+        assert!(matches!(poll_wake(0, false), Wake::Idle));
+        assert!(matches!(poll_wake(POLLOUT as u16, true), Wake::Audio));
+        assert!(matches!(poll_wake(POLLIN as u16, false), Wake::Audio));
+        assert!(matches!(poll_wake(POLLIN as u16, true), Wake::Retry));
+    }
+
+    #[test]
+    fn a_resume_that_is_not_ready_is_not_counted() {
+        // errno-base.h: EAGAIN is 11. pcm.c: the hardware is probably still suspended.
+        assert!(!resume_again_counts(-11));
+        assert!(resume_again_counts(0));
+        assert!(resume_again_counts(-ENOSYS));
+    }
+
+    #[test]
+    fn the_start_threshold_is_whole_blocks() {
+        // 1640 frames is not a multiple of a 480-frame block. Three blocks is 1440.
+        assert_eq!(start_threshold(1640, 480), 1440);
+        assert_eq!(start_threshold(1440, 480), 1440);
+        assert_eq!(start_threshold(960, 480), 960);
+    }
+
+    #[test]
+    fn hints_contribute_only_sound_servers() {
+        assert!(hint_server("pipewire"));
+        assert!(hint_server("pulse"));
+        assert!(hint_server("jack"));
+        assert!(!hint_server("default"));
+        assert!(!hint_server("default:CARD=PCH"));
+        assert!(!hint_server("plughw:CARD=PCH,DEV=0"));
+        assert!(!hint_server("front:CARD=PCH,DEV=0"));
+        assert!(!hint_server("null"));
     }
 
     #[test]
