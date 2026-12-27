@@ -4,6 +4,16 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Color(pub u32);
 
+/// `v.round() as u32` for a channel value, at most 255 or NaN. arm64 rounds in one instruction; on x86_64 before SSE4.1
+/// `round` is a library call per value, so add the float below one half and cut off: the same result for all of them.
+#[doc(hidden)]
+#[inline(always)]
+pub fn nearest(v: f32) -> u32 {
+    if cfg!(target_arch = "aarch64") { return v.round() as u32; }
+    // SAFETY: `max` and `min` leave 0..=255, also from NaN.
+    unsafe { (v + 0.499_999_97).max(0.0).min(255.0).to_int_unchecked::<i32>() as u32 }
+}
+
 impl Color {
     pub const fn rgba(r: u32, g: u32, b: u32, a: u32) -> Self {
         Self((a << 24) | (r << 16) | (g << 8) | b)
@@ -36,7 +46,7 @@ impl Color {
     }
     pub fn mix(self, other: Color, t: f32) -> Self {
         let t = t.clamp(0.0, 1.0);
-        let ch = |a: u8, b: u8| (a as f32 * (1.0 - t) + b as f32 * t).round() as u32;
+        let ch = |a: u8, b: u8| nearest(a as f32 * (1.0 - t) + b as f32 * t);
         Color::rgba(ch(self.r(), other.r()), ch(self.g(), other.g()), ch(self.b(), other.b()), ch(self.a(), other.a()))
     }
     /// JUCE perceived brightness in 0..1.
@@ -95,3 +105,18 @@ impl Color {
 }
 
 pub fn parse_hex(hex: &str) -> Option<Color> { Color::from_hex(hex) }
+
+#[cfg(test)]
+mod tests {
+    use super::nearest;
+
+    /// Next to every half and every whole number, and across the range.
+    #[test]
+    fn nearest_is_round() {
+        let near = (0..=510u32).flat_map(|n| { let b = (n as f32 * 0.5).to_bits(); b.saturating_sub(3)..=b + 3 });
+        for v in near.chain((0..255.0f32.to_bits()).step_by(997)).map(f32::from_bits).filter(|v| *v <= 255.0) {
+            assert_eq!(nearest(v), v.round() as u32, "{v}");
+        }
+        assert_eq!([nearest(f32::NAN), nearest(-0.0), nearest(-1e-7)], [0; 3]);
+    }
+}
