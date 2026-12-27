@@ -8,7 +8,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use openplugin_device::{Stream, StreamFormat, StreamRequest, inputs, open_input, open_output, outputs};
@@ -144,6 +144,30 @@ fn a_callback_that_panics_stops_the_stream_and_not_the_program() {
     let stream = open_output(&StreamRequest::default(), |_| |_: &mut [f32]| panic!("the panic of this test")).unwrap();
     std::thread::sleep(Duration::from_millis(500));
     assert!(!stream.is_running());
+}
+
+#[test]
+#[ignore = "needs a sound card"]
+fn a_stream_dropped_in_its_own_callback_never_calls_it_again() {
+    let (slot, calls) = (Arc::new(Mutex::new(None::<Stream>)), Arc::new(AtomicU64::new(0)));
+    let (own, seen) = (Arc::clone(&slot), Arc::clone(&calls));
+    let stream = open_output(&StreamRequest::default(), move |_| {
+        move |_: &mut [f32]| {
+            if let Some(stream) = own.lock().unwrap().take() {
+                drop(stream);
+                seen.store(1, SeqCst);
+            } else {
+                seen.fetch_add(u64::from(seen.load(SeqCst) > 0), SeqCst);
+            }
+        }
+    })
+    .unwrap();
+    *slot.lock().unwrap() = Some(stream);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(calls.load(SeqCst), 1);
+    // The device is free for the next stream.
+    let (format, seen, glitches) = run(&StreamRequest::default(), Duration::from_secs(1));
+    check(format, &seen, glitches);
 }
 
 #[test]
