@@ -1,0 +1,2 @@
+# LF in every checkout, also with core.autocrlf=true: op-docgen compares the docs byte for byte.
+* text=auto eol=lf
