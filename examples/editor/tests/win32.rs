@@ -519,6 +519,18 @@ mod win {
         println!("shell editor typing and keys: ok");
     }
 
+    static TIP_PROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+    static TIP_POPS: AtomicU32 = AtomicU32::new(0);
+
+    /// The tooltip control, counting how often it is told to hide its tip.
+    unsafe extern "system" fn counts_pops(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
+        // TTM_POP
+        if msg == 0x0400 + 28 {
+            TIP_POPS.fetch_add(1, Ordering::SeqCst);
+        }
+        unsafe { CallWindowProcW(TIP_PROC.load(Ordering::SeqCst), hwnd, msg, w, l) }
+    }
+
     pub fn view_menu_tooltips_and_files() {
         unsafe {
             let view = EditorView::new(make_editor(EditorHost::detached()).expect("an editor"), None).expect("a view");
@@ -531,6 +543,20 @@ mod win {
             let tips = view.tooltip_rects();
             assert!(!tips.is_empty(), "the example has tooltips");
             assert!(tips.iter().all(|(r, text)| r[2] > r[0] && r[3] > r[1] && !text.is_empty()), "{tips:?}");
+
+            // The wheel and a key may change the value a tip on screen shows, so both hide it.
+            let controls = testing::windows(std::ptr::null_mut(), Some("tooltips_class32"));
+            assert_eq!(controls.len(), 1, "the view's tooltip control");
+            let proc: unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize = counts_pops;
+            TIP_PROC.store(SetWindowLongPtrW(controls[0], -4, proc as usize as isize), Ordering::SeqCst);
+            let mut on_knob = [(KNOB.0 + KNOB.2 * 0.5) as i32, (KNOB.1 + KNOB.3 * 0.5) as i32];
+            ClientToScreen(hwnd, &mut on_knob);
+            testing::send(hwnd, WM_MOUSEWHEEL, 120 << 16, testing::mouse_lparam(on_knob[0], on_knob[1]));
+            assert_ne!(view.tooltip_rects()[0].1, tips[0].1, "the wheel turned the knob");
+            assert_eq!(TIP_POPS.load(Ordering::SeqCst), 1, "a turn of the wheel hides the tip");
+            testing::send(hwnd, WM_KEYDOWN, VK_UP, 0);
+            assert_eq!(TIP_POPS.load(Ordering::SeqCst), 2, "a key hides the tip");
+            SetWindowLongPtrW(controls[0], -4, TIP_PROC.load(Ordering::SeqCst));
 
             // A right click on the knob: no host menu, so the SDK's menu is asked for.
             let asked: Rc<RefCell<Vec<ParamMenu>>> = Rc::default();

@@ -39,6 +39,7 @@ mod win {
     const WM_KEYDOWN: u32 = 0x0100;
     const WM_KEYUP: u32 = 0x0101;
     const WM_MOUSEMOVE: u32 = 0x0200;
+    const WM_MOUSEWHEEL: u32 = 0x020A;
     const WM_LBUTTONDOWN: u32 = 0x0201;
     const WM_LBUTTONUP: u32 = 0x0202;
     const WM_RBUTTONDOWN: u32 = 0x0204;
@@ -188,8 +189,28 @@ mod win {
                 Some(tip) => {
                     let text = testing::text(window(tip));
                     r.lines.push(format!("a tooltip showed: {text:?}"));
-                    if let Some(b) = testing::capture_window(window(tip)) {
-                        save("sysui_tooltip.bmp", &b);
+                    std::thread::sleep(Duration::from_millis(300));
+                    let first = testing::capture_window(window(tip));
+                    if let Some(b) = &first {
+                        save("sysui_tooltip.bmp", b);
+                    }
+                    // A turn of the wheel changes the value: the tip with the old one goes, and
+                    // the next one, at the pointer's next move at the latest, is drawn with the new one.
+                    testing::post(window(view), WM_MOUSEWHEEL, 120 << 16, testing::mouse_lparam(ox + kx, oy + ky));
+                    if wait(2000, || (!testing::is_visible(window(tip))).then_some(())).is_none() {
+                        r.failures.push(format!("the tip {text:?} stayed after a turn of the wheel"));
+                    }
+                    testing::set_pointer(ox + kx + 3, oy + ky);
+                    if wait(4000, || testing::is_visible(window(tip)).then_some(())).is_none() {
+                        r.failures.push("no tip showed after a turn of the wheel".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(300));
+                    let next = testing::capture_window(window(tip));
+                    if let Some(b) = &next {
+                        save("sysui_tooltip_after_wheel.bmp", b);
+                    }
+                    if first.map(|b| b.pixels) == next.map(|b| b.pixels) {
+                        r.failures.push("the tip after a turn of the wheel shows the old value".into());
                     }
                 }
                 // The control shows a tip only where the real pointer is; a locked or
