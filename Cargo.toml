@@ -5,6 +5,7 @@ members = [
     "crates/openplugin-dri",
     "crates/openplugin-targets",
     "crates/openplugin-host",
+    "crates/openplugin-standalone",
     "crates/openplugin-testing",
     "crates/openplugin",
     "crates/openplugin-port",

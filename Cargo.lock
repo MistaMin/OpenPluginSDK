@@ -526,6 +526,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "openplugin-standalone"
+version = "1.0.0-beta.2"
+dependencies = [
+ "example-gain",
+ "openplugin-core",
+ "openplugin-host",
+ "openplugin-testing",
+]
+
+[[package]]
 name = "openplugin-targets"
 version = "1.0.0-beta.2"
 dependencies = [
