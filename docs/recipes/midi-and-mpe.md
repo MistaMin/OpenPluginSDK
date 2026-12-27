@@ -144,7 +144,7 @@ assert_eq!(synth.pull_note_end(), None);
 `openplugin_core::midi_file` reads and writes format 0 and format 1 `.mid` files off the audio thread. The model keeps the file's time division and each event's absolute tick; it does not rescale ticks or pair notes.
 
 ```rust
-use openplugin_core::midi_file::{read, write, Division, Event, EventKind, MidiFile, Track};
+use openplugin::core::midi_file::{read, write, Division, Event, EventKind, MidiFile, Track};
 
 let file = MidiFile {
     format: 0,
