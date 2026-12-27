@@ -1184,19 +1184,43 @@ mod tests {
     #[test]
     #[ignore = "needs a sound card"]
     fn two_wishes_leave_the_block_size_where_they_found_it() {
-        // Silence only. A asks for 1024 and B for 64 on the same output. After
-        // both are gone, a stream that asks for nothing has the same max_frames
-        // as one opened before them.
+        // Silence only. Sizes come from the device, not from a fixed number.
+        // A wish equal to the current size still counts, so a second stream
+        // cannot replace it. Dropping one holder does not put the old size
+        // back while another holder is open.
         let play = |request: &StreamRequest| crate::open_output(request, |_| |_: &mut [f32]| ());
         let device = crate::outputs().unwrap().into_iter().find(|device| device.is_default).unwrap();
         let on_device = |block_frames| StreamRequest { device: Some(device.id.clone()), block_frames, ..StreamRequest::default() };
+        let id = device_for_uid(&device.id).unwrap();
+        let scope = frame_scope(id, SCOPE_OUTPUT).unwrap();
+        let current = read_u32(id, SEL_FRAMES, scope).unwrap();
+        let range: ValueRange = read_pod(id, SEL_FRAME_RANGE, scope).unwrap();
+        let twice = clamp_block(current.saturating_mul(2), range.minimum, range.maximum).unwrap();
+        let half = clamp_block(current / 2, range.minimum, range.maximum).unwrap();
+        assert_ne!(twice, current, "the device range has no block above the current size");
+        assert_ne!(half, current, "the device range has no block below the current size");
         let before = play(&on_device(None)).unwrap();
         let original = before.format().max_frames;
         drop(before);
-        let a = play(&on_device(Some(1024))).unwrap();
-        let b = play(&on_device(Some(64))).unwrap();
+
+        let a = play(&on_device(Some(current))).unwrap();
+        let b = play(&on_device(Some(twice))).unwrap();
+        println!("current {current}, twice {twice}: A {}, B {}", a.format().max_frames, b.format().max_frames);
+        assert_eq!(b.format().max_frames, current);
         drop(a);
         drop(b);
+
+        let a = play(&on_device(Some(twice))).unwrap();
+        let asked = a.format().max_frames;
+        assert_eq!(asked, twice);
+        let b = play(&on_device(Some(half))).unwrap();
+        drop(a);
+        let still = play(&on_device(None)).unwrap();
+        println!("after dropping the {twice} stream, a stream with no wish has {}", still.format().max_frames);
+        assert_eq!(still.format().max_frames, twice);
+        drop(still);
+        drop(b);
+
         let after = play(&on_device(None)).unwrap();
         println!("block size before {original}, after {}", after.format().max_frames);
         assert_eq!(after.format().max_frames, original);
