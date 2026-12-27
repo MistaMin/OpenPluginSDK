@@ -56,6 +56,7 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 
 ## Deep dives (open on demand only)
 
+- Current plan: [ROADMAP.md](ROADMAP.md). The 0.3 to 1.0 plan is in the archive below.
 - Architecture & contracts: [ARCHITECTURE.md](ARCHITECTURE.md), [VERSIONING.md](VERSIONING.md), [PLATFORMS.md](PLATFORMS.md), [STABILITY.md](STABILITY.md), [PERFORMANCE.md](PERFORMANCE.md)
 - Formats & native shells: [FORMATS.md](FORMATS.md), [FORMAT_PARITY.md](FORMAT_PARITY.md), [SHELL.md](SHELL.md), [ARA.md](ARA.md), [BUILD.md](BUILD.md), [PUBLISHING.md](PUBLISHING.md), [CPP_BRIDGE.md](CPP_BRIDGE.md)
 - Editor & DRI details: [EDITOR.md](EDITOR.md), [DRI_GUIDE.md](DRI_GUIDE.md), [EXPRESSION.md](EXPRESSION.md), [SURROUND.md](SURROUND.md)

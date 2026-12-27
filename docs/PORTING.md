@@ -371,7 +371,7 @@ fn load_foreign_state(&mut self, kind: ForeignStateKind, data: &[u8]) -> bool { 
 | `AuClassInfo` | the old `kAudioUnitProperty_ClassInfo` dictionary, as a binary property list | after the base class restored its parameters, so a plugin only has to read its own keys and the values it wants to win |
 | `AaxChunk` | the chunk id as four bytes in reading order (`elck` is the bytes `elck`), then the chunk's data | `SetChunk` for a chunk id the shell does not know |
 
-The first plugin to use it reads the VST3, Audio Unit and AAX states of the freeware plugin it replaces, and its tests load states captured from that plugin and check every value against what the plugin itself read back. To check a port through a real VST3 host path, `openplugin-port capture <port.vst3> --load-component FILE --load-controller FILE` restores the captured files the way a host does and writes the result. `crates/openplugin-ffi/tests/shell_foreign_state.rs` proves the ABI: an accepted state moves the host's values, and a refused one, an unknown kind, a null pointer or a panicking plugin changes nothing.
+The first plugin to use it reads the VST3, Audio Unit and AAX states of the freeware plugin it replaces, and its tests load states captured from that plugin and check every value against what the plugin itself read back. To check a port through a real VST3 host path, `openplugin-port capture <port.vst3> --load-component FILE --load-controller FILE` restores the captured files the way a host does and writes the result. `crates/openplugin-host/tests/shell_foreign_state.rs` proves the ABI: an accepted state moves the host's values, and a refused one, an unknown kind, a null pointer or a panicking plugin changes nothing.
 
 ### What the proof covers
 
