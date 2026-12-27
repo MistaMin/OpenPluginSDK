@@ -417,5 +417,3 @@ Keep the captured blobs in the port's repository and load each one in a test, co
 - **SysEx.** MIDI reaches the plugin as messages of up to three bytes.
 - **OpenGL and web view editors.** The editor contract is a frame of pixels.
 - **Factory presets in the host's menu.** `preset_count`, `preset_name` and `preset_values` reach a Rust host through `openplugin-host`, and the plugin's own editor can offer them, but no format entry publishes a program list to the host yet.
-- **An undo manager.** `AbCompare` gives an A/B pair of parameter snapshots; there is no undo history.
-- **Keeping the old plugin's saved state outside CLAP.** The identity itself carries over: the Audio Unit codes, the VST3 class ids and JUCE's hashed parameter ids are pinned in the plugin (`Plugin::au_ids`, `Plugin::vst3_ids`, `ParamInfo::with_host_id`; see [Identity pinning](../PORTING.md#identity-pinning), and `openplugin-port scan` writes them). The VST3, Audio Unit and AAX shells still accept only state they wrote themselves, so the old plugin's bytes reaches `load_state` only through CLAP; that part is open.
