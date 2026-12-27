@@ -91,6 +91,7 @@ endif()
 if(NOT EXISTS "${OP_RUST_LIB}")
   message(FATAL_ERROR "OP_RUST_LIB must be the built static library")
 endif()
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/editor_check.cmake")
 
 # The channel order proof (0.6 task 8) links Role Tags (examples/role_tags) in place of
 # the example: build it with `cargo build --release --lib -p example-role-tags`. When

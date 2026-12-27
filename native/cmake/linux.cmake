@@ -50,6 +50,7 @@ set(OP_TRIM_PATHS "" CACHE STRING "Path prefixes to cut from __FILE__ (a ;-list)
 if(NOT EXISTS "${OP_RUST_LIB}")
   message(FATAL_ERROR "OP_RUST_LIB must be the built static library (target/release/lib<name>.a)")
 endif()
+include("${CMAKE_CURRENT_LIST_DIR}/editor_check.cmake")
 
 # Role Tags (examples/role_tags) for the channel order proof, found next to OP_RUST_LIB.
 set(OP_ROLE_LIB "" CACHE FILEPATH "Rust static library of examples/role_tags, for the role proof")

@@ -75,6 +75,7 @@ option(OP_AAX_PAGES "Write an AAX page table into the bundle; needs four-charact
 if(NOT EXISTS "${OP_RUST_LIB}")
   message(FATAL_ERROR "OP_RUST_LIB must be the built static library (target\\release\\<name>.lib)")
 endif()
+include("${CMAKE_CURRENT_LIST_DIR}/editor_check.cmake")
 
 # Role Tags (examples/role_tags) for the channel order proofs, found next to OP_RUST_LIB.
 set(OP_ROLE_LIB "" CACHE FILEPATH "Rust static library of examples/role_tags, for the role proofs")

@@ -325,6 +325,18 @@ jobs:
       - name: Run the VST3 proofs
         working-directory: OpenPluginSDK
         run: ctest --test-dir build-shell -C Release --output-on-failure
+      # examples/gain has no editor: -Editor must say so before the C++ build, not
+      # leave it to the linker (LNK2019).
+      - name: The editor option over a plugin without an editor
+        working-directory: OpenPluginSDK
+        shell: pwsh
+        run: |
+          $log = powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\build_plugin.ps1 `
+            -ManifestPath examples\gain\Cargo.toml -Formats vst3 -Vst3Sdk "$env:GITHUB_WORKSPACE\vst3sdk" -Editor -WorkDir build-gain -Out build-gain\out 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          $log
+          if ($code -eq 0 -or $log -match 'LNK\d+' -or $log -notmatch 'The plugin has no editor to host') { throw 'the script did not say that the plugin has no editor' }
+          exit 0
       # openplugin-port's own VST3 host against the bundles just built
       # (Example Gain.vst3, Latency Stub.vst3): scan, capture and null tests.
       # The Audio Unit halves of the mixed tests skip themselves (no .component).
