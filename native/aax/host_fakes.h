@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Stand-ins for what Pro Tools gives the process callback: a MIDI node and the
 // transport behind a transport node. Test code only. The transport counts every
-// call beyond the version 1 interface (AAX_IACFTransport), because the node's
-// interface is not versioned and the shell must not call what an older host
-// lacks.
+// call the shell must not make (laterCalls): the node's interface is not
+// versioned, so a method an older host lacks is undefined behaviour there. That
+// is every method beyond version 1 (AAX_IACFTransport), except GetTimeCodeInfo
+// on a host that has version 2 (hasTimeCode), which the shell may call once it
+// knows so (ProcessState::timeCode).
 #pragma once
 #include "AAX_IMIDINode.h"
 #include "AAX_ITransport.h"
@@ -45,10 +47,12 @@ struct FakeTransport final : AAX_ITransport {
     AAX_Result GetTicksPerQuarter(uint32_t*) const override { return later(); }
     AAX_Result GetCurrentTicksPerBeat(uint32_t*) const override { return later(); }
     AAX_Result GetTimelineSelectionStartPosition(int64_t*) const override { return later(); }
-    // Version 2, and the one later method the shell calls: a host without it answers unimplemented.
+    // Version 2, and the one later method the shell calls. On a host without it the call is a
+    // fault of the shell (a crash in a real host), so it is counted with the forbidden ones.
     AAX_Result GetTimeCodeInfo(AAX_EFrameRate* rate, int32_t* offset) const override {
+        if (!hasTimeCode) return later();
         ++timeCodeCalls;
-        if (!available || !hasTimeCode) return AAX_ERROR_UNIMPLEMENTED;
+        if (!available) return AAX_ERROR_UNIMPLEMENTED;
         *rate = frameRate;
         *offset = timeCodeOffset;
         return AAX_SUCCESS;

@@ -33,7 +33,7 @@ Picking a preset never takes the plugin gate on the audio thread and never locks
 
 ## Loop, timecode, host time and edit origin
 
-`Transport` carries four values beside tempo and position, each an `Option` that is `None` when the host has none: `loop_range` (start and end in quarter notes), `timecode` (a `FrameRate`: `base` frames per second, `drop_frame`, `pull_down`; 29.97 drop-frame is `base` 30 with both, and `fps()` gives 29.97), `host_time_ns` (the host's clock at the block's first sample, in nanoseconds) and `edit_origin` (where the song starts in timecode, in seconds). A block whose host sends none of them has all four `None`, also right after a block that had them.
+`Transport` carries four values beside tempo and position, each an `Option` that is `None` when the host has none: `loop_range` (start and end in quarter notes), `timecode` (a `FrameRate`: `base` frames per second, `drop_frame`, `pull_down`; 29.97 drop-frame is `base` 30 with both, and `fps()` gives 29.97), `host_time_ns` (the host's clock at the block's first sample, in nanoseconds) and `edit_origin` (where the song starts in timecode, in seconds). A block whose transport has none of them has all four `None`, also right after a block that had them. A block with no transport at all is another matter, as it always was: a VST3 block without a `ProcessContext` and an AAX callback without a transport node do not call `set_transport`, so a plugin that keeps the last `Transport` keeps the old values, these four included, as it keeps the old tempo.
 
 | Format | `loop_range` | `timecode` | `host_time_ns` | `edit_origin` |
 |---|---|---|---|---|
@@ -41,7 +41,7 @@ Picking a preset never takes the plugin gate on the audio thread and never locks
 | LV2 | none in `time:Position` | none (`time:framesPerSecond` is not read) | none | none |
 | VST3 | `cycleStartMusic`, `cycleEndMusic` with `kCycleValid` and `kCycleActive` | `frameRate` with `kSmpteValid` | `systemTime` with `kSystemTimeValid` | `smpteOffsetSubframes` over 80 and the real rate, with `kSmpteValid` |
 | Audio Unit | the cycle of `transportStateProc2` (or `transportStateProc`) while it cycles | the render time stamp's `mSMPTETime.mType` with `kAudioTimeStampSMPTETimeValid` | the time stamp's `mHostTime` with `kAudioTimeStampHostTimeValid`, from mach ticks to nanoseconds | none in an Audio Unit host |
-| AAX | `GetCurrentLoopPosition` while looping, ticks over 960000 | `GetTimeCodeInfo`'s rate | none in AAX | `GetTimeCodeInfo`'s offset, taken as frames, over the real rate |
+| AAX | `GetCurrentLoopPosition` while looping, ticks over 960000 | `GetTimeCodeInfo`'s rate, on a host with the version 2 transport | none in AAX | `GetTimeCodeInfo`'s offset, taken as frames, over the real rate, on the same hosts |
 
 - **One rule for the loop.** The range is there only while the host loops it. A range the host keeps with the loop switched off (VST3 `kCycleValid` without `kCycleActive`) is `None`, as is one that is not finite or not longer than zero. A negative start is passed on.
 - **Rates.** 23.976 is `base` 24 with `pull_down`, 59.94 is 60 with `pull_down`; 29.97, 29.97 drop-frame, 30 and 30 drop-frame are four different values. A rate of 0, AAX `Undeclared` and a rate code the shell does not know are `None`, and then the VST3 and AAX edit origin is `None` too, because it is counted in frames.

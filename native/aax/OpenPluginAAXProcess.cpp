@@ -9,8 +9,9 @@
 //  - MIDI from the local input node becomes note and MIDI events at the
 //    packet's own timestamp (a sample offset in the buffer). MIDI the plugin
 //    produces is posted to the local output node at its offset.
-//  - The transport is read from the transport node (AAX_ITransport, version 1
-//    methods only) once per callback, with no lock, and passed with the block.
+//  - The transport is read from the transport node (AAX_ITransport: version 1
+//    methods, and GetTimeCodeInfo only on a host known to have version 2) once
+//    per callback, with no lock, and passed with the block.
 //  - A sidechain, when the host connects one, is the extra input channel that
 //    the side-chain field points at.
 //  - Channels are reordered at the edge: the engine sees the SDK's canonical
@@ -266,7 +267,7 @@ bool frameRate(AAX_EFrameRate rate, uint32_t& base, uint32_t& flags) {
     }
 }
 }
-bool readTransport(AAX_IMIDINode* node, double rate, OpTransport* out, OpTransportExtras* extras) {
+bool readTransport(AAX_IMIDINode* node, double rate, OpTransport* out, OpTransportExtras* extras, bool timeCode) {
     if (!node || !out) return false;
     AAX_ITransport* transport = node->GetTransport();
     if (!transport) return false;
@@ -309,10 +310,11 @@ bool readTransport(AAX_IMIDINode* node, double rate, OpTransport* out, OpTranspo
             x.loop_end = static_cast<double>(loopEnd) / kTicksPerQuarter;
             x.flags |= OP_EXTRA_LOOP;
         }
-        // A version 2 transport method: the SDK's wrapper answers AAX_ERROR_UNIMPLEMENTED on a host without it.
+        // A version 2 transport method. The node's interface is not versioned (AAX_IMIDINode.h:
+        // calling what the host lacks is undefined), so only a host known to have it is asked.
         AAX_EFrameRate frames = AAX_eFrameRate_Undeclared;
         int32_t offset = 0;
-        if (transport->GetTimeCodeInfo(&frames, &offset) == AAX_SUCCESS && frameRate(frames, x.timecode_base, x.timecode_flags)) {
+        if (timeCode && transport->GetTimeCodeInfo(&frames, &offset) == AAX_SUCCESS && frameRate(frames, x.timecode_base, x.timecode_flags)) {
             // The session start as a count of frames at the real rate. AAX has no host clock.
             const double fps = (x.timecode_flags & OP_TIMECODE_PULL_DOWN) ? x.timecode_base * 1000.0 / 1001.0 : static_cast<double>(x.timecode_base);
             x.edit_origin = offset / fps;
@@ -565,7 +567,7 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
         }
         OpTransport transport{};
         OpTransportExtras extras{};
-        const bool haveTransport = context->transport && readTransport(context->transport, state.sampleRate, &transport, &extras);
+        const bool haveTransport = context->transport && readTransport(context->transport, state.sampleRate, &transport, &extras, state.timeCode);
         // The host's sidechain: the extra channel after the main inputs; an index of 0 means none.
         const float* sidechain[1] = {nullptr};
         if (sideChainIndex && context->input && *sideChainIndex > 0 && *sideChainIndex < 64) {

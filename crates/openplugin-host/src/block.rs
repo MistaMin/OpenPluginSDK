@@ -185,8 +185,7 @@ impl PendingExtras {
         }
         let timecode = self.timecode.load(Ordering::Relaxed);
         if flags & EXTRA_TIMECODE != 0 && timecode & 0x00FF_FFFF != 0 {
-            out.timecode =
-                Some(FrameRate { base: timecode & 0x00FF_FFFF, drop_frame: timecode >> 24 & TIMECODE_DROP != 0, pull_down: timecode >> 24 & TIMECODE_PULL_DOWN != 0 });
+            out.timecode = Some(FrameRate::new(timecode & 0x00FF_FFFF, timecode >> 24 & TIMECODE_DROP != 0, timecode >> 24 & TIMECODE_PULL_DOWN != 0));
         }
         if flags & EXTRA_HOST_TIME != 0 {
             out.host_time_ns = Some(self.host_time_ns.load(Ordering::Relaxed));

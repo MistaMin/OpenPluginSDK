@@ -636,7 +636,7 @@ impl<'s, P: Plugin> Session<'s, P> {
             t.bar_number = if r.chance(0.5) { i64::MIN } else { i64::MAX };
             // From the values drawn above: more draws would move every seed's later steps.
             t.loop_range = Some((t.seconds, t.bar_start));
-            t.timecode = Some(FrameRate { base: t.numerator, drop_frame: t.playing, pull_down: t.recording });
+            t.timecode = Some(FrameRate::new(t.numerator, t.playing, t.recording));
             t.host_time_ns = t.playing.then_some(u64::MAX);
             t.edit_origin = Some(t.quarter_notes);
             t
@@ -659,7 +659,7 @@ impl<'s, P: Plugin> Session<'s, P> {
             t.bar_number = (seconds * tempo / 240.0) as i64;
             if t.playing {
                 t.loop_range = Some((0.0, 16.0));
-                t.timecode = Some(FrameRate { base: 30, drop_frame: true, pull_down: true });
+                t.timecode = Some(FrameRate::new(30, true, true));
                 t.host_time_ns = Some((seconds * 1e9) as u64);
                 t.edit_origin = Some(3600.0);
             }

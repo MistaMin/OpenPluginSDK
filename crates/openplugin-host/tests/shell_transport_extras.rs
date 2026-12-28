@@ -115,7 +115,7 @@ fn the_plugin_reads_all_four_and_none_when_the_host_sends_none() {
     assert_eq!(seen.len(), 1);
     let t = seen[0];
     assert_eq!(t.loop_range, Some((8.0, 16.0)));
-    assert_eq!(t.timecode, Some(FrameRate { base: 30, drop_frame: true, pull_down: true }));
+    assert_eq!(t.timecode, Some(FrameRate::new(30, true, true)));
     assert!((t.timecode.unwrap().fps() - 29.97002997).abs() < 1e-8);
     assert_eq!(t.host_time_ns, Some(1_234_567_890_123));
     assert_eq!(t.edit_origin, Some(3600.0));
@@ -148,9 +148,9 @@ fn rates_and_edge_values() {
     };
     // 29.97 drop, 29.97, 30 and 30 drop are four different rates.
     let rates: Vec<_> = [3, 2, 0, 1].iter().map(|&f| with(&|e| e.timecode_flags = f).timecode.unwrap()).collect();
-    assert_eq!(rates[1], FrameRate { base: 30, drop_frame: false, pull_down: true });
-    assert_eq!(rates[2], FrameRate { base: 30, drop_frame: false, pull_down: false });
-    assert_eq!(rates[3], FrameRate { base: 30, drop_frame: true, pull_down: false });
+    assert_eq!(rates[1], FrameRate::new(30, false, true));
+    assert_eq!(rates[2], FrameRate::new(30, false, false));
+    assert_eq!(rates[3], FrameRate::new(30, true, false));
     assert!(rates[0] != rates[1] && rates[0] != rates[3]);
     assert_eq!(rates[2].fps(), 30.0);
     // A rate of 0 is no rate; unknown flag bits are ignored.

@@ -55,6 +55,7 @@ pub struct Transport {
 /// 29.97 drop-frame is `base` 30 with `drop_frame` and `pull_down`, 23.976 is
 /// `base` 24 with `pull_down`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct FrameRate {
     /// Nominal frames per second (24, 25, 30, 60, ...); never 0.
     pub base: u32,
@@ -65,6 +66,11 @@ pub struct FrameRate {
 }
 
 impl FrameRate {
+    /// A rate from its nominal frames per second and its two flags.
+    pub const fn new(base: u32, drop_frame: bool, pull_down: bool) -> Self {
+        Self { base, drop_frame, pull_down }
+    }
+
     /// Real frames per second: `base`, or `base` / 1.001 with pull-down.
     pub fn fps(&self) -> f64 {
         let base = f64::from(self.base);
