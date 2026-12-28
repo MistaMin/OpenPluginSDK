@@ -1,0 +1,18 @@
+[package]
+name = "example-sampler"
+description = "A small key- and velocity-zoned sampler with three synthesized zones (no audio files), forward loops and band-limited pitch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Same crate types as examples/expression_synth: cdylib for CLAP, staticlib for
+# shell bundles and rlib for tests.
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+openplugin = { workspace = true, features = ["dsp-sampler"] }
+
+[dev-dependencies]
+openplugin-testing = { workspace = true }
