@@ -23,9 +23,9 @@ crates/openplugin-port/src/sys/
 
 | Files | Edited by |
 |---|---|
-| `*/sys/macos.rs`, `openplugin-port/src/au.rs` and `au/`, `openplugin-dri/src/cocoa.rs`, everything in `native/` today, the editor tests `examples/*/tests/{cocoa,a11y,menu,typing}.rs` | macOS work only |
-| `*/sys/linux.rs`, `openplugin-dri/src/x11/` (the X11 view and its services), `native/cmake/linux.cmake`, `native/linux/`, `native/vst3/linux/`, `native/include/op_editor_x11.h`, Linux-only tests such as `examples/editor/tests/x11.rs` | Linux work only |
-| `*/sys/windows.rs`, `openplugin-dri/src/win32.rs`, Windows-only tests | Windows work only |
+| `*/sys/macos.rs`, `*/midi_sys/macos.rs`, `openplugin-port/src/au.rs` and `au/`, `openplugin-dri/src/cocoa.rs`, everything in `native/` today, the editor tests `examples/*/tests/{cocoa,a11y,menu,typing}.rs` | macOS work only |
+| `*/sys/linux.rs`, `*/midi_sys/linux.rs`, `openplugin-dri/src/x11/` (the X11 view and its services), `native/cmake/linux.cmake`, `native/linux/`, `native/vst3/linux/`, `native/include/op_editor_x11.h`, Linux-only tests such as `examples/editor/tests/x11.rs` | Linux work only |
+| `*/sys/windows.rs`, `*/midi_sys/windows.rs`, `openplugin-dri/src/win32.rs`, Windows-only tests | Windows work only |
 | `au_unsupported.rs` | Linux or Windows work; it must stay a stand-in |
 | Everything else | Shared: see below |
 
