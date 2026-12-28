@@ -243,10 +243,12 @@ impl Device for openplugin_device::MidiInput {
 /// The sample rate, the channel count and the block size come from the
 /// device. No audio input is opened: an effect gets silence. With no output
 /// device, or a rate the plugin refuses, the window opens and the audio is
-/// silent. An output that stops, because it was unplugged or its rate or the
-/// default device changed, is opened again within about a second and tried
+/// silent. An output that stops, because it was unplugged or its rate
+/// changed, is opened again within about a second and tried
 /// each second until it opens; the plugin is prepared for the new rate and
-/// keeps its parameter values. A MIDI input that goes away alone stays away
+/// keeps its parameter values. A new default device is not followed while
+/// the old one lives, and after a first rate the plugin refuses the output
+/// is not opened again. A MIDI input that goes away alone stays away
 /// until the next start. Returns 1 when `make` makes no editor or no window
 /// opens.
 ///
@@ -302,7 +304,7 @@ mod tests {
 
     impl Drop for Steady {
         fn drop(&mut self) {
-            self.log.lock().unwrap().push("plugin dropped".into());
+            self.log.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push("plugin dropped".into());
         }
     }
 
@@ -311,7 +313,7 @@ mod tests {
             &INFO
         }
         fn prepare(&mut self, sample_rate: f32, max_block: usize, _: usize) {
-            self.log.lock().unwrap().push(format!("prepare {sample_rate} {max_block}"));
+            self.log.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(format!("prepare {sample_rate} {max_block}"));
         }
         fn reset(&mut self) {}
         fn set_param(&mut self, id: &str, value: f32) -> bool {
@@ -368,7 +370,7 @@ mod tests {
 
     impl<T> Drop for Fake<T> {
         fn drop(&mut self) {
-            self.log.lock().unwrap().push(format!("{} stopped", self.name));
+            self.log.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(format!("{} stopped", self.name));
         }
     }
 
@@ -409,13 +411,13 @@ mod tests {
                 second(&mut poll, editor.as_mut());
                 at_close();
                 // The editor and the poll are still here, as on macOS, where the process ends now.
-                assert_eq!(seen.lock().unwrap()[1..], ["midi stopped", "stream stopped"]);
+                assert_eq!(seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner())[1..], ["midi stopped", "stream stopped"]);
                 3
             },
         );
         assert_eq!(code, 3);
         HOST.with_borrow_mut(|slot| *slot = None);
-        assert_eq!(*log.lock().unwrap(), ["prepare 48000 64", "midi stopped", "stream stopped", "plugin dropped"]);
+        assert_eq!(*log.lock().unwrap_or_else(|poisoned| poisoned.into_inner()), ["prepare 48000 64", "midi stopped", "stream stopped", "plugin dropped"]);
     }
 
     #[test]
@@ -482,7 +484,7 @@ mod tests {
                 assert_eq!((opens.get(), current.borrow().is_some()), (2, false), "tried once, and there was no device");
                 second(&mut poll, editor.as_mut());
                 assert_eq!((opens.get(), midi_opens.get()), (3, 2), "tried again a second later, and the MIDI input with it");
-                assert_eq!(seen.lock().unwrap()[1..], ["midi stopped", "stream stopped", "prepare 44100 128"]);
+                assert_eq!(seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner())[1..], ["midi stopped", "stream stopped", "prepare 44100 128"]);
                 assert_eq!(one_block(&current), [0.75; 4], "the value of before the change");
                 at_close();
                 0

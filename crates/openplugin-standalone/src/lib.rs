@@ -129,8 +129,8 @@ impl Player {
     }
 
     /// A new player for the session of an earlier one, prepared again for
-    /// another `sample_rate` and `max_block`: for a device that was opened
-    /// again. Parameter values stay. Allocates; call off the audio thread,
+    /// another `sample_rate` and `max_block`, and reset: for a device that was
+    /// opened again. Parameter values stay; held notes end. Allocates; call off the audio thread,
     /// and only when the earlier player no longer runs. The MIDI queue and
     /// [`Player::notes_off`] are new.
     pub fn with_session(session: Arc<HostSession>, sample_rate: f64, max_block: usize) -> Result<Self, UnsupportedRate> {
@@ -139,6 +139,8 @@ impl Player {
         if !session.prepare(sample_rate, max_block, channels) {
             return Err(UnsupportedRate(sample_rate));
         }
+        // The MIDI input was closed meanwhile: a note-off may be lost, so no note may stay held.
+        session.reset();
         Ok(Self::around(session, channels, max_block))
     }
 

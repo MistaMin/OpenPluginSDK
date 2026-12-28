@@ -471,3 +471,58 @@ fn notes_off_and_pedal_up_reach_all_16_channels_once_even_with_a_full_queue() {
     player.process(&mut out, 2, None);
     assert_eq!(out, [16.0, 16.0], "sent once");
 }
+
+static HOLD_INFO: PluginInfo = PluginInfo::new("com.example.standalone.hold", "Hold", "Test", "0.1.0", Category::Utility, &NO_PARAMS);
+
+/// Plays 1.0 while a note is held.
+#[derive(Default)]
+struct Hold {
+    held: bool,
+}
+
+impl Plugin for Hold {
+    fn info(&self) -> &'static PluginInfo {
+        &HOLD_INFO
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {
+        self.held = false;
+    }
+    fn set_param(&mut self, _: &str, _: f32) -> bool {
+        false
+    }
+    fn param(&self, _: &str) -> Option<f32> {
+        None
+    }
+    fn note_ports(&self) -> NotePorts {
+        NotePorts { input: true, output: false }
+    }
+    fn note_on_channel(&mut self, _: usize, _: u8, _: u8, _: u8) {
+        self.held = true;
+    }
+    fn note_off(&mut self, _: usize, _: u8) {
+        self.held = false;
+    }
+    fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
+        for channel in io {
+            channel[..frames].fill(if self.held { 1.0 } else { 0.0 });
+        }
+    }
+}
+
+#[test]
+fn a_note_held_over_a_reopening_ends() {
+    let mut player = Player::new(Box::new(Hold::default()), 48_000.0, 64).unwrap();
+    let mut midi = player.midi_handle().unwrap();
+    assert!(midi.send([0x90, 60, 100]));
+    let mut out = [0.0f32; 8];
+    player.process(&mut out, 2, None);
+    assert_eq!(out, [1.0; 8], "the note sounds");
+
+    // The device goes and comes back; the key was let go while no MIDI input was open.
+    let session = player.session();
+    drop((player, midi));
+    let mut player = Player::with_session(session, 44_100.0, 128).unwrap();
+    player.process(&mut out, 2, None);
+    assert_eq!(out, [0.0; 8], "the note went on after the reopening");
+}
