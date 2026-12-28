@@ -462,9 +462,10 @@ mod tests {
         assert!(l[9599] < 1e-3 && (r[9599] - 1.0).abs() < 1e-3);
     }
 
-    /// 2^-126 times one half: a denormal on every IEEE machine.
+    /// 2^-126 times one half: a denormal on every IEEE machine. The outer `black_box` keeps an
+    /// optimised build from moving the product past a change of the flush mode.
     fn denormal_product() -> f32 {
-        black_box(f32::MIN_POSITIVE) * black_box(0.5f32)
+        black_box(black_box(f32::MIN_POSITIVE) * black_box(0.5f32))
     }
 
     #[test]
