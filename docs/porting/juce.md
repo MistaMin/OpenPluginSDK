@@ -66,7 +66,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `getStateInformation(MemoryBlock&)`, `setStateInformation(data, size)` | `save_state() -> Option<Vec<u8>>`, `load_state(&[u8]) -> bool` | For a plugin with more state than its parameters, or one that must read the old plugin's state. Put the parameter values in the bytes too: the CLAP entry stores this chunk alone when there is one. Start with a magic and a version, and change nothing when you return `false` |
 | State written as XML (`createXml`, `copyXmlToBinary`) | `openplugin::core::foreign_state::xml` | Capture a state with `openplugin-port capture` and look at it; the worked port below reads one |
 | State written as a binary stream | `openplugin::core::foreign_state::bytes::Reader` | Read field by field, from what the capture shows |
-| `getNumPrograms`, `getProgramName`, `setCurrentProgram` | `preset_count`, `preset_name`, `preset_values`, served by a `PresetBank` | A preset is a plain value per parameter. Not published to the host's preset menu yet; see the list at the end |
+| `getNumPrograms`, `getProgramName`, `setCurrentProgram` | `preset_count`, `preset_name`, `preset_values`, served by a `PresetBank` | A preset is a plain value per parameter. Shown in CLAP (preset discovery + `clap.preset-load/2`), VST3 (`IUnitInfo` program list and program-change parameter), Audio Unit (`FactoryPresets`/`PresentPreset`) and LV2 (`manifest.ttl` `pset:Preset`). AAX has no factory list in the host menu because AAX SDK 2.8.1 exposes no API to publish one |
 
 ### Editor
 
@@ -420,4 +420,3 @@ Keep the captured blobs in the port's repository and load each one in a test, co
 - **More than one output bus, or more than one sidechain.** An `IoConfig` is one main input, one main output and one optional sidechain.
 - **SysEx.** MIDI reaches the plugin as messages of up to three bytes.
 - **OpenGL and web view editors.** The editor contract is a frame of pixels.
-- **Factory presets in the host's menu.** `preset_count`, `preset_name` and `preset_values` reach a Rust host through `openplugin-host`, and the plugin's own editor can offer them, but no format entry publishes a program list to the host yet.

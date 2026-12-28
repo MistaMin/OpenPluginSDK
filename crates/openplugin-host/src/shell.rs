@@ -117,6 +117,9 @@ pub struct OpLayout {
 
 pub struct ShellInstance {
     ffi: HostSession,
+    /// Serialises `op_shell_apply_preset` writers with each other (message thread only;
+    /// never touched by `process`).
+    preset_lock: Mutex<()>,
 }
 
 fn put(dst: &mut [u8], src: &str) {
@@ -1137,6 +1140,79 @@ pub unsafe fn latency_now(ptr: *const ShellInstance) -> u32 {
     if ptr.is_null() { 0 } else { unsafe { (*ptr).ffi.latency_now() } }
 }
 
+// ---- ABI 14: factory presets ------------------------------------------------
+
+fn preset_table<P: Plugin + Default + 'static>() -> Option<&'static [crate::PresetEntry]> {
+    // Keyed by P (one plugin per real library; tests call this for several P in one process).
+    type PresetTables = Mutex<Vec<(std::any::TypeId, &'static [crate::PresetEntry])>>;
+    static TABLES: OnceLock<PresetTables> = OnceLock::new();
+    let tables = TABLES.get_or_init(|| Mutex::new(Vec::new()));
+    let id = std::any::TypeId::of::<P>();
+    let mut guard = tables.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, table)) = guard.iter().find(|(key, _)| *key == id) {
+        return Some(table);
+    }
+    let table = std::panic::catch_unwind(AssertUnwindSafe(|| crate::collect_presets(&P::default()).into_boxed_slice())).ok()?;
+    let table: &'static [crate::PresetEntry] = Box::leak(table);
+    guard.push((id, table));
+    Some(table)
+}
+
+/// `op_shell_preset_count`: how many factory presets the plugin has (those with
+/// `preset_values`, as in [`crate::HostSession::preset_count`]); 0 for none. No
+/// instance; message thread (it builds a plugin on the first call).
+pub fn preset_count<P: Plugin + Default>() -> u32 {
+    preset_table::<P>().map_or(0, |table| table.len().min(u32::MAX as usize) as u32)
+}
+
+/// `op_shell_preset_name`: the name of preset `index` as UTF-8 plus a NUL, with the
+/// length rules of [`param_group`]; an unknown index returns 0 and writes an empty
+/// string. No instance; message thread (it builds a plugin on the first call).
+///
+/// # Safety
+/// `buf` is null or points to `cap` writable bytes.
+pub unsafe fn preset_name<P: Plugin + Default>(index: u32, buf: *mut u8, cap: usize) -> usize {
+    let name =
+        std::panic::catch_unwind(AssertUnwindSafe(|| preset_table::<P>().and_then(|table| table.get(index as usize)).map_or("", |entry| entry.name))).unwrap_or("");
+    unsafe { copy_text(name, buf, cap) }
+}
+
+/// `op_shell_apply_preset`: sets every parameter on `ptr` to preset `index`'s plain
+/// value, on the parameter plane, without taking the plugin gate (no block is passed
+/// dry for it). Values are clamped by `ParamPlane::store` as [`crate::HostSession::apply_preset`]
+/// clamps them. Returns 1, or 0 and changes nothing for a NULL instance, an unknown
+/// index (a negative index passed as `uint32_t` is huge, so refused), a preset whose
+/// value count differs from the parameter count, or a panic. Message thread, while
+/// audio runs: the audio thread never locks or allocates for it and applies the
+/// whole preset on its next pull. Does not write anything extra into saved state.
+///
+/// # Safety
+/// `ptr` is null or a live [`ShellInstance`].
+pub unsafe fn apply_preset(ptr: *mut ShellInstance, index: u32) -> u32 {
+    if ptr.is_null() {
+        return 0;
+    }
+    let applied = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe {
+        let _serial = (*ptr).preset_lock.lock().unwrap_or_else(|e| e.into_inner());
+        (*ptr).ffi.apply_preset(index as usize)
+    }));
+    u32::from(matches!(applied, Ok(true)))
+}
+
+/// `op_shell_preset_index`: the preset last applied on `ptr` (as `i32`), or -1 when
+/// none has been or `ptr` is NULL. Storing a parameter afterwards does not clear it.
+/// Any thread; never blocks, never allocates.
+///
+/// # Safety
+/// `ptr` is null or a live [`ShellInstance`].
+pub unsafe fn preset_index(ptr: *const ShellInstance) -> i32 {
+    if ptr.is_null() {
+        -1
+    } else {
+        std::panic::catch_unwind(AssertUnwindSafe(|| unsafe { (*ptr).ffi.preset_index() })).unwrap_or(-1)
+    }
+}
+
 pub fn create<P: Plugin + Default>(rate: f64, max_block: u32, channels: u32) -> *mut ShellInstance {
     make::<P>(rate, max_block, channels, HostSession::new)
 }
@@ -1178,7 +1254,7 @@ fn make<P: Plugin + Default>(rate: f64, max_block: u32, channels: u32, session: 
             return None;
         }
         let ffi = session(plugin, rate, max_block as usize, channels as usize).ok()?;
-        Some(Box::into_raw(Box::new(ShellInstance { ffi })))
+        Some(Box::into_raw(Box::new(ShellInstance { ffi, preset_lock: Mutex::new(()) })))
     }));
     match created {
         Ok(Some(ptr)) => {

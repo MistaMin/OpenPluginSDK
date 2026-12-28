@@ -109,6 +109,19 @@ fn ids_a_format_cannot_carry_are_named_not_pinned() {
     let own = pins("vst3", &ids(&[0, 1, 0x4259_5053]));
     assert_eq!(&own[..2], [Pin::Position, Pin::Position]);
     assert!(matches!(&own[2], Pin::Unpinnable(why) if why.contains("bypass")));
+    // The shell's program parameter is named by its flag and id; a plain parameter under that id is pinned
+    // and moves the shell's one id up.
+    let mut prog = ids(&[0, 1, VST3_PROGRAM_PARAM_BASE]);
+    assert_eq!(pins("vst3", &prog)[2], Pin::Id { method: "with_vst3_id", id: VST3_PROGRAM_PARAM_BASE });
+    prog[2].flags = vec!["program_change".into()];
+    let named = pins("vst3", &prog);
+    assert_eq!(&named[..2], [Pin::Position, Pin::Position]);
+    assert!(matches!(&named[2], Pin::Unpinnable(why) if why.contains("program")));
+    let mut moved = ids(&[0, VST3_PROGRAM_PARAM_BASE, VST3_PROGRAM_PARAM_BASE + 1]);
+    moved[2].flags = vec!["program_change".into()];
+    let named = pins("vst3", &moved);
+    assert_eq!(named[1], Pin::Id { method: "with_vst3_id", id: VST3_PROGRAM_PARAM_BASE });
+    assert!(matches!(&named[2], Pin::Unpinnable(why) if why.contains("program")));
     // The same id beside real pins, a MIDI controller id, an id above the VST3 range, a repeated id.
     let mixed = pins("vst3", &ids(&[40, 0x4259_5053, 0x4D49_4400, 0x8000_0000, 40]));
     assert_eq!(mixed[0], Pin::Id { method: "with_vst3_id", id: 40 });

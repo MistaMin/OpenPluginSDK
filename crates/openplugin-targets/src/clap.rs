@@ -202,12 +202,21 @@ fn sized<T>(header: &clap_event_header) -> bool {
     header.size as usize >= std::mem::size_of::<T>()
 }
 
+/// One factory preset: display name, discovery load key and plain values.
+struct ClapPreset {
+    name: CString,
+    key: CString,
+    values: &'static [f32],
+}
+
 struct Instance {
     plugin: clap_plugin,
     desc: clap_plugin_descriptor,
     strings: Vec<CString>,
     feature_ptrs: Vec<*const c_char>,
     inner: Box<dyn Plugin>,
+    /// Factory presets with `preset_values` at creation, in order; never mutated after.
+    presets: Vec<ClapPreset>,
     plane: Arc<ParamPlane>,
     /// The audio thread's consistent copy of `plane`; the cursor pulls from it.
     snapshot: ParamPlane,
@@ -2132,6 +2141,255 @@ unsafe extern "C" fn render_set(plugin: *const clap_plugin, mode: u32) -> bool {
 
 static RENDER: clap_plugin_render = clap_plugin_render { has_hard_realtime_requirement: Some(render_hard), set: Some(render_set) };
 
+// ---- Factory presets: clap.preset-load and preset discovery ------------------
+// Presets inside the plugin (CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN). The
+// provider's one location is `kind = PLUGIN`, `location` NULL, factory flags;
+// each preset's `load_key` is its index in the preset table as a decimal string
+// (from_location also accepts a preset's name, and never a negative key).
+// Loading one writes its plain values to the parameter plane inside the
+// instance's `plane_epoch` window (the same one `state_load` uses, so the audio
+// thread never pulls half a preset and never locks or allocates for it), then
+// tells the host: `clap_host_params.rescan(CLAP_PARAM_RESCAN_VALUES)`, the host's
+// `clap.preset-load` `loaded` callback, and `clap.state`'s `mark_dirty` (main
+// thread only). Choosing a preset saves only parameter values, as today.
+
+fn collect_clap_presets(plugin: &dyn Plugin) -> Vec<ClapPreset> {
+    let mut out = Vec::new();
+    for index in 0..plugin.preset_count() {
+        let Some(values) = plugin.preset_values(index) else { continue };
+        out.push(ClapPreset { name: cstring(plugin.preset_name(index)), key: cstring(&out.len().to_string()), values });
+    }
+    out
+}
+
+/// Index in `entries` named or numbered by `key`: a run of ASCII digits is an
+/// index into `entries`; any other non-empty key (not starting with a sign)
+/// matches a preset's name. Negative keys, unknown keys and out-of-range indices
+/// are None.
+fn find_clap_preset(entries: &[ClapPreset], key: &[u8]) -> Option<usize> {
+    if key.is_empty() {
+        return None;
+    }
+    if key.iter().all(u8::is_ascii_digit) {
+        if key.len() > 20 {
+            return None;
+        }
+        let text = std::str::from_utf8(key).ok()?;
+        let index: usize = text.parse().ok()?;
+        return entries.get(index).map(|_| index);
+    }
+    if key[0] == b'-' || key[0] == b'+' {
+        return None;
+    }
+    entries.iter().position(|entry| entry.name.as_bytes() == key)
+}
+
+fn preset_load_error(host: *const clap_host, location_kind: u32, location: *const c_char, load_key: *const c_char, msg: &CStr) {
+    let ext = host_call(host, EXT_PRESET_LOAD) as *const clap_host_preset_load;
+    if !ext.is_null() {
+        if let Some(on_error) = unsafe { (*ext).on_error } {
+            unsafe { on_error(host, location_kind, location, load_key, 0, msg.as_ptr()) };
+        }
+    }
+}
+
+unsafe extern "C" fn preset_from_location(plugin: *const clap_plugin, location_kind: u32, location: *const c_char, load_key: *const c_char) -> bool {
+    guarded(plugin, false, || {
+        let Some(raw) = (unsafe { state_target(plugin) }) else { return false };
+        let host = unsafe { (*raw).host };
+        let entries = unsafe { &*std::ptr::addr_of!((*raw).presets) };
+        let index = if load_key.is_null() {
+            None
+        } else {
+            find_clap_preset(entries, unsafe { CStr::from_ptr(load_key) }.to_bytes())
+        };
+        if location_kind != PRESET_DISCOVERY_LOCATION_PLUGIN || !location.is_null() || load_key.is_null() || index.is_none() {
+            preset_load_error(host, location_kind, location, load_key, c"unknown factory preset location or key");
+            return false;
+        }
+        let index = index.unwrap_or(0);
+        let Some(values) = entries.get(index).map(|entry| entry.values) else { return false };
+        let plane = unsafe { &*std::ptr::addr_of!((*raw).plane) };
+        if values.len() != plane.len() {
+            preset_load_error(host, location_kind, location, load_key, c"preset value count differs from parameter count");
+            return false;
+        }
+        // Serialise preset loads with each other and with state loads exactly as state_load does.
+        let lock = unsafe { &*std::ptr::addr_of!((*raw).state_lock) };
+        let Some(serial) = serial_state(lock) else {
+            preset_load_error(host, location_kind, location, load_key, c"another state call is in progress");
+            return false;
+        };
+        let epoch = unsafe { &*std::ptr::addr_of!((*raw).plane_epoch) };
+        plane_write(epoch, || {
+            for (slot, value) in values.iter().enumerate() {
+                plane.store(slot, *value);
+            }
+        });
+        drop(serial);
+        let key_ptr = entries[index].key.as_ptr();
+        notify_params_rescan(host);
+        unsafe { main_thread_changes(raw) };
+        let load_ext = host_call(host, EXT_PRESET_LOAD) as *const clap_host_preset_load;
+        if !load_ext.is_null() {
+            if let Some(loaded) = unsafe { (*load_ext).loaded } {
+                unsafe { loaded(host, PRESET_DISCOVERY_LOCATION_PLUGIN, std::ptr::null(), key_ptr) };
+            }
+        }
+        let state_ext = host_call(host, EXT_STATE) as *const clap_host_state;
+        if !state_ext.is_null() {
+            if let Some(mark_dirty) = unsafe { (*state_ext).mark_dirty } {
+                unsafe { mark_dirty(host) };
+            }
+        }
+        true
+    })
+}
+
+static PRESET_LOAD: clap_plugin_preset_load = clap_plugin_preset_load { from_location: Some(preset_from_location) };
+
+struct DiscoveryData {
+    presets: Vec<ClapPreset>,
+    desc: clap_preset_discovery_provider_descriptor,
+    _id: CString,
+    _name: CString,
+    _vendor: CString,
+}
+
+// The raw pointers address `_id`, `_name` and `_vendor`, which never move their heap
+// strings and are never mutated after the OnceLock publishes the box.
+unsafe impl Send for DiscoveryData {}
+unsafe impl Sync for DiscoveryData {}
+
+fn discovery() -> Option<&'static DiscoveryData> {
+    static SLOT: std::sync::OnceLock<Option<Box<DiscoveryData>>> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| {
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let create = creator()?;
+            let published = publish()?;
+            let plugin = create();
+            let presets = collect_clap_presets(plugin.as_ref());
+            if presets.is_empty() {
+                return None;
+            }
+            let info = plugin.info();
+            // The plugin's own id: REAPER 7.80 opens only a provider whose id is the plugin's.
+            let id = unsafe { CStr::from_ptr(published.desc.id) }.to_owned();
+            let name = cstring(&format!("{} Factory Presets", info.name));
+            let vendor = cstring(info.vendor);
+            let desc = clap_preset_discovery_provider_descriptor { clap_version: CLAP_VERSION, id: id.as_ptr(), name: name.as_ptr(), vendor: vendor.as_ptr() };
+            Some(Box::new(DiscoveryData { presets, desc, _id: id, _name: name, _vendor: vendor }))
+        }))
+        .ok()
+        .flatten()
+    })
+    .as_deref()
+}
+
+unsafe extern "C" fn pd_factory_count(_factory: *const clap_preset_discovery_factory) -> u32 {
+    if discovery().is_some() { 1 } else { 0 }
+}
+
+unsafe extern "C" fn pd_factory_descriptor(_factory: *const clap_preset_discovery_factory, index: u32) -> *const clap_preset_discovery_provider_descriptor {
+    guarded(std::ptr::null(), std::ptr::null(), || {
+        if index != 0 {
+            return std::ptr::null();
+        }
+        discovery().map(|data| &data.desc as *const clap_preset_discovery_provider_descriptor).unwrap_or(std::ptr::null())
+    })
+}
+
+unsafe extern "C" fn pd_factory_create(
+    _factory: *const clap_preset_discovery_factory,
+    indexer: *const clap_preset_discovery_indexer,
+    provider_id: *const c_char,
+) -> *const clap_preset_discovery_provider {
+    guarded(std::ptr::null(), std::ptr::null(), || {
+        let Some(data) = discovery() else { return std::ptr::null() };
+        if indexer.is_null() || provider_id.is_null() {
+            return std::ptr::null();
+        }
+        if unsafe { CStr::from_ptr(provider_id) }.to_bytes() != unsafe { CStr::from_ptr(data.desc.id) }.to_bytes() {
+            return std::ptr::null();
+        }
+        // `indexer` is kept in `provider_data` and only read in `init`, never in `create`.
+        let provider = Box::new(clap_preset_discovery_provider {
+            desc: &data.desc as *const clap_preset_discovery_provider_descriptor,
+            provider_data: indexer as *mut c_void,
+            init: Some(pd_provider_init),
+            destroy: Some(pd_provider_destroy),
+            get_metadata: Some(pd_provider_metadata),
+            get_extension: Some(pd_provider_extension),
+        });
+        Box::into_raw(provider) as *const clap_preset_discovery_provider
+    })
+}
+
+unsafe extern "C" fn pd_provider_init(provider: *const clap_preset_discovery_provider) -> bool {
+    guarded(std::ptr::null(), false, || {
+        if provider.is_null() {
+            return false;
+        }
+        let indexer = unsafe { (*provider).provider_data } as *const clap_preset_discovery_indexer;
+        if indexer.is_null() {
+            return false;
+        }
+        let Some(declare_location) = (unsafe { (*indexer).declare_location }) else { return false };
+        let location = clap_preset_discovery_location {
+            flags: PRESET_DISCOVERY_IS_FACTORY_CONTENT,
+            name: c"Factory".as_ptr(),
+            kind: PRESET_DISCOVERY_LOCATION_PLUGIN,
+            location: std::ptr::null(),
+        };
+        unsafe { declare_location(indexer, &location) }
+    })
+}
+
+unsafe extern "C" fn pd_provider_destroy(provider: *const clap_preset_discovery_provider) {
+    guarded(std::ptr::null(), (), || {
+        if !provider.is_null() {
+            drop(unsafe { Box::from_raw(provider as *mut clap_preset_discovery_provider) });
+        }
+    });
+}
+
+unsafe extern "C" fn pd_provider_metadata(
+    provider: *const clap_preset_discovery_provider,
+    location_kind: u32,
+    location: *const c_char,
+    receiver: *const clap_preset_discovery_metadata_receiver,
+) -> bool {
+    guarded(std::ptr::null(), false, || {
+        if provider.is_null() || receiver.is_null() || location_kind != PRESET_DISCOVERY_LOCATION_PLUGIN || !location.is_null() {
+            return false;
+        }
+        let Some(data) = discovery() else { return false };
+        let Some(begin) = (unsafe { (*receiver).begin_preset }) else { return false };
+        let add_id = unsafe { (*receiver).add_plugin_id };
+        let plugin_id = publish().map(|published| published.desc.id).unwrap_or(std::ptr::null());
+        let universal = clap_universal_plugin_id { abi: c"clap".as_ptr(), id: plugin_id };
+        for entry in &data.presets {
+            if !unsafe { begin(receiver, entry.name.as_ptr(), entry.key.as_ptr()) } {
+                // The receiver asked to stop: stop calling back into it.
+                return true;
+            }
+            if let Some(add_id) = add_id {
+                if !plugin_id.is_null() {
+                    unsafe { add_id(receiver, &universal) };
+                }
+            }
+        }
+        true
+    })
+}
+
+unsafe extern "C" fn pd_provider_extension(_provider: *const clap_preset_discovery_provider, _id: *const c_char) -> *const c_void {
+    std::ptr::null()
+}
+
+static PRESET_DISCOVERY_FACTORY: clap_preset_discovery_factory =
+    clap_preset_discovery_factory { count: Some(pd_factory_count), get_descriptor: Some(pd_factory_descriptor), create: Some(pd_factory_create) };
+
 unsafe extern "C" fn plugin_extension(plugin: *const clap_plugin, id: *const c_char) -> *const c_void {
     guarded(std::ptr::null(), std::ptr::null(), || {
         if id.is_null() {
@@ -2162,6 +2420,14 @@ unsafe extern "C" fn plugin_extension(plugin: *const clap_plugin, id: *const c_c
         }
         if id == EXT_STATE {
             return &STATE as *const clap_plugin_state as *const c_void;
+        }
+        if id == EXT_PRESET_LOAD || id == EXT_PRESET_LOAD_COMPAT {
+            // Offered only when the plugin has factory presets.
+            let has_presets = unsafe { state_target(plugin) }.is_some_and(|raw| unsafe { !(*raw).presets.is_empty() });
+            if has_presets {
+                return &PRESET_LOAD as *const clap_plugin_preset_load as *const c_void;
+            }
+            return std::ptr::null();
         }
         if id == EXT_RENDER {
             return &RENDER as *const clap_plugin_render as *const c_void;
@@ -2372,6 +2638,7 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
     let param_count = plane.len();
     let cursor = ParamCursor::new(param_count);
     let has_chunk = has_state_chunk(inner.as_mut());
+    let presets = collect_clap_presets(inner.as_ref());
     // Session data: the plugin's own `set`, from any thread, asks for a main-thread callback,
     // which tells the host its state changed (`mark_dirty` is main-thread only).
     let session_data = SessionData::new();
@@ -2423,6 +2690,7 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
         strings,
         feature_ptrs: Vec::new(),
         inner,
+        presets,
         snapshot: ParamPlane::new(info),
         plane_epoch: AtomicU32::new(0),
         gate: PluginGate::new(),
@@ -2946,6 +3214,12 @@ pub unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const 
     let id = unsafe { CStr::from_ptr(factory_id) }.to_bytes_with_nul();
     if id == FACTORY_ID {
         return &FACTORY as *const clap_plugin_factory as *const c_void;
+    }
+    if id == FACTORY_PRESET_DISCOVERY || id == FACTORY_PRESET_DISCOVERY_COMPAT {
+        if discovery().is_some() {
+            return &PRESET_DISCOVERY_FACTORY as *const clap_preset_discovery_factory as *const c_void;
+        }
+        return std::ptr::null();
     }
     #[cfg(target_os = "macos")]
     if ara::FACTORY_IDS.contains(&id) && publish().is_some() && ara::loaded().is_some() {

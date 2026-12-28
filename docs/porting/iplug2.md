@@ -58,7 +58,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `SerializeState(IByteChunk&)`, `UnserializeState(chunk, startPos)` | `save_state() -> Option<Vec<u8>>`, `load_state(&[u8]) -> bool` | For a plugin with more state than its parameters. Put the parameter values in the bytes too: the CLAP entry stores this chunk alone when there is one. Start with a magic and a version, and change nothing when you return `false` |
 | `PLUG_DOES_STATE_CHUNKS` off | `state_is_parameters_only()` returns `true` | Then a save or load never touches the engine and costs the audio thread no block |
 | `IByteChunk::Get`, `GetStr` on an old chunk | `openplugin::core::foreign_state::bytes::Reader` | Bounds-checked; see [Foreign state import](../PORTING.md#foreign-state-import) |
-| `MakePreset`, `MakeDefaultPreset`, `kNumPresets` | `PresetBank`, and `preset_count`, `preset_name`, `preset_values` | Plain values in table order. Not published to the host's preset menu yet; see the list at the end |
+| `MakePreset`, `MakeDefaultPreset`, `kNumPresets` | `PresetBank`, and `preset_count`, `preset_name`, `preset_values` | Plain values in table order. Published in CLAP (discovery + `clap.preset-load/2`), VST3 (program list + program-change parameter), Audio Unit (`FactoryPresets`) and LV2 (`manifest.ttl` `pset:Preset`); AAX SDK 2.8.1 has no call to publish a factory preset list
 
 ### Editor
 
@@ -426,7 +426,6 @@ The differences that matter in a port:
 
 ## What has no counterpart yet
 
-- **Factory presets in the host's menu.** `preset_count`, `preset_name` and `preset_values` reach a Rust host through `openplugin-host`, and the plugin's own editor can offer them, but no format entry publishes a program list to the host yet.
 - **Power-curve and custom parameter shapes.** `Taper` is linear or logarithmic. A parameter shaped with `ShapePowCurve` keeps its range and plain values, but a host knob travels differently from the old plugin's.
 - **Custom display text.** A parameter prints by its `Unit` and its choice names. A `SetDisplayFunc` that prints something else (note names, a ratio table) has no equivalent.
 - **More than one output bus, or more than one sidechain.** An `IoConfig` is one main input, one main output and one optional sidechain.

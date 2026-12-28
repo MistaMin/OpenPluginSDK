@@ -96,7 +96,7 @@
 
 use std::cell::UnsafeCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -121,9 +121,9 @@ pub mod shell;
 #[doc(hidden)]
 pub mod ara;
 
-struct PresetEntry {
-    name: &'static str,
-    values: &'static [f32],
+pub(crate) struct PresetEntry {
+    pub(crate) name: &'static str,
+    pub(crate) values: &'static [f32],
 }
 
 /// [`HostSession::new`] was given a sample rate outside
@@ -147,7 +147,7 @@ impl std::fmt::Display for UnsupportedRate {
 
 impl std::error::Error for UnsupportedRate {}
 
-fn collect_presets(plugin: &dyn Plugin) -> Vec<PresetEntry> {
+pub(crate) fn collect_presets(plugin: &dyn Plugin) -> Vec<PresetEntry> {
     (0..plugin.preset_count())
         .filter_map(|index| plugin.preset_values(index).map(|values| PresetEntry { name: plugin.preset_name(index), values }))
         .collect()
@@ -257,6 +257,10 @@ struct AudioGuard<'a> {
 pub struct HostSession {
     audio: UnsafeCell<Audio>,
     plane: ParamPlane,
+    /// The audio thread's consistent copy of `plane` while `plane_epoch` is even.
+    plane_snapshot: ParamPlane,
+    /// Odd while a whole-set store (a preset) writes `plane`, even after.
+    plane_epoch: AtomicU32,
     meters: Seqlock<MeterFrame>,
     /// The same frames on their way to the open editor.
     levels: Arc<MeterRelay>,
@@ -344,6 +348,7 @@ impl HostSession {
         let flush_denormals = plugin.flush_denormals();
         let plane = ParamPlane::new(info);
         plane.seed_from(plugin.as_ref());
+        let plane_snapshot = ParamPlane::new(info);
         let max_block = max_block.clamp(1, 65_536);
         let channels = channels.clamp(1, MAX_AUDIO_CHANNELS);
         let side_channels = plugin.supported_layouts().iter().map(|layout| layout.sidechain_channels()).max().unwrap_or(0).min(MAX_AUDIO_CHANNELS);
@@ -384,6 +389,8 @@ impl HostSession {
                 mpe,
             }),
             plane,
+            plane_snapshot,
+            plane_epoch: AtomicU32::new(0),
             meters: Seqlock::new(MeterFrame::SILENT),
             levels: Arc::new(MeterRelay::new()),
             bus_meters: Seqlock::new(BusMeters::SILENT),
@@ -695,22 +702,74 @@ impl HostSession {
         self.preset.load(Ordering::Acquire)
     }
 
-    /// Publish a factory preset onto the plane. The audio thread applies it on the next block.
+    /// Publish a factory preset onto the plane. The audio thread applies the whole set on
+    /// its next pull after the write ends (at most one span per writer overlaps).
     /// Returns false, and changes nothing, for an index at or past [`HostSession::preset_count`]
     /// or a preset whose value count differs from the parameter count. Any thread; never
-    /// blocks, never allocates.
+    /// blocks, never allocates. The slots are written inside one versioned window, so the
+    /// audio thread pulls either the set before it or this whole set, never half of one.
     pub fn apply_preset(&self, index: usize) -> bool {
         let Some(entry) = self.presets.get(index) else {
             return false;
         };
-        if entry.values.len() != self.plane.len() {
+        if !self.store_plane_values(entry.values) {
             return false;
-        }
-        for (slot, value) in entry.values.iter().enumerate() {
-            self.plane.store(slot, *value);
         }
         self.preset.store(index as i32, Ordering::Release);
         true
+    }
+
+    /// Stores `values` (plain descriptor-order values) into `plane` inside an odd/even
+    /// `plane_epoch` window (`ParamPlane::store` clamps each value: NaN to the default,
+    /// out of range to the bounds and steps). Concurrent writers take turns on the odd
+    /// epoch by compare-and-swap, so they never interleave their slots. Refuses a wrong
+    /// value count before touching a slot or the epoch. Never locks or allocates.
+    fn store_plane_values(&self, values: &[f32]) -> bool {
+        if values.len() != self.plane.len() {
+            return false;
+        }
+        let mut epoch = self.plane_epoch.load(Ordering::Acquire);
+        loop {
+            if epoch & 1 != 0 {
+                std::hint::spin_loop();
+                epoch = self.plane_epoch.load(Ordering::Acquire);
+                continue;
+            }
+            match self.plane_epoch.compare_exchange_weak(epoch, epoch.wrapping_add(1), Ordering::Acquire, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(seen) => epoch = seen,
+            }
+        }
+        fence(Ordering::Release);
+        for (index, value) in values.iter().enumerate() {
+            self.plane.store(index, *value);
+        }
+        self.plane_epoch.store(epoch.wrapping_add(2), Ordering::Release);
+        true
+    }
+
+    /// Pulls a consistent copy of `plane` through `audio.cursor` (audio pull paths and
+    /// pre-block prepare/state paths). While a whole-set write is in progress, or when one starts during
+    /// the copy, pulls nothing this span and leaves the cursor's bits alone, so the next
+    /// span applies the set whole. Never locks, never allocates.
+    fn pull_plane(&self, audio: &mut Audio) {
+        let before = self.plane_epoch.load(Ordering::Acquire);
+        if before & 1 != 0 {
+            return;
+        }
+        let revision = self.plane.revision();
+        if audio.cursor.pulled(revision) {
+            return;
+        }
+        for index in 0..self.plane.len() {
+            self.plane_snapshot.store(index, self.plane.load(index).unwrap_or(0.0));
+        }
+        fence(Ordering::Acquire);
+        if self.plane_epoch.load(Ordering::Relaxed) != before {
+            return;
+        }
+        audio.cursor.pull(&self.plane_snapshot, audio.inner.as_mut());
+        audio.cursor.mark_pulled(revision);
     }
 
     /// Tell the plugin about the host's track ([`Plugin::track_info_changed`]).
@@ -807,7 +866,7 @@ impl HostSession {
         audio.max_block = max_block;
         audio.rate = rate;
         audio.cursor.invalidate();
-        audio.cursor.pull(&self.plane, audio.inner.as_mut());
+        self.pull_plane(audio);
         self.latency.store(audio.inner.latency() as u32, Ordering::Release);
         self.declared_max_latency.store(declared_max(audio.inner.as_ref()), Ordering::Release);
         self.tail.store(tail_seconds_of(audio.inner.tail(), rate).to_bits(), Ordering::Release);
@@ -831,7 +890,7 @@ impl HostSession {
                 return;
             }
             self.tell_offline(audio);
-            audio.cursor.pull(&self.plane, audio.inner.as_mut());
+            self.pull_plane(audio);
             match audio.layout {
                 Some(layout) => audio.inner.prepare_layout(audio.rate, audio.max_block, layout),
                 None => audio.inner.prepare(audio.rate, audio.max_block, audio.channels),
@@ -843,7 +902,7 @@ impl HostSession {
             }
             // As after every `prepare`: it may have rebuilt the DSP from other values.
             audio.cursor.invalidate();
-            audio.cursor.pull(&self.plane, audio.inner.as_mut());
+            self.pull_plane(audio);
             self.note_latency(audio.inner.latency());
             self.note_info(audio.inner.info());
             self.declared_max_latency.store(declared_max(audio.inner.as_ref()), Ordering::Release);
@@ -861,7 +920,7 @@ impl HostSession {
                 let audio = unsafe { &mut *self.audio.get() };
                 // The values stored so far apply first, so the latency read
                 // after a reset is the one the next block will have.
-                audio.cursor.pull(&self.plane, audio.inner.as_mut());
+                self.pull_plane(audio);
                 audio.inner.reset();
                 for buffer in &mut audio.buffers {
                     buffer.fill(0.0);
@@ -899,7 +958,7 @@ impl HostSession {
         self.with_exclusive(|audio| {
             catch_unwind(AssertUnwindSafe(|| {
                 // The chunk should describe the values the plane holds now.
-                audio.cursor.pull(&self.plane, audio.inner.as_mut());
+                self.pull_plane(audio);
                 let chunk = audio.inner.save_state().unwrap_or_default();
                 let values: Vec<f32> = (0..self.plane.len()).map(|index| self.load_param(index)).collect();
                 encode_session(self.info, &values, &chunk)
@@ -1327,7 +1386,7 @@ impl HostSession {
 
     fn render(&self, audio: &mut Audio, channels: usize, frames: usize, with_sidechain: bool) {
         self.apply_offline(audio);
-        audio.cursor.pull(&self.plane, audio.inner.as_mut());
+        self.pull_plane(audio);
         {
             let Audio { inner, buffers, sidechain, .. } = audio;
             let side = Channels::new(sidechain);
@@ -1344,7 +1403,7 @@ impl HostSession {
     /// as [`HostSession::render`].
     fn render_f64(&self, audio: &mut Audio, channels: usize, frames: usize, with_sidechain: bool) {
         self.apply_offline(audio);
-        audio.cursor.pull(&self.plane, audio.inner.as_mut());
+        self.pull_plane(audio);
         if audio.inner.supports_f64() {
             let Audio { inner, buffers64, sidechain64, .. } = audio;
             let mut main: [&mut [f64]; MAX_AUDIO_CHANNELS] = std::array::from_fn(|_| Default::default());

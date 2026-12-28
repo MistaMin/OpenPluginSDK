@@ -60,7 +60,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `getState`, `setState` with more than parameters | `save_state() -> Option<Vec<u8>>`, `load_state(&[u8]) -> bool` | Put the parameter values in the bytes too: the CLAP entry stores this chunk alone when there is one. Start with a magic and a version, and change nothing when you return `false` |
 | `IEditController::getState`, `setState` (controller-only state) | The same chunk | There is one state |
 | `IBStreamer` reads of an old state | `openplugin::core::foreign_state::bytes::Reader` | Mind the byte order the old code chose. See [Foreign state import](../PORTING.md#foreign-state-import) |
-| Program lists (`IUnitInfo::getProgramListInfo`, `IProgramListData`) | `preset_count`, `preset_name`, `preset_values`, served by a `PresetBank` | Not published to the host yet: the VST3 shell has no program lists; see the list at the end |
+| Program lists (`IUnitInfo::getProgramListInfo`, `IProgramListData`) | `preset_count`, `preset_name`, `preset_values`, served by a `PresetBank` | One program list on the root unit in `IUnitInfo` and one program-change parameter appended last in the controller; `IProgramListData` is not implemented (values come from parameter queues and `restartComponent(kParamValuesChanged)`). Repeating the current program is a no-op; current program above 0 is saved only in the controller state record ([FORMATS.md](../FORMATS.md#factory-presets)). Only when `preset_count() > 0` |
 
 ### Editor
 
@@ -304,7 +304,6 @@ What moved where:
 - **Custom curves between normalised and plain values.** `Taper` is linear or logarithmic.
 - **Custom value text.** A parameter prints and parses by its `Unit` and its choice names.
 - **64-bit processing** (`kSample64`).
-- **Program lists.** `preset_count`, `preset_name` and `preset_values` reach a Rust host through `openplugin-host`, and the plugin's own editor can offer them, but no format entry publishes a program list to the host yet.
 - **More than one output bus, or more than one aux input.**
 - **SysEx and other data events.** MIDI reaches the plugin as messages of up to three bytes.
 - **Messages between controller and processor.** Use the shared editor state.

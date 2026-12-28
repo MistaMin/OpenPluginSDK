@@ -10,7 +10,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 - `DistrhoPluginInfo.h` goes away. Its macros become fields of a `static PluginInfo`, a `static` parameter table and a few `Plugin` methods.
 - `run` has separate input and output buffers. `process` works in place: the buffer you read is the buffer you write.
 - DPF state is strings by key. Here state is one byte blob, and a plugin whose whole state is its parameters writes no state code at all.
-- Programs become factory presets: lists of plain values, not code that runs. The format entries do not show them in the host's preset menu yet.
+- Programs become factory presets: lists of plain values, not code that runs. CLAP, VST3, Audio Unit and LV2 entries show them to the host when `preset_count() > 0`; AAX has no API for a factory preset list in AAX SDK 2.8.1.
 
 ## Concept map
 
@@ -62,7 +62,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `DISTRHO_PLUGIN_WANT_FULL_STATE`, `getState(key)` | `save_state() -> Option<Vec<u8>>` | Put the parameter values in the bytes too: the CLAP entry stores this chunk alone when there is one. Start with a magic and a version |
 | No state keys | `state_is_parameters_only()` returns `true` | Then a save or load never touches the engine |
 | Key and value strings in an old session | `openplugin::core::foreign_state::kv`, `bytes::Reader` | See [Foreign state import](../PORTING.md#foreign-state-import) |
-| `DISTRHO_PLUGIN_WANT_PROGRAMS`, `initProgramName`, `loadProgram` | `preset_count`, `preset_name`, `preset_values`, served by a `PresetBank` | A preset is a plain value per parameter, applied as parameter changes. Not published to the host's preset menu yet; see the list at the end |
+| `DISTRHO_PLUGIN_WANT_PROGRAMS`, `initProgramName`, `loadProgram` | `preset_count`, `preset_name`, `preset_values`, served by a `PresetBank` | A preset is a plain value per parameter, applied as parameter changes. Published to the host in CLAP (`clap.preset-load/2` + preset discovery), VST3 (program list and program-change parameter), Audio Unit (`FactoryPresets`) and LV2 (`pset:Preset` in `manifest.ttl`); AAX SDK 2.8.1 has no call to publish one |
 
 ### Editor
 
@@ -313,7 +313,6 @@ What moved where:
 
 ## What has no counterpart yet
 
-- **Programs in the host's menu.** `preset_count`, `preset_name` and `preset_values` reach a Rust host through `openplugin-host`, and the plugin's own editor can offer them, but no format entry publishes a program list to the host yet.
 - **CV ports.** Audio buses only.
 - **A parameter bound to a MIDI CC in the descriptor** (`midiCC`). Read the CC in `Plugin::midi` and map it yourself.
 - **A parameter change requested by the plugin** (`requestParameterValueChange`). Only the host and the editor change parameters.
