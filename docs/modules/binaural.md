@@ -1,10 +1,10 @@
-# `openplugin-binaural`: Speaker layouts to headphones
+# `openplugin-binaural`: Speaker and ambisonic layouts to headphones
 
 ## Purpose
 
-`Binaural` filters every speaker of a `SpeakerLayout` (mono through 9.1.6) with that speaker direction's measured left- and right-ear response and sums the result to two ears. It carries the SADIE II responses of the Neumann KU100 (subject D1) and KEMAR (subject D2) dummy heads. The crate is separate because the data is Apache-2.0 only while the SDK is MIT OR Apache-2.0; no other SDK crate depends on it, so a plugin that does not use it carries none of the data.
+`Binaural` renders a speaker layout (mono through 9.1.6) by filtering each speaker with the measured left- and right-ear response of its direction and summing to two ears. It also renders ambisonic layouts `SpeakerLayout::Ambisonic(order)` for orders 1–7 in ACN order with SN3D scaling (`(order + 1)^2` channels) as `(order + 1)^2` filter pairs per ear: filters decoded once, off the audio thread, from measured responses at virtual speakers. It carries the SADIE II responses of the Neumann KU100 (D1) and KEMAR (D2) dummy heads. The crate is separate because the data is Apache-2.0 only while the SDK is MIT OR Apache-2.0; no other SDK crate depends on it, so a plugin that does not use it carries none of the data.
 
-**Cargo feature:** crate `openplugin-binaural`; depends on `openplugin-core` and `openplugin-dsp` (`simd`, `oversampling`, `surround`; `samples` and `metering` are dev-dependencies only, for the data program and tests). `examples/binaural` is the example plugin: all speaker layouts in, stereo out, head and LFE parameters.
+**Cargo feature:** crate `openplugin-binaural`; depends on `openplugin-core` and `openplugin-dsp` (`simd`, `oversampling`, `surround`; `samples` and `metering` are dev-dependencies only, for `build_data` and tests). `examples/binaural` is the example plugin: speaker layouts or ambisonic orders 1–7 in, stereo out, head and LFE parameters.
 
 ## Example
 
@@ -21,25 +21,57 @@ b.process(&inputs, &mut left, &mut right); // any block length, also 0 and 1
 b.set_head(Head::Kemar); // 20 ms crossfade, no allocation
 b.set_lfe_db(-6.0);      // 20 ms glide; unfiltered, equal to both ears, 76 samples late at 48 kHz
 b.reset();               // clears history and ends any fade or glide at once
+
+// Third-order ambisonics, ACN/SN3D in, 16 channels in.
+let mut hoa = Binaural::new(SpeakerLayout::Ambisonic(3), Head::Ku100, 48_000.0).unwrap();
+let hoa_in: [&[f32]; 16] = [&zeros; 16];
+hoa.process(&hoa_in, &mut left, &mut right); // 16 filter pairs per ear, no LFE
 ```
 
-`process(inputs, left, right)` takes one slice per layout channel in the layout's channel order and writes `min(left.len(), right.len())` frames. Missing channels and samples past the end of an input slice read as silence; non-finite input is replaced by silence. No buffering latency is added, but the measured responses themselves hold the sound back by about 2 ms (the energy centre of FC is near sample 107 at 48 kHz), and the plugin does not report this to the host; the example plugin reports the filter length as its tail. Absent, ambisonic and discrete layouts are refused by `new` with `Error::UnsupportedLayout`.
+`process(inputs, left, right)` takes one slice per layout channel in channel order and writes `min(left.len(), right.len())` frames. Missing channels and samples past an input slice's end read as silence; non-finite input reads as silence. No buffering latency is added, but the filters hold sound back by about 2 ms (energy centre of FC near sample 107 at 48 kHz), not reported to the host; the example plugin reports filter length as tail. Absent, discrete and out-of-range ambisonic layouts (`Ambisonic(0)`, `Ambisonic(8)`) are refused by `new` with `Error::UnsupportedLayout`.
 
 ## Data and sound
 
-- **Source and changes:** SADIE II v2-2, subjects D1 and D2, 48 kHz 24-bit WAV, 256 taps; see `crates/openplugin-binaural/data/README.md` and `data/LICENSE`. Only the 18 directions the layouts use are kept (FLC/FRC and top centres are left out). The same **1 sample** is cut from every direction, ear and head; it is at least 60 dB below every response's peak. One gain per head is applied to all its directions so white noise on FC matches the same noise on both ears at -3 dB: KU100 `0.95105484` (-0.436 dB), KEMAR `1.13864672` (+1.128 dB).
-- **Response:** not equalised. FC is within 0.4 dB of its 1 kHz level from 20 to 100 Hz; across all directions and ears that range spans -1.7 dB to +4.9 dB.
-- **Files:** `data/ku100.bin` and `data/kemar.bin`, 36,728 bytes each (73,456 bytes together, about 72 KiB), little-endian `f32`, header `OPB1`, `taps` u16 (255), `directions` u16 (18), then left-ear and right-ear taps per direction in `src/directions.rs` order. `cargo run -p openplugin-binaural --example build_data -- <SADIE2_ROOT>` (the directory holding `D1/` and `D2/`; required) rebuilds identical bytes from the WAVs with `openplugin_dsp::samples::decode`.
-- **Rendering:** direct FIR per speaker and ear with `openplugin_dsp::simd::Kernels::fir` in fixed 64-sample internal chunks; no buffering latency is added, but the measured responses hold the sound back by about 2 ms (energy centre of FC near sample 107 at 48 kHz), not reported to the host. Other rates resample the responses in `new` with `SincKernel` (Quality::Best), scaled by `48000 / rate` so level is preserved; the interaural delay stays within one 48 kHz sample in time.
-- **Cost:** release build on an M1 Max (10 cores, load average about 185), blocks of 64, smallest of 7 runs, CPU time: mono 0.085 % of one core, 9.1.6 at 48 kHz 1.23 %, at 96 kHz 4.64 %, at 192 kHz 19.1 %. During a 20 ms head crossfade both heads run.
-- **LFE:** silent by default, as `MixSettings::lfe_db` in the SDK downmix; `set_lfe_db(db)` glides linearly over 20 ms (NaN or at or below -120 dB silent, clamped to +24 dB) and sends the LFE unfiltered and equally to both ears, delayed by 76 samples at 48 kHz (the measured low-frequency group delay, the same time at every rate and for both heads). `reset` ends the glide at once.
+- **Speaker responses:** SADIE II v2-2, subjects D1 and D2, 48 kHz 24-bit WAV, 256 taps (`data/README.md`, `data/LICENSE`). `data/ku100.bin` and `data/kemar.bin` hold 36,728 bytes each, `OPB1`, `taps` u16 (255), `directions` u16 (18), left/right `f32` taps in `src/directions.rs` order. One **1-sample** cut is removed from all directions (at least 60 dB below each of these 18 peaks); one gain per head matches FC white noise to both ears at -3 dB (KU100 `0.95105484`, -0.436 dB; KEMAR `1.13864672`, +1.128 dB). Speaker responses are not equalised: FC is within 0.4 dB of its 1 kHz level from 20 to 100 Hz (-1.7 to +4.9 dB across all directions and ears).
+- **Virtual speakers:** 114 measured directions spread evenly over the sphere (`src/ambi_dirs.rs`), with the same cut and gain as the speaker responses.
+- **Decoder:** magnitude least squares (MagLS; Schörkhuber, Zaunschirm and Höldrich, DAGA 2018), run once offline in `examples/build_data.rs`. Below 1.5 kHz the filters keep level and phase; above 2.5 kHz they keep the level only, which is what saves the treble of low orders. One gain per order and head makes a source encoded at the front as loud (K-weighted) as the same source on FC, within 0.5 dB.
+- **Files:** `data/ku100_hoa.bin` and `data/kemar_hoa.bin`, 223,416 bytes each. `cargo run --release -p openplugin-binaural --example build_data -- <SADIE2_ROOT>` rebuilds all four `.bin` files byte for byte. `Binaural::new` resamples the filters for other rates as it does for the speaker responses; the level at 1 kHz is the same within 0.1 dB at 44.1, 48, 96 and 192 kHz.
+
+### Ambisonic level and treble loss
+
+A source encoded at a direction, against the measured response of that direction: mean dB over both ears and 76 directions. All orders are in `data/README.md`.
+
+| Order | Head | 500 Hz | 2 kHz | 4 kHz | 8 kHz |
+|---|---|---|---|---|---|
+| 1 | KU100 | +0.23 | -1.89 | +1.59 | +3.51 |
+| 1 | KEMAR | +0.34 | -2.36 | +1.35 | +2.71 |
+| 3 | KU100 | -0.46 | -1.35 | -0.10 | +0.19 |
+| 3 | KEMAR | -0.28 | -1.10 | -0.11 | -0.31 |
+| 7 | KU100 | -0.03 | +0.41 | +0.13 | -0.77 |
+| 7 | KEMAR | -0.38 | +0.02 | -0.07 | -0.62 |
+
+These are means: a single direction can be several dB off above 2 kHz, most at order 1. Below 700 Hz, orders 3 to 7 match the measured response of eight directions that are not virtual speakers within 0.8 dB.
+
+**Cost** (release, M1 Max, one core, blocks of 64, KU100; KEMAR is the same):
+
+| Layout | 48 kHz | 96 kHz |
+|---|---|---|
+| 9.1.6 | 1.2 % | 4.7 % |
+| Ambisonic(1) | 0.3 % | 1.2 % |
+| Ambisonic(3) | 1.3 % | 4.9 % |
+| Ambisonic(7) | 5.2 % | 20.2 % |
+
+During a head crossfade (20 ms) both heads run, so the cost doubles.
+
+- **LFE:** silent by default; `set_lfe_db(db)` glides over 20 ms (NaN or ≤ -120 dB silent, clamped to +24 dB) and sends speaker LFE unfiltered and equally to both ears, delayed 76 samples at 48 kHz. Ambisonic buses have no LFE channel, so LFE stays silent there. `reset` ends the glide at once.
 
 ## Pitfalls
 
-- **Data licence:** the crate is `(MIT OR Apache-2.0) AND Apache-2.0`. A plugin that uses it must pass on the SADIE notice in `crates/openplugin-binaural/NOTICE` (also in the root `NOTICE`).
-- **Allocation:** `new` allocates and resamples; `process`, `set_head`, `set_lfe_db` and `reset` do not allocate, lock or panic. `reset` clears the filter history and finishes any head crossfade and LFE glide immediately.
-- **Layout roles:** use `SpeakerLayout` roles, not indices; the back pair is 110/250 degrees in quad, 5.x and 6.1 and 135/225 degrees in 7.x and 9.x. A mono bus uses the FC direction.
-- **Fade:** a head change is linear over 20 ms; calling `set_head` again mid-fade starts a new fade from the current mix. Calling it with the head already selected does nothing.
+- **Data licence:** crate is `(MIT OR Apache-2.0) AND Apache-2.0`; pass on `NOTICE` (SADIE notice, also in root `NOTICE`).
+- **Allocation:** `new` allocates and resamples; `process`, `set_head`, `set_lfe_db` and `reset` do not allocate, lock or panic. `reset` clears history and finishes fades and glides at once.
+- **Layout roles:** speaker layouts use roles (back pair 110/250° in quad, 5.x, 6.1, 135/225° in 7.x, 9.x); mono uses FC. Ambisonics are ACN channels, not roles: ACN 0 = omni, ACN 1 = left `Y`, ACN 2 = up `Z`, ACN 3 = front `X`, no LFE.
+- **MagLS phase:** below 1.5 kHz phase/ITD are exact LS; above cut-on magnitude is matched with modified interaural phase, so broadband cross-correlation mixes ITD with modified phase. Measure ITD below 1 kHz (left sources lead by 25–40 samples at 48 kHz; ipsi/contra energy ratio 14–60 in measurements, right mirrors).
+- **Fade:** `set_head` crossfades linearly over 20 ms; mid-fade calls restart from the current mix; same-head calls do nothing.
 
 ## API
 
@@ -48,5 +80,5 @@ b.reset();               // clears history and ends any fade or glide at once
 
 - `Head` (enum) — Which dummy head's measured responses to use
 - `Error` (enum) — Why `Binaural::new` refused
-- `Binaural` (struct) — A speaker layout rendered to two ears
+- `Binaural` (struct) — A speaker or ambisonic layout rendered to two ears
 <!-- END:GENERATED -->

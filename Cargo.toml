@@ -68,6 +68,10 @@ serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
 rustfft = "6.2"
 
+# The filters run on every sample: unoptimised, they take most of the time of the debug tests.
+[profile.dev.package.openplugin-dsp]
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 lto = "thin"

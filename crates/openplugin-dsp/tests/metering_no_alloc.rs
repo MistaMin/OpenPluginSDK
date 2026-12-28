@@ -135,13 +135,16 @@ fn scope_writer_is_not_blocked_by_readers() {
     use std::sync::Arc;
     let (mut writer, reader) = scope_feed(48_000.0);
     let stop = Arc::new(AtomicBool::new(false));
+    let together = Arc::new(std::sync::Barrier::new(4));
     let readers: Vec<_> = (0..3)
         .map(|_| {
             let reader = reader.clone();
             let stop = Arc::clone(&stop);
+            let together = Arc::clone(&together);
             std::thread::spawn(move || {
                 let mut n = 0u64;
-                while !stop.load(Ordering::Relaxed) {
+                together.wait();
+                while n == 0 || !stop.load(Ordering::Relaxed) {
                     std::hint::black_box(reader.read());
                     n += 1;
                 }
@@ -150,6 +153,7 @@ fn scope_writer_is_not_blocked_by_readers() {
         })
         .collect();
     let block = vec![0.25f32; 4800];
+    together.wait();
     let start = std::time::Instant::now();
     for _ in 0..2000 {
         writer.push(&block, &block);

@@ -155,8 +155,8 @@ fn lfe_is_silent_by_default_and_delayed_unfiltered_at_zero_db() {
 fn unsupported_layouts_are_refused() {
     for layout in [
         SpeakerLayout::Absent,
-        SpeakerLayout::Ambisonic(1),
-        SpeakerLayout::Ambisonic(3),
+        SpeakerLayout::Ambisonic(0),
+        SpeakerLayout::Ambisonic(8),
         SpeakerLayout::Discrete(2),
         SpeakerLayout::Discrete(0),
     ] {

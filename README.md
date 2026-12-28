@@ -89,7 +89,7 @@ It combines:
 | [`openplugin-host`](crates/openplugin-host) | Rust host session (`HostSession`): parameter plane, scratch render, presets, session state. Also holds the Rust side of the `op_shell_*` ABI |
 | [`openplugin-standalone`](crates/openplugin-standalone) | The standalone: `run` shows the editor in a window and plays the plugin on the default audio output with the first MIDI input. `Player` around `HostSession`, and a headless device stand-in for tests |
 | [`openplugin-device`](crates/openplugin-device) | The machine's audio devices and MIDI inputs for a standalone: CoreAudio, CoreMIDI, WASAPI, WinMM and ALSA, declared by hand, with no other crate in between |
-| [`openplugin-binaural`](crates/openplugin-binaural) | Binaural headphone rendering of speaker layouts mono to 9.1.6 with SADIE II KU100 and KEMAR responses, head crossfade and optional LFE |
+| [`openplugin-binaural`](crates/openplugin-binaural) | Binaural headphone rendering of speaker layouts mono to 9.1.6 and ambisonics orders 1–7 (ACN/SN3D) with SADIE II KU100 and KEMAR responses, head crossfade and optional LFE |
 
 ---
 

@@ -248,7 +248,7 @@ const PAGES: &[PageSpec] = &[
     PageSpec {
         page: "binaural",
         crate_dir: "openplugin-binaural",
-        summary: "Binaural speaker layouts to headphones",
+        summary: "Binaural speaker/ambisonic layouts to headphones",
         include_root: true,
         modules: &[],
         include_all_pub_mods: false,

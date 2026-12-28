@@ -1,16 +1,19 @@
 # openplugin-binaural
 
-Binaural headphone rendering of OpenPluginSDK speaker layouts, mono through
-9.1.6, with measured SADIE II responses for the Neumann KU100 and KEMAR dummy
-heads. Each speaker is filtered with its measured left- and right-ear response
-and summed; the head can change while audio runs with a 20 ms crossfade.
+Binaural headphone rendering of OpenPluginSDK speaker layouts (mono through
+9.1.6) and ambisonic layouts (orders 1 through 7, ACN channel order and SN3D
+scaling) with measured SADIE II responses for the Neumann KU100 and KEMAR
+dummy heads. Each speaker is filtered with its measured left- and right-ear
+response and summed; ambisonic channels run `(order + 1)^2` filter pairs per
+ear from magnitude-least-squares filters decoded offline on 114 virtual
+speakers. The head can change while audio runs with a 20 ms crossfade.
 
-The crate carries only the directions the layouts use and is not a dependency
-of any other SDK crate, so a plugin that does not use it carries none of the
-data. The audio path allocates nothing and adds no buffering latency, but the
-measured responses themselves hold the sound back by about 2 ms (the energy
-centre of FC is near sample 107 at 48 kHz), which the plugin does not report
-to the host.
+The crate is not a dependency of any other SDK crate, so a plugin that does not
+use it carries none of the data. The audio path allocates nothing and
+adds no buffering latency, but the filters hold the sound back by about 2 ms
+(the energy centre of FC is near sample 107 at 48 kHz), which the plugin does
+not report to the host. See `data/README.md` for the decoder, cut-on, level
+normalisation and loss measurements.
 
 ## Data
 

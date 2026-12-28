@@ -95,6 +95,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `isBusesLayoutSupported` | The list itself, and `set_layout` | A list of accepted layouts, not a predicate. The first is the default |
 | A second input bus used as a sidechain, `getBusBuffer` | `IoConfig { sidechain: Some(layout), .. }` and `process_buses(io, sidechain, frames)` | One optional sidechain |
 | `AudioChannelSet::mono()`, `stereo()`, `create5point1()`, `create7point1point4()` | `SpeakerLayout::Mono`, `Stereo`, `Surround51`, `Surround714` | The plugin always sees one channel order; find a channel with `SpeakerLayout::index_of`. See [SURROUND.md](../SURROUND.md) |
+| Speaker or ambisonic bus to headphones (binauraliser) | `openplugin-binaural` (`Binaural`, separate crate) with speaker layouts or `SpeakerLayout::Ambisonic(1..=7)` (ACN, SN3D) | Stereo out; ambisonics run `(order + 1)^2` filter pairs per ear, orders 0 and 8 refused. See [modules/binaural.md](../modules/binaural.md) |
 | More than one output bus, more than one sidechain | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | CLAP, LV2, VST3 and Audio Unit; AAX carries mono and stereo outputs and one sidechain |
 
 ### MIDI

@@ -1,35 +1,48 @@
 //! Module: openplugin-binaural
-//! Purpose: Binaural headphone rendering of speaker layouts, mono through 9.1.6, with SADIE II KU100 and KEMAR responses.
+//! Purpose: Binaural headphone rendering of speaker layouts (mono through 9.1.6) and ambisonic layouts (orders 1 to 7, ACN/SN3D) with SADIE II KU100 and KEMAR responses.
 //! Dependencies: openplugin-core, openplugin-dsp.
 //! Entry: `Binaural`, `Head`, `Error`.
 //! Audio thread: `process`, `set_head`, `set_lfe_db` and `reset` allocate nothing, lock nothing and do not panic; `new` allocates.
 //!
 //! A speaker bus is filtered per speaker with the measured left- and
 //! right-ear response of that speaker's direction, then summed to two ears.
-//! Every speaker layout from mono to 9.1.6 is supported; absent, ambisonic and
-//! discrete layouts are refused by [`Binaural::new`].
+//! An ambisonic bus (`SpeakerLayout::Ambisonic(1..=7)`, ACN order and SN3D
+//! scaling) runs `(order + 1)^2` filter pairs, one per ambisonic channel and
+//! ear, whose taps are already decoded filters. Absent, discrete and
+//! out-of-range ambisonic layouts (`Ambisonic(0)`, `Ambisonic(8)`) are refused
+//! by [`Binaural::new`] with [`Error::UnsupportedLayout`].
 //!
 //! The responses are the SADIE II measurements of the Neumann KU100 (D1) and
-//! KEMAR (D2) dummy heads, 48 kHz, 256 taps. One leading sample (at least
-//! 60 dB below every response's peak) is cut from all directions, and one gain
-//! per head matches white noise on FC to the same noise sent to both ears at
-//! -3 dB, so both heads are equally loud from the front. The data is not
-//! equalised: FC is within 0.4 dB of its 1 kHz level from 20 to 100 Hz, and
-//! across all directions and ears that range spans -1.7 dB to +4.9 dB. See
+//! KEMAR (D2) dummy heads, 48 kHz, 256 taps. One leading sample is cut from all
+//! directions (at least 60 dB below every original response's peak), and one
+//! gain per head matches white noise on FC to the same noise sent to both ears
+//! at -3 dB, so both heads are equally loud from the front. Speaker responses
+//! are not equalised: FC is within 0.4 dB of its 1 kHz level from 20 to 100 Hz,
+//! and across all directions and ears that range spans -1.7 dB to +4.9 dB. See
 //! `data/README.md` and the `NOTICE` file.
 //!
-//! Rendering is a direct FIR per speaker and ear with
+//! Ambisonic filters are computed once, off the audio thread, by
+//! `examples/build_data.rs` and stored in `data/ku100_hoa.bin` and
+//! `data/kemar_hoa.bin` (`i16` taps with one `f32` scale per order and head;
+//! under 300 kB per head). They use the measured responses at 114 virtual
+//! speakers and magnitude least squares (C. Schörkhuber, M. Zaunschirm and
+//! R. Höldrich, "Binaural Rendering of Ambisonic Signals via Magnitude Least
+//! Squares", Proc. DAGA 2018, pp. 339–342): below 1.5 kHz the filters keep
+//! level and phase, above 2.5 kHz the level only. One gain per order and head
+//! makes a front source as loud (K-weighted) as FC in a speaker layout. See
+//! `data/README.md` for the method and the measured errors.
+//!
+//! Rendering is a direct FIR per filter channel and ear with
 //! [`openplugin_dsp::simd::Kernels::fir`], in fixed internal chunks so any
 //! host block length (including 0 and 1) works without allocation. No
-//! buffering latency is added, but the measured responses themselves hold the
-//! sound back by about 2 ms (the energy centre of FC is near sample 107 at
-//! 48 kHz), and the plugin does not report this to the host. Other sample
-//! rates resample the responses in [`Binaural::new`] with the SDK's
-//! `SincKernel`, keeping the level and the interaural delay. The LFE is silent
-//! by default, as in the SDK's downmix; [`Binaural::set_lfe_db`] glides its
-//! level over 20 ms and sends it unfiltered and equally to both ears, delayed
-//! by 76 samples at 48 kHz (the low-frequency group delay of the measured
-//! responses).
+//! buffering latency is added, but the responses hold the sound back by about
+//! 2 ms (the energy centre of FC is near sample 107 at 48 kHz), and the plugin
+//! does not report this to the host. Other sample rates resample the filters in
+//! [`Binaural::new`] with the SDK's `SincKernel`, keeping the level and the
+//! interaural delay. The LFE is silent by default, as in the SDK's downmix;
+//! [`Binaural::set_lfe_db`] glides its level over 20 ms and sends it unfiltered
+//! and equally to both ears on speaker layouts (ambisonic buses have no LFE),
+//! delayed by 76 samples at 48 kHz.
 //!
 //! # Example
 //!
@@ -48,6 +61,7 @@
 //! ```
 #![deny(missing_docs)]
 
+mod ambi_dirs;
 mod data;
 mod directions;
 
@@ -95,7 +109,7 @@ impl Head {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
-    /// The layout has no speaker map: absent, ambisonic or discrete.
+    /// The layout is absent, discrete or an ambisonic order outside 1..=7.
     UnsupportedLayout(SpeakerLayout),
     /// The compiled-in response data is damaged or has another layout.
     Data,
@@ -146,7 +160,7 @@ fn clean(s: f32) -> f32 {
     if s.is_finite() && s.abs() >= f32::MIN_POSITIVE { s } else { 0.0 }
 }
 
-/// A speaker layout rendered to two ears.
+/// A speaker or ambisonic layout rendered to two ears.
 ///
 /// [`Binaural::new`] allocates and prepares both heads; [`Self::process`],
 /// [`Self::set_head`], [`Self::set_lfe_db`] and [`Self::reset`] allocate
@@ -167,8 +181,10 @@ pub struct Binaural {
     kernels: Kernels,
     /// Per head: `channels * 2 * taps`, reversed for `Kernels::fir`.
     taps_rev: [Vec<f32>; 2],
-    /// Which measured direction each channel uses; `None` for the LFE.
-    channel_dirs: [Option<usize>; 16],
+    /// `Some(key)` for filtered channels (`key` is the measured direction for
+    /// speaker layouts and the channel index for ambisonics), `None` for the
+    /// unfiltered LFE. `process` only tests `is_some()`.
+    channel_dirs: [Option<usize>; 64],
     lfe_channel: Option<usize>,
     /// Per channel: `taps - 1` previous input samples. The LFE uses the
     /// first `lfe_delay` slots of its own slice as its delay ring.
@@ -194,33 +210,64 @@ impl Binaural {
     ///
     /// Allocates and resamples the responses for both heads, so call it off
     /// the audio thread. Rates are passed through
-    /// [`openplugin_dsp::effective_rate`]. Returns [`Error::UnsupportedLayout`]
-    /// for absent, ambisonic and discrete layouts.
+    /// [`openplugin_dsp::effective_rate`]. Accepts every speaker layout from
+    /// mono to 9.1.6 and ambisonic layouts of orders 1 through 7 (ACN, SN3D);
+    /// returns [`Error::UnsupportedLayout`] for absent, discrete and
+    /// out-of-range ambisonic layouts such as `Ambisonic(0)` and `Ambisonic(8)`.
     pub fn new(layout: SpeakerLayout, head: Head, sample_rate: f32) -> Result<Self, Error> {
-        let roles = roles_of(layout).ok_or(Error::UnsupportedLayout(layout))?;
-        let channels = roles.len();
-        if channels > 16 {
+        let mut channel_dirs = [None; 64];
+        let mut lfe_channel = None;
+        let (hoa_order, channels) = match layout {
+            SpeakerLayout::Ambisonic(order) => {
+                if !(1..=7).contains(&order) {
+                    return Err(Error::UnsupportedLayout(layout));
+                }
+                let channels = (usize::from(order) + 1).pow(2);
+                for (ch, slot) in channel_dirs.iter_mut().take(channels).enumerate() {
+                    *slot = Some(ch);
+                }
+                (Some(order), channels)
+            }
+            _ => {
+                let roles = roles_of(layout).ok_or(Error::UnsupportedLayout(layout))?;
+                let channels = roles.len();
+                let has_sides = layout.index_of(SURROUND_SL).is_some() && layout.index_of(SURROUND_SR).is_some();
+                for (ch, &role) in roles.iter().enumerate() {
+                    if role == SURROUND_LFE {
+                        lfe_channel = Some(ch);
+                    } else {
+                        channel_dirs[ch] = Some(role_direction(role, has_sides).ok_or(Error::UnsupportedLayout(layout))?);
+                    }
+                }
+                (None, channels)
+            }
+        };
+        if channels == 0 || channels > 64 {
             return Err(Error::UnsupportedLayout(layout));
         }
-        let has_sides = layout.index_of(SURROUND_SL).is_some() && layout.index_of(SURROUND_SR).is_some();
-        let mut channel_dirs = [None; 16];
-        let mut lfe_channel = None;
-        for (ch, &role) in roles.iter().enumerate() {
-            if role == SURROUND_LFE {
-                lfe_channel = Some(ch);
-            } else {
-                channel_dirs[ch] = Some(role_direction(role, has_sides).ok_or(Error::UnsupportedLayout(layout))?);
-            }
-        }
 
-        let head_data = [data::KU100, data::KEMAR];
+        let head_data = if hoa_order.is_some() { [data::KU100_HOA, data::KEMAR_HOA] } else { [data::KU100, data::KEMAR] };
         let mut stored_taps = 0usize;
-        for bytes in head_data {
-            let (taps, _) = data::header(bytes).ok_or(Error::Data)?;
-            if stored_taps != 0 && stored_taps != taps {
-                return Err(Error::Data);
+        let mut hoa_scales = [0.0f32; 2];
+        for (h, bytes) in head_data.iter().enumerate() {
+            if let Some(order) = hoa_order {
+                let taps = data::hoa_header(bytes).ok_or(Error::Data)?;
+                let scale = data::hoa_scale(bytes, taps, order);
+                if !scale.is_finite() || scale <= 0.0 {
+                    return Err(Error::Data);
+                }
+                hoa_scales[h] = scale;
+                if stored_taps != 0 && stored_taps != taps {
+                    return Err(Error::Data);
+                }
+                stored_taps = taps;
+            } else {
+                let (taps, _) = data::header(bytes).ok_or(Error::Data)?;
+                if stored_taps != 0 && stored_taps != taps {
+                    return Err(Error::Data);
+                }
+                stored_taps = taps;
             }
-            stored_taps = taps;
         }
 
         let sr = effective_rate(sample_rate);
@@ -233,33 +280,16 @@ impl Binaural {
         let sinc = resample.then(|| SincKernel::new(Quality::Best));
 
         let mut taps_rev = [vec![0.0f32; channels * 2 * taps], vec![0.0f32; channels * 2 * taps]];
-        let mut src = Vec::new();
-        let mut dst = Vec::new();
-        if resample {
-            src.resize(stored_taps, 0.0);
-            dst.resize(taps, 0.0);
-        }
         for (h, bytes) in head_data.iter().enumerate() {
-            for (ch, dir) in channel_dirs.iter().take(channels).enumerate() {
-                let Some(dir) = *dir else { continue };
-                for ear in 0..2 {
-                    let base = (ch * 2 + ear) * taps;
-                    if let Some(kernel) = &sinc {
-                        for (k, slot) in src.iter_mut().enumerate() {
-                            *slot = data::sample(bytes, stored_taps, dir, ear, k);
-                        }
-                        dst.fill(0.0);
-                        kernel.resample(&src, ratio, &mut dst);
-                        let scale = ratio as f32;
-                        for (k, &v) in dst.iter().enumerate() {
-                            taps_rev[h][base + (taps - 1 - k)] = v * scale;
-                        }
-                    } else {
-                        for k in 0..taps {
-                            taps_rev[h][base + (taps - 1 - k)] = data::sample(bytes, stored_taps, dir, ear, k);
-                        }
-                    }
-                }
+            if let Some(order) = hoa_order {
+                let scale = hoa_scales[h];
+                fill_head_taps(&mut taps_rev[h], &channel_dirs, channels, TapPlan { taps, stored_taps, ratio }, sinc.as_ref(), |ch, ear, k| {
+                    data::hoa_filter_sample(bytes, stored_taps, order, ch, ear, k, scale)
+                });
+            } else {
+                fill_head_taps(&mut taps_rev[h], &channel_dirs, channels, TapPlan { taps, stored_taps, ratio }, sinc.as_ref(), |dir, ear, k| {
+                    data::sample(bytes, stored_taps, dir, ear, k)
+                });
             }
         }
 
@@ -494,6 +524,54 @@ impl Binaural {
                 }
             }
             start += n;
+        }
+    }
+}
+
+struct TapPlan {
+    taps: usize,
+    stored_taps: usize,
+    ratio: f64,
+}
+
+/// Fills one head's reversed FIR taps (`channels * 2 * taps`) from forward
+/// source taps via `sample(key, ear, k)` for `Some(key)` entries of
+/// `channel_dirs[..channels]`. Uses the same `SincKernel` resampling and
+/// `ratio` scaling for speaker and ambisonic filters.
+fn fill_head_taps(
+    dst: &mut [f32],
+    channel_dirs: &[Option<usize>; 64],
+    channels: usize,
+    plan: TapPlan,
+    sinc: Option<&SincKernel>,
+    mut sample: impl FnMut(usize, usize, usize) -> f32,
+) {
+    let TapPlan { taps, stored_taps, ratio } = plan;
+    let mut src = Vec::new();
+    let mut buf = Vec::new();
+    if sinc.is_some() {
+        src.resize(stored_taps, 0.0);
+        buf.resize(taps, 0.0);
+    }
+    for (ch, dir) in channel_dirs.iter().take(channels).enumerate() {
+        let Some(key) = *dir else { continue };
+        for ear in 0..2 {
+            let base = (ch * 2 + ear) * taps;
+            if let Some(kernel) = sinc {
+                for (k, slot) in src.iter_mut().enumerate() {
+                    *slot = sample(key, ear, k);
+                }
+                buf.fill(0.0);
+                kernel.resample(&src, ratio, &mut buf);
+                let scale = ratio as f32;
+                for (k, &v) in buf.iter().enumerate() {
+                    dst[base + (taps - 1 - k)] = v * scale;
+                }
+            } else {
+                for k in 0..taps {
+                    dst[base + (taps - 1 - k)] = sample(key, ear, k);
+                }
+            }
         }
     }
 }

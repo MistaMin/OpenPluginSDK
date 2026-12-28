@@ -103,3 +103,47 @@ fn process_and_set_head_do_not_allocate() {
     assert_eq!((a, d), (0, 0), "process allocated {a} / freed {d}");
     assert!(left.iter().any(|&s| s != 0.0));
 }
+
+#[test]
+fn ambisonic_orders_process_and_set_head_do_not_allocate() {
+    arm();
+    drop(std::hint::black_box(Box::new([0u8; 64])));
+    let (a, d) = disarm();
+    assert!(a >= 1 && d >= 1, "allocator hook is not live");
+
+    let mut total_a = 0usize;
+    let mut total_d = 0usize;
+    for order in 1..=7u8 {
+        for head in [Head::Ku100, Head::Kemar] {
+            let layout = SpeakerLayout::Ambisonic(order);
+            let mut b = Binaural::new(layout, head, 48_000.0).unwrap();
+            assert_eq!(b.channels(), (usize::from(order) + 1).pow(2));
+            let channels = b.channels();
+            let input: Vec<Vec<f32>> = (0..channels).map(|c| (0..1024).map(|i| ((i + c * 7) as f32 * 0.01).sin() * 0.25).collect()).collect();
+            let refs: Vec<&[f32]> = input.iter().map(Vec::as_slice).collect();
+            let mut left = vec![0.0f32; 1024];
+            let mut right = vec![0.0f32; 1024];
+
+            arm();
+            // One 1024-frame block, then small blocks of 1, 7 and 64 frames over 128 frames.
+            b.process(&refs, &mut left, &mut right);
+            for block in [1usize, 7, 64] {
+                for start in (0..128).step_by(block) {
+                    let n = block.min(128 - start);
+                    b.process(&refs[..channels], &mut left[start..start + n], &mut right[start..start + n]);
+                }
+            }
+            for _ in 0..4 {
+                b.set_head(Head::Kemar);
+                b.set_lfe_db(-6.0);
+                b.set_head(Head::Ku100);
+                b.reset();
+            }
+            let (a, d) = disarm();
+            total_a += a;
+            total_d += d;
+            assert!(left.iter().any(|&s| s != 0.0), "{layout:?} produced silence");
+        }
+    }
+    assert_eq!((total_a, total_d), (0, 0), "ambisonic process allocated {total_a} / freed {total_d}");
+}

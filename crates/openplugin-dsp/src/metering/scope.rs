@@ -213,13 +213,17 @@ mod tests {
     fn concurrent_reader_sees_only_whole_frames() {
         let (mut w, rd) = scope_feed(FS);
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let start = Arc::new(std::sync::Barrier::new(2));
         let reader = {
             let rd = rd.clone();
             let stop = Arc::clone(&stop);
+            let start = Arc::clone(&start);
             std::thread::spawn(move || {
                 let mut seen = 0u32;
                 let mut last = 0u32;
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                start.wait();
+                // A slow machine may only get here after the last frame: read that one then.
+                while seen == 0 || !stop.load(std::sync::atomic::Ordering::Relaxed) {
                     let f = rd.read();
                     // The writer fills every frame with one constant value
                     // per frame: x all equal, y all equal to x * 2.
@@ -240,6 +244,7 @@ mod tests {
         let sqrt2 = std::f32::consts::SQRT_2;
         let stride = ((FS / (60.0 * SCOPE_POINTS as f32)).round() as usize).max(1);
         let per_frame = SCOPE_POINTS * stride;
+        start.wait();
         for k in 1..=3000u32 {
             let x = k as f32 * 1e-3;
             let y = 2.0 * x;

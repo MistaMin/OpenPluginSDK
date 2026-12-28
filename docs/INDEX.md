@@ -1,6 +1,6 @@
 # OpenPluginSDK Documentation Index
 
-Open only the 1–2 pages for your task; open `.rs` only if the docs do not answer.
+Open only 1–2 pages for the task; open `.rs` only if docs do not answer.
 
 ## Layer model
 
@@ -51,7 +51,7 @@ Open only the 1–2 pages for your task; open `.rs` only if the docs do not answ
 | [host](modules/host.md) | In-process HostSession, parameter plane, gated state, rendering | ~939t |
 | [standalone](modules/standalone.md) | Standalone run, Player, MIDI queue, stand-in | ~1385t |
 | [device](modules/device.md) | Audio devices, MIDI inputs | ~1113t |
-| [binaural](modules/binaural.md) | Binaural speaker layouts to headphones | ~1384t |
+| [binaural](modules/binaural.md) | Binaural speaker/ambisonic layouts to headphones | ~1740t |
 | [testing](modules/testing.md) | Conformance suite, allocation check, RNG, benchmarks | ~1741t |
 | [port](modules/port.md) | Plugin scanner, state capture, null-tester, and project scaffolder | ~1977t |
 | [dri-scene](modules/dri-scene.md) | Hand-curated GoodLookin DRI scene, controls, and text API | ~2205t |
