@@ -46,7 +46,7 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 | [dsp-spectral](modules/dsp-spectral.md) | STFT/OLA, spectrum, spectral repair, declick/dehum/depop/dereverb/WPE, vocoder, pitch | ~1885t |
 | [dsp-synth](modules/dsp-synth.md) | ADSR/AHDSR, PolyBLEP, wavetables, voice allocation and glide | ~1337t |
 | [dsp-analog-phys-neural](modules/dsp-analog-phys-neural.md) | ADAA, saturation, ladder/Korg35, WDF, tape, pluck/waveguide/modal, neural | ~1919t |
-| [dri](modules/dri.md) | Panel, GUI checker, SceneCanvas, controls, DesignEditor, Cocoa/Win32/X11 views | ~1953t |
+| [dri](modules/dri.md) | Panel, GUI checker, SceneCanvas, controls, DesignEditor, Cocoa/Win32/X11 views | ~1956t |
 | [targets](modules/targets.md) | export_clap!, export_lv2!, export_shell!, export_ara!, LV2 TTL generation | ~1047t |
 | [host](modules/host.md) | In-process HostSession, parameter plane, gated state, rendering | ~865t |
 | [standalone](modules/standalone.md) | Standalone Player, MIDI queue, stand-in | ~790t |
