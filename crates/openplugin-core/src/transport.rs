@@ -36,6 +36,40 @@ pub struct Transport {
     pub bar_start: f64,
     /// The current bar, as the host counts it (from 0 in CLAP and LV2).
     pub bar_number: i64,
+    /// The range the host is looping, start and end in quarter notes; `None`
+    /// when the host has no loop, the loop is off, or the format does not say.
+    pub loop_range: Option<(f64, f64)>,
+    /// The session's timecode frame rate; `None` when the host gives none.
+    pub timecode: Option<FrameRate>,
+    /// The host's clock at the block's first sample, in nanoseconds (the
+    /// system's steady clock, not the song position); `None` when the host
+    /// gives none.
+    pub host_time_ns: Option<u64>,
+    /// Where the song starts in timecode, in seconds; `None` when the host
+    /// gives none.
+    pub edit_origin: Option<f64>,
+}
+
+/// A timecode frame rate.
+///
+/// 29.97 drop-frame is `base` 30 with `drop_frame` and `pull_down`, 23.976 is
+/// `base` 24 with `pull_down`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FrameRate {
+    /// Nominal frames per second (24, 25, 30, 60, ...); never 0.
+    pub base: u32,
+    /// Drop-frame counting.
+    pub drop_frame: bool,
+    /// The real rate is `base` / 1.001.
+    pub pull_down: bool,
+}
+
+impl FrameRate {
+    /// Real frames per second: `base`, or `base` / 1.001 with pull-down.
+    pub fn fps(&self) -> f64 {
+        let base = f64::from(self.base);
+        if self.pull_down { base * 1000.0 / 1001.0 } else { base }
+    }
 }
 
 /// What the host says about the track the plugin sits on. Delivered through

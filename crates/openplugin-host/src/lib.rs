@@ -285,6 +285,7 @@ pub struct HostSession {
     /// `current_info` has been read after the change.
     info_pending: AtomicBool,
     offline: AtomicU32,
+    extras: block::PendingExtras,
     preset: AtomicI32,
     info: &'static PluginInfo,
     presets: Vec<PresetEntry>,
@@ -402,6 +403,7 @@ impl HostSession {
             current_info: AtomicPtr::new(info as *const PluginInfo as *mut PluginInfo),
             info_pending: AtomicBool::new(false),
             offline: AtomicU32::new(0),
+            extras: block::PendingExtras::default(),
             preset: AtomicI32::new(-1),
             info,
             presets,

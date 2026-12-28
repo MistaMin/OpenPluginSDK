@@ -277,6 +277,13 @@ fn events_do_not_allocate() {
         }
     }
     let transport = shell::OpTransport { flags: shell::TRANSPORT_PLAYING | shell::TRANSPORT_HAS_TEMPO, tempo: 120.0, ..shell::OpTransport::default() };
+    let extras = shell::OpTransportExtras {
+        struct_size: std::mem::size_of::<shell::OpTransportExtras>() as u32,
+        flags: shell::EXTRA_LOOP | shell::EXTRA_TIMECODE | shell::EXTRA_HOST_TIME | shell::EXTRA_EDIT_ORIGIN,
+        loop_end: 4.0,
+        timecode_base: 30,
+        ..shell::OpTransportExtras::default()
+    };
     let args = shell::OpProcess {
         struct_size: std::mem::size_of::<shell::OpProcess>() as u32,
         frames: 512,
@@ -298,6 +305,7 @@ fn events_do_not_allocate() {
         shell::set_offline(instance, 1);
         let mut ran = 0;
         for _ in 0..4 {
+            shell::set_transport_extras(instance, &extras);
             ran += shell::process_events(instance, &args);
             pulled += shell::midi_out(instance, midi.as_mut_ptr(), 32);
             shell::midi_dropped(instance);

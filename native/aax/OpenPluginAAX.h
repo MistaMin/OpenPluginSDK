@@ -184,7 +184,8 @@ enum Field : AAX_CFieldIndex {
 inline constexpr double kTicksPerQuarter = 960000.0;
 // Reads the transport node with the version 1 AAX_ITransport methods only (the node's
 // interface is not versioned). False when there is no node or it gave nothing usable.
-bool readTransport(AAX_IMIDINode* node, double sampleRate, OpTransport* out);
+// `extras`, when given, takes the loop while Pro Tools loops, the timecode rate and the edit origin (ABI 15).
+bool readTransport(AAX_IMIDINode* node, double sampleRate, OpTransport* out, OpTransportExtras* extras = nullptr);
 // Converts one AAX MIDI packet to a shell event. False when the packet is not one the ABI carries
 // (SysEx, a data byte over 127, an empty packet).
 bool midiToEvent(const AAX_CMidiPacket& packet, uint32_t frames, OpEvent* out);

@@ -11,9 +11,9 @@
 //! Channels cross this boundary in the SDK's canonical order. The shells
 //! reorder from the host's order at their own edge.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use openplugin_core::{mpe, Expression, IoConfig, NoteRef, Transport, MAX_AUDIO_CHANNELS};
+use openplugin_core::{mpe, Expression, FrameRate, IoConfig, NoteRef, Transport, MAX_AUDIO_CHANNELS};
 
 use crate::{Audio, HostSession};
 
@@ -124,6 +124,77 @@ impl OpTransport {
             out.seconds = self.seconds;
         }
         out
+    }
+}
+
+pub const EXTRA_LOOP: u32 = 1;
+pub const EXTRA_TIMECODE: u32 = 2;
+pub const EXTRA_HOST_TIME: u32 = 4;
+pub const EXTRA_EDIT_ORIGIN: u32 = 8;
+pub const TIMECODE_DROP: u32 = 1;
+pub const TIMECODE_PULL_DOWN: u32 = 2;
+
+/// What `OpTransport` has no room for (ABI 15): loop, timecode rate, host
+/// clock and edit origin. A value whose `EXTRA_` flag is clear is absent.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OpTransportExtras {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub loop_start: f64,
+    pub loop_end: f64,
+    pub timecode_base: u32,
+    pub timecode_flags: u32,
+    pub host_time_ns: u64,
+    pub edit_origin: f64,
+}
+
+/// The extras the shell gave for the next block. Written and taken on the
+/// audio thread only; atomics because the session is shared.
+#[derive(Default)]
+pub(crate) struct PendingExtras {
+    flags: AtomicU32,
+    timecode: AtomicU32,
+    loop_start: AtomicU64,
+    loop_end: AtomicU64,
+    host_time_ns: AtomicU64,
+    edit_origin: AtomicU64,
+}
+
+impl PendingExtras {
+    fn set(&self, e: &OpTransportExtras) {
+        self.timecode.store(e.timecode_base.min(0x00FF_FFFF) | (e.timecode_flags & 3) << 24, Ordering::Relaxed);
+        self.loop_start.store(e.loop_start.to_bits(), Ordering::Relaxed);
+        self.loop_end.store(e.loop_end.to_bits(), Ordering::Relaxed);
+        self.host_time_ns.store(e.host_time_ns, Ordering::Relaxed);
+        self.edit_origin.store(e.edit_origin.to_bits(), Ordering::Relaxed);
+        self.flags.store(e.flags, Ordering::Relaxed);
+    }
+
+    /// Moves the pending values into `out` and leaves none pending. A loop that
+    /// is not finite or not longer than zero, a rate of 0 and an origin that is
+    /// not finite are absent.
+    fn take(&self, out: &mut Transport) {
+        let flags = self.flags.swap(0, Ordering::Relaxed);
+        if flags & EXTRA_LOOP != 0 {
+            let start = f64::from_bits(self.loop_start.load(Ordering::Relaxed));
+            let end = f64::from_bits(self.loop_end.load(Ordering::Relaxed));
+            if start.is_finite() && end.is_finite() && end > start {
+                out.loop_range = Some((start, end));
+            }
+        }
+        let timecode = self.timecode.load(Ordering::Relaxed);
+        if flags & EXTRA_TIMECODE != 0 && timecode & 0x00FF_FFFF != 0 {
+            out.timecode =
+                Some(FrameRate { base: timecode & 0x00FF_FFFF, drop_frame: timecode >> 24 & TIMECODE_DROP != 0, pull_down: timecode >> 24 & TIMECODE_PULL_DOWN != 0 });
+        }
+        if flags & EXTRA_HOST_TIME != 0 {
+            out.host_time_ns = Some(self.host_time_ns.load(Ordering::Relaxed));
+        }
+        let origin = f64::from_bits(self.edit_origin.load(Ordering::Relaxed));
+        if flags & EXTRA_EDIT_ORIGIN != 0 && origin.is_finite() {
+            out.edit_origin = Some(origin);
+        }
     }
 }
 
@@ -385,6 +456,24 @@ impl HostSession {
         }
     }
 
+    /// `op_shell_set_transport_extras`: the loop, timecode rate, host clock and
+    /// edit origin of the next [`Self::process_block`], which hands them to the
+    /// plugin with its transport and forgets them. `None` or a struct that is
+    /// too small leaves none pending and returns false. Audio thread.
+    #[doc(hidden)] // takes the C ABI's own struct; `op_shell_*` is the contract
+    pub fn set_transport_extras(&self, extras: Option<&OpTransportExtras>) -> bool {
+        match extras {
+            Some(e) if e.struct_size as usize >= std::mem::size_of::<OpTransportExtras>() => {
+                self.extras.set(e);
+                true
+            }
+            _ => {
+                self.extras.set(&OpTransportExtras::default());
+                false
+            }
+        }
+    }
+
     /// One block with events, transport and sidechain.
     ///
     /// Returns false, touching no audio and no plugin state, for a struct
@@ -402,6 +491,9 @@ impl HostSession {
     /// and `frames` it states; an input may alias an output.
     #[doc(hidden)] // takes the C ABI's own struct; `op_shell_*` is the contract
     pub unsafe fn process_block(&self, args: &OpProcess) -> bool {
+        // Taken before any early return, so a refused or dry block's extras never reach a later one.
+        let mut extras = Transport::default();
+        self.extras.take(&mut extras);
         if (args.struct_size as usize) < std::mem::size_of::<OpProcess>() {
             return false;
         }
@@ -433,7 +525,11 @@ impl HostSession {
             return false;
         }
         if !args.transport.is_null() {
-            let transport = unsafe { &*args.transport }.to_transport();
+            let mut transport = unsafe { &*args.transport }.to_transport();
+            transport.loop_range = extras.loop_range;
+            transport.timecode = extras.timecode;
+            transport.host_time_ns = extras.host_time_ns;
+            transport.edit_origin = extras.edit_origin;
             audio.inner.set_transport(&transport);
         }
         self.apply_offline(audio);

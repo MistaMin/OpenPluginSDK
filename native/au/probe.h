@@ -17,6 +17,10 @@ struct ProbeReport {
     uint32_t offline;          // the last op_shell_set_offline value
     uint32_t have_transport;   // the last block had a transport
     OpTransport transport;
+    // ABI 15: what op_shell_set_transport_extras gave for the last block with a transport (all
+    // zero when the shell did not call it for that block), and its calls since the last reset.
+    uint32_t extras_calls;
+    OpTransportExtras extras;
     // The first sample of each canonical input channel in the last block, and of the sidechain.
     float input_first[kProbeMaxChannels];
     float sidechain_first[kProbeMaxChannels];

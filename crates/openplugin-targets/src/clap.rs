@@ -1858,6 +1858,11 @@ fn apply_transport(instance: &mut Instance, transport: *const clap_event_transpo
         info.quarter_notes = transport.song_pos_beats as f64 / beat;
         info.bar_start = transport.bar_start as f64 / beat;
         info.bar_number = i64::from(transport.bar_number);
+        // The loop in beats needs the beats timeline; CLAP has no timecode, host clock or edit origin.
+        let (start, end) = (transport.loop_start_beats as f64 / beat, transport.loop_end_beats as f64 / beat);
+        if flags & TRANSPORT_IS_LOOP_ACTIVE != 0 && end > start {
+            info.loop_range = Some((start, end));
+        }
     }
     if flags & TRANSPORT_HAS_SECONDS != 0 {
         info.seconds = transport.song_pos_seconds as f64 / beat;

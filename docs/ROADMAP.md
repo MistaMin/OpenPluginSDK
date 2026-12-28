@@ -36,7 +36,7 @@ CLAP stays. JUCE does not ship it. Nothing in this plan removes a format the SDK
 | MIDI | MIDI 1.0 messages of three bytes, MPE, per-note expression. SysEx is parsed in `openplugin-core` and dropped before the plugin. LV2 skips `Message::SysEx`. |
 | Buses | One main bus and one optional sidechain. Layouts run from mono through 9.1.6, ambisonics through 7th order, and discrete channels. |
 | 64-bit audio | `Plugin::process_f64` exists. The default converts to `f32` in place. The VST3 shell returns failure for `kSample64`. CLAP, LV2, the Audio Unit, and AAX never call the `f64` path. |
-| Transport | Tempo, time signature, play, record, samples, seconds, quarter notes, bar. No loop range and no timecode frame rate. |
+| Transport | Tempo, time signature, play, record, samples, seconds, quarter notes, bar, loop range, timecode frame rate, host time, edit origin (each where the format has it: [FORMATS.md](FORMATS.md#loop-timecode-host-time-and-edit-origin)). |
 | ARA | ARA 2 on VST3, Audio Unit, and macOS CLAP. A source at another sample rate plays as silence. |
 | DSP | Wider than `juce_dsp`: filters, dynamics, long convolution, reverb, spectral tools, analog, neural, synth. Missing the small helpers in milestone 1.8. |
 | Editor | One software-raster `Editor` on Cocoa, Win32, and X11, with accessibility. |

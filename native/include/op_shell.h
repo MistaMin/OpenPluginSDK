@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 enum {
-    OP_SHELL_ABI = 14,
+    OP_SHELL_ABI = 15,
     OP_PARAM_LOG = 1,
     OP_PARAM_DISCRETE = 2,
     OP_PARAM_AUTOMATABLE = 4,
@@ -108,7 +108,8 @@ uint32_t op_shell_foreign_kinds(void);
 // may also accept libraries below N down to the oldest ABI whose functions it
 // calls unconditionally (its floor), calling each newer function only after
 // checking op_shell_abi_version() >= the ABI that added it; the VST3 and Audio
-// Unit shells have floor 13 and gate ABI 14's preset calls on >= 14. A shell must
+// Unit shells have floor 13 and gate ABI 14's preset calls on >= 14 and ABI 15's
+// op_shell_set_transport_extras on >= 15. A shell must
 // refuse a library below its floor. A change that cannot be additive gets new
 // symbol names instead. Channel order on every bus is the SDK's canonical order
 // (the CLAP surround ids); the shell reorders from the host's order.
@@ -629,6 +630,39 @@ uint32_t op_shell_apply_preset(void* instance, uint32_t index);
 // does not clear it. Any thread; never blocks, never allocates.
 int32_t op_shell_preset_index(const void* instance);
 // ---- end of ABI 14 ----------------------------------------------------------
+
+// ---- ABI 15: loop, timecode, host time, edit origin -------------------------
+// What OpTransport has no room for (it carries no size). A value whose OP_EXTRA_
+// flag is clear is absent, and the plugin reads it as None.
+enum {
+    OP_EXTRA_LOOP = 1,         // loop_start, loop_end: the host is looping this range
+    OP_EXTRA_TIMECODE = 2,     // timecode_base, timecode_flags
+    OP_EXTRA_HOST_TIME = 4,    // host_time_ns
+    OP_EXTRA_EDIT_ORIGIN = 8,  // edit_origin
+    OP_TIMECODE_DROP = 1,      // drop-frame counting
+    OP_TIMECODE_PULL_DOWN = 2  // the real rate is timecode_base / 1.001
+};
+typedef struct OpTransportExtras {
+    uint32_t struct_size;     // sizeof(OpTransportExtras)
+    uint32_t flags;           // OP_EXTRA_*
+    double loop_start;        // quarter notes
+    double loop_end;          // quarter notes, above loop_start
+    uint32_t timecode_base;   // nominal frames per second (24, 25, 30, 60, ...): 29.97 drop is 30 with both flags
+    uint32_t timecode_flags;  // OP_TIMECODE_*
+    uint64_t host_time_ns;    // the host's clock at the block's first sample, nanoseconds
+    double edit_origin;       // where the song starts in timecode, seconds
+} OpTransportExtras;
+// Audio thread, before op_shell_process_events; no lock, no allocation. The values
+// belong to the next op_shell_process_events call on this instance only: it hands
+// them to the plugin with its OpTransport and forgets them, whether the block ran,
+// was refused, was passed dry or had a NULL transport (which keeps the plugin's
+// previous transport, these values included). A block not preceded by this call
+// has none of the four. A loop that is not finite or not longer than zero, a
+// timecode_base of 0 and an edit_origin that is not finite are absent. Returns 1,
+// or 0 with nothing pending for a NULL instance, NULL `extras` or a struct_size
+// below sizeof(OpTransportExtras).
+uint32_t op_shell_set_transport_extras(void* instance, const OpTransportExtras* extras);
+// ---- end of ABI 15 ----------------------------------------------------------
 
 #if OP_HAS_TAIL
 // Optional, with -DOP_TAIL=ON: how long the output rings after the input

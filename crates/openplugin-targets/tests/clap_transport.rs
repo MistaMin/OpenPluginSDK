@@ -13,6 +13,7 @@ static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.transport", "Transp
 
 struct Probe {
     seen: Arc<Mutex<Vec<(bool, i64, f64)>>>,
+    whole: Arc<Mutex<Vec<Transport>>>,
 }
 
 impl Plugin for Probe {
@@ -30,6 +31,9 @@ impl Plugin for Probe {
     fn set_transport(&mut self, transport: &Transport) {
         if let Ok(mut seen) = self.seen.try_lock() {
             seen.push((transport.playing, transport.sample_pos, transport.seconds));
+        }
+        if let Ok(mut whole) = self.whole.try_lock() {
+            whole.push(*transport);
         }
     }
     fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
@@ -66,7 +70,7 @@ fn transport(flags: u32, seconds: f64) -> clap_event_transport {
 #[test]
 fn the_sample_position_is_the_song_position() {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let mut adapter = ClapAdapter::new(Probe { seen: seen.clone() });
+    let mut adapter = ClapAdapter::new(Probe { seen: seen.clone(), whole: Arc::default() });
     let plugin = adapter.as_plugin();
     assert!(adapter.activate(48_000.0, 1, 64));
     // A host with a seconds timeline: 2.5 s into the song, whatever its steady counter says.
@@ -81,4 +85,37 @@ fn the_sample_position_is_the_song_position() {
     block(plugin, None, 199);
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen, [(true, 120_000, 2.5), (true, 24_000, 0.5), (true, 135, 0.0), (false, 0, 0.0), (false, 199, 0.0)]);
+}
+
+#[test]
+fn the_loop_reaches_the_plugin_only_while_the_host_loops_in_beats() {
+    let whole = Arc::new(Mutex::new(Vec::new()));
+    let mut adapter = ClapAdapter::new(Probe { seen: Arc::default(), whole: whole.clone() });
+    let plugin = adapter.as_plugin();
+    assert!(adapter.activate(48_000.0, 1, 64));
+    let beats = |b: f64| (b * (1i64 << 31) as f64) as i64;
+    let looped = |flags: u32, start: f64, end: f64| {
+        let mut t = transport(flags, 0.0);
+        (t.loop_start_beats, t.loop_end_beats) = (beats(start), beats(end));
+        // A loop in seconds is not one in beats.
+        (t.loop_start_seconds, t.loop_end_seconds) = (beats(100.0), beats(200.0));
+        t
+    };
+    let on = TRANSPORT_IS_PLAYING | TRANSPORT_HAS_BEATS | TRANSPORT_IS_LOOP_ACTIVE;
+    block(plugin, Some(&looped(on, 8.0, 16.0)), 0);
+    // The next block has no loop: empty again.
+    block(plugin, Some(&looped(TRANSPORT_IS_PLAYING | TRANSPORT_HAS_BEATS, 8.0, 16.0)), 64);
+    // Loop points without the beats timeline, a loop of no length, one that runs backwards, a negative start.
+    block(plugin, Some(&looped(TRANSPORT_IS_PLAYING | TRANSPORT_HAS_SECONDS | TRANSPORT_IS_LOOP_ACTIVE, 8.0, 16.0)), 128);
+    block(plugin, Some(&looped(on, 8.0, 8.0)), 192);
+    block(plugin, Some(&looped(on, 8.0, 4.0)), 256);
+    block(plugin, Some(&looped(on, -4.0, 4.0)), 320);
+    block(plugin, Some(&looped(on, 8.0, 16.0)), 384);
+    // No transport at all clears it.
+    block(plugin, None, 448);
+    let whole = whole.lock().unwrap().clone();
+    let loops: Vec<_> = whole.iter().map(|t| t.loop_range).collect();
+    assert_eq!(loops, [Some((8.0, 16.0)), None, None, None, None, Some((-4.0, 4.0)), Some((8.0, 16.0)), None]);
+    // CLAP has no timecode rate, host clock or edit origin (`steady_time` counts samples, it is no clock).
+    assert!(whole.iter().all(|t| t.timecode.is_none() && t.host_time_ns.is_none() && t.edit_origin.is_none()));
 }

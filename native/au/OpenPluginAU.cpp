@@ -31,6 +31,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <mach/mach_time.h>
 #include <pthread.h>
 #include <string>
 #include <type_traits>
@@ -1204,10 +1205,40 @@ private:
         return events_.push(event);
     }
 
+    // An Audio Unit host's timecode type as base rate and OP_TIMECODE_* flags; false for a type not known here.
+    static bool smpteRate(UInt32 type, uint32_t& base, uint32_t& flags) {
+        switch (type) {
+            case kSMPTETimeType24: base = 24; flags = 0; return true;
+            case kSMPTETimeType2398: base = 24; flags = OP_TIMECODE_PULL_DOWN; return true;
+            case kSMPTETimeType25: base = 25; flags = 0; return true;
+            case kSMPTETimeType30: base = 30; flags = 0; return true;
+            case kSMPTETimeType30Drop: base = 30; flags = OP_TIMECODE_DROP; return true;
+            case kSMPTETimeType2997: base = 30; flags = OP_TIMECODE_PULL_DOWN; return true;
+            case kSMPTETimeType2997Drop: base = 30; flags = OP_TIMECODE_DROP | OP_TIMECODE_PULL_DOWN; return true;
+            case kSMPTETimeType50: base = 50; flags = 0; return true;
+            case kSMPTETimeType60: base = 60; flags = 0; return true;
+            case kSMPTETimeType60Drop: base = 60; flags = OP_TIMECODE_DROP; return true;
+            case kSMPTETimeType5994: base = 60; flags = OP_TIMECODE_PULL_DOWN; return true;
+            case kSMPTETimeType5994Drop: base = 60; flags = OP_TIMECODE_DROP | OP_TIMECODE_PULL_DOWN; return true;
+            default: return false;
+        }
+    }
     // The transport the host reports at the start of this render, or nothing if it reports none.
-    bool fillTransport(const AudioTimeStamp& time, OpTransport& t) {
+    // `x`, when given, takes what OpTransport has no room for (ABI 15): the loop while the host
+    // cycles, the time stamp's SMPTE type and its host time. An Audio Unit host has no edit origin.
+    bool fillTransport(const AudioTimeStamp& time, OpTransport& t, OpTransportExtras* x = nullptr) {
         const HostCallbackInfo& host = this->GetHostCallbackInfo();
         std::memset(&t, 0, sizeof(t));
+        if (x) {
+            *x = OpTransportExtras{};
+            x->struct_size = sizeof(OpTransportExtras);
+            if ((time.mFlags & kAudioTimeStampSMPTETimeValid) && smpteRate(time.mSMPTETime.mType, x->timecode_base, x->timecode_flags)) x->flags |= OP_EXTRA_TIMECODE;
+            if ((time.mFlags & kAudioTimeStampHostTimeValid) && timebase_.denom != 0) {
+                // mHostTime is in mach ticks, which are not nanoseconds on Apple silicon.
+                x->host_time_ns = static_cast<uint64_t>(static_cast<__uint128_t>(time.mHostTime) * timebase_.numer / timebase_.denom);
+                x->flags |= OP_EXTRA_HOST_TIME;
+            }
+        }
         bool any = false;
         double samplePos = 0.0;
         bool havePos = false;
@@ -1224,6 +1255,11 @@ private:
             }
             if (status == noErr) {
                 any = true;
+                if (x && cycling) {
+                    x->loop_start = cycleStart;
+                    x->loop_end = cycleEnd;
+                    x->flags |= OP_EXTRA_LOOP;
+                }
                 if (playing) t.flags |= OP_TRANSPORT_PLAYING;
                 samplePos = pos;
                 havePos = true;
@@ -1386,7 +1422,8 @@ private:
             delayPos_ = 0;
         }
         OpTransport transport;
-        const bool haveTransport = fillTransport(time, transport);
+        OpTransportExtras extras;
+        const bool haveTransport = fillTransport(time, transport, &extras);
 
         const bool bypassable = hasMainIn_;
         const UInt32 limit = maxFrames_ > 0 ? maxFrames_ : frames;
@@ -1448,6 +1485,12 @@ private:
             args.event_count = pieceCount;
             args.events = pieceCount ? pieceEvents : nullptr;
             args.transport = haveTransport ? &pieceTransport : nullptr;
+            if (haveTransport && extrasAbi_) {
+                // A later piece of a cut render: the same loop and rate, the clock at the piece's first sample.
+                OpTransportExtras pieceExtras = extras;
+                if (base > 0 && rate_ > 0.0) pieceExtras.host_time_ns += static_cast<uint64_t>(base * 1e9 / rate_);
+                op_shell_set_transport_extras(engine_, &pieceExtras);
+            }
             if (!op_shell_process_events(engine_, &args)) return kAudioUnitErr_FailedInitialization;
             if (!settledWet) crossfade(nOut, target, hostOut, count);
             if (hasMidiOut_) sendMidi(time, base);
@@ -1707,6 +1750,9 @@ private:
     std::atomic<bool> trackPending_{false};
     void* engine_ = nullptr;
     bool abiOk_ = false;
+    // ABI 15's op_shell_set_transport_extras is called only on a library that has it.
+    const bool extrasAbi_ = op_shell_abi_version() >= 15;
+    const mach_timebase_info_data_t timebase_ = [] { mach_timebase_info_data_t info{}; mach_timebase_info(&info); return info; }();
     bool kindOk_ = false;
     bool hasMainIn_ = true;
     bool hasMidiOut_ = false;
