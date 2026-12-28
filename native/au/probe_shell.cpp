@@ -22,7 +22,7 @@
 #include "probe.h"
 #define OP_STUB_OWN_EXTRAS 1
 #if OP_PROBE_BUSES
-#define OP_STUB_OWN_AUX 1
+#define OP_STUB_OWN_BUSES 1
 #define OP_STUB_OWN_F64 1
 #endif
 #include "stub_identity.h"

@@ -14,6 +14,9 @@
 //    per callback, with no lock, and passed with the block.
 //  - A sidechain, when the host connects one, is the extra input channel that
 //    the side-chain field points at.
+//  - A plugin with a bus list (ABI 15) runs through op_shell_process_aux: its
+//    sidechain is that same channel, and its further outputs are the auxiliary
+//    output stems, whose buffers follow the main ones in the output array.
 //  - Channels are reordered at the edge: the engine sees the SDK's canonical
 //    order, the host's buffers stay in Pro Tools' film order. Only pointers
 //    move; no sample is copied for it.
@@ -116,8 +119,27 @@ bool channelMap(const OpBus& bus, const Stem& stem, uint8_t* map) {
     }
     return true;
 }
+bool busListChannels(uint32_t* in, uint32_t* out) {
+    *in = *out = 0;
+    OpAuxBus bus{};
+    const uint32_t inputs = op_shell_aux_bus_count(1), outputs = op_shell_aux_bus_count(0);
+    if (inputs > 1) return false;
+    if (inputs == 1) {
+        if (!op_shell_aux_bus(1, 0, &bus) || bus.role != OP_AUX_ROLE_SIDECHAIN) return false;
+        *in = bus.bus.channels;
+        if (*in == 0 || *in > kMaxAuxChannels) return false;
+    }
+    for (uint32_t i = 0; i < outputs; ++i) {
+        const Stem* stem = op_shell_aux_bus(0, i, &bus) ? stemForBus(bus.bus) : nullptr;
+        if (!stem || stem->channels > 2) return false;
+        *out += stem->channels;
+    }
+    return *out <= kMaxAuxChannels;
+}
 std::vector<Config> buildConfigs(const OpShellInfo& info) {
     std::vector<Config> list;
+    uint32_t auxIn = 0, auxOut = 0;
+    if (!busListChannels(&auxIn, &auxOut)) return list;
     const auto add = [&](AAX_EStemFormat input, AAX_EStemFormat output, int32_t layout, bool sidechain) {
         for (Config& have : list) {
             if (have.input != input || have.output != output) continue;
@@ -165,6 +187,9 @@ std::vector<Config> buildConfigs(const OpShellInfo& info) {
         mono = mono || (c.input == AAX_eStemFormat_Mono && c.output == AAX_eStemFormat_Mono);
     }
     if (stereo && !mono && op_shell_kind() == OP_KIND_EFFECT) add(AAX_eStemFormat_Mono, AAX_eStemFormat_Mono, -1, false);
+    // The list is the same for every layout, and its layouts report no sidechain of their own.
+    if (auxIn > 0)
+        for (Config& c : list) c.sidechain = true;
     // Plug-in IDs: the ABI's own for mono and stereo, a hash of the stereo ID and the stems for the rest
     // (bit 0x20 set in every byte, as for the others, so no byte is zero).
     for (Config& c : list) {
@@ -352,7 +377,6 @@ bool ProcessState::prepareStems(double rate, AAX_EStemFormat inputStem, AAX_ESte
     Bus nextIn, nextOut;
     nextIn.aax = inStem->channels;
     nextOut.aax = outStem->channels;
-    bool nextSide = false;
     bool nextNoteOnly = false;
     uint32_t createChannels = 2;
     OpLayout layout{};
@@ -374,7 +398,6 @@ bool ProcessState::prepareStems(double rate, AAX_EStemFormat inputStem, AAX_ESte
         } else {
             nextNoteOnly = true;
         }
-        nextSide = layout.sidechain.kind != OP_BUS_ABSENT;
     }
     void* next = op_shell_create(rate, kMaxBlock, createChannels);
     if (!next) return false;
@@ -387,7 +410,9 @@ bool ProcessState::prepareStems(double rate, AAX_EStemFormat inputStem, AAX_ESte
     engine = next;
     in = nextIn;
     out = nextOut;
-    sidechain = nextSide;
+    sidechain = config.sidechain;
+    busList = op_shell_has_bus_list() != 0;
+    busListChannels(&auxIn, &auxOut);
     noteOnly = nextNoteOnly;
     notePorts = op_shell_note_ports();
     channels = out.aax;
@@ -562,6 +587,8 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
             for (uint32_t channel = 0; channel < state.out.aax; ++channel) {
                 if (context->output[channel]) std::fill_n(context->output[channel], frames, 0.f);
             }
+            for (uint32_t c = 0; c < state.auxOut; ++c)
+                if (float* aux = context->output[state.out.aax + c]) std::fill_n(aux, frames, 0.f);
         };
         if (!state.engine || !context->controls || state.out.aax == 0 || state.events.empty()) {
             state.sysexOpen = false;  // this buffer's packets are not read: a SysEx in flight is lost
@@ -697,7 +724,26 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
             args.transport = haveTransport ? &pieceTransport : nullptr;
             // Every piece gets the callback's loop, rate and origin (abiOk() already asked for ABI 15).
             if (haveTransport) op_shell_set_transport_extras(state.engine, &extras);
-            if (!op_shell_process_events(state.engine, &args)) {
+            // The bus list's channels: the mono key on the sidechain's first one, and the auxiliary
+            // outputs after the main ones. A null channel is silent in and thrown away out.
+            const float* auxInPointers[kMaxAuxChannels] = {};
+            float* auxOutPointers[kMaxAuxChannels];
+            OpAux aux{};
+            if (state.busList) {
+                if (sidechain[0]) auxInPointers[0] = sidechain[0] + offset;
+                for (uint32_t c = 0; c < state.auxOut; ++c) { float* ch = context->output[state.out.aax + c]; auxOutPointers[c] = ch ? ch + offset : nullptr; }
+                aux.struct_size = sizeof(OpAux);
+                aux.input_channels = state.auxIn;
+                aux.inputs = auxInPointers;
+                aux.output_channels = state.auxOut;
+                aux.outputs = auxOutPointers;
+            }
+            const bool ran = state.busList ? op_shell_process_aux(state.engine, &args, &aux) : op_shell_process_events(state.engine, &args);
+            // Bypassed: the further outputs have no dry signal and are silent at once, also when the engine refused.
+            if (bypass)
+                for (uint32_t c = 0; c < state.auxOut; ++c)
+                    if (auxOutPointers[c]) std::fill_n(auxOutPointers[c], count, 0.f);
+            if (!ran) {
                 failed = true;
                 // Output that is fully bypassed does not need the engine.
                 if (!bypass || state.mix != 1.f) break;

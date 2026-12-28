@@ -81,7 +81,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `PLUG_CHANNEL_IO "1-1 2-2"` | `supported_layouts() -> &'static [IoConfig]` | One `IoConfig` per configuration. The default is stereo in, stereo out |
 | A sidechain input bus in the channel string | `IoConfig { sidechain: Some(layout), .. }` and `process_buses(io, sidechain, frames)` | One optional sidechain |
 | `NInChansConnected()`, `NOutChansConnected()`, `IsChannelConnected` | `set_layout`, `prepare_layout` | The host picks one layout while the plugin is deactivated |
-| More than one output bus, more than one sidechain | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | CLAP, LV2, VST3 and Audio Unit |
+| More than one output bus, more than one sidechain | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | CLAP, LV2, VST3 and Audio Unit; AAX carries mono and stereo outputs and one sidechain |
 
 ### MIDI
 
@@ -428,6 +428,6 @@ The differences that matter in a port:
 
 - **Power-curve and custom parameter shapes.** `Taper` is linear or logarithmic. A parameter shaped with `ShapePowCurve` keeps its range and plain values, but a host knob travels differently from the old plugin's.
 - **Custom display text.** A parameter prints by its `Unit` and its choice names. A `SetDisplayFunc` that prints something else (note names, a ratio table) has no equivalent.
-- **More than one output bus or sidechain in AAX.** CLAP, LV2, VST3 and the Audio Unit have them through `Plugin::bus_list` ([Several buses](../SURROUND.md#several-buses)); the AAX shell refuses a plugin whose list has a further bus.
+- **More than one sidechain, an aux input, or a further output wider than stereo in AAX.** AAX has none of these, so the shell refuses such a list. It carries mono and stereo further outputs and one sidechain, as mono.
 - **Web view editors.** The editor contract is a frame of pixels.
 - **Keeping the old plugin's saved state outside CLAP.** The identity itself carries over: the VST3 class ids, the Audio Unit codes and the parameter ids are pinned in the plugin (see [Identity pinning](../PORTING.md#identity-pinning); `openplugin-port scan` writes them). The VST3, Audio Unit and AAX shells still accept only state they wrote themselves, so a chunk saved by the old plugin reaches `load_state` only through CLAP; that part is open.

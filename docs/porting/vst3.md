@@ -86,7 +86,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `addAudioInput(..., kAux)`, `data.inputs[1]` | `IoConfig { sidechain: Some(layout), .. }` and `process_buses(io, sidechain, frames)` | One optional sidechain |
 | `SpeakerArr::kMono`, `kStereo`, `k51`, `k71Music`, `k71_4` | `SpeakerLayout::Mono`, `Stereo`, `Surround51`, `Surround71`, `Surround714` | The plugin always sees the SDK's channel order; the shell reorders. Find a channel with `SpeakerLayout::index_of`. See [SURROUND.md](../SURROUND.md) |
 | `addEventInput`, `addEventOutput` | `note_ports() -> NotePorts { input, output }` | |
-| More than one output bus, more than one aux input | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | CLAP, LV2, VST3 and Audio Unit |
+| More than one output bus, more than one aux input | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | CLAP, LV2, VST3 and Audio Unit; AAX carries mono and stereo outputs and one sidechain |
 
 ### MIDI
 
@@ -303,6 +303,6 @@ What moved where:
 - **Reading the old component state in VST3.** The shell accepts only state it wrote itself, so the old plugin's bytes reach `load_state` only through CLAP. Same task.
 - **Custom curves between normalised and plain values.** `Taper` is linear or logarithmic.
 - **Custom value text.** A parameter prints and parses by its `Unit` and its choice names.
-- **More than one output bus or sidechain in AAX.** CLAP, LV2, VST3 and the Audio Unit have them through `Plugin::bus_list` ([Several buses](../SURROUND.md#several-buses)); the AAX shell refuses a plugin whose list has a further bus.
+- **More than one sidechain, an aux input, or a further output wider than stereo in AAX.** AAX has none of these, so the shell refuses such a list. It carries mono and stereo further outputs and one sidechain, as mono.
 - **Data events other than SysEx.** A `kDataEvent` that is not `kMidiSysEx` is not passed on.
 - **Messages between controller and processor.** Use the shared editor state.

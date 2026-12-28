@@ -336,6 +336,6 @@ That holds for a unit whose state was only its parameters. If the old unit added
 - **Custom keys in the class info dictionary.** The old unit's own keys do not reach `load_state` through the Audio Unit shell. Same task.
 - **True parameter ramps.** A ramped event arrives as steps 16 frames apart.
 - **Custom value text.** A parameter prints and parses by its `Unit` and its choice names.
-- **More than one output bus or sidechain in AAX.** CLAP, LV2, VST3 and the Audio Unit have them through `Plugin::bus_list` ([Several buses](../SURROUND.md#several-buses)); the AAX shell refuses a plugin whose list has a further bus.
+- **More than one sidechain, an aux input, or a further output wider than stereo in AAX.** AAX has none of these, so the shell refuses such a list. It carries mono and stereo further outputs and one sidechain, as mono.
 - **MIDI 2 event lists.** MIDI reaches the plugin as MIDI 1.0: messages of up to three bytes, and SysEx through `midi_long`.
 - **Custom properties.** A host or a view cannot read a property the plugin defines; the editor shares state through `Plugin::editor_state`.

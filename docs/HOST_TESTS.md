@@ -135,6 +135,10 @@ Things a run can meet, none of them plugin faults:
 - A session in OneDrive: Cmd+S raised "The disk copy of ... was changed since you last opened or saved it. Do you want to save a copy?", because the sync had touched the file. OK leads to Save As; the copy saved and reopened fine.
 - After the force-quit in run 1, Pro Tools lost settings: at the next launches it reported "Unable to read the I/O settings file", asked for the Playback Engine (set back to Mac Studio Speakers, the device it used before) and asked again about sending usage data to Avid (`UsageAnalytics.pref` was gone; answered No, changeable in Preferences > Operation > Diagnostics).
 
+### Not yet tried in Pro Tools
+
+- Several buses: the auxiliary output stems of a plugin with a bus list (`Drum Outs`), and its sidechain. The `aax_buses_*` proofs run the shell without Pro Tools. To check there: the stems in a track's input menu under "plug-in" with their names, a click on Snare only, an output made inactive, bypass, and save and reopen.
+
 ## Factory presets in REAPER, 28 December 2026
 
 "Example Gain" with its two factory presets, Push (+6 dB, Warm on) and Quiet (-12 dB), in REAPER 7.80 on macOS (arm64), offline renders of a 997 Hz tone.

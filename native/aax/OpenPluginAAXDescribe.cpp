@@ -35,6 +35,18 @@ AAX_Result describe(AAX_IEffectDescriptor& effect, const Config& config, uint32_
     if (notePorts & OP_NOTE_PORT_INPUT) check(component->AddMIDINode(midiInField, AAX_eMIDINodeType_LocalInput, in.c_str(), kAllMidiChannels));
     if (notePorts & OP_NOTE_PORT_OUTPUT) check(component->AddMIDINode(midiOutField, AAX_eMIDINodeType_LocalOutput, out.c_str(), kAllMidiChannels));
     check(component->AddMIDINode(transportField, AAX_eMIDINodeType_Transport, "Transport", kAllMidiChannels));
+    // The bus list's further outputs (ABI 15), mono or stereo (busListChannels). Their buffers come after
+    // the main stem's in the output array, in this order. Avid asks for the width in the name.
+    const uint32_t auxOutputs = op_shell_aux_bus_count(0);
+    for (uint32_t i = 0; i < auxOutputs; ++i) {
+        OpAuxBus bus{};
+        if (!op_shell_aux_bus(0, i, &bus)) return AAX_ERROR_INVALID_ARGUMENT;
+        const bool mono = bus.bus.channels == 1;
+        const std::string name = std::string(bus.name) + (mono ? " (mono)" : " (stereo)");
+        // A host without auxiliary outputs answers with an error and gives no buffers for them.
+        const AAX_Result added = component->AddAuxOutputStem(0, mono ? AAX_eStemFormat_Mono : AAX_eStemFormat_Stereo, name.c_str());
+        if (added != AAX_SUCCESS) return added;
+    }
     // The side-chain field gives the index of the extra (mono) input channel; 0 when none is connected.
     if (config.sidechain) check(component->AddSideChainIn(sideChainField));
     auto* properties = component->NewPropertyMap();
@@ -62,10 +74,8 @@ AAX_Result GetEffectDescriptions(AAX_ICollection* collection) {
     // The library must be at least as new as this shell (ABI 2); a newer one is fine.
     if (!openplugin_aax::abiOk() || !op_shell_info(&info) || info.param_count == 0 || info.param_count > openplugin_aax::kMaxParams)
         return AAX_ERROR_INVALID_ARGUMENT;
-    // A plugin whose bus list (ABI 15) has further buses is refused: this shell describes one
-    // output stem and one mono side chain, and running the plugin without its other buses would
-    // drop them silently (docs/SHELL.md, Several buses).
-    if (op_shell_abi_version() >= 15 && op_shell_aux_bus_count(1) + op_shell_aux_bus_count(0) > 0) return AAX_ERROR_INVALID_ARGUMENT;
+    // Empty also for a bus list (ABI 15) AAX cannot carry: running the plugin without one of its buses
+    // would drop it silently (docs/SHELL.md, Several further buses).
     const auto configs = openplugin_aax::buildConfigs(info);
     if (configs.empty()) return AAX_ERROR_INVALID_ARGUMENT;
     const uint32_t kind = op_shell_kind();
@@ -91,12 +101,16 @@ AAX_Result GetEffectDescriptions(AAX_ICollection* collection) {
         if (!eq && !dynamics) check(effect->AddCategory(AAX_EPlugInCategory_Effect));
     }
     for (const auto& config : configs) check(openplugin_aax::describe(*effect, config, notePorts, info));
+    const bool auxOutputs = op_shell_aux_bus_count(0) > 0;
+    // Not offered on a host that refused an auxiliary output: the plugin would write where no buffer is.
+    if (auxOutputs && error != AAX_SUCCESS) return error;
     // Effect-level properties: the plugin reads AAX_ITransport (through the transport node), and a plugin
-    // fed by MIDI is not offered as multi-mono (its MIDI would reach only the first instance).
+    // fed by MIDI is not offered as multi-mono (its MIDI would reach only the first instance). Nor is one
+    // with auxiliary outputs: Pro Tools has no multi-mono plug-ins with several outputs.
     auto* properties = effect->NewPropertyMap();
     if (!properties) return AAX_ERROR_NULL_OBJECT;
     check(properties->AddProperty(AAX_eProperty_UsesTransport, true));
-    if (notePorts & OP_NOTE_PORT_INPUT) check(properties->AddProperty(AAX_eProperty_Constraint_MultiMonoSupport, false));
+    if ((notePorts & OP_NOTE_PORT_INPUT) || auxOutputs) check(properties->AddProperty(AAX_eProperty_Constraint_MultiMonoSupport, false));
     check(effect->SetProperties(properties));
     check(effect->AddProcPtr(reinterpret_cast<void*>(openplugin_aax::createParameters), kAAX_ProcPtrID_Create_EffectParameters));
     check(effect->AddProcPtr(reinterpret_cast<void*>(openplugin_aax::createGUI), kAAX_ProcPtrID_Create_EffectGUI));

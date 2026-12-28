@@ -36,8 +36,12 @@ typedef struct StubSeen {
 void op_stub_configure(uint32_t kind, uint32_t ports, uint32_t layoutCount, const OpLayout* layouts);
 // The version op_shell_abi_version reports (default OP_SHELL_ABI).
 void op_stub_set_abi(uint32_t version);
-// Further outputs the stand-in's bus list reports (ABI 15; default 0, no list).
+// Further outputs without a width, which no shell can carry (ABI 15; default 0, no list).
 void op_stub_set_aux_buses(uint32_t n);
+// A whole bus list; 0 and 0 for none. op_shell_process_aux then runs the plugin as without a list,
+// adds (c + 1) * each given further input channel c to output 0, and writes 10 * (c + 1) on each
+// further output channel c. It refuses channel counts that are not the list's.
+void op_stub_set_bus_list(const OpAuxBus* inputs, uint32_t inputCount, const OpAuxBus* outputs, uint32_t outputCount);
 // Output = input * gain + 100 * (canonical channel + 1) when on: shows which canonical channel each AAX channel reached.
 void op_stub_tag(uint32_t on);
 // OpShellInfo.category (default "Fx").

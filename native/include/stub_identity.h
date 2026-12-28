@@ -58,8 +58,9 @@ uint32_t op_shell_foreign_kinds(void) { return 0; }
 // ABI 15: no stand-in has a bus list, unless a proof asks for `n` further outputs with
 // op_stub_set_aux_buses(n) to see a shell refuse them (they have no info and no audio).
 // op_stub_aux_calls() counts the calls of the four functions: a shell makes none to a
-// library that reports an ABI below 15. A stand-in with a list of its own defines OP_STUB_OWN_AUX.
-#ifndef OP_STUB_OWN_AUX
+// library that reports an ABI below 15.
+// A stand-in with a bus list of its own defines OP_STUB_OWN_BUSES and all of these but the counter.
+#ifndef OP_STUB_OWN_BUSES
 static uint32_t gStubAuxOutputs = 0, gStubAuxCalls = 0;
 extern "C" void op_stub_set_aux_buses(uint32_t n) { gStubAuxOutputs = n; }
 extern "C" uint32_t op_stub_aux_calls(void) { return gStubAuxCalls; }
