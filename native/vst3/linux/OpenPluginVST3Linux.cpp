@@ -10,7 +10,8 @@
 //     parent (op_editor_x11.h).
 //   - Sizes: a Linux host speaks pixels, the editor points. The shell's size calls
 //     go through native/vst3/win/editor_pixels.h, which converts at the view's
-//     scale (the display's Xft.dpi over 96; the host does not set it).
+//     scale: the host's (IPlugViewContentScaleSupport) or, when it gives none, the
+//     display's (op_editor_display_scale).
 //   - The event loop: the view's X connection is run by the host's loop. The view
 //     below registers a timer and the connection's descriptor with the host's
 //     Linux::IRunLoop (from its IPlugFrame) and pumps the view on both. A host
@@ -27,6 +28,8 @@
 //     ModuleExit); native/vst3/linux/vst3.cmake adds it.
 #include "op_shell.h"
 #include "pluginterfaces/gui/iplugview.h"
+#include "pluginterfaces/gui/iplugviewcontentscalesupport.h"
+#include <algorithm>
 
 // iplugview.h is included above, so this renames only the shell's use of the name.
 #define kPlatformTypeNSView kPlatformTypeX11EmbedWindowID
@@ -53,8 +56,8 @@
 
 #if OP_HAS_EDITOR
 namespace openplugin_vst {
-// The shell's view, driven from the host's run loop.
-class LinuxEditorView final : public EditorView, public Linux::ITimerHandler, public Linux::IEventHandler {
+// The shell's view, driven from the host's run loop and taking its scale from the host.
+class LinuxEditorView final : public EditorView, public Linux::ITimerHandler, public Linux::IEventHandler, public IPlugViewContentScaleSupport {
 public:
     explicit LinuxEditorView(Controller* controller) : EditorView(controller) {}
     ~LinuxEditorView() override { stopDriving(); }
@@ -111,12 +114,37 @@ public:
         return result;
     }
 
+    // Pixels per point from the host, before or after the view is attached. An open
+    // editor's window has the new size at once, and the frame is asked for it.
+    tresult PLUGIN_API setContentScaleFactor(ScaleFactor factor) SMTG_OVERRIDE {
+        void* editor = ownEditor();
+        // Without an editor this asks whether one would take the scale.
+        if (!op_editor_set_scale(editor, factor)) return kResultFalse;
+        // In the range the view draws at (openplugin-dri/src/x11/scale.rs), so that the
+        // size told before the editor opens is the one it opens at.
+        ::openplugin_vst_win::editor_set_host_scale(std::clamp(factor, 1.0f, 3.0f));
+        if (editor) {
+            followSize();
+            return kResultTrue;
+        }
+        uint32_t width = 0;
+        uint32_t height = 0;
+        op_editor_size(&width, &height);
+        rect = ViewRect(rect.left, rect.top, rect.left + static_cast<int32>(width), rect.top + static_cast<int32>(height));
+        if (!op_editor_size_range(&minW_, &minH_, &maxW_, &maxH_, &aspectW_, &aspectH_)) {
+            minW_ = maxW_ = width;
+            minH_ = maxH_ = height;
+        }
+        return kResultTrue;
+    }
+
     void PLUGIN_API onTimer() SMTG_OVERRIDE { pump(); }
     void PLUGIN_API onFDIsSet(Linux::FileDescriptor) SMTG_OVERRIDE { pump(); }
 
     tresult PLUGIN_API queryInterface(const TUID iid, void** obj) SMTG_OVERRIDE {
         QUERY_INTERFACE(iid, obj, Linux::ITimerHandler::iid, Linux::ITimerHandler)
         QUERY_INTERFACE(iid, obj, Linux::IEventHandler::iid, Linux::IEventHandler)
+        QUERY_INTERFACE(iid, obj, IPlugViewContentScaleSupport::iid, IPlugViewContentScaleSupport)
         return EditorView::queryInterface(iid, obj);
     }
     uint32 PLUGIN_API addRef() SMTG_OVERRIDE { return EditorView::addRef(); }

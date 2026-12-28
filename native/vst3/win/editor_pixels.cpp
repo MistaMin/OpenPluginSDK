@@ -55,8 +55,9 @@ double systemScale() {
     const UINT dpi = GetDpiForSystem();
     return dpi ? static_cast<double>(dpi) / 96.0 : 1.0;
 #else
-    // Asked once: it opens a connection to the X server.
-    static const double display = op_editor_display_scale();
+    // Asked every time, as every view does: a remembered scale would open the next editor
+    // at the wrong size after the display's changed.
+    const double display = op_editor_display_scale();
     return display > 0.0 ? display : 1.0;
 #endif
 }
