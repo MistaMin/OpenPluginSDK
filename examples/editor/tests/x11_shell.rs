@@ -240,7 +240,8 @@ mod linux {
             host.sync();
             assert_eq!(host.children(host.parent), vec![view]);
             assert_eq!(host.size(view), Some((px(WIDTH), px(HEIGHT))));
-            assert!(host.viewable(view));
+            // The view maps and destroys its window on its own connection: the server may get to it after the host's requests.
+            until("the window to be on screen", editor, || host.viewable(view));
             assert_eq!(op_editor_get_size(editor, &mut w, &mut h), 1);
             assert_eq!((w, h), (WIDTH, HEIGHT));
 
@@ -266,8 +267,7 @@ mod linux {
             assert_eq!((w, h), MAX_SIZE);
 
             op_editor_destroy(editor);
-            host.sync();
-            assert!(host.children(host.parent).is_empty(), "the window goes with the editor");
+            until("the window to go with the editor", std::ptr::null_mut(), || host.children(host.parent).is_empty());
         }
         let _ = host.conn.destroy_window(host.parent).unwrap().check();
         println!("x11 shell: 1 passed");

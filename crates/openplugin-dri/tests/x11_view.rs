@@ -893,6 +893,11 @@ fn run_window_opens_titles_and_closes() {
     conn.flush().unwrap();
     assert_eq!(result.recv_timeout(DEADLINE), Ok(0), "run_window returns 0 when its window is closed");
     thread.join().unwrap();
-    conn.get_input_focus().unwrap().reply().unwrap();
-    assert!(conn.get_geometry(window).unwrap().reply().is_err(), "the window is destroyed");
+    // By its title: the server may handle the other connection's last requests after this one's,
+    // and then give the window's id to another test's view.
+    let start = Instant::now();
+    while find_titled(&conn, root, &title).is_some() {
+        assert!(start.elapsed() < DEADLINE, "timed out waiting for the window to be destroyed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
