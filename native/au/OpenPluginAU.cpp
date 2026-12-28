@@ -9,7 +9,8 @@
 //     SDK's canonical order (au_layout.h);
 //   - MIDI and scheduled parameters: sample-offset events;
 //   - transport: from HostCallbackInfo;
-//   - sidechain: the input element after the main one.
+//   - sidechain: the input element after the main one;
+//   - a bus list (ABI 15): an input or output element per further bus, after the main one.
 // and the plugin's MIDI output goes to kAudioUnitProperty_MIDIOutputCallback.
 // The host's name for the track (kAudioUnitProperty_ContextName) goes to
 // op_shell_set_track_info on the main thread, and to the view.
@@ -269,6 +270,13 @@ struct Plan {
     uint8_t scPerm[OP_MAX_CHANNELS] = {};
 };
 
+// One further bus of the plugin's bus list (ABI 15): an element after the main one of its scope.
+struct AuxBus {
+    OpAuxBus info{};
+    // perm[j]: the canonical index of the host's channel j, decided at Initialize.
+    uint8_t perm[OP_MAX_CHANNELS] = {};
+};
+
 // Ramps are cut into steps this long (frames). A step is a parameter event at its offset.
 constexpr uint32_t kRampStep = 16;
 
@@ -283,14 +291,13 @@ public:
         // library of ABI 13 still runs with no preset list (docs/SHELL.md, Versioning).
         // ABI 15's long MIDI calls are made only when op_shell_abi_version() >= 15.
         abiOk_ = op_shell_abi_version() >= 13 && op_shell_info(&info) && info.abi >= 13;
-        // A plugin whose bus list (ABI 15) has further buses is refused: this shell has one
-        // output element and at most one sidechain element, and running the plugin without
-        // its other buses would drop them silently (docs/SHELL.md, Several buses).
-        if (abiOk_ && op_shell_abi_version() >= 15 && op_shell_aux_bus_count(1) + op_shell_aux_bus_count(0) > 0) abiOk_ = false;
+        // A bus list with a bus an Audio Unit cannot express is refused at Initialize: running
+        // the plugin without that bus would drop it silently (docs/SHELL.md, Several further buses).
+        if (abiOk_ && op_shell_abi_version() >= 15 && !loadAux()) abiOk_ = false;
 #if !OP_HAS_ARA
         // ABI 15: Float64 streams only for a plugin that processes doubles itself. Not in an ARA
-        // build: the ARA renderer reads float.
-        wideOk_ = abiOk_ && op_shell_abi_version() >= 15 && op_shell_supports_f64() != 0;
+        // build: the ARA renderer reads float. Nor with a bus list: op_shell_process_aux is float.
+        wideOk_ = abiOk_ && !hasList_ && op_shell_abi_version() >= 15 && op_shell_supports_f64() != 0;
 #endif
         if (abiOk_) {
             params_.resize(info.param_count);
@@ -378,6 +385,7 @@ public:
         const bool scElement = hasMainIn_ && hasSidechain_;
         this->Inputs().SetNumberOfElements(hasMainIn_ ? (scElement ? 2 : 1) : 0);
         if (scElement) this->Input(scIndex_).SetName(CFSTR("Sidechain"));
+        if (abiOk_ && hasList_) makeAuxElements();
         if (abiOk_) startPolling();
 #if OP_HAS_EDITOR
         std::lock_guard<std::mutex> lock(gLiveLock);
@@ -616,7 +624,9 @@ public:
     bool StreamFormatWritable(AudioUnitScope, AudioUnitElement) override { return !this->IsInitialized(); }
     // The SDK takes native Float32 only. A plugin that opted in (wideOk_) also takes native
     // packed Float64, non-interleaved (or one channel); the default format stays Float32.
+    // An element of the bus list has the listed width and no other.
     bool ValidFormat(AudioUnitScope scope, AudioUnitElement element, const AudioStreamBasicDescription& format) override {
+        if (const AuxBus* aux = auxAt(scope, element); aux && format.mChannelsPerFrame != aux->info.bus.channels) return false;
         const UInt32 planar = static_cast<UInt32>(kAudioFormatFlagIsNonInterleaved);
         if (wideOk_ && format.mFormatID == kAudioFormatLinearPCM && format.mBitsPerChannel == 64 && format.mFramesPerPacket == 1 &&
             (format.mFormatFlags & ~planar) == static_cast<UInt32>(kAudioFormatFlagsNativeFloatPacked) &&
@@ -624,6 +634,24 @@ public:
             format.mBytesPerPacket == sizeof(double))
             return true;
         return Base::ValidFormat(scope, element, format);
+    }
+    // The elements of a bus list follow the main output's sample rate, so a host that uses the
+    // main buses alone need not know of them. One the host sets apart afterwards is refused at
+    // Initialize, as for the main buses.
+    OSStatus ChangeStreamFormat(AudioUnitScope scope, AudioUnitElement element, const AudioStreamBasicDescription& before, const AudioStreamBasicDescription& now) override {
+        const OSStatus status = Base::ChangeStreamFormat(scope, element, before, now);
+        if (status != noErr || !hasList_ || scope == kAudioUnitScope_Input || element != 0) return status;
+        for (AudioUnitScope side : {kAudioUnitScope_Input, kAudioUnitScope_Output}) {
+            const UInt32 count = this->GetScope(side).GetNumberOfElements();
+            for (AudioUnitElement e = 0; e < count; ++e) {
+                if (!auxAt(side, e) || (side == kAudioUnitScope_Input && this->Input(e).HasConnection())) continue;
+                const AudioStreamBasicDescription old = this->IOElement(side, e).GetStreamFormat();
+                AudioStreamBasicDescription format = old;
+                format.mSampleRate = now.mSampleRate;
+                Base::ChangeStreamFormat(side, e, old, format);
+            }
+        }
+        return noErr;
     }
     // A sidechain is one more input element: element 1 of an effect, element 0 of an instrument.
     bool BusCountWritable(AudioUnitScope scope) override { return scope == kAudioUnitScope_Input && hasSidechain_; }
@@ -639,6 +667,7 @@ public:
     // The plugin buses an element can be: those of its layouts with as many channels as the element has.
     std::vector<const OpBus*> busesFor(AudioUnitScope scope, AudioUnitElement element) {
         std::vector<const OpBus*> buses;
+        if (const AuxBus* aux = auxAt(scope, element)) return {&aux->info.bus};
         uint32_t channels = 0;
         enum { kIn, kOut, kSc } which;
         if (scope == kAudioUnitScope_Output && element == 0) {
@@ -706,7 +735,7 @@ public:
             return status;
         }
         Plan plan;
-        if (!makePlan(plan)) {
+        if (!makePlan(plan) || !planAux()) {
             lastError_.store(kAudioUnitErr_FormatNotSupported, std::memory_order_relaxed);
             return kAudioUnitErr_FormatNotSupported;
         }
@@ -768,6 +797,10 @@ public:
         }
         mix_ = bypass_.load(std::memory_order_relaxed) ? 0.0f : 1.0f;
         mixStep_ = static_cast<float>(1.0 / std::max(1.0, kCrossfadeSeconds * rate));
+        // One cycle's result for every output element, main first (see RenderBus).
+        cycleStride_ = this->GetMaxFramesPerSlice();
+        cycleFrames_ = 0;
+        if (hasList_) cycle_.assign((plan.outChannels + auxOutPtr_.size()) * cycleStride_, 0.0f);
         rate_ = rate;
         touched_.assign(params_.size(), 0);
         lastOffset_.assign(params_.size(), 0);
@@ -1174,6 +1207,31 @@ public:
 #pragma clang diagnostic pop
 
     // ---- render ------------------------------------------------------------------------
+    // The host pulls each output element with a call of its own, in any order, and may leave some
+    // out. With a bus list the first call of a time stamp runs the plugin once, into cycle_, and
+    // every call copies its element from there; a second call for an element gets the same audio.
+    // Reset and Uninitialize forget the time stamp, as for any Audio Unit.
+    OSStatus RenderBus(AudioUnitRenderActionFlags& flags, const AudioTimeStamp& time, UInt32 element, UInt32 frames) AUSDK_RTSAFE override {
+        if (!hasList_) return Base::RenderBus(flags, time, element, frames);
+        if (this->NeedsToRender(time)) {
+            cycleFrames_ = frames;
+            cycleStatus_ = Render(flags, time, frames);
+        }
+        if (cycleStatus_ != noErr) return cycleStatus_;
+        // More frames than the cycle was rendered with: they do not exist.
+        if (frames > cycleFrames_) return kAudioUnitErr_TooManyFramesToProcess;
+        size_t from = element == 0 ? 0 : plan_.outChannels;
+        for (UInt32 b = 1; b < element; ++b) from += auxOut_[b - 1].info.bus.channels;
+        const uint32_t channels = element == 0 ? plan_.outChannels : auxOut_[element - 1].info.bus.channels;
+        const AudioBufferList& out = this->Output(element).GetBufferList();
+        if (out.mNumberBuffers != channels) return kAudioUnitErr_FormatNotSupported;
+        for (uint32_t j = 0; j < channels; ++j) {
+            if (!out.mBuffers[j].mData) return kAudio_ParamError;
+            std::memcpy(out.mBuffers[j].mData, cycle_.data() + (from + j) * cycleStride_, frames * sizeof(float));
+        }
+        flags &= ~kAudioUnitRenderAction_OutputIsSilence;
+        return noErr;
+    }
     OSStatus Render(AudioUnitRenderActionFlags& flags, const AudioTimeStamp& time, UInt32 frames) AUSDK_RTSAFE override {
         const OSStatus status = render(flags, time, frames);
         // A host renders silence for a failed block and says nothing. Keep the
@@ -1194,6 +1252,97 @@ public:
 
 private:
     static constexpr size_t kMidiPacketBytes = 32768;
+
+    // ---- the bus list (ABI 15) ------------------------------------------------------------
+    // Reads the list. False when an Audio Unit cannot carry it: a bus the library does not
+    // describe, or a speaker set that no channel layout tag names (au_layout.h). The list is the
+    // same for every layout, so such a bus cannot be left out.
+    bool loadAux() {
+        hasList_ = op_shell_has_bus_list() != 0;
+        if (!hasList_) return true;
+        for (uint32_t input = 0; input < 2; ++input) {
+            std::vector<AuxBus>& buses = input ? auxIn_ : auxOut_;
+            const uint32_t count = op_shell_aux_bus_count(input);
+            size_t channels = 0;
+            for (uint32_t i = 0; i < count; ++i) {
+                AuxBus bus;
+                if (!op_shell_aux_bus(input, i, &bus.info) || bus.info.bus.channels == 0 || !opau::planBus(bus.info.bus, nullptr, bus.info.bus.channels, bus.perm)) {
+                    auxIn_.clear();
+                    auxOut_.clear();
+                    return false;
+                }
+                channels += bus.info.bus.channels;
+                buses.push_back(bus);
+            }
+            if (input) auxInPtr_.assign(channels, nullptr);
+            else auxOutPtr_.assign(channels, nullptr);
+        }
+        return true;
+    }
+    // The further bus an element carries, or null for a main bus or an element that is not listed.
+    AuxBus* auxAt(AudioUnitScope scope, AudioUnitElement element) {
+        if (scope != kAudioUnitScope_Input && scope != kAudioUnitScope_Output) return nullptr;
+        std::vector<AuxBus>& buses = scope == kAudioUnitScope_Input ? auxIn_ : auxOut_;
+        const UInt32 first = scope == kAudioUnitScope_Input && !hasMainIn_ ? 0 : 1;
+        return element >= first && element - first < buses.size() ? &buses[element - first] : nullptr;
+    }
+    // An element per bus from the start, with the bus's name and width. Their number is fixed.
+    void makeAuxElements() {
+        this->Inputs().SetNumberOfElements((hasMainIn_ ? 1 : 0) + static_cast<UInt32>(auxIn_.size()));
+        this->Outputs().SetNumberOfElements(1 + static_cast<UInt32>(auxOut_.size()));
+        for (AudioUnitScope scope : {kAudioUnitScope_Input, kAudioUnitScope_Output}) {
+            const UInt32 count = this->GetScope(scope).GetNumberOfElements();
+            for (AudioUnitElement e = 0; e < count; ++e) {
+                const AuxBus* bus = auxAt(scope, e);
+                if (!bus) continue;
+                ausdk::AUIOElement& element = this->IOElement(scope, e);
+                AudioStreamBasicDescription format = element.GetStreamFormat();
+                format.mChannelsPerFrame = bus->info.bus.channels;
+                element.SetStreamFormat(format);
+                const char* text = bus->info.name;
+                CFStringRef name = CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8*>(text), static_cast<CFIndex>(strnlen(text, sizeof(bus->info.name))), kCFStringEncodingUTF8, false);
+                if (!name) continue;
+                element.SetName(name);
+                CFRelease(name);
+            }
+        }
+    }
+    // Each further bus at the unit's rate, with the channel order the host set. The widths are
+    // the listed ones already (ValidFormat).
+    bool planAux() {
+        const double rate = this->Output(0).GetStreamFormat().mSampleRate;
+        for (AudioUnitScope scope : {kAudioUnitScope_Input, kAudioUnitScope_Output}) {
+            const UInt32 count = this->GetScope(scope).GetNumberOfElements();
+            for (AudioUnitElement e = 0; e < count; ++e) {
+                AuxBus* bus = auxAt(scope, e);
+                if (!bus) continue;
+                if (this->IOElement(scope, e).GetStreamFormat().mSampleRate != rate) return false;
+                std::vector<uint8_t> host;
+                const bool have = readLayout(scope, e, host);
+                if (!opau::planBus(bus->info.bus, have ? reinterpret_cast<const AudioChannelLayout*>(host.data()) : nullptr, bus->info.bus.channels, bus->perm)) return false;
+            }
+        }
+        return true;
+    }
+    // The channels of a cycle, in the SDK's order: every further input pulled (null, which reads
+    // as silence, for one without a source or whose source fails), every further output in cycle_.
+    void pullAux(AudioUnitRenderActionFlags& flags, const AudioTimeStamp& time, UInt32 frames) {
+        size_t at = 0;
+        for (size_t b = 0; b < auxIn_.size(); ++b) {
+            const uint32_t channels = auxIn_[b].info.bus.channels;
+            const auto element = static_cast<AudioUnitElement>(b + (hasMainIn_ ? 1 : 0));
+            auto& input = this->Input(element);
+            const AudioBufferList* list = input.IsActive() && input.PullInput(flags, time, element, frames) == noErr ? &input.GetBufferList() : nullptr;
+            if (list && list->mNumberBuffers != channels) list = nullptr;
+            for (uint32_t j = 0; j < channels; ++j) auxInPtr_[at + auxIn_[b].perm[j]] = list ? static_cast<const float*>(list->mBuffers[j].mData) : nullptr;
+            at += channels;
+        }
+        at = 0;
+        for (const AuxBus& bus : auxOut_) {
+            for (uint32_t j = 0; j < bus.info.bus.channels; ++j) auxOutPtr_[at + bus.perm[j]] = cycle_.data() + (plan_.outChannels + at + j) * cycleStride_;
+            at += bus.info.bus.channels;
+        }
+    }
 
     // Picks the plugin layout for the stream formats and layouts the host set, and the
     // channel permutations that go with it. The first layout whose buses fit wins.
@@ -1475,12 +1624,19 @@ private:
             auto& sidechain = this->Input(scIndex_);
             if (sidechain.IsActive() && sidechain.PullInput(flags, time, scIndex_, frames) == noErr) scList = &sidechain.GetBufferList();
         }
-        AudioBufferList& outList = this->Output(0).GetBufferList();
+        // With a bus list the outputs are cycle_: the host may be asking for another element, and
+        // then the main output has no buffer.
+        AudioBufferList* outList = hasList_ ? nullptr : &this->Output(0).GetBufferList();
         const uint32_t nIn = plan_.inChannels, nOut = plan_.outChannels, nSc = scList ? plan_.scChannels : 0;
-        if (outList.mNumberBuffers != nOut || (inList && inList->mNumberBuffers != nIn) || (scList && scList->mNumberBuffers != nSc)) return kAudioUnitErr_FormatNotSupported;
-        for (uint32_t j = 0; j < nOut; ++j) if (!outList.mBuffers[j].mData) return kAudio_ParamError;
+        if ((outList && outList->mNumberBuffers != nOut) || (inList && inList->mNumberBuffers != nIn) || (scList && scList->mNumberBuffers != nSc)) return kAudioUnitErr_FormatNotSupported;
+        void* outData[OP_MAX_CHANNELS];
+        for (uint32_t j = 0; j < nOut; ++j) {
+            outData[j] = outList ? outList->mBuffers[j].mData : cycle_.data() + j * cycleStride_;
+            if (!outData[j]) return kAudio_ParamError;
+        }
         for (uint32_t j = 0; j < nIn; ++j) if (!inList->mBuffers[j].mData) return kAudio_ParamError;
         for (uint32_t j = 0; j < nSc; ++j) if (!scList->mBuffers[j].mData) return kAudio_ParamError;
+        if (hasList_) pullAux(flags, time, frames);
 
         // Events: what waited since the last render. Every parameter takes the unit's value now; a
         // parameter with an event changes again at the event, and ends the render on its last one.
@@ -1531,7 +1687,7 @@ private:
                 canIn[plan_.inPerm[j]] = hostIn[j];
             }
             for (uint32_t j = 0; j < nOut; ++j) {
-                hostOut[j] = wide_ ? nullptr : static_cast<float*>(outList.mBuffers[j].mData) + base;
+                hostOut[j] = wide_ ? nullptr : static_cast<float*>(outData[j]) + base;
                 canOut[plan_.outPerm[j]] = hostOut[j];
             }
             for (uint32_t j = 0; j < nSc; ++j) canSc[plan_.scPerm[j]] = wide_ ? nullptr : static_cast<const float*>(scList->mBuffers[j].mData) + base;
@@ -1543,7 +1699,7 @@ private:
             const double* canSc64[OP_MAX_CHANNELS];
             if (wide_) {
                 for (uint32_t j = 0; j < nIn; ++j) canIn64[plan_.inPerm[j]] = hostIn64[j] = static_cast<const double*>(inList->mBuffers[j].mData) + base;
-                for (uint32_t j = 0; j < nOut; ++j) canOut64[plan_.outPerm[j]] = hostOut64[j] = static_cast<double*>(outList.mBuffers[j].mData) + base;
+                for (uint32_t j = 0; j < nOut; ++j) canOut64[plan_.outPerm[j]] = hostOut64[j] = static_cast<double*>(outData[j]) + base;
                 for (uint32_t j = 0; j < nSc; ++j) canSc64[plan_.scPerm[j]] = static_cast<const double*>(scList->mBuffers[j].mData) + base;
             }
 
@@ -1607,7 +1763,21 @@ private:
             wide.event_count = args.event_count;
             wide.events = args.events;
             wide.transport = args.transport;
-            if (wide_ ? !op_shell_process_events_f64(engine_, &wide) : !op_shell_process_events(engine_, &args)) return kAudioUnitErr_FailedInitialization;
+            if (hasList_) {
+                OpAux aux{};
+                aux.struct_size = sizeof(OpAux);
+                aux.input_channels = static_cast<uint32_t>(auxInPtr_.size());
+                aux.inputs = auxInPtr_.data();
+                aux.output_channels = static_cast<uint32_t>(auxOutPtr_.size());
+                aux.outputs = auxOutPtr_.data();
+                if (!op_shell_process_aux(engine_, &args, &aux)) return kAudioUnitErr_FailedInitialization;
+                // Bypassed: the main output fades to the dry signal; the further outputs have
+                // none and are silent at once, as in the VST3 shell.
+                if (target == 0.0f) for (float* out : auxOutPtr_) std::memset(out, 0, count * sizeof(float));
+                // On to the next piece.
+                for (const float*& in : auxInPtr_) if (in) in += count;
+                for (float*& out : auxOutPtr_) out += count;
+            } else if (wide_ ? !op_shell_process_events_f64(engine_, &wide) : !op_shell_process_events(engine_, &args)) return kAudioUnitErr_FailedInitialization;
             if (!settledWet && wide_) crossfade(nOut, target, hostOut64, count);
             else if (!settledWet) crossfade(nOut, target, hostOut, count);
             if (hasMidiOut_) sendMidi(time, base);
@@ -1887,6 +2057,17 @@ private:
     bool supportsMpe_ = false;
     bool hasSidechain_ = false;
     UInt32 scIndex_ = 1;
+    // The bus list (ABI 15). hasList_: it has a list, also an empty one. The channel pointers of one cycle, and
+    // the cycle's outputs: channel c of the main output, then of each further one, in the host's
+    // order, from c * cycleStride_ on. Sized at Initialize.
+    bool hasList_ = false;
+    std::vector<AuxBus> auxIn_, auxOut_;
+    std::vector<const float*> auxInPtr_;
+    std::vector<float*> auxOutPtr_;
+    std::vector<float> cycle_;
+    size_t cycleStride_ = 0;
+    UInt32 cycleFrames_ = 0;
+    OSStatus cycleStatus_ = noErr;
     std::vector<OpLayout> layouts_;
     std::vector<AUChannelInfo> channelInfo_;
     Plan plan_;

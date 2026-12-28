@@ -781,10 +781,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       # au_roles_proof links Role Tags (examples/role_tags) and au_mpe_proof Expression
       # Synth (examples/expression_synth), found next to the example; au_identity_proof
-      # links the four builds of Pinned (examples/pinned/builds).
-      - name: Build the example plugin, Role Tags, Expression Synth, Pinned and Session Data as static libraries
+      # links the four builds of Pinned (examples/pinned/builds). au_buses_proof loads Drum Outs
+      # and Two Keys (examples/aux_outputs, examples/two_sidechains) and Gain (examples/gain).
+      - name: Build the example plugin, Role Tags, Expression Synth, Pinned, Session Data and the buses examples as static libraries
         working-directory: OpenPluginSDK
-        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-pinned-a -p example-pinned-b -p example-pinned-plain-a -p example-pinned-plain-b -p example-session-data -p example-foreign-state
+        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-pinned-a -p example-pinned-b -p example-pinned-plain-a -p example-pinned-plain-b -p example-session-data -p example-foreign-state -p example-aux-outputs -p example-two-sidechains -p example-gain
       - name: Configure the Audio Unit shell only
         working-directory: OpenPluginSDK
         run: >

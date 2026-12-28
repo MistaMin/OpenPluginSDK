@@ -8,7 +8,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 
 - The plugin becomes one `struct` that implements `Plugin`. The SDK's Audio Unit shell (`native/au`, [SHELL.md](../SHELL.md)) is the component a host loads. It is a version 2 unit built on the AudioUnitSDK base classes; there is no version 3 app extension.
 - The same code also exports CLAP, LV2, VST3 and AAX, and runs on Windows and Linux in the formats those systems have.
-- Scopes and elements go away. Parameters are global, a plugin has one main input, one main output and at most one sidechain, and audio is processed in place.
+- Scopes and elements go away. Parameters are global, a plugin has one main input, one main output and at most one sidechain (more with `Plugin::bus_list`), and audio is processed in place.
 - Times are in samples, not seconds: latency and tail are sample counts.
 - The Audio Unit is the shell format where the old identity carries over today: the type follows from the plugin's kind, and the subtype and manufacturer codes are build options. Keep them, and keep the parameters in the old order.
 
@@ -81,7 +81,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | Input element 1 used as a sidechain | A second input bus in `inputBusses` | `IoConfig { sidechain: Some(layout), .. }` and `process_buses(io, sidechain, frames)` | One optional sidechain |
 | `kAudioUnitProperty_SupportedChannelLayoutTags`, `AudioChannelLayout` | `supportedChannelLayoutTags` on the bus | `SpeakerLayout::Surround51` and the others | The plugin always sees the SDK's channel order; the shell reorders by role. Find a channel with `SpeakerLayout::index_of`. See [SURROUND.md](../SURROUND.md) |
 | `kAudioUnitProperty_InPlaceProcessing` | `canProcessInPlace` | Always in place | |
-| More than one output element | More than one output bus | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | Not in the Audio Unit shell yet: see the list at the end |
+| More than one output element | More than one output bus | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | One element per further bus after the main one, named after the bus, at the listed width only |
 
 ### MIDI
 
@@ -336,6 +336,6 @@ That holds for a unit whose state was only its parameters. If the old unit added
 - **Custom keys in the class info dictionary.** The old unit's own keys do not reach `load_state` through the Audio Unit shell. Same task.
 - **True parameter ramps.** A ramped event arrives as steps 16 frames apart.
 - **Custom value text.** A parameter prints and parses by its `Unit` and its choice names.
-- **More than one output element, or more than one sidechain, in the Audio Unit itself.** A plugin lists them with `Plugin::bus_list` and gets them in CLAP, LV2 and VST3 ([Several buses](../SURROUND.md#several-buses)); the Audio Unit and AAX shells refuse a plugin whose list has a further bus.
+- **More than one output bus or sidechain in AAX.** CLAP, LV2, VST3 and the Audio Unit have them through `Plugin::bus_list` ([Several buses](../SURROUND.md#several-buses)); the AAX shell refuses a plugin whose list has a further bus.
 - **MIDI 2 event lists.** MIDI reaches the plugin as MIDI 1.0: messages of up to three bytes, and SysEx through `midi_long`.
 - **Custom properties.** A host or a view cannot read a property the plugin defines; the editor shares state through `Plugin::editor_state`.

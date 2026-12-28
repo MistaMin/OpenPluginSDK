@@ -58,7 +58,8 @@ uint32_t op_shell_foreign_kinds(void) { return 0; }
 // ABI 15: no stand-in has a bus list, unless a proof asks for `n` further outputs with
 // op_stub_set_aux_buses(n) to see a shell refuse them (they have no info and no audio).
 // op_stub_aux_calls() counts the calls of the four functions: a shell makes none to a
-// library that reports an ABI below 15.
+// library that reports an ABI below 15. A stand-in with a list of its own defines OP_STUB_OWN_AUX.
+#ifndef OP_STUB_OWN_AUX
 static uint32_t gStubAuxOutputs = 0, gStubAuxCalls = 0;
 extern "C" void op_stub_set_aux_buses(uint32_t n) { gStubAuxOutputs = n; }
 extern "C" uint32_t op_stub_aux_calls(void) { return gStubAuxCalls; }
@@ -66,6 +67,7 @@ uint32_t op_shell_has_bus_list(void) { return ++gStubAuxCalls, gStubAuxOutputs >
 uint32_t op_shell_aux_bus_count(uint32_t input) { return ++gStubAuxCalls, input ? 0 : gStubAuxOutputs; }
 uint32_t op_shell_aux_bus(uint32_t, uint32_t, OpAuxBus*) { return ++gStubAuxCalls, 0; }
 uint32_t op_shell_process_aux(void*, const OpProcess*, const OpAux*) { return ++gStubAuxCalls, 0; }
+#endif
 // A stand-in with presets defines OP_STUB_OWN_PRESETS and these four itself.
 #ifndef OP_STUB_OWN_PRESETS
 extern "C" {

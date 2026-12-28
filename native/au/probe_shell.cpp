@@ -13,11 +13,18 @@
 // Mode 1: out[c] = 0.01 * (role of output channel c + 1), the CLAP surround id of the channel in
 //   the selected layout, so the proof sees which role each canonical index carries.
 // Notes are echoed to the MIDI output an octave up, and raw MIDI as it came, at their offsets.
+// OP_PROBE_BUSES=1 (the buses proof, buses_host.cpp): a bus list with a 5.1 input "Key" and a 5.1
+// output "Stems", no sidechain in the layouts, and a reported latency of 8 samples.
+//     stems[c] = 0.01 * (role of c + 1) + key[c]
 // Everything the plugin saw is in the ProbeReport (probe.h).
 #include "op_shell.h"
 #include "../vst3/stub_session.h"
 #include "probe.h"
 #define OP_STUB_OWN_EXTRAS 1
+#if OP_PROBE_BUSES
+#define OP_STUB_OWN_AUX 1
+#define OP_STUB_OWN_F64 1
+#endif
 #include "stub_identity.h"
 #include "stub_long_midi.h"
 #include <atomic>
@@ -71,7 +78,9 @@ const LayoutDef* layouts(uint32_t& count) {
 #else
 const LayoutDef* layouts(uint32_t& count) {
     static const LayoutDef table[] = {
+#if !OP_PROBE_BUSES
         {"stereo+sidechain", stereo(), stereo(), stereo()},
+#endif
         {"stereo", stereo(), stereo(), absent()},
         {"mono", mono(), mono(), absent()},
         {"5.1", s51(), s51(), absent()},
@@ -191,7 +200,11 @@ void op_shell_reset(void* instance) {
     std::memset(e->held, 0, sizeof(e->held));
     e->midi_count = e->midi_read = 0;
 }
+#if OP_PROBE_BUSES
+uint32_t op_shell_latency(void*) { return 8; }
+#else
 uint32_t op_shell_latency(void*) { return 0; }
+#endif
 uint32_t op_shell_set_plain(void* instance, uint32_t index, float plain) {
     if (!instance || index > 1) return 0;
     (index == 0 ? static_cast<Engine*>(instance)->gain : static_cast<Engine*>(instance)->mode) = plain;
@@ -313,6 +326,33 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
     e->long_in.clear();
     return 1;
 }
+#if OP_PROBE_BUSES
+// While set, "Stems" is a speaker set that no channel layout tag names.
+static bool gOddBus = false;
+void op_probe_odd_bus(uint32_t on) { gOddBus = on != 0; }
+uint32_t op_shell_has_bus_list(void) { return 1; }
+// Claims doubles, which a shell must not offer beside a bus list: op_shell_process_aux is float.
+uint32_t op_shell_supports_f64(void) { return 1; }
+uint32_t op_shell_process_events_f64(void*, const OpProcess64*) { return 0; }
+uint32_t op_shell_aux_bus_count(uint32_t) { return 1; }
+uint32_t op_shell_aux_bus(uint32_t input, uint32_t index, OpAuxBus* out) {
+    if (index > 0 || !out) return 0;
+    std::memset(out, 0, sizeof(*out));
+    out->bus = s51();
+    if (gOddBus && !input) out->bus.roles[5] = 8;  // back centre, and no back right
+    out->role = input ? OP_AUX_ROLE_SIDECHAIN : OP_AUX_ROLE_AUX;
+    copy(out->name, sizeof(out->name), input ? "Key" : "Stems");
+    return 1;
+}
+uint32_t op_shell_process_aux(void* instance, const OpProcess* args, const OpAux* aux) {
+    if (!aux || aux->struct_size < sizeof(OpAux) || aux->input_channels != 6 || aux->output_channels != 6) return 0;
+    if (!op_shell_process_events(instance, args)) return 0;
+    for (uint32_t c = 0; c < 6; ++c) {
+        for (uint32_t i = 0; aux->outputs[c] && i < args->frames; ++i) aux->outputs[c][i] = 0.01f * (k51[c] + 1) + (aux->inputs[c] ? aux->inputs[c][i] : 0.0f);
+    }
+    return 1;
+}
+#endif
 uint32_t op_shell_midi_out(void* instance, OpMidiEvent* out, uint32_t capacity) {
     if (!instance || !out) return 0;
     auto* e = static_cast<Engine*>(instance);
