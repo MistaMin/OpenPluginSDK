@@ -404,6 +404,32 @@ if(OP_BUILD_VST3)
     # What a flush could not bury after its notice goes on the next tick.
     add_test(NAME vst3_lifecycle_strand_proof COMMAND VST3LifeProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Latency>" strand)
     add_test(NAME vst3_bypass_latency_proof COMMAND VST3BypassLatencyProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Latency>")
+    # Render start: a level that smooths towards the value the host sets (smooth_stub.cpp). The
+    # first block of a render must be the one a fresh instance gives, however the value arrives.
+    set(OP_PRODUCT_SAVED "${OP_PRODUCT}")
+    set(OP_PRODUCT "Smooth Stub")
+    configure_file(vst3/Info.plist.in "${CMAKE_BINARY_DIR}/vst3-smooth-Info.plist" @ONLY)
+    set(OP_PRODUCT "${OP_PRODUCT_SAVED}")
+    add_library(OpenPluginVST3Smooth MODULE
+      vst3/OpenPluginVST3.cpp
+      vst3/smooth_stub.cpp
+      "${OP_VST3_SDK}/public.sdk/source/main/macmain.cpp")
+    target_include_directories(OpenPluginVST3Smooth PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    set_target_properties(OpenPluginVST3Smooth PROPERTIES
+      OUTPUT_NAME "Smooth Stub"
+      BUNDLE TRUE
+      BUNDLE_EXTENSION vst3
+      PREFIX ""
+      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/vst3-smooth-Info.plist")
+    target_link_libraries(OpenPluginVST3Smooth PRIVATE sdk "-framework CoreFoundation")
+    add_executable(VST3RenderStartProof vst3/render_start_host.cpp
+      "${OP_VST3_SDK}/public.sdk/source/vst/hosting/hostclasses.cpp"
+      "${OP_VST3_SDK}/public.sdk/source/vst/hosting/pluginterfacesupport.cpp"
+      "${OP_VST3_SDK}/public.sdk/source/vst/hosting/parameterchanges.cpp")
+    target_include_directories(VST3RenderStartProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(VST3RenderStartProof PRIVATE sdk "-framework CoreFoundation")
+    add_dependencies(VST3RenderStartProof OpenPluginVST3Smooth)
+    add_test(NAME vst3_render_start_proof COMMAND VST3RenderStartProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Smooth>")
     # 64-bit audio (ABI 15): the same stub built to take doubles, so kSample64 is offered, and
     # a sample that float cannot hold comes back bit-equal, also through the bypass delay.
     set(OP_PRODUCT "F64 Stub")
