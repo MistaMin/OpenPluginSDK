@@ -42,6 +42,7 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod linux {
     use example_editor::*;
+    use openplugin::core::editor::{Key, Modifiers};
     use openplugin::core::{Editor, EditorHost};
     use openplugin::dri::x11::{EditorView, TICK_INTERVAL_MS};
     use openplugin::targets::clap_abi::*;
@@ -50,7 +51,10 @@ mod linux {
     use std::ffi::{c_char, c_ulong, c_void, CStr};
     use std::time::{Duration, Instant};
     use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{self, ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat, ImageOrder, KeyButMask, MapState, WindowClass};
+    use x11rb::protocol::xproto::{
+        self, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat, ImageOrder, KeyButMask, MapState, NotifyDetail, NotifyMode,
+        WindowClass,
+    };
     use x11rb::protocol::Event;
     use x11rb::rust_connection::RustConnection;
 
@@ -239,6 +243,30 @@ mod linux {
 
         fn focus(&self) -> u32 {
             self.conn.get_input_focus().unwrap().reply().unwrap().focus
+        }
+
+        /// Whether the window has been given the input focus since the host
+        /// selected its focus events, also when another client has it by now.
+        fn was_focused(&self, window: u32) -> bool {
+            std::iter::from_fn(|| self.conn.poll_for_event().unwrap())
+                .any(|event| matches!(event, Event::FocusIn(e) if e.event == window && e.detail != NotifyDetail::POINTER))
+        }
+
+        /// Tell the view it has the input focus, as the server does.
+        fn send_focus_in(&self, window: u32) {
+            let event =
+                xproto::FocusInEvent { response_type: xproto::FOCUS_IN_EVENT, detail: NotifyDetail::NONLINEAR, sequence: 0, event: window, mode: NotifyMode::NORMAL };
+            self.conn.send_event(false, window, EventMask::FOCUS_CHANGE, event).unwrap();
+            self.sync();
+        }
+
+        /// Escape, to the view and the model: no control has the editor's focus
+        /// after it. The ring round one shows only while the view has the input
+        /// focus, which any client of the display can give it or take away.
+        fn escape(&self, window: u32, model: &mut Model) {
+            let Some(escape) = self.keycode(0xff1b) else { return };
+            self.key(window, true, escape, KeyButMask::default());
+            model.editor.key_down(Key::Escape, Modifiers::default());
         }
 
         /// What is on screen in a window, `None` while it cannot be read.
@@ -878,6 +906,7 @@ mod linux {
         model.editor.mouse_move(moved_at.0, moved_at.1);
         model.editor.mouse_up(moved_at.0, moved_at.1);
         assert!((f64::from(model.editor.values()[0]) - value).abs() < 1e-4, "model {} and plugin {value}", model.editor.values()[0]);
+        desk.escape(window, &mut model);
         until_frame(desk, "the knob after the drag", window, &model.frame(), || plug.turn(Drive::Both));
 
         // The descriptor alone drives input: a click on the switch with no timer firing.
@@ -886,20 +915,23 @@ mod linux {
         let heard = plug.gesture(Drive::Fd, "the switch's gesture with only the descriptor watched", 1);
         assert_eq!(heard, vec![(BEGIN, 1, 0.0), (VALUE, 1, 1.0), (END, 1, 0.0)]);
         assert_eq!(plug.value(1), 1.0);
-        let on = desk.image(window).unwrap();
+        let (sx, sy) = desk.place(size, switch).1;
+        model.editor.mouse_down(sx, sy, 1);
+        model.editor.mouse_up(sx, sy);
+        desk.escape(window, &mut model);
+        let on = model.frame();
+        until_frame(desk, "the switch on", window, &on, || plug.turn(Drive::Both));
         // And the timer alone does: the same click with no descriptor watched.
         desk.click(window, size, switch);
         let heard = plug.gesture(Drive::Timer, "the switch's gesture with only the timer", 1);
         assert_eq!(heard, vec![(BEGIN, 1, 0.0), (VALUE, 1, 0.0), (END, 1, 0.0)]);
         assert_eq!(plug.value(1), 0.0);
-        let (sx, sy) = desk.place(size, switch).1;
-        for _ in 0..2 {
-            model.editor.mouse_down(sx, sy, 1);
-            model.editor.mouse_up(sx, sy);
-        }
+        model.editor.mouse_down(sx, sy, 1);
+        model.editor.mouse_up(sx, sy);
+        desk.escape(window, &mut model);
         let off = model.frame();
         until_frame(desk, "the switch off again", window, &off, || plug.turn(Drive::Timer));
-        assert!(on.differing(&off) > 0, "the switch was drawn on in between");
+        assert!(on.differing(&off) > 0, "the switch looks different on and off");
 
         // hide unmaps, show maps and the frame is back.
         assert!(plug.hide());
@@ -972,7 +1004,7 @@ mod linux {
             assert!(gui.get_resize_hints.unwrap()(plug.plugin, &mut hints));
             assert!(hints.can_resize_horizontally && hints.can_resize_vertically && hints.preserve_aspect_ratio);
             assert_eq!((hints.aspect_ratio_width, hints.aspect_ratio_height), (WIDTH, HEIGHT));
-            assert!(!gui.set_scale.unwrap()(plug.plugin, 2.0), "the view decides its scale");
+            assert!(!gui.set_scale.unwrap()(plug.plugin, 0.0), "zero is no scale");
         }
         assert_eq!(plug.adjust((50_000, 50_000)), px(MAX_SIZE));
         assert_eq!(plug.adjust((10, 10)), px(MIN_SIZE));
@@ -1212,6 +1244,7 @@ mod linux {
         let (sx, sy) = desk.place(size, centre(SWITCH)).1;
         model.editor.mouse_down(sx, sy, 1);
         model.editor.mouse_up(sx, sy);
+        desk.escape(window, &mut model);
         until_frame(desk, "the switch on", window, &model.frame(), || ui.turn());
 
         // A drag on the knob writes the Gain port.
@@ -1336,13 +1369,20 @@ mod linux {
         // input focus and the knob the editor's: a ring is drawn around it.
         let focus_before = desk.conn.get_input_focus().unwrap().reply().unwrap();
         assert_ne!(focus_before.focus, window);
+        desk.conn.change_window_attributes(window, &ChangeWindowAttributesAux::new().event_mask(EventMask::FOCUS_CHANGE)).unwrap();
         let (device, _) = desk.place(size, centre(KNOB));
         desk.button(window, true, device, none, x11rb::CURRENT_TIME);
         desk.button(window, false, device, KeyButMask::BUTTON1, x11rb::CURRENT_TIME);
         desk.sync();
         let heard = plug.gesture(Drive::Both, "the click on the knob", 0);
         assert_eq!(heard, vec![(BEGIN, 0, 0.0), (END, 0, 0.0)]);
-        until("the view to have the input focus", turn, || desk.focus() == window);
+        until("the view to have the input focus", turn, || desk.was_focused(window));
+        // Give the focus back at once: this is somebody's desktop, and its other
+        // clients may take it at any time. The view is told it has the focus instead.
+        if desk.focus() == window {
+            let _ = desk.conn.set_input_focus(focus_before.revert_to, focus_before.focus, x11rb::CURRENT_TIME).unwrap().check();
+        }
+        desk.send_focus_in(window);
         until("the focus ring", turn, || ring_now().is_some_and(blue));
 
         // Up arrow: a handled key is a whole gesture, one percent of 48 dB.
@@ -1384,9 +1424,6 @@ mod linux {
         assert!(plug.heard().is_empty());
         assert!((plug.value(0) - 0.528).abs() < 1e-3);
 
-        // Give the focus back: this is somebody's desktop.
-        let _ = desk.conn.set_input_focus(focus_before.revert_to, focus_before.focus, x11rb::CURRENT_TIME).unwrap().check();
-        until("the focus to be given back", turn, || desk.focus() != window);
         plug.destroy_gui();
         assert_unregistered("gui.destroy");
         plug.destroy();

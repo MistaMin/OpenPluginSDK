@@ -1,6 +1,6 @@
 # Versioning and breaking changes
 
-This is the policy for what a version number of OpenPluginSDK promises. It covers the eight publishable crates (`openplugin`, `openplugin-core`, `openplugin-dsp`, `openplugin-dri`, `openplugin-targets`, `openplugin-host`, `openplugin-standalone`, `openplugin-testing`), which share one version. Releases are recorded in [../CHANGELOG.md](../CHANGELOG.md). What the 1.0 freeze covers is in [The frozen surface](#the-frozen-surface) below; the review that led to it, item by item, is [archive/API_REVIEW.md](archive/API_REVIEW.md).
+This is the policy for what a version number of OpenPluginSDK promises. It covers the nine publishable crates (`openplugin`, `openplugin-core`, `openplugin-dsp`, `openplugin-dri`, `openplugin-targets`, `openplugin-host`, `openplugin-standalone`, `openplugin-device`, `openplugin-testing`), which share one version. Releases are recorded in [../CHANGELOG.md](../CHANGELOG.md). What the 1.0 freeze covers is in [The frozen surface](#the-frozen-surface) below; the review that led to it, item by item, is [archive/API_REVIEW.md](archive/API_REVIEW.md).
 
 ## Semantic versioning
 

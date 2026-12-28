@@ -630,6 +630,16 @@ uint32_t op_shell_apply_preset(void* instance, uint32_t index);
 // does not clear it. Any thread; never blocks, never allocates.
 int32_t op_shell_preset_index(const void* instance);
 // ---- end of ABI 14 ----------------------------------------------------------
+// ---- ABI 15: an ARA source at another sample rate ---------------------------
+// (14 is the factory programs.) One channel of an ARA audio source, `frames` samples at
+// `from_rate`, resampled for playback at `to_rate` (docs/ARA.md): out[i] is the source at
+// position i * from_rate / to_rate, no delay. Returns the samples written, at most `capacity`;
+// with a NULL `out` the length of the whole result, ceil(frames * to_rate / from_rate). 0 for a
+// NULL input, a rate that is not finite and positive, from_rate / to_rate outside 1/64..16, or
+// more than 2^40 frames.
+// Allocates on its first call: the ARA model thread, never the audio thread.
+uint64_t op_shell_ara_resample(const float* input, uint64_t frames, double from_rate, double to_rate, float* out, uint64_t capacity);
+// ---- end of ABI 15 ----------------------------------------------------------
 
 // ---- ABI 15: loop, timecode, host time, edit origin -------------------------
 // What OpTransport has no room for (it carries no size). A value whose OP_EXTRA_

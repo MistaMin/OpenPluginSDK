@@ -2277,9 +2277,9 @@ fn discovery() -> Option<&'static DiscoveryData> {
             if presets.is_empty() {
                 return None;
             }
-            let plugin_id = unsafe { CStr::from_ptr(published.desc.id) }.to_string_lossy().into_owned();
             let info = plugin.info();
-            let id = cstring(&format!("{plugin_id}.presets"));
+            // The plugin's own id: REAPER 7.80 opens only a provider whose id is the plugin's.
+            let id = unsafe { CStr::from_ptr(published.desc.id) }.to_owned();
             let name = cstring(&format!("{} Factory Presets", info.name));
             let vendor = cstring(info.vendor);
             let desc = clap_preset_discovery_provider_descriptor { clap_version: CLAP_VERSION, id: id.as_ptr(), name: name.as_ptr(), vendor: vendor.as_ptr() };
@@ -2952,6 +2952,11 @@ mod ara {
         link_assign: Option<unsafe extern "C" fn(u64, u32, *const u64, usize, *const u64, usize)>,
         archive_store: Option<unsafe extern "C" fn(u64, u32, *const u64, usize, Option<abi::OpAraWrite>, *mut c_void) -> u32>,
         archive_restore: Option<unsafe extern "C" fn(u64, u32, *const u8, usize, Option<abi::OpAraMap>, *mut c_void) -> u32>,
+        /// Fourth version (ABI 15): a source at another sample rate.
+        resample: Option<unsafe extern "C" fn(*const f32, u64, f64, f64, *mut f32, u64) -> u64>,
+    }
+    unsafe extern "C" fn resample(input: *const f32, frames: u64, from: f64, to: f64, out: *mut f32, capacity: u64) -> u64 {
+        unsafe { crate::shell::ara_resample_raw(input, frames, from, to, out, capacity) }
     }
 
     pub struct Lib {
@@ -3028,6 +3033,7 @@ mod ara {
             link_assign: Some(abi::link_assign),
             archive_store: Some(abi::archive_store),
             archive_restore: Some(abi::archive_restore),
+            resample: Some(resample),
         };
         // The library copies the strings.
         if unsafe { init(&data) } == 0 {

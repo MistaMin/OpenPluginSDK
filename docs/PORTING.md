@@ -278,7 +278,7 @@ impl Plugin for Verb {
 
 Rules:
 
-- **Defaults are what they were.** A plugin with no pin shows every host the ids it showed before pins existed, bit for bit, and writes the same state bytes. `tests/identity.rs` in `examples/editor`, `examples/role_tags` and `examples/expression_synth` hold those ids as literals.
+- **Defaults are what they were.** A plugin with no pin shows every host the ids it showed before pins existed, bit for bit, and writes the same state bytes. `tests/identity.rs` in `examples/editor`, `examples/role_tags`, `examples/expression_synth` and `examples/sampler` hold those ids as literals.
 - **A parameter without a pin keeps its position as its id**, also in a table where others are pinned. Ids must be unique per format. Pin every parameter of a table you mean to reorder.
 - **Reserved ids.** CLAP: not `0xFFFFFFFF`. VST3: at most `0x7FFFFFFF`, not the shell's bypass parameter (`0x42595053`) and not its MIDI controller range (`0x4D494400` and the 2080 ids from there). Audio Unit: not `0xFFFFFFFF`. AAX: not `MasterBypassID`.
 - **A pin set a format cannot carry is ignored as a whole for that format**, which then uses the derived ids; the same for class ids and codes that are not valid. That keeps a mistake from loading as half a plugin, but it is silent in a host, so test it: `assert_eq!(openplugin::core::identity::check_pins(&MyPlugin::default()), [])` names every unusable pin.
@@ -372,6 +372,12 @@ fn load_foreign_state(&mut self, kind: ForeignStateKind, data: &[u8]) -> bool { 
 | `AaxChunk` | the chunk id as four bytes in reading order (`elck` is the bytes `elck`), then the chunk's data | `SetChunk` for a chunk id the shell does not know |
 
 The first plugin to use it reads the VST3, Audio Unit and AAX states of the freeware plugin it replaces, and its tests load states captured from that plugin and check every value against what the plugin itself read back. To check a port through a real VST3 host path, `openplugin-port capture <port.vst3> --load-component FILE --load-controller FILE` restores the captured files the way a host does and writes the result. `crates/openplugin-host/tests/shell_foreign_state.rs` proves the ABI: an accepted state moves the host's values, and a refused one, an unknown kind, a null pointer or a panicking plugin changes nothing.
+
+`examples/foreign_state` is the example that lists every kind: the worked echo of [porting/juce.md](porting/juce.md), with its old state under `jucePluginState` in the Audio Unit dictionary and in the chunk `juce` on AAX. The old echo is made up, and its state is made by hand: the bytes `VC2!`, the document's length in four bytes, the XML, a zero byte. That shape was compared once with `openplugin-port capture` of a VST3 and an Audio Unit built with JUCE: the magic number, the length (the document without the zero byte), the zero byte, `PARAM` elements with `id` and `value`, the Audio Unit key, and that the VST3 component state goes on after the zero byte (the reader stops at the document's end). Not compared with a real state: the AAX chunk id, which `capture` cannot see, and a VST3 controller state, which that plugin did not write. Three proofs load that state through the built shells (`vst3_foreign_state_proof`, `au_foreign_state_proof`, `aax_foreign_state_proof` in `native/CMakeLists.txt`; `cargo build --release --lib -p example-foreign-state` first): the host reads time 250 ms, feedback 60 % and mix 45 %, the next block is mixed with them, and the next save is the shell's own state. A damaged state (every cut, a wrong number, a missing or unknown parameter, another plugin's document) changes nothing. Three things to know:
+
+- The reader ignores what follows the document, so the state without its last byte still loads. Every shorter cut, another magic number and a length that does not fit are refused.
+- Bypass is not in an old state and stays as the host set it.
+- On the Audio Unit the base class restores the dictionary's own parameter block before the plugin is asked. When the plugin refuses the old key, those base values stand, as for any old preset; when it takes it, the call succeeds even if the base class refused the dictionary (another subtype). The VST3 proof runs on macOS and Linux, not on Windows; the AAX proof runs only where the AAX SDK is, not in CI.
 
 ### What the proof covers
 

@@ -9,7 +9,9 @@
 #![cfg(feature = "test-faults")]
 #![allow(unsafe_code)]
 
+#[cfg(target_os = "macos")]
 use std::cell::Cell;
+#[cfg(target_os = "macos")]
 use std::sync::Mutex;
 
 use example_cpp_bridge::{CppBridge, Fault};
@@ -88,15 +90,20 @@ fn the_unfaulted_plugin_passes_the_same_check() {
     assert_eq!(report.status(Check::NoAlloc), Status::Pass, "{report}");
 }
 
-// ---- raw malloc: the kit does not see it, malloc_logger does ----
+// ---- raw malloc: the kit does not see it, malloc_logger does (macOS only: libSystem has the hook) ----
 
+#[cfg(target_os = "macos")]
 type MallocLogger = unsafe extern "C" fn(u32, usize, usize, usize, usize, u32);
+#[cfg(target_os = "macos")]
 unsafe extern "C" {
     static mut malloc_logger: Option<MallocLogger>;
 }
+#[cfg(target_os = "macos")]
 thread_local! { static MALLOCS: Cell<u64> = const { Cell::new(0) }; static ARMED: Cell<bool> = const { Cell::new(false) }; }
+#[cfg(target_os = "macos")]
 static PROBE: Mutex<()> = Mutex::new(());
 
+#[cfg(target_os = "macos")]
 unsafe extern "C" fn log_malloc(kind: u32, _a: usize, _b: usize, _c: usize, _d: usize, _e: u32) {
     // stack_logging_type_alloc = 2: set for malloc/calloc/realloc results.
     if kind & 2 != 0 {
@@ -110,6 +117,7 @@ unsafe extern "C" fn log_malloc(kind: u32, _a: usize, _b: usize, _c: usize, _d: 
 
 /// Number of malloc-family allocations `f` makes on this thread, process wide
 /// allocator included (C++ `malloc`, `new`, anything in libc).
+#[cfg(target_os = "macos")]
 fn count_mallocs(f: impl FnOnce()) -> u64 {
     let _guard = PROBE.lock().unwrap();
     MALLOCS.with(|m| m.set(0));
@@ -121,6 +129,7 @@ fn count_mallocs(f: impl FnOnce()) -> u64 {
     MALLOCS.with(Cell::get)
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn raw_cpp_malloc_is_invisible_to_the_kit_but_visible_to_malloc_logger() {
     let report = conformance(Faulty::<2>::default, quick());
