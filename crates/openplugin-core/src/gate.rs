@@ -22,7 +22,8 @@
 //!   a call holding the plugin (or announced), a block in real time spins at most [`AUDIO_SPIN`]
 //!   from that sight and is then skipped (passed dry, counted in [`PluginGate::dry_blocks`]);
 //!   offline ([`PluginGate::set_offline`]) it waits for the call instead, at most
-//!   [`OFFLINE_WAIT`] from that sight. The budget starts once per block, at the first holder seen:
+//!   [`OFFLINE_WAIT`] from that sight, and goes before the next call: a call that finds an
+//!   offline block waiting lets it in first, for at most half of the call's own wait. The budget starts once per block, at the first holder seen:
 //!   a later holder does not start it again. The whole wait also has a cap from the block's entry,
 //!   the soft bit's turn and the budget, which ends a wait that keeps losing its compare-exchange
 //!   to calls without seeing a holder. At either end the block makes one last attempt at a free
@@ -53,8 +54,8 @@
 //!   the cap from its entry ends the wait, and the block is skipped if the plugin is not free then.
 //! - Offline, a block is skipped only [`OFFLINE_WAIT`] after its first sight of a holder, or at the
 //!   cap ([`AUDIO_SPIN`] and [`OFFLINE_WAIT`] from its entry): one call that hangs or is that slow,
-//!   several calls in a row that together hold the plugin that long, an announced call, or a
-//!   holder whose thread loses the processor that long.
+//!   an announced call, a holder whose thread loses the processor that long, or calls in a row
+//!   if the block's thread does not get the processor while they let it go first.
 //! - At either end the final attempt can lose its compare-exchange to a call's soft bit while the
 //!   plugin is free: the block is skipped all the same. So "a holder" is not the only cause of a
 //!   skip, in real time or offline.
@@ -100,9 +101,9 @@ pub const GAP_WAIT: Duration = Duration::from_millis(50);
 
 /// How long a block waits offline for state calls before it is skipped after all, from the block's
 /// first sight of a holder. As long as a call may wait for a block (the format entries give up
-/// after 2 s). A block reaches it for a call that hangs or is that slow, for several calls in a
-/// row that together hold the plugin that long, for an announced call, or for a holder whose
-/// thread loses the processor that long.
+/// after 2 s). A block reaches it for a call that hangs or is that slow, for an announced call, for
+/// a holder whose thread loses the processor that long, or for calls in a row if its own thread
+/// does not get the processor while they let it go first.
 pub const OFFLINE_WAIT: Duration = Duration::from_secs(2);
 
 /// A stream whose last block ended longer ago than this has stopped: a call need not wait for a
@@ -190,6 +191,8 @@ pub struct PluginGate {
     word: AtomicU32,
     rhythm: Rhythm,
     offline: AtomicBool,
+    /// An offline block waits for the plugin: the next call lets it go first.
+    block_waits: AtomicBool,
     dry: AtomicU64,
     waited: AtomicU64,
 }
@@ -223,7 +226,14 @@ impl Drop for StateHold<'_> {
 
 impl PluginGate {
     pub const fn new() -> Self {
-        Self { word: AtomicU32::new(0), rhythm: Rhythm::new(), offline: AtomicBool::new(false), dry: AtomicU64::new(0), waited: AtomicU64::new(0) }
+        Self {
+            word: AtomicU32::new(0),
+            rhythm: Rhythm::new(),
+            offline: AtomicBool::new(false),
+            block_waits: AtomicBool::new(false),
+            dry: AtomicU64::new(0),
+            waited: AtomicU64::new(0),
+        }
     }
 
     /// Whether the host renders offline (not in real time): then a block waits for a state call
@@ -260,6 +270,13 @@ impl PluginGate {
             return Some(self.block_hold());
         }
         self.waited.fetch_add(1, Ordering::Relaxed);
+        let hold = self.wait_to_enter();
+        self.block_waits.store(false, Ordering::Release);
+        hold
+    }
+
+    /// The rest of [`PluginGate::enter_block`] when the plugin was not free at once.
+    fn wait_to_enter(&self) -> Option<AudioHold<'_>> {
         let start = Instant::now();
         // When this block first saw a holder (in the word it read, or in the word that beat its
         // compare-exchange): the hold's budget runs from there, once, so a call let in late in the
@@ -285,9 +302,12 @@ impl PluginGate {
                     Err(actual) => word = actual,
                 }
             }
-            if word & (AUDIO | STATE) != 0 && held_since.is_none() {
+            if word & (AUDIO | STATE) != 0 {
+                if offline {
+                    self.block_waits.store(true, Ordering::Release);
+                }
                 // The clock after the look, so the holder gets the whole budget from its sight.
-                held_since = Some(Instant::now());
+                held_since.get_or_insert_with(Instant::now);
             }
             // Two deadlines, checked on every pass whatever branch it took: the hold's budget from the
             // first sight of a holder, and the whole wait's cap from the block's entry (the soft
@@ -354,6 +374,11 @@ impl PluginGate {
     /// nothing is left raised.
     pub fn enter_state(&self, wait: Duration) -> Option<StateHold<'_>> {
         let start = Instant::now();
+        // A caller that saves in a loop would otherwise overtake a block whose thread rarely gets the
+        // processor, thousands of times, until the block is skipped: a hole in the render.
+        while self.block_waits.load(Ordering::Acquire) && start.elapsed() < wait / 2 {
+            std::thread::yield_now();
+        }
         self.wait_for_good_moment(start, wait);
         self.word.fetch_or(WANT, Ordering::AcqRel);
         let looking = Instant::now();
@@ -793,6 +818,44 @@ mod tests {
             assert!(waited >= Duration::from_millis(25), "{waited:?}");
         });
         assert_eq!(gate.dry_blocks(), 0, "offline, no block is skipped for a call");
+    }
+
+    #[test]
+    fn offline_a_waiting_block_goes_before_the_next_call() {
+        // The next call comes at once after the one the block waits for, as from a host that saves in
+        // a loop. Whichever thread runs first, the block has had the plugin when that call gets it.
+        for round in 0..200 {
+            let gate = PluginGate::new();
+            gate.set_offline(true);
+            let held = gate.enter_state(Duration::ZERO).expect("idle gate");
+            let processed = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let _hold = gate.enter_block();
+                    processed.store(true, Ordering::Release);
+                });
+                while !gate.block_waits.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                drop(held);
+                let next = gate.enter_state(Duration::from_secs(20));
+                assert!(next.is_some());
+                assert!(processed.load(Ordering::Acquire), "round {round}: the next call overtook the waiting block");
+            });
+            assert_eq!(gate.dry_blocks(), 0);
+            assert!(!gate.block_waits.load(Ordering::Acquire), "nothing is left raised");
+        }
+    }
+
+    #[test]
+    fn a_call_lets_a_waiting_block_go_first_for_half_its_wait_at_most() {
+        // A block whose thread never comes back must not keep the calls out.
+        let gate = PluginGate::new();
+        gate.set_offline(true);
+        gate.block_waits.store(true, Ordering::Release);
+        let start = Instant::now();
+        assert!(gate.enter_state(Duration::from_millis(40)).is_some(), "the call still gets in");
+        assert!(start.elapsed() >= Duration::from_millis(20), "{:?}", start.elapsed());
     }
 
     #[test]

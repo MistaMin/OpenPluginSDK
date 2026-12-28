@@ -475,6 +475,26 @@ fn skipped_rates_are_reported() {
 }
 
 #[test]
+fn compare_does_not_take_a_step_of_the_clock_for_a_slowdown() {
+    // One case of `block` frames at 48 kHz whose median block takes `ns` nanoseconds.
+    let report = |block: usize, ns: f64| {
+        let load = ns * 1e-9 * 48_000.0 / block as f64;
+        let case = bench::BenchCase { sample_rate: 48_000.0, block, channels: 2, layout: "2".into(), median: load, p99: load, mean: load, min: load, max: load };
+        bench::BenchReport { plugin: "clock".into(), debug_build: false, iterations: 1, cases: vec![case] }
+    };
+    let slower = |block, base, new| bench::compare(&report(block, base), &report(block, new), 0.25).has_regression();
+    // Zero in one run and one step of 42 ns (Apple silicon) or 100 ns (Windows) in the next.
+    for block in [16, 64, 512, 4096] {
+        assert!(!slower(block, 0.0, 41.7), "{block} frames");
+        assert!(!slower(block, 0.0, 100.0), "{block} frames");
+    }
+    // A real slowdown of a small plugin is still found.
+    assert!(slower(64, 0.0, 300.0));
+    assert!(slower(64, 500.0, 750.0));
+    assert!(!slower(64, 5_000.0, 6_000.0), "20 % is within the tolerance");
+}
+
+#[test]
 fn a_deliberate_slowdown_is_detected_by_compare() {
     let options = bench::BenchOptions { sample_rates: vec![48_000.0], block_sizes: vec![64, 512], iterations: 300, warmup_blocks: 50, ..Default::default() };
     let base = bench::bench(|| Faulty::new(Fault::None), &options);
