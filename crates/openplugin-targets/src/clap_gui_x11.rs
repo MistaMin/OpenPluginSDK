@@ -14,8 +14,8 @@
 //!
 //! Size. CLAP sizes on X11 are physical pixels; the view and the editor work
 //! in points. Every size crossing the ABI goes through [`pixels_per_point`],
-//! which is the scale the view renders at. `set_scale`
-//! returns false: the view, not the host, decides its scale.
+//! which is the scale the view renders at: the one the host gives with
+//! `set_scale` or, without that, the display's (`x11::display_scale`).
 //!
 //! Resizing follows the macOS module: `can_resize`, `get_resize_hints`,
 //! `adjust_size` and `set_size` follow the editor's `SizeRange`, and the
@@ -50,6 +50,8 @@ pub(super) trait View {
     fn dead(&self) -> bool;
     /// Physical pixels per editor point.
     fn scale(&self) -> f64;
+    /// The host's scale; false when the view keeps its own.
+    fn set_scale(&mut self, scale: f64) -> bool;
 }
 
 impl View for x11::EditorView {
@@ -83,6 +85,9 @@ impl View for x11::EditorView {
     fn scale(&self) -> f64 {
         f64::from(x11::EditorView::scale(self))
     }
+    fn set_scale(&mut self, scale: f64) -> bool {
+        x11::EditorView::set_scale(self, scale as f32)
+    }
 }
 
 fn make_x11_view(editor: Box<dyn Editor>, poll: x11::Poll) -> Option<Box<dyn View>> {
@@ -90,7 +95,7 @@ fn make_x11_view(editor: Box<dyn Editor>, poll: x11::Poll) -> Option<Box<dyn Vie
 }
 
 /// Physical pixels per editor point, for every size `clap.gui` passes on X11:
-/// the scale the view renders at (from the display's `Xft.dpi`).
+/// the scale the view renders at.
 fn pixels_per_point(view: &dyn View) -> f64 {
     let scale = view.scale();
     if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }
@@ -336,10 +341,20 @@ pub(super) fn driver_extension(id: &[u8]) -> Option<*const c_void> {
     None
 }
 
-unsafe extern "C" fn set_scale(_plugin: *const clap_plugin, _scale: f64) -> bool {
+unsafe extern "C" fn set_scale(plugin: *const clap_plugin, scale: f64) -> bool {
     guarded(std::ptr::null(), false, || {
-        // The view decides the scale it renders at (see `pixels_per_point`).
-        false
+        let Some(gui) = gui_of(plugin) else { return false };
+        // Not inside a pump: the view is in use there.
+        if gui.pumping || !gui.view.set_scale(scale) {
+            return false;
+        }
+        let now = pixels_per_point(gui.view.as_ref());
+        if gui.scale.replace(now) != now {
+            // The size in pixels is news to the host: the next pump asks it for
+            // that size, unless `set_parent` comes first (the host reads it before).
+            gui.known = (0, 0);
+        }
+        true
     })
 }
 
@@ -442,7 +457,10 @@ unsafe extern "C" fn set_parent(plugin: *const clap_plugin, window: *const clap_
         let Some(gui) = gui_of(plugin) else { return false };
         let Some(window) = (unsafe { window.as_ref() }) else { return false };
         match x11_parent(window) {
-            Some(parent) => gui.view.attach(parent),
+            Some(parent) => {
+                gui.known = gui.view.size();
+                gui.view.attach(parent)
+            }
             None => false,
         }
     })
@@ -646,6 +664,8 @@ mod tests {
         destroy_in_tick: Option<usize>,
         /// The fake view lost its display.
         dead: bool,
+        /// The scale the host gave.
+        scale: Option<f64>,
     }
 
     thread_local! {
@@ -736,7 +756,14 @@ mod tests {
             probe(|p| p.dead)
         }
         fn scale(&self) -> f64 {
-            1.0
+            probe(|p| p.scale).unwrap_or(1.0)
+        }
+        fn set_scale(&mut self, scale: f64) -> bool {
+            let valid = scale > 0.0;
+            if valid {
+                probe(|p| p.scale = Some(scale));
+            }
+            valid
         }
     }
 
@@ -962,11 +989,42 @@ mod tests {
             assert!(set_size(plugin, 600, 300));
             assert!(get_size(plugin, &mut w, &mut h));
             assert_eq!((w, h), (600, 300));
-            assert!(!set_scale(plugin, 2.0));
         }
         // A size the host set is not asked back.
         unsafe { on_timer(plugin, TIMER_ID) };
         assert!(host.calls().is_empty(), "{:?}", host.calls());
+    }
+
+    #[test]
+    fn the_host_sets_the_scale() {
+        let host = FakeHost::new(true, true);
+        let ch = host.clap_host();
+        let adapter = unsafe { ClapAdapter::with_host(Quiet, &ch) };
+        let plugin = adapter.as_plugin();
+        let size = || {
+            let (mut w, mut h) = (0u32, 0u32);
+            assert!(unsafe { get_size(plugin, &mut w, &mut h) });
+            (w, h)
+        };
+        assert!(!unsafe { set_scale(plugin, 2.0) }, "no gui yet");
+        assert!(create_fake(plugin));
+        host.clear();
+        let window = clap_window { api: X11, ptr: 5 as *mut c_void };
+        unsafe {
+            assert!(!set_scale(plugin, 0.0));
+            assert_eq!(size(), (400, 200));
+            assert!(set_scale(plugin, 2.0));
+            assert_eq!(size(), (800, 400));
+            assert!(set_parent(plugin, &window));
+            on_timer(plugin, TIMER_ID);
+            assert!(host.calls().is_empty(), "the host read the size before it gave the parent");
+            // Open: the host is asked for the new size, once.
+            assert!(set_scale(plugin, 1.5));
+            on_timer(plugin, TIMER_ID);
+            on_timer(plugin, TIMER_ID);
+        }
+        assert_eq!(size(), (600, 300));
+        assert_eq!(host.calls(), vec![Call::RequestResize(600, 300)]);
     }
 
     #[test]

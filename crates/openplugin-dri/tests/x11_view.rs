@@ -10,14 +10,15 @@
 
 use openplugin_core::editor::{DamageRect, Key, Modifiers, SizeRange};
 use openplugin_core::{Editor, Frame};
-use openplugin_dri::x11::{run_window, EditorView, DOUBLE_CLICK_MS};
+use openplugin_dri::x11::{display_scale, run_window, EditorView, DOUBLE_CLICK_MS};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    self, AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat, ImageOrder, KeyButMask, NotifyDetail, NotifyMode, WindowClass,
+    self, AtomEnum, ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat, ImageOrder, KeyButMask, NotifyDetail,
+    NotifyMode, WindowClass,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -46,8 +47,9 @@ fn connect(test: &str) -> Option<(RustConnection, usize)> {
     }
 }
 
-/// The screen space one test's parent window has to itself (the window is 10 less each way).
-const CELL: (u32, u32) = (340, 280);
+/// The screen space one test's parent window has to itself, in points (the window is 10 pixels
+/// less each way): the largest editor here is 100 x 80, and a 640 x 480 screen has room for all.
+const CELL: (u32, u32) = (110, 90);
 
 #[derive(Clone, Debug, PartialEq)]
 enum Call {
@@ -206,15 +208,18 @@ impl Host {
         }
         let parent = conn.generate_id().unwrap();
         // Every test's window has a place of its own: where two overlap, the
-        // one below is clipped and reads back the one above.
-        static SLOT: AtomicU32 = AtomicU32::new(0);
+        // one below is clipped and reads back the one above. The first place is
+        // where `run_window`'s window opens when no window manager moves it.
+        static SLOT: AtomicU32 = AtomicU32::new(1);
         let slot = SLOT.fetch_add(1, Ordering::Relaxed);
         let (screen_w, screen_h) = (u32::from(conn.setup().roots[screen].width_in_pixels), u32::from(conn.setup().roots[screen].height_in_pixels));
-        let (columns, rows) = ((screen_w / CELL.0).max(1), (screen_h / CELL.1).max(1));
-        let (x, y) = ((slot % columns) * CELL.0, (slot / columns % rows) * CELL.1);
+        let scale = display_scale();
+        let cell = ((CELL.0 as f32 * scale).ceil() as u32, (CELL.1 as f32 * scale).ceil() as u32);
+        let (columns, rows) = ((screen_w / cell.0).max(1), (screen_h / cell.1).max(1));
+        let (x, y) = ((slot % columns) * cell.0, (slot / columns % rows) * cell.1);
         // Unmanaged, so the window manager neither tiles nor decorates it.
         let aux = CreateWindowAux::new().override_redirect(1).background_pixel(0).event_mask(EventMask::KEY_PRESS | EventMask::KEY_RELEASE);
-        conn.create_window(0, parent, root, x as i16, y as i16, (CELL.0 - 10) as u16, (CELL.1 - 10) as u16, 0, WindowClass::INPUT_OUTPUT, 0, &aux)
+        conn.create_window(0, parent, root, x as i16, y as i16, (cell.0 - 10) as u16, (cell.1 - 10) as u16, 0, WindowClass::INPUT_OUTPUT, 0, &aux)
             .unwrap()
             .check()
             .unwrap();
@@ -620,16 +625,23 @@ fn click_takes_the_input_focus() {
     host.sync();
     assert_ne!(host.conn.get_input_focus().unwrap().reply().unwrap().focus, window);
 
+    // The host hears the focus arrive: another client (a window manager) may take it at once.
+    host.conn.change_window_attributes(window, &ChangeWindowAttributesAux::new().event_mask(EventMask::FOCUS_CHANGE)).unwrap();
     shared.borrow_mut().wants_keys = true;
     host.button(window, true, 1, 3.0, 3.0, KeyButMask::default(), 0);
     host.sync();
     view.pump();
     host.sync();
-    let focus = host.conn.get_input_focus().unwrap().reply().unwrap().focus;
     // Give the focus back before judging: this is somebody's desktop.
-    let _ = host.conn.set_input_focus(before.revert_to, before.focus, 0u32);
+    if host.conn.get_input_focus().unwrap().reply().unwrap().focus == window {
+        let _ = host.conn.set_input_focus(before.revert_to, before.focus, 0u32);
+    }
     host.sync();
-    assert_eq!(focus, window, "a click gives the view the input focus");
+    let mut focused = false;
+    while let Some(event) = host.conn.poll_for_event().unwrap() {
+        focused |= matches!(event, Event::FocusIn(e) if e.event == window && e.detail != NotifyDetail::POINTER);
+    }
+    assert!(focused, "a click gives the view the input focus");
     until(&mut view, "the focus events", |_| {
         let calls = &shared.borrow().calls;
         calls.contains(&Call::Focus(true)) && calls.last() == Some(&Call::Focus(false))
@@ -889,6 +901,11 @@ fn run_window_opens_titles_and_closes() {
     conn.flush().unwrap();
     assert_eq!(result.recv_timeout(DEADLINE), Ok(0), "run_window returns 0 when its window is closed");
     thread.join().unwrap();
-    conn.get_input_focus().unwrap().reply().unwrap();
-    assert!(conn.get_geometry(window).unwrap().reply().is_err(), "the window is destroyed");
+    // By its title: the server may handle the other connection's last requests after this one's,
+    // and then give the window's id to another test's view.
+    let start = Instant::now();
+    while find_titled(&conn, root, &title).is_some() {
+        assert!(start.elapsed() < DEADLINE, "timed out waiting for the window to be destroyed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }

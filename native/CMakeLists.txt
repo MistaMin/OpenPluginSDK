@@ -131,6 +131,25 @@ else()
   message(STATUS "Session data proofs not built: no libexample_session_data.a (cargo build --release --lib -p example-session-data)")
 endif()
 
+# The foreign state proofs (ABI 10, road map 1.1 task 2) link examples/foreign_state: build it with
+# `cargo build --release --lib -p example-foreign-state`. As for the role proofs,
+# libexample_foreign_state.a next to OP_RUST_LIB is used when OP_FOREIGN_LIB is not given; without
+# it the proofs are not built.
+set(OP_FOREIGN_LIB "" CACHE FILEPATH "Rust static library of examples/foreign_state, for the foreign state proofs")
+if(NOT OP_FOREIGN_LIB)
+  get_filename_component(OP_RUST_LIB_DIR "${OP_RUST_LIB}" DIRECTORY)
+  if(EXISTS "${OP_RUST_LIB_DIR}/libexample_foreign_state.a")
+    set(OP_FOREIGN_LIB "${OP_RUST_LIB_DIR}/libexample_foreign_state.a")
+  endif()
+endif()
+if(OP_FOREIGN_LIB AND EXISTS "${OP_FOREIGN_LIB}")
+  set(OP_FOREIGN_PROOFS ON)
+  message(STATUS "Foreign state proofs over ${OP_FOREIGN_LIB}")
+else()
+  set(OP_FOREIGN_PROOFS OFF)
+  message(STATUS "Foreign state proofs not built: no libexample_foreign_state.a (cargo build --release --lib -p example-foreign-state)")
+endif()
+
 # The per-note expression proof (0.7 task 4) links Expression Synth
 # (examples/expression_synth): build it with `cargo build --release --lib -p
 # example-expression-synth`. As for the role proofs, libexample_expression_synth.a
@@ -562,6 +581,33 @@ if(OP_BUILD_VST3)
       target_link_libraries(VST3SessionProof PRIVATE sdk "-framework CoreFoundation")
       add_dependencies(VST3SessionProof OpenPluginVST3Session)
       add_test(NAME vst3_session_data_proof COMMAND VST3SessionProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Session>")
+    endif()
+    # A previous plugin's state (ABI 10, road map 1.1 task 2): the shell over examples/foreign_state.
+    if(OP_FOREIGN_PROOFS)
+      set(OP_PRODUCT_SAVED "${OP_PRODUCT}")
+      set(OP_PRODUCT "Ported Echo")
+      configure_file(vst3/Info.plist.in "${CMAKE_BINARY_DIR}/vst3-foreign-Info.plist" @ONLY)
+      set(OP_PRODUCT "${OP_PRODUCT_SAVED}")
+      add_library(OpenPluginVST3Foreign MODULE
+        vst3/OpenPluginVST3.cpp
+        "${OP_VST3_SDK}/public.sdk/source/main/macmain.cpp")
+      target_include_directories(OpenPluginVST3Foreign PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+      set_target_properties(OpenPluginVST3Foreign PROPERTIES
+        OUTPUT_NAME "Ported Echo"
+        BUNDLE TRUE
+        BUNDLE_EXTENSION vst3
+        PREFIX ""
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/vst3-foreign-Info.plist")
+      target_link_libraries(OpenPluginVST3Foreign PRIVATE sdk)
+      op_link_rust(OpenPluginVST3Foreign "${OP_FOREIGN_LIB}")
+      add_executable(VST3ForeignProof vst3/foreign_host.cpp
+        "${OP_VST3_SDK}/public.sdk/source/common/memorystream.cpp"
+        "${OP_VST3_SDK}/public.sdk/source/vst/hosting/hostclasses.cpp"
+        "${OP_VST3_SDK}/public.sdk/source/vst/hosting/pluginterfacesupport.cpp")
+      target_include_directories(VST3ForeignProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+      target_link_libraries(VST3ForeignProof PRIVATE sdk "-framework CoreFoundation")
+      add_dependencies(VST3ForeignProof OpenPluginVST3Foreign)
+      add_test(NAME vst3_foreign_state_proof COMMAND VST3ForeignProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Foreign>")
     endif()
     # Identity pinning proof (ABI 8): the shell over the four builds of Pinned. A project
     # saved with one pinned build reopens in the reordered one; the builds without pins
@@ -1162,6 +1208,38 @@ if(OP_BUILD_AU)
       add_dependencies(AUSessionProof OpenPluginAUSession)
       add_test(NAME au_session_data_proof COMMAND AUSessionProof "$<TARGET_BUNDLE_DIR:OpenPluginAUSession>")
     endif()
+    # A previous plugin's state (ABI 10, road map 1.1 task 2): the shell over examples/foreign_state.
+    if(OP_FOREIGN_PROOFS)
+      function(op_au_foreign_plist)
+        set(OP_PRODUCT "PortedEcho")
+        set(OP_BUNDLE_ID "com.opengrid.test.portedecho")
+        set(OP_VERSION "1")
+        set(OP_MANUFACTURER "OpenPlugin")
+        set(OP_AU_SUBTYPE "PtEc")
+        set(OP_AU_MANUFACTURER "OpTs")
+        set(OP_AU_TYPE "aufx")
+        configure_file(au/Info.plist.in "${CMAKE_BINARY_DIR}/au-foreign-Info.plist" @ONLY)
+      endfunction()
+      op_au_foreign_plist()
+      add_library(OpenPluginAUForeign MODULE au/OpenPluginAU.cpp)
+      op_au_set_type(OpenPluginAUForeign aufx)
+      target_compile_features(OpenPluginAUForeign PRIVATE cxx_std_23)
+      target_include_directories(OpenPluginAUForeign PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${OP_AU_SDK}/include")
+      set_target_properties(OpenPluginAUForeign PROPERTIES
+        OUTPUT_NAME "PortedEcho"
+        BUNDLE TRUE
+        BUNDLE_EXTENSION component
+        PREFIX ""
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/au-foreign-Info.plist")
+      target_link_libraries(OpenPluginAUForeign PRIVATE openplugin_au_sdk)
+      op_link_rust(OpenPluginAUForeign "${OP_FOREIGN_LIB}")
+      add_executable(AUForeignProof au/foreign_host.cpp)
+      target_compile_features(AUForeignProof PRIVATE cxx_std_23)
+      target_include_directories(AUForeignProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/au")
+      target_link_libraries(AUForeignProof PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
+      add_dependencies(AUForeignProof OpenPluginAUForeign)
+      add_test(NAME au_foreign_state_proof COMMAND AUForeignProof "$<TARGET_BUNDLE_DIR:OpenPluginAUForeign>")
+    endif()
     # kAudioUnitProperty_SupportsMPE (0.7 task 4): 1 from the shell over Expression Synth,
     # which asks for MPE; 0 from the shell over the example, which does not.
     add_executable(AUMpeProof au/mpe_host.cpp)
@@ -1527,6 +1605,15 @@ if(OP_BUILD_AAX)
     target_link_libraries(AAXSessionProof PRIVATE openplugin_aax_sdk)
     op_link_rust(AAXSessionProof "${OP_SESSION_LIB}")
     add_test(NAME aax_session_data_proof COMMAND AAXSessionProof)
+  endif()
+  # A previous plug-in's chunk (ABI 10, road map 1.1 task 2): the data model and the process
+  # callback over examples/foreign_state.
+  if(OP_FOREIGN_PROOFS)
+    add_executable(AAXForeignProof aax/host_foreign.cpp aax/OpenPluginAAXParameters.cpp aax/OpenPluginAAXState.cpp aax/OpenPluginAAXProcess.cpp)
+    target_include_directories(AAXForeignProof PRIVATE ${OP_AAX_PROOF_INCLUDES})
+    target_link_libraries(AAXForeignProof PRIVATE openplugin_aax_sdk)
+    op_link_rust(AAXForeignProof "${OP_FOREIGN_LIB}")
+    add_test(NAME aax_foreign_state_proof COMMAND AAXForeignProof)
   endif()
   # AAXChangesProof: telling the host about changes (shell ABI 6) through the real data model's
   # TimerWakeup, with a fake AAX_IController recording SetSignalLatency and ParameterNameChanged.

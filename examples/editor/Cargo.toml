@@ -11,6 +11,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 openplugin = { workspace = true }
+openplugin-standalone = { path = "../../crates/openplugin-standalone" }
 
 [build-dependencies]
 openplugin-core = { workspace = true }
@@ -49,6 +50,11 @@ harness = false
 # The shell's editor ABI (op_editor_*) on a real X display (Linux), as the VST3 shell calls it.
 [[test]]
 name = "x11_shell"
+harness = false
+
+# The window's size for every source of the display's scale (Linux), on an Xvfb of its own.
+[[test]]
+name = "x11_scale"
 harness = false
 
 # The test's own X connection: it plays the host.

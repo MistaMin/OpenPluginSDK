@@ -37,6 +37,7 @@ pub const TRANSPORT_HAS_SECONDS: u32 = 1 << 2;
 pub const TRANSPORT_HAS_SIGNATURE: u32 = 1 << 3;
 pub const TRANSPORT_IS_PLAYING: u32 = 1 << 4;
 pub const TRANSPORT_IS_RECORDING: u32 = 1 << 5;
+pub const TRANSPORT_IS_LOOP_ACTIVE: u32 = 1 << 6;
 pub const AMBISONIC_ORDERING_ACN: u32 = 1;
 pub const AMBISONIC_NORMALIZATION_SN3D: u32 = 1;
 

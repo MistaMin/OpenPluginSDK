@@ -18,9 +18,9 @@ use crate::{HostSession, Plugin};
 /// Version of the whole `op_shell_*` ABI. Additions raise it; see docs/SHELL.md.
 pub const ABI: u32 = 15;
 pub use crate::block::{
-    OpEvent, OpMidiEvent, OpProcess, OpProcess64, OpTransport, EVENT_MIDI, EVENT_NOTE_OFF, EVENT_NOTE_ON, EVENT_NOTE_EXPRESSION, EVENT_NOTE_OFF_ID, EVENT_NOTE_ON_ID,
-    NOTE_ANY, EVENT_PARAM_NORMALIZED, EVENT_PARAM_PLAIN, MAX_EVENTS, MAX_MIDI_OUT, TRANSPORT_HAS_BEATS, TRANSPORT_HAS_SECONDS, TRANSPORT_HAS_SIGNATURE,
-    TRANSPORT_HAS_TEMPO, TRANSPORT_PLAYING, TRANSPORT_RECORDING,
+    OpEvent, OpMidiEvent, OpProcess, OpProcess64, OpTransport, OpTransportExtras, EVENT_MIDI, EVENT_NOTE_OFF, EVENT_NOTE_ON, EVENT_NOTE_EXPRESSION, EVENT_NOTE_OFF_ID,
+    EVENT_NOTE_ON_ID, NOTE_ANY, EVENT_PARAM_NORMALIZED, EVENT_PARAM_PLAIN, MAX_EVENTS, MAX_MIDI_OUT, TRANSPORT_HAS_BEATS, TRANSPORT_HAS_SECONDS, TRANSPORT_HAS_SIGNATURE,
+    TRANSPORT_HAS_TEMPO, TRANSPORT_PLAYING, TRANSPORT_RECORDING, EXTRA_EDIT_ORIGIN, EXTRA_HOST_TIME, EXTRA_LOOP, EXTRA_TIMECODE, TIMECODE_DROP, TIMECODE_PULL_DOWN,
 };
 
 /// [`track_info_from_abi`] flags: the track is a return, a bus, the master.
@@ -1240,6 +1240,21 @@ pub unsafe fn preset_index(ptr: *const ShellInstance) -> i32 {
     } else {
         std::panic::catch_unwind(AssertUnwindSafe(|| unsafe { (*ptr).ffi.preset_index() })).unwrap_or(-1)
     }
+}
+
+// ---- ABI 15: loop, timecode, host time, edit origin -------------------------
+
+/// `op_shell_set_transport_extras`: what the next [`process_events`] block adds to
+/// its transport. Returns 1, or 0 with none pending for a NULL instance, NULL
+/// `extras` or a struct that is too small. Audio thread; no lock, no allocation.
+///
+/// # Safety
+/// `ptr` is null or a live [`ShellInstance`]; `extras` is null or valid.
+pub unsafe fn set_transport_extras(ptr: *mut ShellInstance, extras: *const OpTransportExtras) -> u32 {
+    if ptr.is_null() {
+        return 0;
+    }
+    u32::from(unsafe { (*ptr).ffi.set_transport_extras(extras.as_ref()) })
 }
 
 pub fn create<P: Plugin + Default>(rate: f64, max_block: u32, channels: u32) -> *mut ShellInstance {

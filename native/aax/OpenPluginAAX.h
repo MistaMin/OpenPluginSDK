@@ -117,6 +117,10 @@ struct ProcessState {
     // The plugin's note ports (op_shell_note_ports), so process() reads the MIDI node fields only
     // when Describe registered them: AAX leaves an unregistered context field undefined, not null.
     uint32_t notePorts = 0;
+    // The host has the version 2 transport (GetTimeCodeInfo). The data model asks its versioned
+    // transport once in EffectInit, before the first block; process() only reads it. The
+    // transport node's own interface is not versioned, so without this the call is not made.
+    bool timeCode = false;
     // Bypass: the input delayed by the latency now, crossfaded with the engine
     // output. All of it is allocated in prepare(); process() only reads and
     // writes it. The line holds delayCap + 1 samples per channel, delayCap the
@@ -182,9 +186,12 @@ enum Field : AAX_CFieldIndex {
 };
 // AAX ticks per quarter note (AAX_ITransport::GetCurrentTickPosition).
 inline constexpr double kTicksPerQuarter = 960000.0;
-// Reads the transport node with the version 1 AAX_ITransport methods only (the node's
-// interface is not versioned). False when there is no node or it gave nothing usable.
-bool readTransport(AAX_IMIDINode* node, double sampleRate, OpTransport* out);
+// Reads the transport node. Its interface is not versioned and a method the host lacks is
+// undefined behaviour, so only version 1 AAX_ITransport methods are called, plus GetTimeCodeInfo
+// (version 2) when `timeCode` says the host is known to have it (ProcessState::timeCode).
+// False when there is no node or it gave nothing usable. `extras`, when given, takes the loop
+// while Pro Tools loops and, with `timeCode`, the timecode rate and the edit origin (ABI 15).
+bool readTransport(AAX_IMIDINode* node, double sampleRate, OpTransport* out, OpTransportExtras* extras = nullptr, bool timeCode = false);
 // Converts one AAX MIDI packet to a shell event. False when the packet is not one the ABI carries
 // (SysEx, a data byte over 127, an empty packet).
 bool midiToEvent(const AAX_CMidiPacket& packet, uint32_t frames, OpEvent* out);

@@ -13,6 +13,7 @@
 // Variants (STUB_VARIANT): 0 effect with a sidechain and surround layouts,
 // 1 instrument, 2 note effect (no audio at all).
 #include "events_probe.h"
+#define OP_STUB_OWN_EXTRAS 1
 #include "stub_text.h"
 #include "stub_session.h"
 #include <cmath>
@@ -31,6 +32,7 @@ struct Stub {
     int note = -1;
     uint32_t selected = 0;
     bool pending_offline = false;
+    OpTransportExtras pending_extras{};
     EventsProbe probe{};
     OpMidiEvent midi[OP_MAX_MIDI_OUT];
     uint32_t midi_count = 0;
@@ -204,6 +206,14 @@ uint32_t op_shell_midi_out(void* instance, OpMidiEvent* out, uint32_t capacity) 
 }
 uint32_t op_shell_midi_dropped(const void*) { return 0; }
 
+uint32_t op_shell_set_transport_extras(void* instance, const OpTransportExtras* extras) {
+    if (!instance || !extras || extras->struct_size < sizeof(OpTransportExtras)) return 0;
+    Stub& s = *static_cast<Stub*>(instance);
+    s.pending_extras = *extras;
+    ++s.probe.extras_calls;
+    return 1;
+}
+
 uint32_t op_shell_process_events(void* instance, const OpProcess* a) {
     if (!instance || !a || a->struct_size < sizeof(OpProcess)) return 0;
     Stub& s = *static_cast<Stub*>(instance);
@@ -217,7 +227,9 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* a) {
     if (a->transport) {
         p.have_transport = 1;
         p.transport = *a->transport;
+        p.extras = s.pending_extras;
     }
+    s.pending_extras = OpTransportExtras{};
     p.sidechain_channels = a->sidechain ? a->sidechain_channels : 0;
     p.input_channels = a->inputs ? a->input_channels : 0;
     p.output_channels = a->outputs ? a->output_channels : 0;

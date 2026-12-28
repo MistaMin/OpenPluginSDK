@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use openplugin_core::session_data::{decode_record, encode_record, MAX_SESSION_DATA};
 use openplugin_core::{
-    decode_params, encode_params, restore_params, Channels, ChannelsMut, IoConfig, ParamFlags, ParamInfo, Plugin, PluginInfo, SessionData, Tail, Transport,
+    decode_params, encode_params, restore_params, Channels, ChannelsMut, FrameRate, IoConfig, ParamFlags, ParamInfo, Plugin, PluginInfo, SessionData, Tail, Transport,
     STEREO_LAYOUTS,
 };
 
@@ -634,6 +634,11 @@ impl<'s, P: Plugin> Session<'s, P> {
             t.quarter_notes = wild[r.below(wild.len())];
             t.bar_start = wild[r.below(wild.len())];
             t.bar_number = if r.chance(0.5) { i64::MIN } else { i64::MAX };
+            // From the values drawn above: more draws would move every seed's later steps.
+            t.loop_range = Some((t.seconds, t.bar_start));
+            t.timecode = Some(FrameRate::new(t.numerator, t.playing, t.recording));
+            t.host_time_ns = t.playing.then_some(u64::MAX);
+            t.edit_origin = Some(t.quarter_notes);
             t
         } else {
             if self.rng.chance(0.2) {
@@ -652,6 +657,12 @@ impl<'s, P: Plugin> Session<'s, P> {
             t.quarter_notes = seconds * tempo / 60.0;
             t.bar_start = (seconds * tempo / 240.0).floor() * 4.0;
             t.bar_number = (seconds * tempo / 240.0) as i64;
+            if t.playing {
+                t.loop_range = Some((0.0, 16.0));
+                t.timecode = Some(FrameRate::new(30, true, true));
+                t.host_time_ns = Some((seconds * 1e9) as u64);
+                t.edit_origin = Some(3600.0);
+            }
             t
         };
         self.pos = self.pos.saturating_add(frames as i64);

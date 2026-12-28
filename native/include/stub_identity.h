@@ -68,6 +68,14 @@ int32_t op_shell_preset_index(const void*) { return -1; }
 }
 #endif
 
+// ABI 15: a stand-in that does not record the transport extras takes and drops them.
+// A stand-in that records them defines OP_STUB_OWN_EXTRAS and the function itself.
+#ifndef OP_STUB_OWN_EXTRAS
+extern "C" {
+uint32_t op_shell_set_transport_extras(void* instance, const OpTransportExtras* extras) { return instance && extras ? 1 : 0; }
+}
+#endif
+
 // ABI 15: a stand-in is 32-bit only. One that takes doubles defines OP_STUB_OWN_F64 and these two.
 #ifndef OP_STUB_OWN_F64
 extern "C" {

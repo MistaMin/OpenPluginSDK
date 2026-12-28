@@ -23,6 +23,7 @@
 
 #define OP_STUB_OWN_PRESETS 1
 #define OP_STUB_OWN_ABI10 1
+#define OP_STUB_OWN_EXTRAS 1
 #define OP_STUB_OWN_F64 1
 #include "vst3/stub_text.h"
 #include "vst3/stub_session.h"
@@ -44,6 +45,7 @@ struct Engine {
 std::atomic<uint32_t> gAbi{OP_SHELL_ABI};
 std::atomic<uint32_t> gPresetCalls{0};
 std::atomic<uint32_t> gCreateCalls{0};
+std::atomic<uint32_t> gExtrasCalls{0};
 std::atomic<uint32_t> gF64Calls{0};
 
 void put_text(char* dst, size_t size, const char* src) {
@@ -59,7 +61,12 @@ extern "C" {
 
 __attribute__((visibility("default"))) void op_stub_set_abi(uint32_t abi) { gAbi.store(abi, std::memory_order_relaxed); }
 __attribute__((visibility("default"))) uint32_t op_stub_preset_calls(void) { return gPresetCalls.load(std::memory_order_relaxed); }
-__attribute__((visibility("default"))) void op_stub_reset_preset_calls(void) { gPresetCalls.store(0, std::memory_order_relaxed); }
+__attribute__((visibility("default"))) void op_stub_reset_preset_calls(void) {
+    gPresetCalls.store(0, std::memory_order_relaxed);
+    gExtrasCalls.store(0, std::memory_order_relaxed);
+}
+// Calls to ABI 15's op_shell_set_transport_extras so far; op_stub_reset_preset_calls resets it too.
+__attribute__((visibility("default"))) uint32_t op_stub_extras_calls(void) { return gExtrasCalls.load(std::memory_order_relaxed); }
 __attribute__((visibility("default"))) uint32_t op_stub_create_calls(void) { return gCreateCalls.load(std::memory_order_relaxed); }
 __attribute__((visibility("default"))) void op_stub_reset_create_calls(void) { gCreateCalls.store(0, std::memory_order_relaxed); }
 
@@ -153,6 +160,10 @@ uint32_t op_shell_process(void* instance, const float* in_left, const float* in_
     return 1;
 }
 
+uint32_t op_shell_set_transport_extras(void* instance, const OpTransportExtras* extras) {
+    gExtrasCalls.fetch_add(1, std::memory_order_relaxed);
+    return instance && extras ? 1 : 0;
+}
 uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
     if (!instance || !args || args->struct_size < sizeof(OpProcess)) return 0;
     if (args->frames == 0) return 1;
