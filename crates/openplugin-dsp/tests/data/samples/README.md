@@ -82,3 +82,10 @@ ffmpeg -i vorbis_mono.ogg -f f32le -c:a pcm_f32le mono.f32
 ```
 
 and for libvorbis with a loop over `ov_read_float` that writes the same format.
+
+# Opus fixtures
+
+`make_opus.py` makes the `opus_*.opus` files from a computed signal with
+libopus, and the `opus_*.pcm` files with every 13th frame that libopus decodes
+from them. `opus_switch.opus` joins packets of the two stereo files, so that
+SILK turns into hybrid and back.

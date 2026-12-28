@@ -2,7 +2,13 @@
 
 use std::borrow::Cow;
 
-use super::{vorbis, SampleError, Samples};
+use super::{opus, vorbis, SampleError, Samples};
+
+/// For each channel count, the file's channel for each SDK channel: `MAP_LCR`,
+/// `MAP_QUAD` and so on in `openplugin_core::layout`. Vorbis I (4.3.9) and
+/// Opus (RFC 7845, 5.1.1.2) share the order.
+pub(super) const CHANNEL_ORDER: [&[usize]; 8] =
+    [&[0], &[0, 1], &[0, 2, 1], &[0, 1, 2, 3], &[0, 2, 1, 3, 4], &[0, 2, 1, 5, 3, 4], &[0, 2, 1, 6, 3, 4, 5], &[0, 2, 1, 7, 3, 4, 5, 6]];
 
 /// One packet of the stream, in file order.
 #[derive(Debug, PartialEq)]
@@ -19,6 +25,7 @@ pub(crate) struct Packet<'a> {
 pub(super) fn decode(bytes: &[u8]) -> Result<Samples, SampleError> {
     let packets = packets(bytes)?;
     match &packets[0].data[..] {
+        first if first.starts_with(b"OpusHead") => opus::decode(packets.iter().map(|p| (&p.data[..], p.granule))),
         first if first.starts_with(b"\x01vorbis") => vorbis::decode(&packets),
         _ => Err(SampleError::UnsupportedCodec),
     }

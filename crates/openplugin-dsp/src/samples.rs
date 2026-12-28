@@ -1,4 +1,4 @@
-//! Reading WAV, RF64, AIFF, AIFF-C, FLAC and Ogg Vorbis files into planar `f32` samples.
+//! Reading WAV, RF64, AIFF, AIFF-C, FLAC, Ogg Vorbis and Opus files into planar `f32` samples.
 //!
 //! [`decode`] takes the whole file as bytes and returns the sample rate and
 //! one `Vec<f32>` per channel. The format is recognised from the bytes, not a
@@ -22,6 +22,11 @@
 //!   `openplugin_core::SpeakerLayout`, cut to the exact number of frames that
 //!   was encoded. A file with several streams, at once or one after the other,
 //!   is an unsupported codec, and a wrong page checksum a damaged header.
+//! - Opus in Ogg (RFC 6716, 8251 and 7845), always at 48 kHz: 1 to 8 channels
+//!   (mapping families 0 and 1) in the order of `SpeakerLayout`, with the
+//!   header's gain and exactly the number of frames that was encoded. Samples
+//!   may lie outside [-1, 1]. A frame without data (silence that the encoder
+//!   did not send) is filled in with noise that fades out.
 //!
 //! Integer samples use the full scale of [`crate::pcm`]: the half-open range
 //! [-1, 1), so `-32768` is `-1.0` for 16-bit PCM and `-2048` for 12-bit FLAC.
@@ -42,26 +47,28 @@ use crate::pcm::{i16_to_f32, i24_to_f32, i32_to_f32};
 mod ogg;
 #[path = "samples/vorbis.rs"]
 mod vorbis;
+#[path = "samples/opus/mod.rs"]
+mod opus;
 
 /// Why [`decode`] refused a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SampleError {
-    /// The bytes are not a WAV, RF64, AIFF, AIFF-C, FLAC or Ogg Vorbis file.
+    /// The bytes are not a WAV, RF64, AIFF, AIFF-C, FLAC, Ogg Vorbis or Opus file.
     UnknownFormat,
     /// The header chunk or the sound data runs past the end of the bytes given.
     Truncated,
     /// The file is well formed but uses a codec this reader does not decode.
     UnsupportedCodec,
-    /// The header is malformed or inconsistent with the format, or a FLAC frame
-    /// or an Ogg page is damaged.
+    /// The header is malformed or inconsistent with the format, or a FLAC frame,
+    /// an Ogg page or an Opus packet is damaged.
     DamagedHeader,
 }
 
 impl std::fmt::Display for SampleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::UnknownFormat => "not a WAV, RF64, AIFF, AIFF-C, FLAC or Ogg Vorbis file",
+            Self::UnknownFormat => "not a WAV, RF64, AIFF, AIFF-C, FLAC, Ogg Vorbis or Opus file",
             Self::Truncated => "audio file is truncated",
             Self::UnsupportedCodec => "unsupported audio codec",
             Self::DamagedHeader => "damaged audio file",
@@ -80,7 +87,7 @@ pub struct Samples {
     pub channels: Vec<Vec<f32>>,
 }
 
-/// Decodes WAV, RF64, AIFF, AIFF-C, FLAC or Ogg Vorbis bytes into planar `f32` channels.
+/// Decodes WAV, RF64, AIFF, AIFF-C, FLAC, Ogg Vorbis or Opus bytes into planar `f32` channels.
 ///
 /// The format is recognised from the bytes, not a file name. A file whose
 /// header chunk or sound data is cut off, and a damaged header, are errors;
@@ -89,7 +96,8 @@ pub struct Samples {
 /// header claims: in proportion to the audio bytes of an unpacked format, and
 /// to the decoded audio of a packed one, which can be far larger than the file:
 /// a FLAC frame of 30 bytes can hold 65535 samples of silence for each of 8
-/// channels, and an Ogg Vorbis packet of 2 bytes 4096. Call off the audio thread.
+/// channels, an Ogg Vorbis packet of 2 bytes 4096, and an Opus packet of 2 bytes
+/// 5760. Call off the audio thread.
 ///
 /// # Example
 ///
