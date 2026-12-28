@@ -250,19 +250,50 @@ fn capture_checked(path: &Path, format: &str, name: &str) -> (Capture, PathBuf) 
     assert_eq!(cap.schema_version, CAPTURE_SCHEMA_VERSION);
     assert_eq!(cap.source.format, format);
     assert!(["Editor Gain", "Example Gain"].contains(&cap.plugin.name.as_str()), "{}", cap.plugin.name);
-    // Default plus the --set state.
+    // Default, the --set state, and the two factory presets Push and Quiet, in order.
     let names: Vec<_> = cap.states.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["default", "set"], "{:?}", cap.notes);
+    assert_eq!(names, ["default", "set", "Push", "Quiet"], "{:?}", cap.notes);
+    let kinds: Vec<_> = cap.states.iter().map(|s| s.kind.as_str()).collect();
+    assert_eq!(kinds, ["default", "set", "factory-preset", "factory-preset"], "{:?}", cap.notes);
+    // Parameter count read back per state: VST3 lists the plugin's two plus the shell's bypass and program parameter.
+    let expected = if format == "vst3" { 4 } else { 2 };
     for state in &cap.states {
         assert!(!state.blobs.is_empty());
-        // Every parameter is read back; VST3 adds the host bypass parameter.
-        let expected = if format == "vst3" { 3 } else { 2 };
         assert_eq!(state.params.len(), expected, "{:?}", state.params);
         for b in &state.blobs {
             let bytes = std::fs::read(out.join(&b.file)).unwrap();
             assert_eq!(bytes.len() as u64, b.bytes);
             assert_eq!(fnv1a64(&bytes), b.fnv1a64);
             assert!(!bytes.is_empty());
+        }
+    }
+    // Exact Push and Quiet expectations: location, parameter ids/names, plain values and normalized values where given.
+    let (push_loc, quiet_loc) = match format {
+        "clap" => ("plugin#0".to_string(), "plugin#1".to_string()),
+        "vst3" => (format!("program-list:{}/0", 0x5052_474D_u32), format!("program-list:{}/1", 0x5052_474D_u32)),
+        "au" => ("factory-preset:0".to_string(), "factory-preset:1".to_string()),
+        other => panic!("unexpected format {other}"),
+    };
+    assert_eq!(cap.states[2].location.as_deref(), Some(push_loc.as_str()));
+    assert_eq!(cap.states[3].location.as_deref(), Some(quiet_loc.as_str()));
+    for (state, gain_plain, prog_plain) in [(2, 6.0, 0.0), (3, -12.0, 1.0)] {
+        let s = &cap.states[state];
+        let ids_names: Vec<_> = s.params.iter().map(|p| (p.id, p.name.as_str())).collect();
+        if format == "vst3" {
+            assert_eq!(ids_names, [(0, "Gain"), (1, "Warm"), (0x4259_5053, "Bypass"), (0x5052_474D, "Program")]);
+        } else {
+            assert_eq!(ids_names, [(0, "Gain"), (1, "Warm")]);
+        }
+        let gain_p = s.params.iter().find(|p| p.id == 0).unwrap();
+        let warm_p = s.params.iter().find(|p| p.id == 1).unwrap();
+        assert!((gain_p.plain - gain_plain).abs() < 1e-4, "{:?}", s.params);
+        assert!((warm_p.plain - if state == 2 { 1.0 } else { 0.0 }).abs() < 1e-6, "{:?}", s.params);
+        if format == "vst3" {
+            let bypass_p = s.params.iter().find(|p| p.id == 0x4259_5053).unwrap();
+            let prog_p = s.params.iter().find(|p| p.id == 0x5052_474D).unwrap();
+            assert!(bypass_p.plain.abs() < 1e-9, "{:?}", s.params);
+            assert!((prog_p.plain - prog_plain).abs() < 1e-9, "{:?}", s.params);
+            assert_eq!(prog_p.normalized, Some(prog_plain));
         }
     }
     // The values read back are what the state holds.
@@ -283,7 +314,7 @@ fn assert_map_matches_scan(path: &Path, format: &str) {
     o.format = Some(format.into());
     let m = scan(path, &o).expect("scan").remove(0);
     let map = param_map();
-    for p in m.plugin.params.iter().filter(|p| !p.has_flag("bypass")) {
+    for p in m.plugin.params.iter().filter(|p| !p.has_flag("bypass") && !p.has_flag("program_change")) {
         let state = {
             let mut s = ImportedState::new("probe", 0);
             s.push_plain(ForeignId::Index(p.id), p.default);

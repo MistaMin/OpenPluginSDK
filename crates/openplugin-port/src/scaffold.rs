@@ -151,7 +151,7 @@ pub fn generate(m: &Manifest, opts: &NewOptions) -> Result<Vec<File>, String> {
     }
     let ty = type_name(&name);
     let lib = name.replace('-', "_");
-    let m = &without_shell_bypass(m);
+    let m = &without_shell_params(m);
     let inferred = snippet::infer(&m.plugin);
     Ok(vec![
         File { path: "Cargo.toml", text: cargo_toml(m, &name, opts) },
@@ -164,19 +164,27 @@ pub fn generate(m: &Manifest, opts: &NewOptions) -> Result<Vec<File>, String> {
     ])
 }
 
-/// The manifest without the VST3 bypass parameter the SDK's VST3 shell adds by
-/// itself (a scan of an SDK-built VST3 lists it): the port's shell adds it
-/// again, under the same id, so the table must not hold a second one. A
-/// bypass of the original's own, under another id, stays.
-fn without_shell_bypass(m: &Manifest) -> Manifest {
+/// The manifest without the VST3 bypass and program parameters the SDK's VST3 shell
+/// adds by itself (a scan of an SDK-built VST3 lists them): the port's shell adds
+/// them again, under the same ids, so the table must not hold a second one. A bypass
+/// or program parameter of the original's own, under another id, stays.
+fn without_shell_params(m: &Manifest) -> Manifest {
     let mut m = m.clone();
     if m.source.format == "vst3" {
-        let before = m.plugin.params.len();
+        let program_id = snippet::vst3_shell_program_id(&m.plugin.params);
+        let before_bypass = m.plugin.params.len();
         m.plugin.params.retain(|p| !(p.id == VST3_BYPASS_PARAM_ID && p.has_flag("bypass")));
-        if m.plugin.params.len() != before {
+        if m.plugin.params.len() != before_bypass {
             m.plugin
                 .warnings
                 .push(format!("the VST3 bypass parameter (id {VST3_BYPASS_PARAM_ID:#010X}) is left out of the table: the SDK's VST3 shell adds it under the same id"));
+        }
+        let before_program = m.plugin.params.len();
+        m.plugin.params.retain(|p| !(p.has_flag("program_change") && p.id == program_id));
+        if m.plugin.params.len() != before_program {
+            m.plugin
+                .warnings
+                .push(format!("the VST3 program parameter (id {program_id:#010X}) is left out of the table: the SDK's VST3 shell adds it under the same id"));
         }
     }
     m
@@ -748,6 +756,7 @@ fn null_rs(m: &Manifest, lib: &str, opts: &NewOptions) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::VST3_PROGRAM_PARAM_BASE;
 
     fn named(name: &str) -> Manifest {
         let mut m = Manifest::default();
@@ -804,6 +813,59 @@ mod tests {
         assert!(params.contains("pub static PARAMS: [ParamInfo; 2]"), "{params}");
         assert!(params.contains("\"Mute\"") && !params.contains("\"Bypass\""), "{params}");
         assert!(params.contains("scan warning: the VST3 bypass parameter"), "{params}");
+    }
+
+    #[test]
+    fn the_vst3_shells_own_program_parameter_is_left_out() {
+        let opts = NewOptions { sdk: SdkSource::Version("0.4.0".into()), crate_name: None, tool: PathBuf::from("openplugin-port") };
+        let param = |id: u32, name: &str, flags: &[&str]| crate::manifest::Param {
+            id,
+            name: name.into(),
+            max: 1.0,
+            flags: flags.iter().map(|f| f.to_string()).collect(),
+            ..Default::default()
+        };
+        let params_rs = |m: &Manifest| {
+            let files = generate(m, &opts).unwrap();
+            files.iter().find(|f| f.path == "src/params.rs").unwrap().text.clone()
+        };
+
+        // The shell's own program parameter is left out beside its bypass; an original's own program
+        // parameter under another id stays.
+        let mut m = named("Gain");
+        m.source.format = "vst3".into();
+        m.plugin.params = vec![
+            param(0, "Gain", &["automatable"]),
+            param(VST3_BYPASS_PARAM_ID, "Bypass", &["automatable", "bypass"]),
+            param(VST3_PROGRAM_PARAM_BASE, "Program", &["automatable", "list", "program_change"]),
+            param(7, "Original Program", &["program_change"]),
+        ];
+        let text = params_rs(&m);
+        assert!(text.contains("pub static PARAMS: [ParamInfo; 2]"), "{text}");
+        assert!(text.contains(", \"Original Program\",") && !text.contains(", \"Program\",") && !text.contains(", \"Bypass\","), "{text}");
+        assert!(text.contains("scan warning: the VST3 program parameter (id 0x5052474D)"), "{text}");
+
+        // A collision at the base id moves the shell's program parameter up to the first free id:
+        // the shell's (at base + 1) is left out, the plugin's own parameter at the base id stays.
+        m.plugin.params = vec![
+            param(0, "Gain", &["automatable"]),
+            param(VST3_PROGRAM_PARAM_BASE, "Pinned", &["automatable"]),
+            param(VST3_PROGRAM_PARAM_BASE + 1, "Program", &["automatable", "list", "program_change"]),
+        ];
+        let text = params_rs(&m);
+        assert!(text.contains("pub static PARAMS: [ParamInfo; 2]"), "{text}");
+        assert!(text.contains(", \"Pinned\",") && !text.contains(", \"Program\","), "{text}");
+        assert!(text.contains(".with_vst3_id(0x5052474D)") && !text.contains("cannot be pinned"), "{text}");
+        assert!(text.contains("scan warning: the VST3 program parameter (id 0x5052474E)"), "{text}");
+
+        // A program parameter at base + 1 when the base is free is NOT one the shell can give: it stays.
+        // Nor does a non-VST3 format lose a program parameter.
+        m.plugin.params = vec![param(0, "Gain", &["automatable"]), param(VST3_PROGRAM_PARAM_BASE + 1, "Program", &["program_change"])];
+        let text = params_rs(&m);
+        assert!(text.contains("pub static PARAMS: [ParamInfo; 2]") && !text.contains("scan warning: the VST3 program parameter"), "{text}");
+        m.source.format = "clap".into();
+        let text = params_rs(&m);
+        assert!(text.contains("pub static PARAMS: [ParamInfo; 2]") && !text.contains("scan warning: the VST3"), "{text}");
     }
 
     #[test]
