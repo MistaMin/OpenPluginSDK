@@ -986,6 +986,118 @@ void check_head_values(IComponent* component, const std::vector<double>& want, c
     }
 }
 
+// After a foreign-state load, program 0 counts as current on processor and controller, and shows in
+// the program parameter, so repeating program 0 (controller or queue) keeps the loaded values. Part 1
+// loads a foreign component state (controller setComponentState + processor setState), part 2 loads a
+// foreign controller state over a previous program 1 (Controller::setState kForeignMessage and display),
+// part 3 loads a foreign controller state on a fresh instance and checks the queue repeat (processor).
+void test_foreign_program(IPluginFactory* factory, const TUID cid, int part) {
+    // PresetAbi stub: presets (0.25, 0.75) and (0.8, 0.1), plain == normalized.
+    const double fc0 = 0.62, fc1 = 0.41, fx0 = 0.34, fx1 = 0.87;
+    const std::vector<double> loadedComp = {fc0, fc1}, loadedCtrl = {fx0, fx1};
+    auto foreignBytes = [](uint32_t kind, float v0, float v1) {
+        std::vector<uint8_t> b(16, 0);
+        std::memcpy(b.data(), "PFST", 4);
+        std::memcpy(b.data() + 4, &kind, 4);
+        std::memcpy(b.data() + 8, &v0, 4);
+        std::memcpy(b.data() + 12, &v1, 4);
+        return b;
+    };
+    auto addProgramPoint = [](ParameterChanges& pc, ParamID prog, double value) {
+        int32 idx = 0;
+        pc.addParameterData(prog, idx)->addPoint(0, value, idx);
+    };
+    const auto checkBoth = [](VstHost& h, const char* label, const std::vector<double>& want) {
+        const auto head = component_head(h.component, static_cast<uint32_t>(want.size()));
+        const double c0 = h.controller->getParamNormalized(0), c1 = h.controller->getParamNormalized(1);
+        const double p0 = head[0], p1 = head[1];
+        if (std::fabs(c0 - want[0]) >= 1e-5 || std::fabs(c1 - want[1]) >= 1e-5 || std::fabs(p0 - want[0]) >= 1e-5 || std::fabs(p1 - want[1]) >= 1e-5) {
+            std::fprintf(stderr, "%s: controller (%.9f, %.9f), processor (%.9f, %.9f), expected (%.9f, %.9f)\n", label, c0, c1, p0, p1, want[0], want[1]);
+            CHECK(false);
+        }
+    };
+    const double preset1[2] = {0.8, 0.1};
+    const std::vector<double> presetOne(preset1, preset1 + 2);
+
+    VstHost h(factory, cid);
+    const ParamID prog = find_program_param(h.controller, true);
+    CHECK(prog != 0);
+    const std::vector<uint8_t> compForeign = foreignBytes(OP_FOREIGN_VST3_COMPONENT, static_cast<float>(fc0), static_cast<float>(fc1));
+    const std::vector<uint8_t> ctrlForeign = foreignBytes(OP_FOREIGN_VST3_CONTROLLER, static_cast<float>(fx0), static_cast<float>(fx1));
+
+    if (part == 1) {
+        h.activate();
+        CHECK(set_component_state(h.component, compForeign));
+        CHECK(set_controller_state(h.controller, compForeign, true));
+        checkBoth(h, "foreign component state loaded", loadedComp);
+        CHECK(std::fabs(h.controller->getParamNormalized(prog)) < 1e-9);
+        h.render_sine();  // stream running so processor is not idle
+        h.handler.reset();
+        CHECK(h.controller->setParamNormalized(prog, 0.0) == kResultOk);
+        checkBoth(h, "repeated program 0 via controller after foreign component load", loadedComp);
+        CHECK(h.handler.totalRestarts == 0 && h.handler.dirty == 0);
+        ParameterChanges pq;
+        addProgramPoint(pq, prog, 0.0);
+        h.render_sine(&pq);
+        checkBoth(h, "repeated program 0 via queue after foreign component load", loadedComp);
+        pump_runloop_ms(30);
+        checkBoth(h, "values still agree after notices", loadedComp);
+        h.processor->setProcessing(false);
+        CHECK(h.controller->setParamNormalized(prog, 1.0) == kResultOk);
+        checkBoth(h, "program 1 applies after foreign component load", presetOne);
+        std::puts("VST3 foreign program (component): program 0 current on both halves after foreign component load, repeats keep values, program 1 applies: PASS");
+        return;
+    }
+
+    if (part == 2) {
+        h.activate();
+        h.processor->setProcessing(false);
+        CHECK(h.controller->setParamNormalized(prog, 1.0) == kResultOk);  // program 1 shown and current before load
+        CHECK(std::fabs(h.controller->getParamNormalized(prog) - 1.0) < 1e-9);
+        CHECK(set_controller_state(h.controller, ctrlForeign, false));
+        check_head_values(h.component, loadedCtrl, "processor values after foreign controller load via kForeignMessage");
+        const double shown = h.controller->getParamNormalized(prog);
+        if (std::fabs(shown) >= 1e-9) std::fprintf(stderr, "displayed program after foreign controller load is %.9f, expected program 0 (0.000000000)\n", shown);
+        CHECK(std::fabs(shown) < 1e-9);
+        // Put controller parameters at the loaded values so both halves hold the loaded values before repeats.
+        CHECK(h.controller->setParamNormalized(0, fx0) == kResultOk);
+        CHECK(h.controller->setParamNormalized(1, fx1) == kResultOk);
+        checkBoth(h, "loaded values on both halves before repeats", loadedCtrl);
+        h.handler.reset();
+        CHECK(h.controller->setParamNormalized(prog, 0.0) == kResultOk);
+        checkBoth(h, "repeated program 0 via controller after foreign controller load", loadedCtrl);
+        CHECK(h.handler.totalRestarts == 0 && h.handler.dirty == 0);
+        ParameterChanges pq;
+        addProgramPoint(pq, prog, 0.0);
+        h.render_sine(&pq);
+        checkBoth(h, "repeated program 0 via queue after foreign controller load", loadedCtrl);
+        h.processor->setProcessing(false);
+        CHECK(h.controller->setParamNormalized(prog, 1.0) == kResultOk);
+        checkBoth(h, "program 1 applies after foreign controller load", presetOne);
+        std::puts("VST3 foreign program (controller setState): display and current program 0, repeats keep loaded values, program 1 applies: PASS");
+        return;
+    }
+
+    CHECK(part == 3);
+    // Fresh instance, no program chosen yet: controller values set to the foreign ones so both agree at load.
+    CHECK(h.controller->setParamNormalized(0, fx0) == kResultOk);
+    CHECK(h.controller->setParamNormalized(1, fx1) == kResultOk);
+    CHECK(set_controller_state(h.controller, ctrlForeign, false));
+    checkBoth(h, "foreign controller state loaded", loadedCtrl);
+    h.activate();
+    h.render_sine();
+    ParameterChanges pq;
+    addProgramPoint(pq, prog, 0.0);
+    h.render_sine(&pq);
+    checkBoth(h, "repeated program 0 via queue after foreign controller load", loadedCtrl);
+    pump_runloop_ms(30);
+    checkBoth(h, "values still agree after queue repeat", loadedCtrl);
+    h.processor->setProcessing(false);
+    CHECK(h.controller->setParamNormalized(prog, 1.0) == kResultOk);
+    checkBoth(h, "program 1 applies after foreign controller queue check", presetOne);
+    std::puts("VST3 foreign program (processor kForeignMessage): program 0 current on processor after foreign controller load, queue repeat keeps values, program 1 applies: PASS");
+}
+
 // Review item 5: preset table and its scratch engine are built once per loaded library.
 void test_preset_table_once_per_library(const std::string& stubBundlePath) {
     Bundle b(stubBundlePath.c_str());
@@ -1392,6 +1504,16 @@ int main(int argc, char** argv) {
         if (run("flush_points")) test_flush_program_and_param_points(editor.factory, editor.effect.cid);
         if (run("controller_edit")) test_controller_program_edit_running(editor.factory, editor.effect.cid);
         if (run("repeat_state")) test_repeat_program_and_state(editor.factory, editor.effect.cid, argv[4]);
+    }
+    if (run("foreign_comp") || run("foreign_ctrl_set") || run("foreign_ctrl_queue")) {
+        Bundle presetsStub(argv[2]);
+        auto setAbi = reinterpret_cast<void (*)(uint32_t)>(presetsStub.symbol("op_stub_set_abi"));
+        CHECK(setAbi != nullptr);
+        setAbi(OP_SHELL_ABI);
+        if (run("foreign_comp")) test_foreign_program(presetsStub.factory, presetsStub.effect.cid, 1);
+        if (run("foreign_ctrl_set")) test_foreign_program(presetsStub.factory, presetsStub.effect.cid, 2);
+        if (run("foreign_ctrl_queue")) test_foreign_program(presetsStub.factory, presetsStub.effect.cid, 3);
+        setAbi(OP_SHELL_ABI);
     }
     if (run("no_presets")) test_no_presets(argv[3]);
     if (run("abi_mix")) test_abi_mix(argv[2]);

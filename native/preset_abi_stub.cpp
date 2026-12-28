@@ -20,6 +20,7 @@
 #include <new>
 
 #define OP_STUB_OWN_PRESETS 1
+#define OP_STUB_OWN_ABI10 1
 #include "vst3/stub_text.h"
 #include "vst3/stub_session.h"
 
@@ -196,6 +197,28 @@ uint32_t op_shell_load_state(void* instance, const uint8_t* data, uint32_t lengt
     op_shell_set_plain(instance, 1, v1);
     static_cast<Engine*>(instance)->preset.store(-1, std::memory_order_relaxed);
     return 1;
+}
+
+// Foreign state stand-in (ABI 10): kinds OP_FOREIGN_VST3_COMPONENT and OP_FOREIGN_VST3_CONTROLLER
+// read a 16-byte record: "PFST", uint32 kind (matching the offered kind), float v0, float v1 in 0..1.
+// Anything else (including shell states and the 8-byte state blob above) is refused unchanged.
+uint32_t op_shell_load_foreign_state(void* instance, uint32_t kind, const uint8_t* data, uint32_t length) {
+    if (!instance || !data || length != 16 || std::memcmp(data, "PFST", 4) != 0) return 0;
+    if (kind != OP_FOREIGN_VST3_COMPONENT && kind != OP_FOREIGN_VST3_CONTROLLER) return 0;
+    uint32_t recordKind = 0;
+    float v0 = 0.0f, v1 = 0.0f;
+    std::memcpy(&recordKind, data + 4, 4);
+    std::memcpy(&v0, data + 8, 4);
+    std::memcpy(&v1, data + 12, 4);
+    if (recordKind != kind || !std::isfinite(v0) || !std::isfinite(v1) || v0 < 0.0f || v0 > 1.0f || v1 < 0.0f || v1 > 1.0f) return 0;
+    op_shell_set_plain(instance, 0, v0);
+    op_shell_set_plain(instance, 1, v1);
+    static_cast<Engine*>(instance)->preset.store(-1, std::memory_order_relaxed);
+    return 1;
+}
+
+uint32_t op_shell_foreign_kinds(void) {
+    return (1u << (OP_FOREIGN_VST3_COMPONENT - 1)) | (1u << (OP_FOREIGN_VST3_CONTROLLER - 1));
 }
 
 uint32_t op_shell_preset_count(void) {

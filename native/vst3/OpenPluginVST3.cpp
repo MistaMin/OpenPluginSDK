@@ -1040,6 +1040,7 @@ public:
             std::vector<double> loaded(defaults_);
             if (!loadForeign(static_cast<uint32_t>(kind), bytes, &loaded)) return kResultFalse;
             for (uint32_t i = 0; i < count_; ++i) values_[i].store(loaded[i]);
+            setProgramZeroCurrent();
             generation_.fetch_add(1, std::memory_order_release);
             if (engine_) pushValues(engine_);
             return kResultOk;
@@ -1148,7 +1149,7 @@ public:
             std::vector<double> loaded(defaults_);
             if (read_all(stream, raw) && loadForeign(OP_FOREIGN_VST3_COMPONENT, raw, &loaded)) {
                 for (uint32_t i = 0; i < count_; ++i) values_[i].store(loaded[i]);
-                currentProgram_.store(presets_.count > 0 ? 0 : -1, std::memory_order_relaxed);
+                setProgramZeroCurrent();
                 generation_.fetch_add(1, std::memory_order_release);
                 if (engine_) pushValues(engine_);
                 return kResultOk;
@@ -1179,7 +1180,7 @@ public:
         }
         for (uint32_t i = 0; i < count_; ++i) values_[i].store(loaded[i]);
         bypass_.store(bypass != 0);
-        currentProgram_.store(presets_.count > 0 ? 0 : -1, std::memory_order_relaxed);
+        setProgramZeroCurrent();
         generation_.fetch_add(1, std::memory_order_release);
         if (hasTrailer && engine_) pushValues(engine_);
         return kResultOk;
@@ -1597,6 +1598,8 @@ private:
         for (uint32_t i = 0; i < count_; ++i) op_shell_set_normalized(instance, i, static_cast<float>(values_[i].load()));
         generation_.fetch_add(1, std::memory_order_release);
     }
+    // Program 0 counts as current after a state load (none when the plug-in has no presets).
+    void setProgramZeroCurrent() { currentProgram_.store(presets_.count > 0 ? 0 : -1, std::memory_order_relaxed); }
     // Before the engine goes away, keep the plugin's state for the next one.
     void keepChunk() {
         if (engine_ && !save_blob(engine_, pendingBlob_)) pendingBlob_.clear();
@@ -2617,6 +2620,7 @@ public:
             message->getAttributes()->setBinary("data", raw.data(), static_cast<uint32>(raw.size()));
             sendMessage(message);
         }
+        setProgramZeroCurrent();
         return kResultOk;
     }
     tresult PLUGIN_API setComponentState(IBStream* stream) SMTG_OVERRIDE {
@@ -2634,6 +2638,7 @@ public:
                 }
                 if (ok) {
                     for (uint32_t i = 0; i < count_; ++i) setParamNormalized(ids_.id(i), loaded[i]);
+                    setProgramZeroCurrent();
                     return kResultOk;
                 }
             }
@@ -2653,12 +2658,8 @@ public:
         int32 bypass = 0;
         if (!reader.readInt32(bypass)) bypass = 0;
         setParamNormalized(kBypassId, bypass != 0 ? 1.0 : 0.0);
-        if (presets_.count > 0) {
-            const auto* param = static_cast<const ProgramParameter*>(parameters.getParameter(programParamId_));
-            EditController::setParamNormalized(programParamId_, param ? param->indexToNormalized(0) : 0.0);
-        }
+        setProgramZeroCurrent();
         loading_ = false;
-        currentProgram_ = presets_.count > 0 ? 0 : -1;
         return kResultOk;
     }
     // The processor's messages: what changed (ABI 6) and, with an editor, the engine.
@@ -2840,6 +2841,14 @@ private:
 
 private:
     ProgramListID programListId() const { return static_cast<ProgramListID>(programParamId_); }
+    // Program 0 counts as current after a load and shows in the program parameter.
+    void setProgramZeroCurrent() {
+        currentProgram_ = presets_.count > 0 ? 0 : -1;
+        if (presets_.count > 0) {
+            const auto* param = static_cast<const ProgramParameter*>(parameters.getParameter(programParamId_));
+            EditController::setParamNormalized(programParamId_, param ? param->indexToNormalized(0) : 0.0);
+        }
+    }
     // Applies normalized parameter values (and, when >= 0, program index `program`)
     // to the controller's parameters and the open editor, under the loading guard
     // so nothing is echoed to the processor one parameter at a time. True when any
