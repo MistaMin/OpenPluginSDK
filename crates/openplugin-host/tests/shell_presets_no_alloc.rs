@@ -127,7 +127,7 @@ impl Plugin for LoudBank {
 
 #[test]
 fn rapid_shell_presets_never_allocate_or_mix_on_the_audio_thread() {
-    assert_eq!(shell::ABI, 14);
+    assert_eq!(shell::ABI, 15);
     let p: *mut ShellInstance = shell::create::<LoudBank>(48_000.0, 256, 2);
     assert!(!p.is_null());
 
