@@ -59,6 +59,7 @@ impl BinauralPlugin {
         match Binaural::new(self.layout.input, self.head_value(), sample_rate) {
             Ok(mut b) => {
                 b.set_lfe_db(self.lfe_db);
+                b.reset(); // start at this level, without the glide
                 self.binaural = Some(b);
             }
             Err(_) => self.binaural = None,
