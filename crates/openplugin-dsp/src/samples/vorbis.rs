@@ -7,14 +7,10 @@ use std::sync::Arc;
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 
-use super::ogg::Packet;
+use super::ogg::{Packet, CHANNEL_ORDER};
 use super::{finite_sample, SampleError, Samples};
 
 use SampleError::DamagedHeader;
-
-/// For each channel count, the Vorbis channel (4.3.9) of each SDK channel:
-/// `MAP_LCR`, `MAP_QUAD` and so on in `openplugin_core::layout`.
-const CHANNEL_ORDER: [&[usize]; 8] = [&[0], &[0, 1], &[0, 2, 1], &[0, 1, 2, 3], &[0, 2, 1, 3, 4], &[0, 2, 1, 5, 3, 4], &[0, 2, 1, 6, 3, 4, 5], &[0, 2, 1, 7, 3, 4, 5, 6]];
 
 pub(super) fn decode(packets: &[Packet]) -> Result<Samples, SampleError> {
     let [identification, comment, setup, audio @ ..] = packets else {
