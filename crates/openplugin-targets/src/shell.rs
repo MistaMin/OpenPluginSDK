@@ -96,6 +96,9 @@ pub use openplugin_host::shell::{
     preset_count,
     preset_index,
     preset_name,
+    // ABI 15: loop, timecode, host time, edit origin.
+    set_transport_extras,
+    OpTransportExtras,
     // ABI 12: the instance's session data.
     session_data_attach,
     session_data_compose,
@@ -1246,6 +1249,12 @@ macro_rules! export_shell {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn op_shell_preset_index(instance: *const ::std::ffi::c_void) -> i32 {
             unsafe { $crate::shell::preset_index(instance as *const $crate::shell::ShellInstance) }
+        }
+
+        // ABI 15: loop, timecode, host time, edit origin.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_set_transport_extras(instance: *mut ::std::ffi::c_void, extras: *const $crate::shell::OpTransportExtras) -> u32 {
+            unsafe { $crate::shell::set_transport_extras(instance as *mut $crate::shell::ShellInstance, extras) }
         }
 
         #[unsafe(no_mangle)]

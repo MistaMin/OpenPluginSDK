@@ -533,9 +533,23 @@ void test_abi_mix(const char* presetAbiBundlePath) {
     auto setAbi = reinterpret_cast<void (*)(uint32_t)>(proof_bundle_symbol("op_stub_set_abi"));
     auto presetCalls = reinterpret_cast<uint32_t (*)()>(proof_bundle_symbol("op_stub_preset_calls"));
     auto resetCalls = reinterpret_cast<void (*)()>(proof_bundle_symbol("op_stub_reset_preset_calls"));
-    CHECK(setAbi && presetCalls && resetCalls);
+    auto extrasCalls = reinterpret_cast<uint32_t (*)()>(proof_bundle_symbol("op_stub_extras_calls"));
+    CHECK(setAbi && presetCalls && resetCalls && extrasCalls);
 
-    // ABI 14 library: two factory presets "One" and "Two".
+    // A library of ABI 14 (presets, no transport extras): the list is there, and a render never calls the ABI 15 function.
+    setAbi(14);
+    resetCalls();
+    {
+        AudioUnit u = proof_make_unit(comp, 2);
+        CHECK(factory_presets(u).size() == 2);
+        CHECK(AudioUnitInitialize(u) == noErr);
+        check_stub_audio(u, 1.0, 0.5, 0.0);
+        CHECK(extrasCalls() == 0);
+        CHECK(AudioUnitUninitialize(u) == noErr);
+        CHECK(AudioComponentInstanceDispose(u) == noErr);
+    }
+
+    // A library of the header's ABI: two factory presets "One" and "Two", and each render passes the extras.
     setAbi(OP_SHELL_ABI);
     {
         AudioUnit u = proof_make_unit(comp, 2);
@@ -547,6 +561,7 @@ void test_abi_mix(const char* presetAbiBundlePath) {
         CHECK(set_present(u, 1, nullptr) == noErr);
         check_params_plain(u, {0.8f, 0.1f}, "stub preset Two");
         check_stub_audio(u, 0.8, 0.1, 0.0);
+        CHECK(extrasCalls() == 1);
         CHECK(present_preset(u).number == 1);
         CHECK(set_present(u, 5, nullptr) != noErr && set_present(u, -1, nullptr) != noErr);
         check_params_plain(u, {0.8f, 0.1f}, "stub invalid untouched");
@@ -554,7 +569,7 @@ void test_abi_mix(const char* presetAbiBundlePath) {
         CHECK(AudioComponentInstanceDispose(u) == noErr);
     }
 
-    // Older shell (header 14) with newer library (ABI 15): presets still listed and work.
+    // A library newer than the shell's header: presets still listed and work.
     setAbi(OP_SHELL_ABI + 1);
     {
         AudioUnit u = proof_make_unit(comp, 2);
@@ -598,7 +613,7 @@ void test_abi_mix(const char* presetAbiBundlePath) {
         CHECK(set_present(u, -4, nullptr) != noErr);
         CHECK(present_preset(u).name == "User Named");
         CFRelease(userName);
-        CHECK(presetCalls() == 0);
+        CHECK(presetCalls() == 0 && extrasCalls() == 0);
         CHECK(AudioUnitUninitialize(u) == noErr);
         CHECK(AudioComponentInstanceDispose(u) == noErr);
     }
@@ -613,7 +628,7 @@ void test_abi_mix(const char* presetAbiBundlePath) {
         CHECK(AudioComponentInstanceDispose(u) == noErr);
     }
     setAbi(OP_SHELL_ABI);
-    std::puts("AU ABI mix: new shell works with ABI 15 and ABI 13 libraries (13 has no list and 0 preset calls), refuses ABI 12 at Initialize, ABI 14 presets work: PASS");
+    std::printf("AU ABI mix: a shell built for %d works with libraries of ABI %d, 14 and 13 (13 has no list and 0 preset calls; 13 and 14 get 0 transport extras calls), refuses ABI 12 at Initialize: PASS\n", OP_SHELL_ABI, OP_SHELL_ABI + 1);
 }
 
 }  // namespace

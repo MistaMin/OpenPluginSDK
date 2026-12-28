@@ -57,8 +57,11 @@ namespace openplugin_vst {
 // (op_shell_create_unprepared, op_shell_prepare) unconditionally. ABI 14's preset
 // entry points are only called when op_shell_abi_version() >= 14, so a library of
 // ABI 13 still runs in a shell built for header ABI 14 (with no preset list), and
-// any newer library runs as well (docs/SHELL.md, Versioning).
+// any newer library runs as well (docs/SHELL.md, Versioning). The same holds for
+// ABI 15's op_shell_set_transport_extras: an older library gets no loop, timecode,
+// host time or edit origin.
 constexpr uint32_t kShellMinAbi = 13;
+constexpr uint32_t kExtrasMinAbi = 15;
 bool load_info(OpShellInfo& info) {
     std::memset(&info, 0, sizeof(info));
     if (op_shell_abi_version() < kShellMinAbi) return false;
@@ -838,6 +841,8 @@ public:
         main_ = std::this_thread::get_id();
         tresult result = AudioEffect::initialize(context);
         if (result != kResultOk) return result;
+        // Everything buildTransport reads: a host may leave out what is not asked for.
+        processContextRequirements.needTransportState().needTempo().needTimeSignature().needProjectTimeMusic().needBarPositionMusic().needCycleMusic().needFrameRate().needSystemTime();
         // Buses follow the plugin's layouts: a main input and output when any
         // layout has one, an aux input for the sidechain (inactive until the
         // host activates it, the VST3 convention), an event bus per note port.
@@ -1444,6 +1449,8 @@ public:
             args.event_count = nChunk;
             args.events = nChunk ? chunk_ : nullptr;
             args.transport = haveTransport ? &transport_ : nullptr;
+            // Every chunk of the block gets the block's extras, as it gets the block's transport.
+            if (haveTransport && extrasAbi_) op_shell_set_transport_extras(engine, &extras_);
             const float target = (bypass_.load() || araThrough) ? 1.0f : 0.0f;
             // The delayed dry signal is taken before the engine runs, because the
             // host may have given the same buffer for input and output.
@@ -1913,6 +1920,30 @@ private:
             if (barLength > 0.0) t.bar_number = static_cast<int64_t>(std::floor(t.bar_start / barLength + 1e-6));
         }
         transport_ = t;
+        // What OpTransport has no room for (ABI 15). The loop only while the host cycles.
+        OpTransportExtras x{};
+        x.struct_size = sizeof(OpTransportExtras);
+        const uint32 cycling = ProcessContext::kCycleValid | ProcessContext::kCycleActive;
+        if ((ctx.state & cycling) == cycling) {
+            x.flags |= OP_EXTRA_LOOP;
+            x.loop_start = ctx.cycleStartMusic;
+            x.loop_end = ctx.cycleEndMusic;
+        }
+        if ((ctx.state & ProcessContext::kSmpteValid) && ctx.frameRate.framesPerSecond > 0) {
+            x.flags |= OP_EXTRA_TIMECODE | OP_EXTRA_EDIT_ORIGIN;
+            x.timecode_base = ctx.frameRate.framesPerSecond;
+            const bool pullDown = (ctx.frameRate.flags & FrameRate::kPullDownRate) != 0;
+            if (pullDown) x.timecode_flags |= OP_TIMECODE_PULL_DOWN;
+            if (ctx.frameRate.flags & FrameRate::kDropRate) x.timecode_flags |= OP_TIMECODE_DROP;
+            // The SMPTE offset is in 1/80 frames of the real rate (29.97, not 30).
+            const double fps = pullDown ? x.timecode_base * 1000.0 / 1001.0 : static_cast<double>(x.timecode_base);
+            x.edit_origin = ctx.smpteOffsetSubframes / 80.0 / fps;
+        }
+        if ((ctx.state & ProcessContext::kSystemTimeValid) && ctx.systemTime >= 0) {
+            x.flags |= OP_EXTRA_HOST_TIME;
+            x.host_time_ns = static_cast<uint64_t>(ctx.systemTime);
+        }
+        extras_ = x;
     }
     // MIDI the plugin wrote in the chunk just processed, as VST3 events on the
     // output bus: notes as note on and off, polyphonic pressure as its event,
@@ -2317,6 +2348,8 @@ private:
     OpEvent chunk_[OP_MAX_EVENTS] = {};
     OpMidiEvent midi_[OP_MAX_MIDI_OUT] = {};
     OpTransport transport_{};
+    OpTransportExtras extras_{};
+    const bool extrasAbi_ = op_shell_abi_version() >= kExtrasMinAbi;
     const float* inPtr_[OP_MAX_CHANNELS] = {};
     float* outPtr_[OP_MAX_CHANNELS] = {};
     const float* sidePtr_[OP_MAX_CHANNELS] = {};

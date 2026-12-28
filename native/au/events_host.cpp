@@ -16,6 +16,7 @@
 #include "proof_au.h"
 #include "probe.h"
 #include "OpenPluginAUBridge.h"
+#include <mach/mach_time.h>
 #include <CoreMIDI/CoreMIDI.h>
 #include <map>
 
@@ -76,6 +77,9 @@ OSStatus set_layout(AudioUnit u, AudioUnitScope scope, AudioUnitElement element,
 }
 
 using Matrix = std::vector<std::vector<float>>;
+// What a render's time stamp carries besides the sample time: a host time in mach ticks and a SMPTE type.
+struct Stamp { bool hostTime = false; UInt64 ticks = 0; bool smpte = false; UInt32 smpteType = 0; };
+Stamp g_stamp;
 OSStatus render(AudioUnit u, UInt32 channels, UInt32 frames, double start, Matrix& out) {
     std::vector<uint8_t> raw(sizeof(AudioBufferList) + sizeof(AudioBuffer) * channels, 0);
     auto* list = reinterpret_cast<AudioBufferList*>(raw.data());
@@ -85,6 +89,16 @@ OSStatus render(AudioUnit u, UInt32 channels, UInt32 frames, double start, Matri
     AudioTimeStamp stamp{};
     stamp.mFlags = kAudioTimeStampSampleTimeValid;
     stamp.mSampleTime = start;
+    if (g_stamp.hostTime) {
+        stamp.mFlags |= kAudioTimeStampHostTimeValid;
+        stamp.mHostTime = g_stamp.ticks;
+    } else {
+        stamp.mHostTime = 987654321;  // without its flag this is not a time
+    }
+    if (g_stamp.smpte) {
+        stamp.mFlags |= kAudioTimeStampSMPTETimeValid;
+        stamp.mSMPTETime.mType = static_cast<SMPTETimeType>(g_stamp.smpteType);
+    }
     AudioUnitRenderActionFlags flags = 0;
     return AudioUnitRender(u, &flags, &stamp, 0, frames, list);
 }
@@ -188,7 +202,7 @@ void check_midi_info(AudioUnit u) {
 bool is(const Packet& p, uint64_t time, std::initializer_list<uint8_t> bytes) { return p.time == time && p.bytes == std::vector<uint8_t>(bytes); }
 
 // ---- transport -----------------------------------------------------------------------------
-struct Host { double beat = 12.5, tempo = 133.0; bool playing = true, recording = true; double position = 96000.0; Float32 numerator = 3; UInt32 denominator = 8; double downbeat = 12.0; };
+struct Host { double beat = 12.5, tempo = 133.0; bool playing = true, recording = true; double position = 96000.0; Float32 numerator = 3; UInt32 denominator = 8; double downbeat = 12.0; bool cycling = false; double cycleStart = 8.0, cycleEnd = 16.0; };
 OSStatus host_beat(void* ref, Float64* beat, Float64* tempo) {
     const auto* h = static_cast<const Host*>(ref);
     if (beat) *beat = h->beat;
@@ -209,9 +223,9 @@ OSStatus host_state2(void* ref, Boolean* playing, Boolean* recording, Boolean* c
     if (recording) *recording = h->recording;
     if (changed) *changed = false;
     if (position) *position = h->position;
-    if (cycling) *cycling = false;
-    if (cycleStart) *cycleStart = 0;
-    if (cycleEnd) *cycleEnd = 0;
+    if (cycling) *cycling = h->cycling;
+    if (cycleStart) *cycleStart = h->cycleStart;
+    if (cycleEnd) *cycleEnd = h->cycleEnd;
     return noErr;
 }
 void set_host(AudioUnit u, Host* h) {
@@ -355,10 +369,45 @@ void instrument_proof(const Probe& p) {
     CHECK(t.sample_pos == 96000 + 65536 && std::fabs(t.seconds - (2.0 + 65536.0 / 48000.0)) < 1e-9);
     CHECK(std::fabs(t.quarter_notes - (12.5 + 65536.0 / 48000.0 * 133.0 / 60.0)) < 1e-9);
     std::printf("AU transport: playing, recording, tempo %.0f, %u/%u, beat %.4f, bar start %.1f, bar %lld, sample %lld, %.4f s reach the plugin\n", t.tempo, t.numerator, t.denominator, t.quarter_notes, t.bar_start, static_cast<long long>(t.bar_number), static_cast<long long>(t.sample_pos), t.seconds);
+    // This host sent no loop, no SMPTE type and no valid host time: none of the ABI 15 values, in either piece.
+    CHECK(r->extras_calls == 2 && r->extras.struct_size == sizeof(OpTransportExtras) && r->extras.flags == 0);
+    // A loop, 29.97 drop-frame and a host time (ABI 15). An Audio Unit host has no edit origin.
+    double start = 600000;  // AUBase renders once per sample time: every render below has its own
+    mach_timebase_info_data_t timebase{};
+    mach_timebase_info(&timebase);
+    const UInt64 ticks = 3000000000ULL;
+    const uint64_t ns = static_cast<uint64_t>(static_cast<__uint128_t>(ticks) * timebase.numer / timebase.denom);
+    host.cycling = true;
+    g_stamp = Stamp{true, ticks, true, kSMPTETimeType2997Drop};
+    CHECK(render(u, 2, 66000, start += 100000, out) == noErr);
+    r = p.report();
+    CHECK(r->extras.flags == (OP_EXTRA_LOOP | OP_EXTRA_TIMECODE | OP_EXTRA_HOST_TIME));
+    CHECK(r->extras.loop_start == 8.0 && r->extras.loop_end == 16.0);
+    CHECK(r->extras.timecode_base == 30 && r->extras.timecode_flags == (OP_TIMECODE_DROP | OP_TIMECODE_PULL_DOWN));
+    // The report holds the second piece: the clock 65536 frames after the render's start, in nanoseconds, not ticks.
+    CHECK(r->extras.host_time_ns == ns + static_cast<uint64_t>(65536 * 1e9 / 48000.0));
+    CHECK(render(u, 2, 256, start += 100000, out) == noErr);
+    CHECK(p.report()->extras.host_time_ns == ns);
+    const struct { UInt32 type; uint32_t base, flags; } rates[] = {
+        {kSMPTETimeType2997, 30, OP_TIMECODE_PULL_DOWN}, {kSMPTETimeType30, 30, 0}, {kSMPTETimeType30Drop, 30, OP_TIMECODE_DROP},
+        {kSMPTETimeType2398, 24, OP_TIMECODE_PULL_DOWN}, {kSMPTETimeType5994, 60, OP_TIMECODE_PULL_DOWN}, {kSMPTETimeType25, 25, 0}};
+    for (const auto& rate : rates) {
+        g_stamp.smpteType = rate.type;
+        CHECK(render(u, 2, 256, start += 100000, out) == noErr);
+        CHECK((p.report()->extras.flags & OP_EXTRA_TIMECODE) && p.report()->extras.timecode_base == rate.base && p.report()->extras.timecode_flags == rate.flags);
+    }
+    g_stamp.smpteType = 999;  // a type this shell does not know is no rate
+    CHECK(render(u, 2, 256, start += 100000, out) == noErr);
+    CHECK(p.report()->extras.flags == (OP_EXTRA_LOOP | OP_EXTRA_HOST_TIME));
+    std::printf("AU transport: a loop 8..16, 29.97 drop-frame and a host time of %llu ns (%llu ticks) reach the plugin ABI; a later piece gets the later clock\n", static_cast<unsigned long long>(ns), static_cast<unsigned long long>(ticks));
+    // The next render brings none of them: all empty again.
+    host.cycling = false;
+    g_stamp = Stamp{};
     host.playing = false;
     host.recording = false;
-    CHECK(render(u, 2, 256, 600000, out) == noErr);
+    CHECK(render(u, 2, 256, start += 100000, out) == noErr);
     CHECK(p.report()->transport.flags == (all & ~(OP_TRANSPORT_PLAYING | OP_TRANSPORT_RECORDING)));
+    CHECK(p.report()->extras.flags == 0);
     finish(u);
 
     // No host callbacks: the position comes from the render time stamp, nothing else is claimed.
@@ -698,6 +747,7 @@ void abi_proof(const Probe& newer, const Probe& older) {
     CHECK(AudioUnitInitialize(u) == noErr);
     Matrix m;
     CHECK(render(u, 2, 64, 0, m) == noErr && near(m[0][0], 0.5f));
+    CHECK(newer.report()->extras_calls == 1);  // a library of ABI 15 or later is given the extras
     finish(u);
     u = make_unit(older, 2, 2);
     set_source(u, 0, &s);

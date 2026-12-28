@@ -193,6 +193,12 @@ public:
         if (result != AAX_SUCCESS) return result;
         result = Controller()->GetOutputStemFormat(&output);
         if (result != AAX_SUCCESS) return result;
+        // Whether the host has the version 2 transport, asked through the versioned transport object
+        // (AAX_VTransport answers AAX_ERROR_UNIMPLEMENTED without it). Set before the engine exists,
+        // so before the first block; the process callback may then use GetTimeCodeInfo on its node.
+        AAX_EFrameRate frameRate = AAX_eFrameRate_Undeclared;
+        int32_t frameOffset = 0;
+        state_.timeCode = Transport() && Transport()->GetTimeCodeInfo(&frameRate, &frameOffset) != AAX_ERROR_UNIMPLEMENTED;
         result = buildStems(rate, input, output);
         if (result != AAX_SUCCESS) return result;
         dirty_ = true;

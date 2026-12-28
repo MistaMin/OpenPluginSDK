@@ -14,6 +14,7 @@
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "pluginterfaces/vst/ivstmessage.h"
+#include "pluginterfaces/vst/ivstprocesscontext.h"
 #include "pluginterfaces/vst/ivstunits.h"
 #include "base/source/fstreamer.h"
 #include "public.sdk/source/common/memorystream.h"
@@ -267,6 +268,7 @@ struct VstHost {
         component->terminate();
         component->release();
     }
+    ProcessContext* context = nullptr;  // given to every render_sine when set
     std::vector<float> render_sine(IParameterChanges* inChanges = nullptr, IParameterChanges* outChanges = nullptr, int frames = 256) {
         std::vector<float> inL(frames), inR(frames), outL(frames, 0.0f), outR(frames, 0.0f);
         for (int i = 0; i < frames; ++i) {
@@ -289,6 +291,7 @@ struct VstHost {
         data.outputs = &out;
         data.inputParameterChanges = inChanges;
         data.outputParameterChanges = outChanges;
+        data.processContext = context;
         CHECK(processor->process(data) == kResultOk);
         return outL;
     }
@@ -878,7 +881,11 @@ void test_abi_mix(const std::string& stubBundlePath) {
     auto setAbi = reinterpret_cast<void (*)(uint32_t)>(b.symbol("op_stub_set_abi"));
     auto presetCalls = reinterpret_cast<uint32_t (*)()>(b.symbol("op_stub_preset_calls"));
     auto resetCalls = reinterpret_cast<void (*)()>(b.symbol("op_stub_reset_preset_calls"));
-    CHECK(setAbi && presetCalls && resetCalls);
+    auto extrasCalls = reinterpret_cast<uint32_t (*)()>(b.symbol("op_stub_extras_calls"));
+    CHECK(setAbi && presetCalls && resetCalls && extrasCalls);
+    ProcessContext playing{};
+    playing.state = ProcessContext::kPlaying;
+    playing.sampleRate = 48000.0;
 
     auto expectedGainAudio = [](double level, double mix) {
         std::vector<float> out(256);
@@ -906,7 +913,9 @@ void test_abi_mix(const std::string& stubBundlePath) {
         h.activate();
         CHECK(h.controller->setParamNormalized(progOf(h.controller), 1.0) == kResultOk);
         CHECK(std::fabs(h.controller->getParamNormalized(0) - 0.8) < 1e-5 && std::fabs(h.controller->getParamNormalized(1) - 0.1) < 1e-5);
+        h.context = &playing;
         CHECK(max_difference(h.render_sine(), expectedGainAudio(0.8, 0.1)) < 1e-5);
+        CHECK(extrasCalls() == 1);  // a block with a ProcessContext passes the ABI 15 extras
         const auto saved = h.state_bytes();
         CHECK(h.controller->setParamNormalized(0, 0.1) == kResultOk);
         CHECK(set_component_state(h.component, saved) && set_controller_state(h.controller, saved, true));
@@ -921,10 +930,23 @@ void test_abi_mix(const std::string& stubBundlePath) {
         CHECK(max_difference(h.render_sine(), expectedGainAudio(0.25, 0.75)) < 1e-5);
     }
 
+    // A library of ABI 14: presets, and never a call to the ABI 15 function.
+    setAbi(14);
+    resetCalls();
+    {
+        VstHost h(b.factory, b.effect.cid);
+        CHECK(h.controller->getParameterCount() == 4);
+        h.activate();
+        h.context = &playing;
+        CHECK(h.render_sine().size() == 256);
+        CHECK(extrasCalls() == 0);
+    }
+
     setAbi(13);
     resetCalls();
     {
         VstHost h(b.factory, b.effect.cid);
+        h.context = &playing;
         CHECK(h.controller->getParameterCount() == 3);
         CHECK(find_program_param(h.controller, false) == 0);
         void* units = nullptr;
@@ -937,7 +959,7 @@ void test_abi_mix(const std::string& stubBundlePath) {
         CHECK(h.controller->setParamNormalized(0, 0.9) == kResultOk);
         CHECK(set_component_state(h.component, saved) && set_controller_state(h.controller, saved, true));
         CHECK(std::fabs(h.controller->getParamNormalized(0) - 0.5) < 1e-5);
-        CHECK(presetCalls() == 0);
+        CHECK(presetCalls() == 0 && extrasCalls() == 0);
     }
 
     setAbi(12);
@@ -966,7 +988,7 @@ void test_abi_mix(const std::string& stubBundlePath) {
         CHECK(presetCalls() == 0);
     }
     setAbi(OP_SHELL_ABI);
-    std::puts("VST3 ABI mix: new shell with ABI 15 and ABI 13 libraries works (13 gets no presets, 0 preset calls); library 12 refused cleanly; stub ABI 14 presets work: PASS");
+    std::printf("VST3 ABI mix: a shell built for %d works with libraries of ABI %d, 14 and 13 (13 gets no presets, 0 preset calls; 13 and 14 get 0 transport extras calls); library 12 refused cleanly: PASS\n", OP_SHELL_ABI, OP_SHELL_ABI + 1);
 }
 
 tresult flush_process(VstHost& h, IParameterChanges* in) {
