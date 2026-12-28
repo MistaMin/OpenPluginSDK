@@ -20,6 +20,8 @@ inline constexpr uint32_t kMaxParams = 4096;
 inline constexpr uint32_t kMaxBlock = 2048;
 // Most channels one AAX bus carries here (the widest stem the shell maps is 9.1.6, 16).
 inline constexpr uint32_t kMaxChannels = 16;
+// Most channels the further buses of one side have together (openplugin_core BusList::new).
+inline constexpr uint32_t kMaxAuxChannels = 64;
 // The library must be at least as new as this header (docs/SHELL.md, Versioning).
 inline bool abiOk() { return op_shell_abi_version() >= static_cast<uint32_t>(OP_SHELL_ABI); }
 // The AAX parameter ID of the parameter at `index` (ABI 8): the plugin's pin, or the
@@ -90,10 +92,16 @@ struct Config {
     AAX_EStemFormat input = AAX_eStemFormat_None;
     AAX_EStemFormat output = AAX_eStemFormat_None;
     int32_t layout = -1;        // op_shell_set_layout index; -1: the channel-count engine of ABI 1 (mono or stereo)
-    bool sidechain = false;     // the layout has a sidechain bus
+    bool sidechain = false;     // the layout, or the plugin's bus list, has a sidechain bus
     uint32_t pluginId = 0;
 };
-// Every component for the plugin's layouts, from op_shell_layout*. Empty when no layout has an AAX stem.
+// The channels of the plugin's bus list (ABI 15): all further inputs, all further outputs, 0 and 0
+// without one. False for a list AAX cannot carry. AAX has one side chain and it is mono, so the
+// inputs are none or one sidechain (channel 0 gets the key, as for a layout's sidechain); auxiliary
+// output stems are mono or stereo (AAX_IComponentDescriptor.h, AddAuxOutputStem).
+bool busListChannels(uint32_t* in, uint32_t* out);
+// Every component for the plugin's layouts, from op_shell_layout*. Empty when no layout has an AAX
+// stem, and for a bus list AAX cannot carry.
 std::vector<Config> buildConfigs(const OpShellInfo& info);
 struct ProcessState {
     void* engine = nullptr;
@@ -112,7 +120,11 @@ struct ProcessState {
         uint8_t map[kMaxChannels] = {};
     };
     Bus in, out;
-    bool sidechain = false;    // the selected layout has a sidechain bus
+    bool sidechain = false;    // the selected layout, or the bus list, has a sidechain bus
+    // The plugin has a bus list (ABI 15): blocks go through op_shell_process_aux with these
+    // channel totals. The auxiliary outputs follow the main ones in Context::output.
+    bool busList = false;
+    uint32_t auxIn = 0, auxOut = 0;
     bool noteOnly = false;     // the layout has no audio output: audio passes through, MIDI is the point
     // The plugin's note ports (op_shell_note_ports), so process() reads the MIDI node fields only
     // when Describe registered them: AAX leaves an unregistered context field undefined, not null.

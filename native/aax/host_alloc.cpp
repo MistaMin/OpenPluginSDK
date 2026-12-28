@@ -175,7 +175,7 @@ static void expect_clean(Counts counts, const char* what) {
 }
 
 #ifdef OP_STUB_PARAMS
-static const char* const kExtra = " plus, on the stand-in ABI, MIDI in and out, parameter events, transport, sidechain, a 5.1 stem and a note effect";
+static const char* const kExtra = " plus, on the stand-in ABI, MIDI in and out, parameter events, transport, sidechain, a 5.1 stem, a note effect and a bus list";
 #else
 static const char* const kExtra = "";
 #endif
@@ -320,8 +320,12 @@ int main() {
         const OpBus st = bus(OP_BUS_STEREO, {0, 1});
         const OpBus five = bus(OP_BUS_SURROUND, {0, 1, 2, 3, 4, 5});
         const OpBus side = bus(OP_BUS_MONO, {OP_ROLE_NONE});
-        struct Case { const char* what; uint32_t kind, ports; OpLayout layout; AAX_EStemFormat stem; uint32_t inCh, outCh; bool sidechain; };
-        OpLayout instrument{}, fx{}, surround{}, note{};
+        struct Case { const char* what; uint32_t kind, ports; OpLayout layout; AAX_EStemFormat stem; uint32_t inCh, outCh; bool sidechain; bool busList = false; };
+        OpLayout instrument{}, fx{}, surround{}, note{}, listed{};
+        listed.input = st; listed.output = st;
+        OpAuxBus key{}, room{};
+        key.bus = side; key.role = OP_AUX_ROLE_SIDECHAIN;
+        room.bus = st; room.role = OP_AUX_ROLE_AUX;
         instrument.output = st;
         fx.input = st; fx.output = st; fx.sidechain = side;
         surround.input = five; surround.output = five;
@@ -330,9 +334,11 @@ int main() {
             {"effect with sidechain", OP_KIND_EFFECT, 0, fx, AAX_eStemFormat_Stereo, 3, 2, true},
             {"5.1 effect", OP_KIND_EFFECT, 0, surround, AAX_eStemFormat_5_1, 6, 6, false},
             {"note effect", OP_KIND_NOTE_EFFECT, OP_NOTE_PORT_INPUT | OP_NOTE_PORT_OUTPUT, note, AAX_eStemFormat_Stereo, 2, 2, false},
+            {"effect with a bus list", OP_KIND_EFFECT, 0, listed, AAX_eStemFormat_Stereo, 3, 4, true, true},
         };
         for (const Case& c : cases) {
             op_stub_configure(c.kind, c.ports, 1, &c.layout);
+            op_stub_set_bus_list(&key, c.busList ? 1 : 0, &room, c.busList ? 1 : 0);
             for (int32_t blockFrames : {512, 3000}) {
                 ProcessState state;
                 require(state.prepareStems(48000.0, c.stem, c.stem), "prepare (events)");
@@ -373,6 +379,7 @@ int main() {
                 require(c.ports & OP_NOTE_PORT_OUTPUT ? !midiOut.posted.empty() : midiOut.posted.empty(), "MIDI went out when it should");
             }
         }
+        op_stub_set_bus_list(nullptr, 0, nullptr, 0);
         OpLayout stereoFx{};
         stereoFx.input = st;
         stereoFx.output = st;

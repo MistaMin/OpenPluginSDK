@@ -22,6 +22,7 @@
 #include "proof_stub.h"
 #define OP_STUB_OWN_ABI9 1
 #define OP_STUB_OWN_EXTRAS 1
+#define OP_STUB_OWN_BUSES 1
 #include "stub_identity.h"
 #include "stub_long_midi.h"
 #include <algorithm>
@@ -429,6 +430,41 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
     }
     seen.frameCounter += args->frames;
     stub.longIn.clear();
+    return 1;
+}
+// ---- ABI 15: the bus list. ----
+static std::vector<OpAuxBus> gFurther[2];  // outputs, inputs
+void op_stub_set_bus_list(const OpAuxBus* inputs, uint32_t inputCount, const OpAuxBus* outputs, uint32_t outputCount) {
+    gFurther[1].assign(inputs, inputs + inputCount);
+    gFurther[0].assign(outputs, outputs + outputCount);
+}
+void op_stub_set_aux_buses(uint32_t n) {
+    gFurther[1].clear();
+    gFurther[0].assign(n, OpAuxBus{});
+}
+uint32_t op_shell_has_bus_list(void) { return !gFurther[0].empty() || !gFurther[1].empty(); }
+uint32_t op_shell_aux_bus_count(uint32_t input) { return static_cast<uint32_t>(gFurther[input != 0].size()); }
+uint32_t op_shell_aux_bus(uint32_t input, uint32_t index, OpAuxBus* out) {
+    const auto& buses = gFurther[input != 0];
+    if (!out || index >= buses.size()) return 0;
+    *out = buses[index];
+    return 1;
+}
+uint32_t op_shell_process_aux(void* instance, const OpProcess* args, const OpAux* aux) {
+    uint32_t totals[2] = {0, 0};
+    for (uint32_t side = 0; side < 2; ++side)
+        for (const OpAuxBus& bus : gFurther[side]) totals[side] += bus.bus.channels;
+    if (!op_shell_has_bus_list() || !aux || aux->input_channels != totals[1] || aux->output_channels != totals[0]) return 0;
+    OpProcess main = *args;
+    main.sidechain = nullptr;
+    main.sidechain_channels = 0;
+    if (!op_shell_process_events(instance, &main)) return 0;
+    for (uint32_t i = 0; i < args->frames; ++i) {
+        for (uint32_t c = 0; c < aux->input_channels; ++c)
+            if (aux->inputs[c] && args->output_channels) args->outputs[0][i] += static_cast<float>(c + 1) * aux->inputs[c][i];
+        for (uint32_t c = 0; c < aux->output_channels; ++c)
+            if (aux->outputs[c]) aux->outputs[c][i] = 10.f * static_cast<float>(c + 1);
+    }
     return 1;
 }
 void op_stub_configure(uint32_t kind, uint32_t ports, uint32_t count, const OpLayout* layouts) {

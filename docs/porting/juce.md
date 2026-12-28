@@ -458,5 +458,6 @@ Keep the captured blobs in the port's repository and load each one in a test, co
 
 ## What has no counterpart yet
 
-- **More than one output bus or sidechain in an Audio Unit or in AAX.** CLAP, LV2 and VST3 have them through `Plugin::bus_list` ([Several buses](../SURROUND.md#several-buses)); the Audio Unit and AAX shells refuse a plugin whose list has a further bus.
+- **More than one output bus or sidechain in an Audio Unit.** CLAP, LV2 and VST3 have them through `Plugin::bus_list` ([Several buses](../SURROUND.md#several-buses)); the Audio Unit shell refuses a plugin whose list has a further bus.
+- **More than one sidechain, an aux input, or a further output wider than stereo in AAX.** AAX has none of these, so the shell refuses such a list. It carries mono and stereo further outputs and one sidechain, as mono.
 - **OpenGL and web view editors.** The editor contract is a frame of pixels.
