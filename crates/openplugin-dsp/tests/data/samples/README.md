@@ -1,6 +1,9 @@
 # Sample fixtures
 
-Each file has 10 frames at 44100 Hz and was written by ffmpeg 9 from raw signed
+`flac_*.flac` were written by `flac` 1.5.0 through `python3 make_flac.py`, which
+holds the signal; `flac_16_stereo.flac` has every subframe type and stereo mode.
+
+Every WAV and AIFF file has 10 frames at 44100 Hz and was written by ffmpeg 9 from raw signed
 little-endian PCM made by a Python script. Sample value for frame `f` and
 channel `c` is `k * scale`, where `k = ((f * 37 + c * 101) % 251) - 125`,
 `scale = 257` for 16-bit and `65537` for 24-bit.

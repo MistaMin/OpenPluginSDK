@@ -587,7 +587,7 @@ tan(w_k / 2) = tan(pi f / fs) * tan((2k + 1) pi / (2N))      for 2k + 1 < N
 
 ## Samples
 
-`openplugin_dsp::samples` turns the bytes of a WAV, RF64, AIFF or AIFF-C file into the file's sample rate and one planar `f32` buffer per channel. It does no file access, recognises the format from the bytes, and allocates in proportion to the audio bytes present, so read and decode off the audio thread.
+`openplugin_dsp::samples` turns the bytes of a WAV, RF64, AIFF, AIFF-C or FLAC file into the file's sample rate and one planar `f32` buffer per channel. It does no file access, recognises the format from the bytes, and allocates in proportion to the audio bytes present, or for FLAC to the decoded audio (much larger than the file when it is mostly silence), so read and decode off the audio thread.
 
 ```rust
 use openplugin_dsp::samples::{decode, SampleError};
@@ -608,11 +608,12 @@ Supported formats:
 
 - WAV: PCM 8-bit unsigned, 16, 24 and 32-bit integer, 32 and 64-bit IEEE float, plain and `WAVE_FORMAT_EXTENSIBLE` (the whole SubFormat GUID and `cbSize` are checked; PCM valid bits from 1 to the container width, or 0, decode as the container, while nonzero float valid bits must equal the container), plus RF64 with a `ds64` chunk. Chunks may appear in any order, unknown chunks are skipped, and odd chunk sizes are padded.
 - AIFF and AIFF-C: 8-bit signed, 16, 24 and 32-bit big-endian PCM (`NONE`, `twos`), little-endian PCM (`sowt`), and 32/64-bit big-endian float (`fl32`/`FL32`, `fl64`/`FL64`). The 80-bit sample rate keeps its fraction in `f64`.
+- FLAC (RFC 9639), also after an ID3v2 tag: 4 to 32 bits, 1 to 8 channels, fixed and variable block size, inside and outside the streamable subset. FLAC in Ogg is not read.
 - Every channel count from 1 is returned in order.
 
-Integer samples follow the full scale of `pcm` (the half-open range [-1, 1), so `-32768` is `-1.0` for 16-bit PCM). Non-finite float samples read as `0.0`; a finite 64-bit sample beyond the `f32` range saturates to the largest finite `f32`.
+Integer samples follow the full scale of `pcm` (the half-open range [-1, 1), so `-32768` is `-1.0` for 16-bit PCM and `-2048` for 12-bit FLAC). Non-finite float samples read as `0.0`; a finite 64-bit sample beyond the `f32` range saturates to the largest finite `f32`.
 
-Errors are `SampleError`: `UnknownFormat`, `Truncated`, `UnsupportedCodec` or `DamagedHeader`. A file whose header chunk (`fmt ` or `COMM`) or sound data is cut off is refused, including a data or SSND chunk that claims more bytes than are present, a partial last frame, or AIFF sound data shorter or longer than the frame count in `COMM`; stray bytes or a cut-off chunk after the header and sound data have been read are ignored. A zero channel count, zero or non-finite rate, a block size or align that does not fit the format, more valid bits than the container, nonzero float valid bits other than the container's, and a missing header or data chunk are refused as well.
+Errors are `SampleError`: `UnknownFormat`, `Truncated`, `UnsupportedCodec` or `DamagedHeader`. A file whose header chunk (`fmt ` or `COMM`) or sound data is cut off is refused, including a data or SSND chunk that claims more bytes than are present, a partial last frame, or AIFF sound data shorter or longer than the frame count in `COMM`; stray bytes or a cut-off chunk after the header and sound data have been read are ignored. A zero channel count, zero or non-finite rate, a block size or align that does not fit the format, more valid bits than the container, nonzero float valid bits other than the container's, and a missing header or data chunk are refused as well. A FLAC file is refused as `DamagedHeader` when the checksum of any frame is wrong, a frame's rate, depth or channel count is not that of STREAMINFO, or there are more samples than it counts, and as `Truncated` when there are fewer. If STREAMINFO leaves the sample count open (0), frames must fill the file to its end, and a cut exactly between two frames cannot be seen. The MD5 of the audio is not checked.
 
 ### Key-zoned sampler voice
 

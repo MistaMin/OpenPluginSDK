@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Core sample-rate planning (`effective_rate`, `plan_rate`), gain/pan/mid-side math, musical timing, pitch conversion, PCM conversion, WAV/RF64/AIFF/AIFF-C sample reading, dither and noise shaping, latency-aligned soft bypass, wet/dry mixing, delta listening, lookup tables, slow RMS gain compensation, fixed integer delay lines, spectral windows, white/pink noise, runtime-dispatched SIMD kernels, and surround downmix/upmix/adapter utilities.
+Core sample-rate planning (`effective_rate`, `plan_rate`), gain/pan/mid-side math, musical timing, pitch conversion, PCM conversion, WAV/RF64/AIFF/AIFF-C/FLAC sample reading, dither and noise shaping, latency-aligned soft bypass, wet/dry mixing, delta listening, lookup tables, slow RMS gain compensation, fixed integer delay lines, spectral windows, white/pink noise, runtime-dispatched SIMD kernels, and surround downmix/upmix/adapter utilities.
 
 **Cargo features** (`openplugin-dsp` / via `openplugin`):
 - `base` (always on): `rate`, `utility`, `bass_mono`, `musical`, `pitch`, `pcm`, `dither`, `bypass`, `dry_wet`, `delta`, `gain_comp`, `lookup_table`, `delay`, `windows`, `window`, `noise`.
@@ -48,7 +48,7 @@ impl Stage {
 ## Pitfalls
 
 - **Sample-rate clamping**: always pass host rates through `effective_rate` (clamps finite values to `MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE`, maps NaN/infinity to `48_000.0`) so coefficients match what the format bridges accept. Use `plan_rate` when validating oversampling factors (`1`, `2`, `4`, or `8`).
-- **Sample files**: `samples::decode(&[u8])` takes the whole file as bytes, does no file access, and allocates planar `f32` buffers proportional to the bytes present: call it off the audio thread. It recognises WAV, RF64, AIFF and AIFF-C from the bytes, refuses files whose header chunk or sound data is cut off and damaged headers, ignores bytes after the header and sound data are read, returns the rate as `f64`, and reads non-finite float samples as `0.0`. Integer full scale matches `pcm`: [-1, 1). To play decoded buffers across key and velocity zones, pass `Arc<Samples>` to `SampleZone` in [dsp-synth](dsp-synth.md) (`openplugin_dsp::sampler`, feature `sampler`).
+- **Sample files**: `samples::decode(&[u8])` takes the whole file as bytes, does no file access, and allocates planar `f32` buffers proportional to the bytes present (for FLAC, to the decoded audio): call it off the audio thread. It recognises WAV, RF64, AIFF, AIFF-C and FLAC from the bytes, refuses files whose header chunk or sound data is cut off, damaged headers and damaged FLAC frames, ignores bytes after the header and sound data are read, returns the rate as `f64`, and reads non-finite float samples as `0.0`. Integer full scale matches `pcm`: [-1, 1). To play decoded buffers across key and velocity zones, pass `Arc<Samples>` to `SampleZone` in [dsp-synth](dsp-synth.md) (`openplugin_dsp::sampler`, feature `sampler`).
 - **`SoftBypass` and `Delta` alignment & RT rules**: allocate only in `prepare`; pass the dry input every block (even when disabled) so the delay ring stays filled. Call `set_latency` with the plugin's reported latency (clamped to `max_latency`) to avoid comb filtering, and call `snap()` only on tests or transport stops where a 10 ms crossfade should be skipped.
 - **`DryWet` and `LookupTable`**: `DryWet` mixes the wet signal with the dry input delayed by the reported latency (linear law; 1.0 is bit-exact wet, 0.0 bit-exact delayed dry) with a 10 ms glide on mix changes. Allocate only in `prepare`, pass the dry input every block, and call `snap()` only for tests or transport stops; non-finite mix values are ignored and non-finite wet samples become `0.0`. `LookupTable::new(points, start..=end, function)` allocates and samples the function off the audio thread; `value(x)` interpolates linearly with no allocation or panic, clamps out-of-range `x` to the end value, returns `0.0` for non-finite `x`, and `new` returns `None` for fewer than 2 points, a non-finite range or `start >= end`.
 - **`Dither` placement and auto-blank**: run `Dither` strictly last, after all gain stages (including `Gain` / `GainComp` / bypass crossfade). After `blank_after` consecutive exact `0.0` samples on a channel, output auto-blanks to exact `0.0` and clears the error-feedback state, resuming on the next non-zero sample. Non-finite inputs are treated as `0.0`.
@@ -96,7 +96,7 @@ PCM scale and linear interpolation
 - Functions: `i16_to_f32`, `f32_to_i16`, `i32_to_f32`, `f32_to_i32`, `i24_to_f32`, `f32_to_i24`
 
 ### `samples` [feature: samples]
-Reading WAV, RF64, AIFF and AIFF-C files into planar `f32` samples
+Reading WAV, RF64, AIFF, AIFF-C and FLAC files into planar `f32` samples
 
 - `SampleError` (enum) — Why `decode` refused a file
 - `Samples` (struct) — Decoded audio: planar `f32` channels and the file's sample rate
