@@ -1037,13 +1037,13 @@ impl QueuedEvent {
 /// let zone = SampleZone::new(sample, (36, 84), (1, 127), 60).with_loop(1000, 3000);
 /// let map = ZoneMap::new(vec![zone]).unwrap();
 /// let (mut sampler, mut maps): (Sampler<8>, _) = Sampler::with_loader(48_000.0, map, 4);
-/// maps.submit(move || ZoneMap::empty()).unwrap(); // a later map swap
 /// sampler.note_on(0, 60, 100);
 /// let mut l = [0.0f32; 64];
 /// let mut r = [0.0f32; 64];
 /// sampler.process(&mut [&mut l, &mut r], 64);
 /// assert!(l.iter().any(|s| *s != 0.0));
 /// assert_eq!(l, r); // mono zone: both channels match
+/// maps.submit(move || ZoneMap::empty()).unwrap(); // a later map swap, for the notes after it
 /// ```
 pub struct Sampler<const N: usize> {
     voices: VoiceAllocator<SamplerVoiceState, N>,
