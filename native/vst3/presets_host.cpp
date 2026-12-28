@@ -309,6 +309,8 @@ void render_reference_sine(void* ref, std::vector<float>& out) {
     CHECK(op_shell_process(ref, inL.data(), inR.data(), out.data(), outR.data(), 256) == 1);
 }
 
+// Long enough for a late tick or two of the shell's 30 ms change timer (kChangesPollMs).
+constexpr int kNoticeWaitMs = 150;
 void pump_runloop_ms(int ms) {
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
     while (std::chrono::steady_clock::now() < until) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
@@ -492,7 +494,7 @@ void test_program_list_and_selection(IPluginFactory* factory, const TUID cid, co
         CHECK(h.handler.valuesRestarts >= 1 && h.handler.dirty >= 1 && h.handler.offMain == 0);
         CHECK(std::fabs(h.controller->getParamNormalized(progParam) - normP) < 1e-5);
         h.handler.reset();
-        pump_runloop_ms(80);
+        pump_runloop_ms(kNoticeWaitMs);
         CHECK(h.handler.totalRestarts == 0 && h.handler.dirty == 0);
 
         // Component state has no new field; controller state appends the 12-byte record only when program > 0.
@@ -517,7 +519,7 @@ void test_invalid_choices(IPluginFactory* factory, const TUID cid) {
 
     CHECK(h.controller->setParamNormalized(progParam, 0.0) == kResultOk);
     h.render_sine();
-    pump_runloop_ms(60);
+    pump_runloop_ms(kNoticeWaitMs);
     const auto beforeState = h.state_bytes();
     const double beforeGain = h.controller->getParamNormalized(0), beforeWarm = h.controller->getParamNormalized(1);
     h.handler.reset();
@@ -536,7 +538,7 @@ void test_invalid_choices(IPluginFactory* factory, const TUID cid) {
     CHECK(units->getProgramListInfo(1, extra) != kResultOk);
     CHECK(units->getProgramListInfo(-1, extra) != kResultOk);
 
-    pump_runloop_ms(30);
+    pump_runloop_ms(kNoticeWaitMs);
     CHECK(h.state_bytes() == beforeState);
     CHECK(h.controller->getParamNormalized(0) == beforeGain && h.controller->getParamNormalized(1) == beforeWarm);
     CHECK(h.handler.valuesRestarts == 0 && h.handler.dirty == 0);
@@ -721,8 +723,9 @@ void test_sample_offsets(IPluginFactory* factory, const TUID cid) {
         pc.addParameterData(prog, idx)->addPoint(64, 1.0, idx);
         const auto got = render_frames(h, input, &pc);
         CHECK(max_difference(got, expected) < 1e-4);
-        pump_runloop_ms(40);
-        check_controller_norms(h.controller, preset_norms(1, 2));
+        const auto norms1 = preset_norms(1, 2);
+        CHECK(pump_until([&] { return std::fabs(h.controller->getParamNormalized(0) - norms1[0]) < 1e-5 && std::fabs(h.controller->getParamNormalized(1) - norms1[1]) < 1e-5; }));
+        check_controller_norms(h.controller, norms1);
     }
 
     {
@@ -844,13 +847,13 @@ void test_rapid_presets_no_alloc(IPluginFactory* factory, const TUID cid) {
         g_audioAllocs.store(0, std::memory_order_relaxed);
 
         CHECK(h.controller->setParamNormalized(prog, 1.0) == kResultOk);
-        pump_runloop_ms(30);
+        pump_runloop_ms(kNoticeWaitMs);
         ParameterChanges lastOne;
         idx = 0;
         lastOne.addParameterData(prog, idx)->addPoint(0, 1.0, idx);
         h.render_sine(&lastOne);
         h.render_sine();
-        pump_runloop_ms(40);
+        pump_runloop_ms(kNoticeWaitMs);
 
         void* ref = op_shell_create(48000.0, 256, 2);
         CHECK(ref && op_shell_apply_preset(ref, 1) == 1);
@@ -1040,7 +1043,7 @@ void test_foreign_program(IPluginFactory* factory, const TUID cid, int part) {
         addProgramPoint(pq, prog, 0.0);
         h.render_sine(&pq);
         checkBoth(h, "repeated program 0 via queue after foreign component load", loadedComp);
-        pump_runloop_ms(30);
+        pump_runloop_ms(kNoticeWaitMs);
         checkBoth(h, "values still agree after notices", loadedComp);
         h.processor->setProcessing(false);
         CHECK(h.controller->setParamNormalized(prog, 1.0) == kResultOk);
@@ -1090,7 +1093,7 @@ void test_foreign_program(IPluginFactory* factory, const TUID cid, int part) {
     addProgramPoint(pq, prog, 0.0);
     h.render_sine(&pq);
     checkBoth(h, "repeated program 0 via queue after foreign controller load", loadedCtrl);
-    pump_runloop_ms(30);
+    pump_runloop_ms(kNoticeWaitMs);
     checkBoth(h, "values still agree after queue repeat", loadedCtrl);
     h.processor->setProcessing(false);
     CHECK(h.controller->setParamNormalized(prog, 1.0) == kResultOk);
@@ -1275,7 +1278,7 @@ void test_repeat_program_and_state(IPluginFactory* factory, const TUID cid, cons
         pc.addParameterData(1, idx)->addPoint(0, wCustom, idx);
         h.render_sine(&pc);
         check_head_values(h.component, {gCustomF, wCustom}, "custom values set via queue");
-        pump_runloop_ms(25);
+        pump_runloop_ms(kNoticeWaitMs);
         check_controller_norms(h.controller, {gCustom, wCustom});
         h.handler.reset();
     };
@@ -1315,7 +1318,7 @@ void test_repeat_program_and_state(IPluginFactory* factory, const TUID cid, cons
         p0.addParameterData(prog, pidx)->addPoint(0, 0.0, pidx);
         h.render_sine(&p0);  // processor's first choice of program 0 via queue (its currentProgram_ was still -1)
         check_head_values(h.component, norms0, "first queue program 0 on new processor instance applies");
-        pump_runloop_ms(25);
+        pump_runloop_ms(kNoticeWaitMs);
 
         setCustomBoth(h);
         // Controller repeat of current program 0.
@@ -1336,7 +1339,7 @@ void test_repeat_program_and_state(IPluginFactory* factory, const TUID cid, cons
         // Flush repeat with live engine.
         CHECK(flush_process(h, &pq) == kResultOk);
         check_head_values(h.component, {gCustomF, wCustom}, "flush repeat of current program");
-        pump_runloop_ms(40);
+        pump_runloop_ms(kNoticeWaitMs);
         CHECK(h.handler.totalRestarts == 0 && h.handler.dirty == 0 && h.handler.valuesRestarts == 0);
         check_controller_norms(h.controller, {gCustom, wCustom});
     }
@@ -1369,7 +1372,7 @@ void test_repeat_program_and_state(IPluginFactory* factory, const TUID cid, cons
         check_head_values(h.component, {oldGain, 1.0}, "old state: repeated program 0 via queue");
         CHECK(flush_process(h, &pq) == kResultOk);
         check_head_values(h.component, {oldGain, 1.0}, "old state: repeated program 0 via flush");
-        pump_runloop_ms(30);
+        pump_runloop_ms(kNoticeWaitMs);
         CHECK(h.handler.totalRestarts == 0 && h.handler.dirty == 0);
     }
 
@@ -1449,7 +1452,7 @@ void test_repeat_program_and_state(IPluginFactory* factory, const TUID cid, cons
         CHECK(outQ.getParameterCount() == 0);
         CHECK(flush_process(b, &pq) == kResultOk);
         check_head_values(b.component, {gCustomF, wCustom}, "after load repeated saved program N via flush");
-        pump_runloop_ms(40);
+        pump_runloop_ms(kNoticeWaitMs);
         check_controller_norms(b.controller, {gCustom, wCustom});
         CHECK(b.handler.totalRestarts == 0 && b.handler.dirty == 0);
 
