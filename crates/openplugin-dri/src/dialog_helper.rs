@@ -3,8 +3,9 @@
 //! and most desktops) is tried first, then `kdialog` (KDE). The view checks the
 //! helper on every tick, and the answer reaches the editor on a later tick, never
 //! inside the call that asked. When neither program can be started, the request
-//! is answered as cancelled on the next tick; the X11 view takes no drops, so
-//! the editor then has no other way to be given a file or a folder.
+//! is answered as cancelled on the next tick and the view shows what to install;
+//! the X11 view takes no drops, so the editor then has no other way to be given
+//! a file or a folder.
 //!
 //! A dialog still open when the view goes stays open until the user closes it;
 //! its answer goes nowhere.

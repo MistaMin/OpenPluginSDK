@@ -19,6 +19,7 @@ use openplugin_dri::x11::{EditorView, CLIPBOARD_WAIT_MS, DOUBLE_CLICK_MS, PARAM_
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
@@ -999,6 +1000,7 @@ fn helper_script(dir: &Path, name: &str, output: &str, status: i32) -> String {
 fn file_and_folder_dialogs_through_a_helper_program() {
     let _serial = serial();
     let Some((_host, mut view, shared)) = attached("file_and_folder_dialogs_through_a_helper_program", 0) else { return };
+    helper_warnings();
     let dir = std::env::temp_dir().join(format!("openplugin-x11-dialogs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1026,5 +1028,122 @@ fn file_and_folder_dialogs_through_a_helper_program() {
     shared.borrow_mut().file_ask = Some(FileDialog { tag: 6, title: String::new(), extensions: Vec::new(), multiple: false });
     until(&mut view, "the answer without a helper", |_| answered(&shared));
     assert_eq!(taken(&shared), [Call::Files(6, None)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// How many warnings name the missing helpers since the first call. Every test that leaves the view
+/// without a helper calls it first: the view warns once in a process.
+fn helper_warnings() -> usize {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    struct Counter;
+    impl log::Log for Counter {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            if record.level() == log::Level::Warn && record.args().to_string().contains("Install zenity or kdialog") {
+                COUNT.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        fn flush(&self) {}
+    }
+    if log::set_logger(&Counter).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn);
+    }
+    COUNT.load(Ordering::Relaxed)
+}
+
+/// `PATH` as it was, put back when the test ends.
+struct SearchPath(Option<std::ffi::OsString>);
+
+impl SearchPath {
+    fn only(dir: &Path) -> SearchPath {
+        let before = std::env::var_os("PATH");
+        // SAFETY: the tests of this file run one at a time (`serial`), and nothing else here reads the environment.
+        unsafe { std::env::set_var("PATH", dir) };
+        SearchPath(before)
+    }
+}
+
+impl Drop for SearchPath {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            // SAFETY: as above.
+            unsafe { std::env::set_var("PATH", path) };
+        }
+    }
+}
+
+#[test]
+fn a_notice_says_what_to_install_when_no_dialog_can_open() {
+    let _serial = serial();
+    let Some((host, mut view, shared)) = attached("a_notice_says_what_to_install_when_no_dialog_can_open", 0) else { return };
+    helper_warnings();
+    let window = view.raw();
+    let dir = std::env::temp_dir().join(format!("openplugin-x11-notice-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _path = SearchPath::only(&dir);
+    let answered = |shared: &Rc<RefCell<Shared>>| shared.borrow().calls.iter().any(|c| matches!(c, Call::Files(..) | Call::Folder(..)));
+    let ask_file = |tag| shared.borrow_mut().file_ask = Some(FileDialog { tag, title: String::new(), extensions: Vec::new(), multiple: false });
+    let ask_folder = |tag| shared.borrow_mut().folder_ask = Some(FolderDialog { tag, title: String::new() });
+
+    // Either helper on the PATH, a choice and the user's cancel: the answer, and no notice.
+    for name in ["zenity", "kdialog"] {
+        for (output, status, chosen) in [("/a/one.wav\\n", 0, Some(PathBuf::from("/a/one.wav"))), ("", 1, None)] {
+            let helper = helper_script(&dir, name, output, status);
+            ask_file(1);
+            until(&mut view, "the file answer", |_| answered(&shared));
+            assert_eq!(taken(&shared), [Call::Files(1, chosen.clone().map(|path| vec![path]))]);
+            ask_folder(2);
+            until(&mut view, "the folder answer", |_| answered(&shared));
+            assert_eq!(taken(&shared), [Call::Folder(2, chosen)]);
+            assert!(host.children(window).is_empty(), "{name} was there: no notice");
+            std::fs::remove_file(helper).unwrap();
+        }
+    }
+
+    // Neither: a cancel for the editor, and a notice inside the view for the user.
+    let notice_of = |view: &mut EditorView| {
+        until(view, "the notice", |_| host.children(window).len() == 1);
+        let notice = host.children(window)[0];
+        until(view, "the notice's frame", |_| host.pixel(notice, 0, 0) == Some(EDGE));
+        notice
+    };
+    let inside = |view: &EditorView, notice: u32| {
+        let ((x, y, w, h), (_, _, vw, vh)) = (host.geometry(notice).unwrap(), host.geometry(window).unwrap());
+        assert!(x >= 0 && y >= 0 && x + w as i32 <= vw as i32 && y + h as i32 <= vh as i32, "{x}, {y}, {w} x {h} in {vw} x {vh} at {}", view.scale());
+        (w, h)
+    };
+    ask_file(3);
+    until(&mut view, "the answer without a helper", |_| answered(&shared));
+    assert_eq!(taken(&shared), [Call::Files(3, None)]);
+    let notice = notice_of(&mut view);
+    let (w, line) = inside(&view, notice);
+    let mut colours = host.row(notice, line / 2, w).unwrap();
+    colours.sort_unstable();
+    colours.dedup();
+    assert!(colours.len() > 3, "text in the notice");
+
+    // A click on it takes it away and is not the editor's.
+    host.button(notice, true, 1, 2, 2, host.later());
+    until(&mut view, "the notice gone", |_| host.children(window).is_empty());
+    assert!(taken(&shared).is_empty());
+
+    // A folder shows it too; a smaller editor gets it in more lines, all inside.
+    ask_folder(4);
+    until(&mut view, "the folder answer without a helper", |_| answered(&shared));
+    assert_eq!(taken(&shared), [Call::Folder(4, None)]);
+    let first = notice_of(&mut view);
+    view.resize(100, 100);
+    until(&mut view, "the notice laid out again", |_| host.children(window).first().is_some_and(|w| *w != first));
+    let small = notice_of(&mut view);
+    assert!(inside(&view, small).1 > line);
+
+    // A click on the editor takes it away and reaches the editor.
+    host.click(window, 1, 2, 2, host.later());
+    until(&mut view, "the notice gone on a click", |_| host.children(window).is_empty());
+    assert_eq!(taken(&shared), [Call::Down(1)]);
+    assert_eq!(helper_warnings(), 1, "logged once for two requests");
     let _ = std::fs::remove_dir_all(&dir);
 }
