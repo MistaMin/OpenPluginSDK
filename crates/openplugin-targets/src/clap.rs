@@ -2272,9 +2272,9 @@ fn discovery() -> Option<&'static DiscoveryData> {
             if presets.is_empty() {
                 return None;
             }
-            let plugin_id = unsafe { CStr::from_ptr(published.desc.id) }.to_string_lossy().into_owned();
             let info = plugin.info();
-            let id = cstring(&format!("{plugin_id}.presets"));
+            // The plugin's own id: REAPER 7.80 opens only a provider whose id is the plugin's.
+            let id = unsafe { CStr::from_ptr(published.desc.id) }.to_owned();
             let name = cstring(&format!("{} Factory Presets", info.name));
             let vendor = cstring(info.vendor);
             let desc = clap_preset_discovery_provider_descriptor { clap_version: CLAP_VERSION, id: id.as_ptr(), name: name.as_ptr(), vendor: vendor.as_ptr() };

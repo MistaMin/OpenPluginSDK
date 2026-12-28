@@ -305,6 +305,8 @@ fn discovery_lists_plugin_presets_in_order_with_plugin_location() {
         assert!(!desc.is_null());
         assert!(!(*desc).id.is_null() && !(*desc).name.is_null() && !(*desc).vendor.is_null());
         assert_eq!((*desc).clap_version.major, CLAP_VERSION.major);
+        // REAPER lists no presets when the provider's id is not the plugin's.
+        assert_eq!(CStr::from_ptr((*desc).id), c"test.clap.presets");
         let mut seen = Box::new(IndexerSeen::default());
         let indexer = clap_preset_discovery_indexer {
             clap_version: CLAP_VERSION,
