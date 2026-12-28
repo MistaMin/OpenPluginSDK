@@ -17,6 +17,7 @@
 #include "op_shell.h"
 #include "../vst3/stub_session.h"
 #include "probe.h"
+#define OP_STUB_OWN_EXTRAS 1
 #include "stub_identity.h"
 #include "stub_long_midi.h"
 #include <atomic>
@@ -98,6 +99,7 @@ struct Engine {
     uint32_t midi_read = 0;
     LongStore long_in, long_out;  // every SysEx is echoed at its offset
     bool offline = false;
+    OpTransportExtras pending_extras{};
 };
 }
 
@@ -229,6 +231,13 @@ void op_shell_set_offline(void* instance, uint32_t offline) {
     gReport.offline = offline;
 }
 
+uint32_t op_shell_set_transport_extras(void* instance, const OpTransportExtras* extras) {
+    if (!instance || !extras || extras->struct_size < sizeof(OpTransportExtras)) return 0;
+    static_cast<Engine*>(instance)->pending_extras = *extras;
+    ++gReport.extras_calls;
+    return 1;
+}
+
 uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
     if (!instance || !args || args->struct_size < sizeof(OpProcess) || !args->outputs || args->event_count > OP_MAX_EVENTS) return 0;
     auto* e = static_cast<Engine*>(instance);
@@ -239,7 +248,11 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
     gReport.sidechain_channels = args->sidechain_channels;
     gReport.layout_selected = e->layout;
     gReport.have_transport = args->transport != nullptr;
-    if (args->transport) gReport.transport = *args->transport;
+    if (args->transport) {
+        gReport.transport = *args->transport;
+        gReport.extras = e->pending_extras;
+    }
+    e->pending_extras = OpTransportExtras{};
     std::memset(gReport.input_first, 0, sizeof(gReport.input_first));
     std::memset(gReport.sidechain_first, 0, sizeof(gReport.sidechain_first));
     for (uint32_t c = 0; args->inputs && c < args->input_channels && c < kProbeMaxChannels; ++c) gReport.input_first[c] = args->frames ? args->inputs[c][0] : 0.0f;

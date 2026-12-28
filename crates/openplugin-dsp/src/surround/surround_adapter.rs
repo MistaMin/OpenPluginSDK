@@ -622,8 +622,11 @@ impl<P: Plugin, F: Fn() -> P + Send + 'static> Plugin for SurroundAdapter<P, F> 
         }
     }
 
+    /// True only when the inner plugin says so and the adapter offers no surround and no fold
+    /// layout (`surround_layouts(&[])`, no `fold_layouts`): those two modes run the inner
+    /// plugin on `f32` scratch, and a host asks before it picks a layout.
     fn supports_f64(&self) -> bool {
-        self.engines[0].plugin.supports_f64()
+        self.surround.is_empty() && self.fold.is_empty() && self.engines[0].plugin.supports_f64()
     }
 
     fn process_f64(&mut self, io: &mut [&mut [f64]], frames: usize) {

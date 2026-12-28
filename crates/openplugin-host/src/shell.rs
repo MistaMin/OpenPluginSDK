@@ -18,9 +18,9 @@ use crate::{HostSession, Plugin};
 /// Version of the whole `op_shell_*` ABI. Additions raise it; see docs/SHELL.md.
 pub const ABI: u32 = 15;
 pub use crate::block::{
-    OpEvent, OpMidiEvent, OpProcess, OpTransport, EVENT_MIDI, EVENT_NOTE_OFF, EVENT_NOTE_ON, EVENT_NOTE_EXPRESSION, EVENT_NOTE_OFF_ID, EVENT_NOTE_ON_ID, NOTE_ANY,
-    EVENT_PARAM_NORMALIZED, EVENT_PARAM_PLAIN, MAX_EVENTS, MAX_MIDI_OUT, TRANSPORT_HAS_BEATS, TRANSPORT_HAS_SECONDS, TRANSPORT_HAS_SIGNATURE, TRANSPORT_HAS_TEMPO,
-    TRANSPORT_PLAYING, TRANSPORT_RECORDING,
+    OpEvent, OpMidiEvent, OpProcess, OpProcess64, OpTransport, OpTransportExtras, EVENT_MIDI, EVENT_NOTE_OFF, EVENT_NOTE_ON, EVENT_NOTE_EXPRESSION, EVENT_NOTE_OFF_ID,
+    EVENT_NOTE_ON_ID, NOTE_ANY, EVENT_PARAM_NORMALIZED, EVENT_PARAM_PLAIN, MAX_EVENTS, MAX_MIDI_OUT, TRANSPORT_HAS_BEATS, TRANSPORT_HAS_SECONDS, TRANSPORT_HAS_SIGNATURE,
+    TRANSPORT_HAS_TEMPO, TRANSPORT_PLAYING, TRANSPORT_RECORDING, EXTRA_EDIT_ORIGIN, EXTRA_HOST_TIME, EXTRA_LOOP, EXTRA_TIMECODE, TIMECODE_DROP, TIMECODE_PULL_DOWN,
 };
 
 pub use crate::block::{EVENT_MIDI_LONG, MIDI_LONG_REFUSED};
@@ -642,6 +642,35 @@ pub unsafe fn process_events(ptr: *mut ShellInstance, args: *const OpProcess) ->
     u32::from(matches!(ran, Ok(true)))
 }
 
+/// 1 when the plugin processes 64-bit samples itself (`Plugin::supports_f64`), else 0 (ABI 15).
+/// A shell offers its host 64-bit buffers only then.
+pub fn supports_f64<P: Plugin + Default>() -> u32 {
+    u32::from(P::default().supports_f64())
+}
+
+/// [`process_events`] on 64-bit samples (ABI 15).
+///
+/// # Safety
+/// `ptr` is null or a live [`ShellInstance`]; `args` is null or a valid [`OpProcess64`].
+pub unsafe fn process_events_f64(ptr: *mut ShellInstance, args: *const OpProcess64) -> u32 {
+    if ptr.is_null() || args.is_null() {
+        return 0;
+    }
+    let ran = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe { (*ptr).ffi.process_block_f64(&*args) }));
+    if ran.is_err() {
+        let args = unsafe { &*args };
+        if !args.outputs.is_null() && args.output_channels as usize <= 64 {
+            for channel in 0..args.output_channels as usize {
+                let dst = unsafe { *args.outputs.add(channel) };
+                if !dst.is_null() {
+                    unsafe { std::ptr::write_bytes(dst, 0, args.frames as usize) };
+                }
+            }
+        }
+    }
+    u32::from(matches!(ran, Ok(true)))
+}
+
 /// After a panic in the plugin: write silence to every output channel, so the host does not
 /// play half a block. The block was validated before it reached the plugin, so the pointers
 /// and counts are the host's.
@@ -1249,6 +1278,21 @@ pub unsafe fn preset_index(ptr: *const ShellInstance) -> i32 {
     } else {
         std::panic::catch_unwind(AssertUnwindSafe(|| unsafe { (*ptr).ffi.preset_index() })).unwrap_or(-1)
     }
+}
+
+// ---- ABI 15: loop, timecode, host time, edit origin -------------------------
+
+/// `op_shell_set_transport_extras`: what the next [`process_events`] block adds to
+/// its transport. Returns 1, or 0 with none pending for a NULL instance, NULL
+/// `extras` or a struct that is too small. Audio thread; no lock, no allocation.
+///
+/// # Safety
+/// `ptr` is null or a live [`ShellInstance`]; `extras` is null or valid.
+pub unsafe fn set_transport_extras(ptr: *mut ShellInstance, extras: *const OpTransportExtras) -> u32 {
+    if ptr.is_null() {
+        return 0;
+    }
+    u32::from(unsafe { (*ptr).ffi.set_transport_extras(extras.as_ref()) })
 }
 
 pub fn create<P: Plugin + Default>(rate: f64, max_block: u32, channels: u32) -> *mut ShellInstance {

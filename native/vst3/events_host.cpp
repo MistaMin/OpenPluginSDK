@@ -467,6 +467,78 @@ int main(int argc, char** argv) {
             std::printf("VST3 events: ProcessContext reaches the plugin (tempo 123.5, 3/4, 96000 samples = 2 s, 7.25 quarter notes, bar start 6, bar 2, playing and recording); invalid fields stay unset; no context keeps the last\n");
         }
 
+        // Loop, timecode rate, host clock and edit origin (ABI 15).
+        {
+            // The shell asks the host for everything it reads: a host that honours this sends nothing else.
+            FUnknownPtr<IProcessContextRequirements> needs(p.component);
+            CHECK(needs);
+            const uint32 asked = needs ? needs->getProcessContextRequirements() : 0;
+            const uint32 wanted = IProcessContextRequirements::kNeedSystemTime | IProcessContextRequirements::kNeedProjectTimeMusic |
+                                  IProcessContextRequirements::kNeedBarPositionMusic | IProcessContextRequirements::kNeedCycleMusic |
+                                  IProcessContextRequirements::kNeedTempo | IProcessContextRequirements::kNeedTimeSignature |
+                                  IProcessContextRequirements::kNeedFrameRate | IProcessContextRequirements::kNeedTransportState;
+            CHECK((asked & wanted) == wanted);
+            const Audio in = constant(2, kBlock, 0.0f);
+            const uint32_t calls = p.probe().extras_calls;
+            ProcessContext ctx{};
+            ctx.state = ProcessContext::kPlaying | ProcessContext::kCycleValid | ProcessContext::kCycleActive | ProcessContext::kSmpteValid | ProcessContext::kSystemTimeValid;
+            ctx.sampleRate = kRate;
+            ctx.cycleStartMusic = 8.0;
+            ctx.cycleEndMusic = 16.0;
+            ctx.frameRate.framesPerSecond = 30;
+            ctx.frameRate.flags = FrameRate::kPullDownRate | FrameRate::kDropRate;  // 29.97 drop-frame
+            ctx.smpteOffsetSubframes = 80 * 30 * 3600;  // an hour of frames at the real rate: 3603.6 s
+            ctx.systemTime = 1234567890123LL;
+            process(p, kBlock, &in, nullptr, 2, true, nullptr, nullptr, &ctx);
+            EventsProbe probe = p.probe();
+            const OpTransportExtras all = probe.extras;
+            CHECK(probe.extras_calls > calls && all.struct_size == sizeof(OpTransportExtras));
+            CHECK(all.flags == (OP_EXTRA_LOOP | OP_EXTRA_TIMECODE | OP_EXTRA_HOST_TIME | OP_EXTRA_EDIT_ORIGIN));
+            CHECK(all.loop_start == 8.0 && all.loop_end == 16.0);
+            CHECK(all.timecode_base == 30 && all.timecode_flags == (OP_TIMECODE_DROP | OP_TIMECODE_PULL_DOWN));
+            CHECK(all.host_time_ns == 1234567890123ULL);
+            CHECK(std::fabs(all.edit_origin - 3603.6) < 1e-9);
+            // 29.97 without drop, 30 and 30 drop are other rates; 30 has the origin at 3600 s.
+            ctx.frameRate.flags = FrameRate::kPullDownRate;
+            process(p, kBlock, &in, nullptr, 2, true, nullptr, nullptr, &ctx);
+            CHECK(p.probe().extras.timecode_flags == OP_TIMECODE_PULL_DOWN && std::fabs(p.probe().extras.edit_origin - 3603.6) < 1e-9);
+            ctx.frameRate.flags = FrameRate::kDropRate;
+            process(p, kBlock, &in, nullptr, 2, true, nullptr, nullptr, &ctx);
+            CHECK(p.probe().extras.timecode_flags == OP_TIMECODE_DROP && p.probe().extras.edit_origin == 3600.0);
+            ctx.frameRate.flags = 0;
+            ctx.smpteOffsetSubframes = -80 * 30;  // a negative origin stays negative
+            process(p, kBlock, &in, nullptr, 2, true, nullptr, nullptr, &ctx);
+            CHECK(p.probe().extras.timecode_base == 30 && p.probe().extras.timecode_flags == 0 && p.probe().extras.edit_origin == -1.0);
+            // A cycle that is valid but off, an active flag without a valid range, a rate of 0 and a negative clock give nothing.
+            ctx.state = ProcessContext::kPlaying | ProcessContext::kCycleValid | ProcessContext::kSmpteValid | ProcessContext::kSystemTimeValid;
+            ctx.frameRate.framesPerSecond = 0;
+            ctx.systemTime = -1;
+            process(p, kBlock, &in, nullptr, 2, true, nullptr, nullptr, &ctx);
+            CHECK(p.probe().extras.flags == 0);
+            ctx.state = ProcessContext::kPlaying | ProcessContext::kCycleActive;
+            process(p, kBlock, &in, nullptr, 2, true, nullptr, nullptr, &ctx);
+            CHECK(p.probe().extras.flags == 0);
+            // A host that sends none of them: the block after one with all four has none, and the old fields are as before.
+            ctx.state = ProcessContext::kPlaying | ProcessContext::kCycleValid | ProcessContext::kCycleActive | ProcessContext::kSmpteValid | ProcessContext::kSystemTimeValid;
+            ctx.frameRate.framesPerSecond = 25;
+            ctx.systemTime = 5;
+            process(p, kBlock, &in, nullptr, 2, true, nullptr, nullptr, &ctx);
+            CHECK(p.probe().extras.flags == all.flags && p.probe().extras.timecode_base == 25);
+            ProcessContext plain{};
+            plain.state = ProcessContext::kPlaying | ProcessContext::kTempoValid;
+            plain.sampleRate = kRate;
+            plain.tempo = 90.0;
+            plain.projectTimeSamples = 480;
+            process(p, kBlock, &in, nullptr, 2, true, nullptr, nullptr, &plain);
+            probe = p.probe();
+            CHECK(probe.extras.flags == 0 && probe.transport.tempo == 90.0 && probe.transport.sample_pos == 480);
+            // No ProcessContext: no transport, and no extras call either.
+            const uint32_t before = probe.extras_calls;
+            process(p, kBlock, &in, nullptr, 2, true);
+            CHECK(p.probe().extras_calls == before);
+            std::printf("VST3 events: the shell asks for cycle, frame rate and system time (requirements 0x%x); a loop 8..16, 29.97 drop-frame, clock 1234567890123 ns and an edit origin of 3603.6 s reach the plugin ABI; four rates stay apart; a host that sends none leaves all four empty\n", asked);
+        }
+
         // Sidechain.
         {
             const Audio in = constant(2, kBlock, 0.1f);

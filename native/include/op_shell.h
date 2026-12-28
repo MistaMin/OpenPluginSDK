@@ -109,7 +109,7 @@ uint32_t op_shell_foreign_kinds(void);
 // calls unconditionally (its floor), calling each newer function only after
 // checking op_shell_abi_version() >= the ABI that added it; the VST3 and Audio
 // Unit shells have floor 13 and gate ABI 14's preset calls on >= 14 and ABI 15's
-// long MIDI calls on >= 15. A shell must
+// op_shell_set_transport_extras, 64-bit and long MIDI calls on >= 15. A shell must
 // refuse a library below its floor. A change that cannot be additive gets new
 // symbol names instead. Channel order on every bus is the SDK's canonical order
 // (the CLAP surround ids); the shell reorders from the host's order.
@@ -630,6 +630,75 @@ uint32_t op_shell_apply_preset(void* instance, uint32_t index);
 // does not clear it. Any thread; never blocks, never allocates.
 int32_t op_shell_preset_index(const void* instance);
 // ---- end of ABI 14 ----------------------------------------------------------
+// ---- ABI 15: an ARA source at another sample rate ---------------------------
+// (14 is the factory programs.) One channel of an ARA audio source, `frames` samples at
+// `from_rate`, resampled for playback at `to_rate` (docs/ARA.md): out[i] is the source at
+// position i * from_rate / to_rate, no delay. Returns the samples written, at most `capacity`;
+// with a NULL `out` the length of the whole result, ceil(frames * to_rate / from_rate). 0 for a
+// NULL input, a rate that is not finite and positive, from_rate / to_rate outside 1/64..16, or
+// more than 2^40 frames.
+// Allocates on its first call: the ARA model thread, never the audio thread.
+uint64_t op_shell_ara_resample(const float* input, uint64_t frames, double from_rate, double to_rate, float* out, uint64_t capacity);
+// ---- end of ABI 15 ----------------------------------------------------------
+
+// ---- ABI 15: loop, timecode, host time, edit origin -------------------------
+// What OpTransport has no room for (it carries no size). A value whose OP_EXTRA_
+// flag is clear is absent, and the plugin reads it as None.
+enum {
+    OP_EXTRA_LOOP = 1,         // loop_start, loop_end: the host is looping this range
+    OP_EXTRA_TIMECODE = 2,     // timecode_base, timecode_flags
+    OP_EXTRA_HOST_TIME = 4,    // host_time_ns
+    OP_EXTRA_EDIT_ORIGIN = 8,  // edit_origin
+    OP_TIMECODE_DROP = 1,      // drop-frame counting
+    OP_TIMECODE_PULL_DOWN = 2  // the real rate is timecode_base / 1.001
+};
+typedef struct OpTransportExtras {
+    uint32_t struct_size;     // sizeof(OpTransportExtras)
+    uint32_t flags;           // OP_EXTRA_*
+    double loop_start;        // quarter notes
+    double loop_end;          // quarter notes, above loop_start
+    uint32_t timecode_base;   // nominal frames per second (24, 25, 30, 60, ...): 29.97 drop is 30 with both flags
+    uint32_t timecode_flags;  // OP_TIMECODE_*
+    uint64_t host_time_ns;    // the host's clock at the block's first sample, nanoseconds
+    double edit_origin;       // where the song starts in timecode, seconds
+} OpTransportExtras;
+// Audio thread, before op_shell_process_events (or its _f64 form); no lock, no
+// allocation. The values belong to the next such call on this instance only: it hands
+// them to the plugin with its OpTransport and forgets them, whether the block ran,
+// was refused, was passed dry or had a NULL transport (which keeps the plugin's
+// previous transport, these values included). A block not preceded by this call
+// has none of the four. A loop that is not finite or not longer than zero, a
+// timecode_base of 0 and an edit_origin that is not finite are absent. Returns 1,
+// or 0 with nothing pending for a NULL instance, NULL `extras` or a struct_size
+// below sizeof(OpTransportExtras).
+uint32_t op_shell_set_transport_extras(void* instance, const OpTransportExtras* extras);
+// ---- end of ABI 15 ----------------------------------------------------------
+
+// ---- ABI 15: 64-bit audio ---------------------------------------------------
+// 1 when the plugin processes doubles itself (Plugin::supports_f64), else 0. A
+// shell offers its host 64-bit buffers only for 1. No instance; message thread
+// (it builds a plugin to ask it).
+uint32_t op_shell_supports_f64(void);
+// OpProcess with doubles: the same fields in the same places.
+typedef struct OpProcess64 {
+    uint32_t struct_size;            // sizeof(OpProcess64)
+    uint32_t frames;
+    const double* const* inputs;
+    uint32_t input_channels;
+    uint32_t output_channels;
+    double* const* outputs;
+    const double* const* sidechain;
+    uint32_t sidechain_channels;
+    uint32_t event_count;
+    const OpEvent* events;
+    const OpTransport* transport;
+} OpProcess64;
+// op_shell_process_events on doubles, with every rule of that call. A plugin
+// with op_shell_supports_f64() == 1 gets the samples in process_buses_f64 and
+// they never pass through float; for any other plugin they are converted to
+// float and back. Audio thread. No allocation.
+uint32_t op_shell_process_events_f64(void* instance, const OpProcess64* args);
+// ---- end of ABI 15 ----------------------------------------------------------
 
 // ---- ABI 15: long MIDI -------------------------------------------------------
 // A long message is one whole SysEx: 0xF0, data bytes below 0x80, 0xF7, at most

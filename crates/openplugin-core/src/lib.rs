@@ -118,4 +118,4 @@ pub use state::{
     decode_params, decode_session, encode_params, encode_session, join_session, restore_params, split_session, AbCompare, Session, SESSION_MAGIC, SESSION_VERSION,
     SNAPSHOT_MAGIC, SNAPSHOT_VERSION, SNAPSHOT_VERSION_KEYED,
 };
-pub use transport::{TrackInfo, Transport};
+pub use transport::{FrameRate, TrackInfo, Transport};

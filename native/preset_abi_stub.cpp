@@ -12,6 +12,8 @@
 //   op_stub_reset_preset_calls() resets that counter
 //   op_stub_create_calls()       calls to op_shell_create so far
 //   op_stub_reset_create_calls() resets that counter
+//   op_stub_f64_calls()          calls to the two ABI 15 functions (op_shell_supports_f64, _process_events_f64) so far
+//   op_stub_reset_f64_calls()    resets that counter
 #include "op_shell.h"
 #include <atomic>
 #include <cmath>
@@ -21,6 +23,8 @@
 
 #define OP_STUB_OWN_PRESETS 1
 #define OP_STUB_OWN_ABI10 1
+#define OP_STUB_OWN_EXTRAS 1
+#define OP_STUB_OWN_F64 1
 #include "vst3/stub_text.h"
 #include "vst3/stub_session.h"
 
@@ -41,6 +45,8 @@ struct Engine {
 std::atomic<uint32_t> gAbi{OP_SHELL_ABI};
 std::atomic<uint32_t> gPresetCalls{0};
 std::atomic<uint32_t> gCreateCalls{0};
+std::atomic<uint32_t> gExtrasCalls{0};
+std::atomic<uint32_t> gF64Calls{0};
 
 void put_text(char* dst, size_t size, const char* src) {
     if (!dst || size == 0) return;
@@ -55,9 +61,26 @@ extern "C" {
 
 __attribute__((visibility("default"))) void op_stub_set_abi(uint32_t abi) { gAbi.store(abi, std::memory_order_relaxed); }
 __attribute__((visibility("default"))) uint32_t op_stub_preset_calls(void) { return gPresetCalls.load(std::memory_order_relaxed); }
-__attribute__((visibility("default"))) void op_stub_reset_preset_calls(void) { gPresetCalls.store(0, std::memory_order_relaxed); }
+__attribute__((visibility("default"))) void op_stub_reset_preset_calls(void) {
+    gPresetCalls.store(0, std::memory_order_relaxed);
+    gExtrasCalls.store(0, std::memory_order_relaxed);
+}
+// Calls to ABI 15's op_shell_set_transport_extras so far; op_stub_reset_preset_calls resets it too.
+__attribute__((visibility("default"))) uint32_t op_stub_extras_calls(void) { return gExtrasCalls.load(std::memory_order_relaxed); }
 __attribute__((visibility("default"))) uint32_t op_stub_create_calls(void) { return gCreateCalls.load(std::memory_order_relaxed); }
 __attribute__((visibility("default"))) void op_stub_reset_create_calls(void) { gCreateCalls.store(0, std::memory_order_relaxed); }
+
+__attribute__((visibility("default"))) uint32_t op_stub_f64_calls(void) { return gF64Calls.load(std::memory_order_relaxed); }
+__attribute__((visibility("default"))) void op_stub_reset_f64_calls(void) { gF64Calls.store(0, std::memory_order_relaxed); }
+// ABI 15: the stand-in says it takes doubles, so a shell that asked a library below 15 would show it.
+uint32_t op_shell_supports_f64(void) {
+    ++gF64Calls;
+    return 1;
+}
+uint32_t op_shell_process_events_f64(void*, const OpProcess64*) {
+    ++gF64Calls;
+    return 0;
+}
 
 uint32_t op_shell_abi_version(void) { return gAbi.load(std::memory_order_relaxed); }
 
@@ -137,6 +160,10 @@ uint32_t op_shell_process(void* instance, const float* in_left, const float* in_
     return 1;
 }
 
+uint32_t op_shell_set_transport_extras(void* instance, const OpTransportExtras* extras) {
+    gExtrasCalls.fetch_add(1, std::memory_order_relaxed);
+    return instance && extras ? 1 : 0;
+}
 uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
     if (!instance || !args || args->struct_size < sizeof(OpProcess)) return 0;
     if (args->frames == 0) return 1;

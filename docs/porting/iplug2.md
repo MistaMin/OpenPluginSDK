@@ -8,7 +8,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 
 - One `struct` implements `Plugin` and `Default`. There is no base class and no `config.h`: what `config.h` declares becomes a `static PluginInfo`, a few `Plugin` methods and build options.
 - The parameter table is a `static` array of `ParamInfo`. The plugin keeps the current values in its own fields. The SDK writes them with `set_param` and never while `process` runs, so there is no parameter mutex and no atomic.
-- Audio is 32-bit float, processed in place. iPlug2's `sample` is `double` unless the project asks for float, so a port converts its DSP state or keeps `f64` state inside and converts at the edges.
+- Audio is 32-bit float, processed in place. iPlug2's `sample` is `double` unless the project asks for float, so a port converts its DSP state, or keeps `f64` state inside and converts at the edges, or also returns true from `supports_f64` and implements `process_f64` and `process_buses_f64`: VST3, Audio Unit and CLAP hosts then pass doubles (AAX and LV2 stay `f32`).
 - A plugin whose whole state is its parameters writes no state code: the SDK saves and restores the values in every format. `save_state` and `load_state` are for a plugin that has more.
 - The editor is a separate object on the main thread. It draws a frame of pixels and reports edits as gestures. It never holds a pointer to the processor.
 
@@ -429,6 +429,5 @@ The differences that matter in a port:
 - **Power-curve and custom parameter shapes.** `Taper` is linear or logarithmic. A parameter shaped with `ShapePowCurve` keeps its range and plain values, but a host knob travels differently from the old plugin's.
 - **Custom display text.** A parameter prints by its `Unit` and its choice names. A `SetDisplayFunc` that prints something else (note names, a ratio table) has no equivalent.
 - **More than one output bus, or more than one sidechain.** An `IoConfig` is one main input, one main output and one optional sidechain.
-- **64-bit audio buffers.** `process` is `f32`.
 - **Web view editors.** The editor contract is a frame of pixels.
 - **Keeping the old plugin's saved state outside CLAP.** The identity itself carries over: the VST3 class ids, the Audio Unit codes and the parameter ids are pinned in the plugin (see [Identity pinning](../PORTING.md#identity-pinning); `openplugin-port scan` writes them). The VST3, Audio Unit and AAX shells still accept only state they wrote themselves, so a chunk saved by the old plugin reaches `load_state` only through CLAP; that part is open.

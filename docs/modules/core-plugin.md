@@ -46,7 +46,7 @@ impl Plugin for Gain {
 - **Parameter order without pins:** Without `ParamPins`, CLAP, VST3, and Audio Unit derive numeric parameter IDs from table position. Do not reorder or insert before existing parameters unless you pin their IDs.
 - **`OPST` v1 vs v2 snapshots:** Unpinned tables encode positional v1 (`SNAPSHOT_VERSION = 1`); pinned tables encode id-keyed v2 (`SNAPSHOT_VERSION_KEYED = 2`), which survives reordering and additions. Decoding v1 into a pinned table maps old positions via `ParamIdMap` (CLAP ids).
 - **Tail reporting:** Override `tail()` with `Tail` (or `Tail::from_samples`). `tail_samples()` is deprecated in 1.0.0 and only supplies the default `tail()`.
-- **`1.0.0-beta.2` additions:** `SessionData` (`Plugin::set_session_data`) stores parameters-only session blobs; `process_f64` / `process_buses_f64` provide optional 64-bit audio paths (defaulting to `f32` conversion).
+- **`1.0.0-beta.2` additions:** `SessionData` (`Plugin::set_session_data`) stores parameters-only session blobs; `process_f64` / `process_buses_f64` provide optional 64-bit audio paths (defaulting to `f32` conversion); with `supports_f64` true, VST3, Audio Unit and CLAP hosts pass doubles ([SHELL.md](../SHELL.md#64-bit-audio-abi-15)).
 - **Quick field/method reminders:** `MeterFrame` fields are `input_db`, `output_db`, `reduction_db`, `true_peak_db`, `short_loudness_db`, `integrated_loudness_db`, `correlation`, `sidechain_db`, `clip`. `ParamInfo` converts travel via `to_normalized(plain)` / `from_normalized(t)`.
 
 ## API
@@ -78,6 +78,7 @@ impl Plugin for Gain {
   - Required: `info`, `prepare`, `reset`, `set_param`, `param`, `process`
   - Provided: `set_offline`, `set_param_index`, `meters`, `supports_f64`, `process_f64`, `process_buses_f64`, `latency`, `max_latency`, `tail_samples`, `tail`, `supported_layouts`, `set_layout`, `prepare_layout`, `process_buses`, `note_ports`, `note_on_channel`, `pull_midi`, `pull_midi_long`, `set_host_bypass`, `keeps_latency_when_bypassed`, `bus_meters`, `accepts_sample_rate`, `set_transport`, `note_on`, `note_off`, `midi`, `midi_long`, `all_notes_off`, `note_expressions`, `mpe_input`, `note_on_ref`, `note_off_ref`, `note_expression`, `param_modulation`, `voice_info`, `pull_note_end`, `flush_denormals`, `preset_count`, `preset_name`, `preset_values`, `track_info_changed`, `set_host_notifier`, `set_ara`, `set_session_data`, `editor_state`, `clap_id`, `vst3_ids`, `au_ids`, `aax_ids`, `lv2_uri`, `state_is_parameters_only`, `save_state`, `load_state`, `foreign_state_kinds`, `load_foreign_state`
 - `SharedCache` (struct) — Tables built once and shared by every instance in the process, for as long as one of them holds…
+- `FrameRate` (struct) — A timecode frame rate
 - `TrackInfo` (struct) — What the host says about the track the plugin sits on
 - `Transport` (struct) — Host transport state for synchronization
 - Constants: `GROUP_MAX_BYTES`, `GROUP_SEPARATOR`, `MAX_SAMPLE_RATE`, `MIN_SAMPLE_RATE`

@@ -398,7 +398,48 @@ static void transportCases() {
     require(seen.transport.sample_pos == 123456 && near(static_cast<float>(seen.transport.seconds), 123456.f / 48000.f), "position in samples, and seconds");
     require(seen.transport.quarter_notes == 6.5, "6.5 quarter notes from 960000 ticks per quarter");
     require(seen.transport.bar_number == 2 && seen.transport.bar_start == 6.0, "bar 2 of 3/4 starts at quarter 6");
-    require(rig.transport.laterCalls == 0, "only the version 1 transport methods the shell uses were called");
+    require(rig.transport.laterCalls == 0 && rig.transport.timeCodeCalls == 0, "only the version 1 transport methods the shell uses were called: this host is not known to have GetTimeCodeInfo");
+    // This host loops nothing and has the version 1 transport only: none of the ABI 15 values.
+    require(seen.extrasCalls == 1 && seen.extras.struct_size == sizeof(OpTransportExtras) && seen.extras.flags == 0, "a host without loop and timecode leaves the extras empty");
+    // A loop over quarter notes 8 to 16, 29.97 drop-frame, the session starting one hour of frames in.
+    rig.transport.looping = true;
+    rig.transport.loopStart = static_cast<int64_t>(8 * kTicksPerQuarter);
+    rig.transport.loopEnd = static_cast<int64_t>(16 * kTicksPerQuarter);
+    // A host with the version 2 transport that the data model does not know of yet: still no call, no rate.
+    rig.transport.hasTimeCode = true;
+    rig.transport.frameRate = AAX_eFrameRate_2997DropFrame;
+    rig.transport.timeCodeOffset = 30 * 3600;
+    rig.process();
+    require(rig.transport.timeCodeCalls == 0 && rig.seen().extras.flags == OP_EXTRA_LOOP, "GetTimeCodeInfo is not called before the host is known to have it");
+    // Known (EffectInit asked the versioned transport): the call is made.
+    rig.state.timeCode = true;
+    rig.transport.timeCodeOffset = 30 * 3600;
+    rig.process();
+    seen = rig.seen();
+    require(seen.extras.flags == (OP_EXTRA_LOOP | OP_EXTRA_TIMECODE | OP_EXTRA_EDIT_ORIGIN), "loop, timecode rate and edit origin; AAX has no host clock");
+    require(seen.extras.loop_start == 8.0 && seen.extras.loop_end == 16.0, "the loop in quarter notes from ticks");
+    require(seen.extras.timecode_base == 30 && seen.extras.timecode_flags == (OP_TIMECODE_DROP | OP_TIMECODE_PULL_DOWN), "29.97 drop-frame is 30 with drop and pull-down");
+    require(std::fabs(seen.extras.edit_origin - 3603.6) < 1e-9, "an hour of frames at 29.97 is 3603.6 s");
+    const struct { AAX_EFrameRate rate; uint32_t base, flags; } rates[] = {
+        {AAX_eFrameRate_2997NonDrop, 30, OP_TIMECODE_PULL_DOWN}, {AAX_eFrameRate_30NonDrop, 30, 0}, {AAX_eFrameRate_30DropFrame, 30, OP_TIMECODE_DROP},
+        {AAX_eFrameRate_23976, 24, OP_TIMECODE_PULL_DOWN}, {AAX_eFrameRate_5994NonDrop, 60, OP_TIMECODE_PULL_DOWN}, {AAX_eFrameRate_47952, 48, OP_TIMECODE_PULL_DOWN},
+        {AAX_eFrameRate_100Frame, 100, 0}, {AAX_eFrameRate_11988DropFrame, 120, OP_TIMECODE_DROP | OP_TIMECODE_PULL_DOWN}, {AAX_eFrameRate_120NonDrop, 120, 0}};
+    for (const auto& rate : rates) {
+        rig.transport.frameRate = rate.rate;
+        rig.process();
+        seen = rig.seen();
+        require((seen.extras.flags & OP_EXTRA_TIMECODE) && seen.extras.timecode_base == rate.base && seen.extras.timecode_flags == rate.flags, "each AAX frame rate keeps its base, drop and pull-down");
+    }
+    require(seen.extras.edit_origin == 900.0, "at 120 the same offset is 900 s");
+    // Undeclared and a value this shell does not know are no rate and no origin; a loop that is off is no loop.
+    rig.transport.looping = false;
+    for (int unknown : {0, 20, -1}) {
+        rig.transport.frameRate = static_cast<AAX_EFrameRate>(unknown);
+        rig.process();
+        require(rig.seen().extras.flags == 0, "no rate, no origin, no loop");
+    }
+    rig.transport.hasTimeCode = false;
+    rig.state.timeCode = false;
     // Stopped: no sample position (the SDK documents it for playback only).
     rig.transport.playing = false;
     rig.process();
@@ -417,6 +458,11 @@ static void transportCases() {
     require(seen.calls >= 2 && seen.frames == 3000 - 2048, "second piece");
     require(seen.transport.sample_pos == 123456 + 2048, "second piece position = start + piece offset");
     require(std::fabs(seen.transport.quarter_notes - (6.5 + 2048 * 120.0 / (60.0 * 48000.0))) < 1e-9, "second piece quarter note advances at the tempo");
+    // Every piece gets the callback's extras: with a loop on, the second piece has it too.
+    rig.transport.looping = true;
+    rig.process();
+    require(rig.seen().extras.flags == OP_EXTRA_LOOP && rig.seen().extras.loop_end == 16.0, "the second piece carries the loop");
+    rig.transport.looping = false;
     // A host that answers nothing: the block still runs, with no known fields.
     rig.frames = 512;
     for (auto& c : rig.in) c.assign(512, 0.f);
@@ -431,14 +477,17 @@ static void transportCases() {
     rig.useTransport = false;
     const uint32_t missing = rig.seen().transportMissing;
     rig.process();
-    require(rig.seen().transportMissing == missing + 1, "no transport node, no transport");
+    const uint32_t extrasCalls = rig.seen().extrasCalls;
+    rig.process();
+    require(rig.seen().transportMissing == missing + 2 && rig.seen().extrasCalls == extrasCalls, "no transport node, no transport and no extras call");
     // A node whose GetTransport() is null.
     rig.useTransport = true;
     rig.transportNode.transport = nullptr;
     const uint32_t missing2 = rig.seen().transportMissing;
     rig.process();
     require(rig.seen().transportMissing == missing2 + 1, "a node without a transport passes none");
-    std::puts("AAX events proof: transport read through the transport node with version 1 calls only (tempo, meter, playing, ticks, samples), converted to the ABI struct, advanced across split pieces, empty or absent safely");
+    require(rig.transport.laterCalls == 0 && rig.transport.timeCodeCalls > 0, "no transport method was called on a host without it");
+    std::puts("AAX events proof: transport read through the transport node with version 1 calls, and GetTimeCodeInfo only on a host known to have it (tempo, meter, playing, ticks, samples), converted to the ABI struct, advanced across split pieces, empty or absent safely");
 }
 
 static void sidechain() {

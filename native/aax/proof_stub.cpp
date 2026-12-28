@@ -21,6 +21,7 @@
 #include "../vst3/stub_session.h"
 #include "proof_stub.h"
 #define OP_STUB_OWN_ABI9 1
+#define OP_STUB_OWN_EXTRAS 1
 #include "stub_identity.h"
 #include "stub_long_midi.h"
 #include <algorithm>
@@ -77,6 +78,7 @@ struct Stub {
     int32_t layout = -1;         // selected layout, -1 until op_shell_set_layout
     float amp = 0.f;             // note level
     StubSeen seen{};
+    OpTransportExtras pendingExtras{};  // from op_shell_set_transport_extras, for the next block only
     OpMidiEvent midi[kMaxMidi];
     uint32_t midiCount = 0;
     LongStore longIn, longOut;  // every SysEx is echoed at its offset
@@ -323,6 +325,13 @@ uint32_t op_shell_midi_out(void* instance, OpMidiEvent* out, uint32_t capacity) 
     stub.midiCount -= n;
     return n;
 }
+uint32_t op_shell_set_transport_extras(void* instance, const OpTransportExtras* extras) {
+    if (!instance || !extras || extras->struct_size < sizeof(OpTransportExtras)) return 0;
+    Stub& stub = *static_cast<Stub*>(instance);
+    stub.pendingExtras = *extras;
+    ++stub.seen.extrasCalls;
+    return 1;
+}
 // A note-driven stand-in: note on sets a level (velocity / 127) from its sample, note off clears it;
 // the level is added to every output channel. A note or raw MIDI event is echoed on the MIDI output (notes
 // an octave up). The first sidechain channel is added to output 0.
@@ -330,6 +339,8 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
     if (!instance || !args || args->struct_size < sizeof(OpProcess)) return 0;
     Stub& stub = *static_cast<Stub*>(instance);
     StubSeen& seen = stub.seen;
+    const OpTransportExtras pendingExtras = stub.pendingExtras;
+    stub.pendingExtras = OpTransportExtras{};
     OpBus in{}, out{}, side{};
     if (stub.layout >= 0) {
         in = declared().layouts[stub.layout].input;
@@ -352,6 +363,7 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
     if (args->transport) {
         ++seen.transportCalls;
         seen.transport = *args->transport;
+        seen.extras = pendingExtras;
     } else {
         ++seen.transportMissing;
     }

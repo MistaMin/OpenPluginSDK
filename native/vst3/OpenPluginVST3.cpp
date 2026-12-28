@@ -49,6 +49,7 @@
 
 #include "../ara/ara_glue.h"
 
+#include <type_traits>
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
@@ -57,9 +58,12 @@ namespace openplugin_vst {
 // (op_shell_create_unprepared, op_shell_prepare) unconditionally. ABI 14's preset
 // entry points are only called when op_shell_abi_version() >= 14, so a library of
 // ABI 13 still runs in a shell built for header ABI 14 (with no preset list), and
-// any newer library runs as well (docs/SHELL.md, Versioning). ABI 15's long MIDI
-// calls are made only when op_shell_abi_version() >= 15: an older library gets no SysEx.
+// any newer library runs as well (docs/SHELL.md, Versioning). The same holds for
+// ABI 15's op_shell_set_transport_extras: an older library gets no loop, timecode,
+// host time or edit origin.
+// The long MIDI calls are ABI 15 too: an older library gets no SysEx.
 constexpr uint32_t kShellMinAbi = 13;
+constexpr uint32_t kExtrasMinAbi = 15;
 bool load_info(OpShellInfo& info) {
     std::memset(&info, 0, sizeof(info));
     if (op_shell_abi_version() < kShellMinAbi) return false;
@@ -841,6 +845,8 @@ public:
         main_ = std::this_thread::get_id();
         tresult result = AudioEffect::initialize(context);
         if (result != kResultOk) return result;
+        // Everything buildTransport reads: a host may leave out what is not asked for.
+        processContextRequirements.needTransportState().needTempo().needTimeSignature().needProjectTimeMusic().needBarPositionMusic().needCycleMusic().needFrameRate().needSystemTime();
         // Buses follow the plugin's layouts: a main input and output when any
         // layout has one, an aux input for the sidechain (inactive until the
         // host activates it, the VST3 convention), an event bus per note port.
@@ -900,11 +906,20 @@ public:
         }
         return kResultFalse;
     }
-    tresult PLUGIN_API canProcessSampleSize(int32 size) SMTG_OVERRIDE { return size == kSample32 ? kResultTrue : kResultFalse; }
+    // 64-bit samples only for a plugin that processes them itself (ABI 15, Plugin::supports_f64).
+    // Not in an ARA build: the ARA renderer reads float.
+    static bool wideOk() {
+#if OP_HAS_ARA
+        return false;
+#else
+        return op_shell_abi_version() >= 15 && op_shell_supports_f64() != 0;
+#endif
+    }
+    tresult PLUGIN_API canProcessSampleSize(int32 size) SMTG_OVERRIDE { return size == kSample32 || (size == kSample64 && wideOk()) ? kResultTrue : kResultFalse; }
     tresult PLUGIN_API setupProcessing(ProcessSetup& setup) SMTG_OVERRIDE {
         if (reentered()) return kResultFalse;
         std::lock_guard<std::recursive_mutex> life(life_);
-        if (setup.symbolicSampleSize != kSample32 || setup.maxSamplesPerBlock < 1 || setup.maxSamplesPerBlock > 65536) return kInvalidArgument;
+        if (canProcessSampleSize(setup.symbolicSampleSize) != kResultTrue || setup.maxSamplesPerBlock < 1 || setup.maxSamplesPerBlock > 65536) return kInvalidArgument;
         if (!std::isfinite(setup.sampleRate) || setup.sampleRate < 8000.0 || setup.sampleRate > 768000.0) return kInvalidArgument;
         return AudioEffect::setupProcessing(setup);
     }
@@ -1293,7 +1308,8 @@ public:
             noteProgramSeen();
             return kResultOk;
         }
-        if (data.symbolicSampleSize != kSample32 || data.numSamples < 0) return kResultFalse;
+        // The width of the activation (prepareBypass): a block of the other width is refused.
+        if (data.symbolicSampleSize != (wide_ ? kSample64 : kSample32) || data.numSamples < 0) return kResultFalse;
         // Start from the values held at the end of the previous block, then
         // record the values this block's points leave behind. The engine already
         // holds a value unless the main thread wrote the values or the engine
@@ -1439,11 +1455,11 @@ public:
                 ++nChunk;
             }
             const uint32_t frames = static_cast<uint32_t>(end - start);
-            if (hostIn)
+            if (hostIn && !wide_)
                 for (uint32_t i = 0; i < inCh_; ++i) inPtr_[i] = offsetChannel(hostIn->channelBuffers32[inMap_[i]], start);
-            if (hostOut)
+            if (hostOut && !wide_)
                 for (uint32_t i = 0; i < outCh_; ++i) outPtr_[i] = offsetChannel(hostOut->channelBuffers32[outMap_[i]], start);
-            if (hostSide)
+            if (hostSide && !wide_)
                 for (uint32_t i = 0; i < sideCh_; ++i) sidePtr_[i] = offsetChannel(hostSide->channelBuffers32[sideMap_[i]], start);
             OpProcess args{};
             args.struct_size = sizeof(OpProcess);
@@ -1457,12 +1473,39 @@ public:
             args.event_count = nChunk;
             args.events = nChunk ? chunk_ : nullptr;
             args.transport = haveTransport ? &transport_ : nullptr;
+            // Every chunk of the block gets the block's extras, as it gets the block's transport.
+            if (haveTransport && extrasAbi_) op_shell_set_transport_extras(engine, &extras_);
             const float target = (bypass_.load() || araThrough) ? 1.0f : 0.0f;
             // The delayed dry signal is taken before the engine runs, because the
             // host may have given the same buffer for input and output.
-            if (hostOut) captureDry(hostIn, start, frames);
-            if (!op_shell_process_events(engine, &args)) return kResultFalse;
-            if (hostOut) applyBypass(*hostOut, start, frames, target);
+            if (wide_) {
+                // The same block on doubles (ABI 15): pointers, dry delay and crossfade all in double.
+                if (hostIn)
+                    for (uint32_t i = 0; i < inCh_; ++i) inPtr64_[i] = offsetChannel(hostIn->channelBuffers64[inMap_[i]], start);
+                if (hostOut)
+                    for (uint32_t i = 0; i < outCh_; ++i) outPtr64_[i] = offsetChannel(hostOut->channelBuffers64[outMap_[i]], start);
+                if (hostSide)
+                    for (uint32_t i = 0; i < sideCh_; ++i) sidePtr64_[i] = offsetChannel(hostSide->channelBuffers64[sideMap_[i]], start);
+                OpProcess64 wide{};
+                wide.struct_size = sizeof(OpProcess64);
+                wide.frames = frames;
+                wide.inputs = hostIn ? inPtr64_ : nullptr;
+                wide.input_channels = args.input_channels;
+                wide.output_channels = args.output_channels;
+                wide.outputs = hostOut ? outPtr64_ : nullptr;
+                wide.sidechain = hostSide ? sidePtr64_ : nullptr;
+                wide.sidechain_channels = args.sidechain_channels;
+                wide.event_count = args.event_count;
+                wide.events = args.events;
+                wide.transport = args.transport;
+                if (hostOut) captureDry<double>(hostIn, start, frames);
+                if (!op_shell_process_events_f64(engine, &wide)) return kResultFalse;
+                if (hostOut) applyBypass<double>(*hostOut, start, frames, target);
+            } else {
+                if (hostOut) captureDry<float>(hostIn, start, frames);
+                if (!op_shell_process_events(engine, &args)) return kResultFalse;
+                if (hostOut) applyBypass<float>(*hostOut, start, frames, target);
+            }
             emitMidi(data.outputEvents, start, engine);
             next += count;
             start = end;
@@ -1935,6 +1978,30 @@ private:
             if (barLength > 0.0) t.bar_number = static_cast<int64_t>(std::floor(t.bar_start / barLength + 1e-6));
         }
         transport_ = t;
+        // What OpTransport has no room for (ABI 15). The loop only while the host cycles.
+        OpTransportExtras x{};
+        x.struct_size = sizeof(OpTransportExtras);
+        const uint32 cycling = ProcessContext::kCycleValid | ProcessContext::kCycleActive;
+        if ((ctx.state & cycling) == cycling) {
+            x.flags |= OP_EXTRA_LOOP;
+            x.loop_start = ctx.cycleStartMusic;
+            x.loop_end = ctx.cycleEndMusic;
+        }
+        if ((ctx.state & ProcessContext::kSmpteValid) && ctx.frameRate.framesPerSecond > 0) {
+            x.flags |= OP_EXTRA_TIMECODE | OP_EXTRA_EDIT_ORIGIN;
+            x.timecode_base = ctx.frameRate.framesPerSecond;
+            const bool pullDown = (ctx.frameRate.flags & FrameRate::kPullDownRate) != 0;
+            if (pullDown) x.timecode_flags |= OP_TIMECODE_PULL_DOWN;
+            if (ctx.frameRate.flags & FrameRate::kDropRate) x.timecode_flags |= OP_TIMECODE_DROP;
+            // The SMPTE offset is in 1/80 frames of the real rate (29.97, not 30).
+            const double fps = pullDown ? x.timecode_base * 1000.0 / 1001.0 : static_cast<double>(x.timecode_base);
+            x.edit_origin = ctx.smpteOffsetSubframes / 80.0 / fps;
+        }
+        if ((ctx.state & ProcessContext::kSystemTimeValid) && ctx.systemTime >= 0) {
+            x.flags |= OP_EXTRA_HOST_TIME;
+            x.host_time_ns = static_cast<uint64_t>(ctx.systemTime);
+        }
+        extras_ = x;
     }
     // MIDI the plugin wrote in the chunk just processed, as VST3 events on the
     // output bus: notes as note on and off, polyphonic pressure as its event,
@@ -2068,25 +2135,39 @@ private:
     // the host leaves out (an unconnected sidechain, for example) is never read or written.
     template <typename T>
     static T* offsetChannel(T* channel, int32 offset) { return channel ? channel + offset : nullptr; }
-    void captureDry(const AudioBusBuffers* input, int32 offset, uint32_t frames) {
+    // The host's channel array, the dry buffers and the delay lines of sample type T (float, or
+    // double for a kSample64 activation).
+    template <typename T> static T** hostChannels(const AudioBusBuffers& bus) {
+        if constexpr (std::is_same_v<T, double>) return bus.channelBuffers64;
+        else return bus.channelBuffers32;
+    }
+    template <typename T> std::vector<std::vector<T>>& dryOf() {
+        if constexpr (std::is_same_v<T, double>) return dry64_;
+        else return dry_;
+    }
+    template <typename T> std::vector<std::vector<T>>& lineOf() {
+        if constexpr (std::is_same_v<T, double>) return line64_;
+        else return line_;
+    }
+    template <typename T> void captureDry(const AudioBusBuffers* input, int32 offset, uint32_t frames) {
         for (uint32_t h = 0; h < outCh_; ++h) {
-            float* dry = dry_[h].data();
+            T* dry = dryOf<T>()[h].data();
             if (!input || h >= inCh_) {
-                std::memset(dry, 0, frames * sizeof(float));
+                std::memset(dry, 0, frames * sizeof(T));
                 continue;
             }
             // A host may pass null for a channel it does not use: it reads as silence.
-            const float* in = offsetChannel(input->channelBuffers32[h], offset);
+            const T* in = offsetChannel(hostChannels<T>(*input)[h], offset);
             if (delay_ == 0) {
-                if (in) std::memcpy(dry, in, frames * sizeof(float));
-                else std::memset(dry, 0, frames * sizeof(float));
+                if (in) std::memcpy(dry, in, frames * sizeof(T));
+                else std::memset(dry, 0, frames * sizeof(T));
                 continue;
             }
-            float* line = line_[h].data();
+            T* line = lineOf<T>()[h].data();
             size_t pos = linePos_;
             for (uint32_t i = 0; i < frames; ++i) {
                 dry[i] = line[pos];
-                line[pos] = in ? in[i] : 0.0f;
+                line[pos] = in ? in[i] : T(0);
                 if (++pos == delay_) pos = 0;
             }
         }
@@ -2094,11 +2175,13 @@ private:
     }
     // Crossfades the engine output towards the dry signal (or back). Fully
     // bypassed output is the dry signal exactly.
-    void applyBypass(AudioBusBuffers& output, int32 offset, uint32_t frames, float target) {
+    template <typename T> void applyBypass(AudioBusBuffers& output, int32 offset, uint32_t frames, float target) {
+        T** channels = hostChannels<T>(output);
+        auto& dry = dryOf<T>();
         if (mix_ == target) {
             if (target == 0.0f) return;
             for (uint32_t h = 0; h < outCh_; ++h)
-                if (float* out = offsetChannel(output.channelBuffers32[h], offset)) std::memcpy(out, dry_[h].data(), frames * sizeof(float));
+                if (T* out = offsetChannel(channels[h], offset)) std::memcpy(out, dry[h].data(), frames * sizeof(T));
             return;
         }
         float mix = mix_;
@@ -2106,9 +2189,9 @@ private:
             if (mix < target) mix = std::min(target, mix + mixStep_);
             else if (mix > target) mix = std::max(target, mix - mixStep_);
             for (uint32_t h = 0; h < outCh_; ++h) {
-                if (!output.channelBuffers32[h]) continue;
-                float& sample = output.channelBuffers32[h][offset + i];
-                sample = mix >= 1.0f ? dry_[h][i] : sample + (dry_[h][i] - sample) * mix;
+                if (!channels[h]) continue;
+                T& sample = channels[h][offset + i];
+                sample = mix >= 1.0f ? dry[h][i] : sample + (dry[h][i] - sample) * mix;
             }
         }
         mix_ = mix;
@@ -2124,15 +2207,20 @@ private:
         repush_.assign(count_, 0);
         bypassPoints_.assign(paramCapacity_, BypassPoint{0, 0, false});
         progPoints_.assign(paramCapacity_, ProgramPoint{0, 0, 0});
-        dry_.assign(outCh_, std::vector<float>(block, 0.0f));
+        // One width per activation: the buffers of the other width are empty.
+        wide_ = processSetup.symbolicSampleSize == kSample64 && wideOk();
+        dry_.assign(outCh_, std::vector<float>(wide_ ? 0 : block, 0.0f));
         line_.assign(outCh_, std::vector<float>());
-        for (uint32_t h = 0; h < outCh_ && h < inCh_; ++h) line_[h].assign(delay_, 0.0f);
+        dry64_.assign(outCh_, std::vector<double>(wide_ ? block : 0, 0.0));
+        line64_.assign(outCh_, std::vector<double>());
+        for (uint32_t h = 0; h < outCh_ && h < inCh_; ++h) (wide_ ? line64_[h].assign(delay_, 0.0) : line_[h].assign(delay_, 0.0f));
         linePos_ = 0;
         mixStep_ = static_cast<float>(1.0 / std::max(1.0, kBypassFadeSeconds * processSetup.sampleRate));
         mix_ = bypass_.load() ? 1.0f : 0.0f;
     }
     void clearBypassLine() {
         for (auto& line : line_) std::fill(line.begin(), line.end(), 0.0f);
+        for (auto& line : line64_) std::fill(line.begin(), line.end(), 0.0);
         linePos_ = 0;
     }
 public:
@@ -2369,14 +2457,23 @@ private:
     OpEvent chunk_[OP_MAX_EVENTS] = {};
     OpMidiEvent midi_[OP_MAX_MIDI_OUT] = {};
     OpTransport transport_{};
+    OpTransportExtras extras_{};
+    const bool extrasAbi_ = op_shell_abi_version() >= kExtrasMinAbi;
     const float* inPtr_[OP_MAX_CHANNELS] = {};
     float* outPtr_[OP_MAX_CHANNELS] = {};
     const float* sidePtr_[OP_MAX_CHANNELS] = {};
+    // The same for a kSample64 activation (wide_, set in prepareBypass).
+    bool wide_ = false;
+    const double* inPtr64_[OP_MAX_CHANNELS] = {};
+    double* outPtr64_[OP_MAX_CHANNELS] = {};
+    const double* sidePtr64_[OP_MAX_CHANNELS] = {};
     bool offline_ = false;
     // The block size the engine and the dry buffers were made for (prepareBypass).
     int32 activeBlock_ = 0;
     std::vector<std::vector<float>> dry_;
     std::vector<std::vector<float>> line_;
+    std::vector<std::vector<double>> dry64_;
+    std::vector<std::vector<double>> line64_;
     size_t delay_ = 0;
     size_t linePos_ = 0;
     float mix_ = 0.0f;
@@ -2666,6 +2763,17 @@ public:
             return kResultOk;
         }
         if (!(foreignKinds_ & (1u << (OP_FOREIGN_VST3_CONTROLLER - 1)))) return kResultOk;
+        // A scratch plugin reads it first, as in setComponentState: its values are the controller's,
+        // and a state the plugin refuses fails here and changes nothing on either half.
+        std::vector<double> foreign(count_);
+        bool taken = false;
+        if (void* scratch = op_shell_create_unprepared(48000.0, 512, 2)) {
+            taken = op_shell_load_foreign_state(scratch, OP_FOREIGN_VST3_CONTROLLER, raw.data(), static_cast<uint32_t>(raw.size())) != 0;
+            for (uint32_t i = 0; taken && i < count_; ++i) foreign[i] = static_cast<double>(op_shell_get_normalized(scratch, i));
+            op_shell_destroy(scratch);
+        }
+        if (!taken) return kResultFalse;
+        applyValuesOnController(foreign.data(), -1);
         if (IPtr<IMessage> message = owned(allocateMessage())) {
             message->setMessageID(kForeignMessage);
             message->getAttributes()->setInt("kind", OP_FOREIGN_VST3_CONTROLLER);
@@ -2689,8 +2797,11 @@ public:
                     op_shell_destroy(scratch);
                 }
                 if (ok) {
+                    // The processor read the same state: nothing to send it back (sendEdit).
+                    loading_ = true;
                     for (uint32_t i = 0; i < count_; ++i) setParamNormalized(ids_.id(i), loaded[i]);
                     setProgramZeroCurrent();
+                    loading_ = false;
                     return kResultOk;
                 }
             }

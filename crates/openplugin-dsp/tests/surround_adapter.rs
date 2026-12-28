@@ -792,3 +792,46 @@ fn pull_note_end_comes_from_the_first_engine() {
     assert_eq!(a.pull_note_end(), Some(NoteRef::key(1)));
     assert_eq!(a.pull_note_end(), None);
 }
+
+/// 64-bit audio is offered only by an adapter that is always in its native mode: the surround
+/// and fold modes run the inner plugin on `f32` scratch, where 1 + 2^-40 would become 1.
+#[test]
+fn f64_is_offered_only_without_surround_and_fold_layouts() {
+    struct Wide;
+    impl Plugin for Wide {
+        fn info(&self) -> &'static PluginInfo {
+            &INFO
+        }
+        fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+        fn reset(&mut self) {}
+        fn set_param(&mut self, _: &str, _: f32) -> bool {
+            false
+        }
+        fn param(&self, _: &str) -> Option<f32> {
+            None
+        }
+        fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
+        fn supports_f64(&self) -> bool {
+            true
+        }
+        fn process_f64(&mut self, _: &mut [&mut [f64]], _: usize) {}
+    }
+    let x = 1.0 + 1.0 / (1u64 << 40) as f64;
+    assert_ne!(f64::from(x as f32), x);
+    // The default has surround layouts; one with fold layouts only has the fold mode.
+    assert!(!SurroundAdapter::new(|| Wide).supports_f64());
+    assert!(!SurroundAdapter::new(|| Wide).surround_layouts(&[]).fold_layouts(&[SpeakerLayout::Surround51]).supports_f64());
+    let mut native = SurroundAdapter::new(|| Wide).surround_layouts(&[]);
+    assert!(native.supports_f64());
+    native.prepare_layout(RATE, MAX_BLOCK, IoConfig::STEREO);
+    let (mut l, mut r) = ([x; 64], [x; 64]);
+    native.process_buses_f64(&mut [&mut l[..], &mut r[..]], None, 64);
+    assert!(l.iter().chain(&r).all(|s| s.to_bits() == x.to_bits()));
+    // What the surround mode does to the same value, and why it is not offered there.
+    let mut surround_mode = SurroundAdapter::new(|| Wide);
+    surround_mode.prepare_layout(RATE, MAX_BLOCK, surround(SpeakerLayout::Surround51));
+    let mut channels = vec![vec![x; 64]; 6];
+    let mut io: Vec<&mut [f64]> = channels.iter_mut().map(|c| c.as_mut_slice()).collect();
+    surround_mode.process_f64(&mut io, 64);
+    assert_eq!(channels[0][0], 1.0);
+}

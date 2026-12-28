@@ -36,7 +36,7 @@ if slot.poll() {
 
 - **`ParamPlane::store` vs `ParamCursor::pull`:** Editor/host threads write clamped bits with `ParamPlane::store` (or `store_id`); only the audio thread calls `ParamCursor::pull` to apply changed slots via `Plugin::set_param_index`. Call `ParamCursor::invalidate` after `prepare` so DSP rebuilds pick up current values.
 - **`Seqlock` rules:** Single-writer only (two concurrent `publish` calls can tear data) and `T: Copy`. `publish` never blocks or allocates; `read` spins while a write is in progress, so call `read` only from the editor/non-RT thread.
-- **`worker::Slot` & `QueueFull`:** `Slot::poll` never allocates, locks, parks, or drops values on the audio thread—if the return queue is full it keeps the old value and retries next block. Drop `Slot` on the main thread (dropping it drops the live `T`). Every queue is bounded: `Loader::submit` returns `Err(QueueFull)` instead of blocking.
+- **`worker::Slot` & `QueueFull`:** `Slot::poll` never allocates, locks, parks, or drops values on the audio thread—if the return queue is full it keeps the old value and retries next block. `Slot::poll_held`/`held`/`release_held` keep a replaced value in one of `HELD_SLOTS` preallocated hold slots for audio-side readers before its return to the worker (none free on the audio side; full hold slots defer the next swap). Drop `Slot` on the main thread (dropping it drops the live `T` and any held values). Every queue is bounded: `Loader::submit` returns `Err(QueueFull)` instead of blocking.
 - **`DenormalGuard` scope:** Format entries already hold a `DenormalGuard` around audio callbacks (unless `Plugin::flush_denormals` opts out). It is `!Send` and restores the previous FP register on drop (including during unwind).
 - **`note_on_ref` vs `note_on_channel`:** Bridges call `Plugin::note_on_ref` / `note_off_ref`. By default, `note_on_ref` delegates to `note_on_channel` (clamped channel `0..=15`) which delegates to `note_on`; `note_off_ref` delegates directly to `note_off` (ignoring release velocity; wildcard key `-1` becomes `255`).
 - **`MpeReceiver` running status & velocity 0:** `MpeReceiver::receive` expects a complete `[u8; 3]` message and silently drops bytes with status `< 0x80` (no running status—parse raw byte streams with `midi::Parser` first). On zone channels, note-on velocity `0` becomes `MpeEvent::NoteOff { velocity: 64 }`; on non-zone channels (and in `midi::Parser`), it stays `NoteOn` with `velocity: 0`.
@@ -79,6 +79,7 @@ Load heavy things off the audio thread
 - `Loader` (struct) — The main-thread half: submits jobs to the background worker
 - `Slot` (struct) — The audio-thread half: owns the live value and picks up new ones
 - Functions: `with_executor`, `loader`
+- Constants: `HELD_SLOTS`
 
 ### `smooth`
 One-pole parameter smoother

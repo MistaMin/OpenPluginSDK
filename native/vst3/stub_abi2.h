@@ -27,6 +27,11 @@ uint32_t op_shell_layout(uint32_t index, OpLayout* out) {
         bus->roles[1] = 1;
     }
     std::memset(out->sidechain.roles, OP_ROLE_NONE, sizeof(out->sidechain.roles));
+#if OP_STUB_F64
+    // The 64-bit stand-in has a mono sidechain, for the sidechain part of vst3_f64_proof.
+    out->sidechain.kind = OP_BUS_MONO;
+    out->sidechain.channels = 1;
+#endif
     std::strcpy(out->name, "Stereo");
     return 1;
 }

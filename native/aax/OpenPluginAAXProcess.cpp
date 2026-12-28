@@ -9,8 +9,9 @@
 //  - MIDI from the local input node becomes note and MIDI events at the
 //    packet's own timestamp (a sample offset in the buffer). MIDI the plugin
 //    produces is posted to the local output node at its offset.
-//  - The transport is read from the transport node (AAX_ITransport, version 1
-//    methods only) once per callback, with no lock, and passed with the block.
+//  - The transport is read from the transport node (AAX_ITransport: version 1
+//    methods, and GetTimeCodeInfo only on a host known to have version 2) once
+//    per callback, with no lock, and passed with the block.
 //  - A sidechain, when the host connects one, is the extra input channel that
 //    the side-chain field points at.
 //  - Channels are reordered at the edge: the engine sees the SDK's canonical
@@ -238,7 +239,35 @@ void fillBars(OpTransport& t) {
     t.bar_start = index * bar;
 }
 }
-bool readTransport(AAX_IMIDINode* node, double rate, OpTransport* out) {
+namespace {
+// An AAX frame rate as base rate and OP_TIMECODE_* flags; false for Undeclared and for a value not known here.
+bool frameRate(AAX_EFrameRate rate, uint32_t& base, uint32_t& flags) {
+    const uint32_t drop = OP_TIMECODE_DROP, pull = OP_TIMECODE_PULL_DOWN;
+    switch (rate) {
+        case AAX_eFrameRate_24Frame: base = 24; flags = 0; return true;
+        case AAX_eFrameRate_23976: base = 24; flags = pull; return true;
+        case AAX_eFrameRate_25Frame: base = 25; flags = 0; return true;
+        case AAX_eFrameRate_30NonDrop: base = 30; flags = 0; return true;
+        case AAX_eFrameRate_30DropFrame: base = 30; flags = drop; return true;
+        case AAX_eFrameRate_2997NonDrop: base = 30; flags = pull; return true;
+        case AAX_eFrameRate_2997DropFrame: base = 30; flags = drop | pull; return true;
+        case AAX_eFrameRate_48Frame: base = 48; flags = 0; return true;
+        case AAX_eFrameRate_47952: base = 48; flags = pull; return true;
+        case AAX_eFrameRate_50Frame: base = 50; flags = 0; return true;
+        case AAX_eFrameRate_60NonDrop: base = 60; flags = 0; return true;
+        case AAX_eFrameRate_60DropFrame: base = 60; flags = drop; return true;
+        case AAX_eFrameRate_5994NonDrop: base = 60; flags = pull; return true;
+        case AAX_eFrameRate_5994DropFrame: base = 60; flags = drop | pull; return true;
+        case AAX_eFrameRate_100Frame: base = 100; flags = 0; return true;
+        case AAX_eFrameRate_120NonDrop: base = 120; flags = 0; return true;
+        case AAX_eFrameRate_120DropFrame: base = 120; flags = drop; return true;
+        case AAX_eFrameRate_11988NonDrop: base = 120; flags = pull; return true;
+        case AAX_eFrameRate_11988DropFrame: base = 120; flags = drop | pull; return true;
+        default: return false;
+    }
+}
+}
+bool readTransport(AAX_IMIDINode* node, double rate, OpTransport* out, OpTransportExtras* extras, bool timeCode) {
     if (!node || !out) return false;
     AAX_ITransport* transport = node->GetTransport();
     if (!transport) return false;
@@ -271,6 +300,28 @@ bool readTransport(AAX_IMIDINode* node, double rate, OpTransport* out) {
     }
     fillBars(t);
     *out = t;
+    if (extras) {
+        OpTransportExtras x{};
+        x.struct_size = sizeof(OpTransportExtras);
+        bool looping = false;
+        int64_t loopStart = 0, loopEnd = 0;
+        if (transport->GetCurrentLoopPosition(&looping, &loopStart, &loopEnd) == AAX_SUCCESS && looping) {
+            x.loop_start = static_cast<double>(loopStart) / kTicksPerQuarter;
+            x.loop_end = static_cast<double>(loopEnd) / kTicksPerQuarter;
+            x.flags |= OP_EXTRA_LOOP;
+        }
+        // A version 2 transport method. The node's interface is not versioned (AAX_IMIDINode.h:
+        // calling what the host lacks is undefined), so only a host known to have it is asked.
+        AAX_EFrameRate frames = AAX_eFrameRate_Undeclared;
+        int32_t offset = 0;
+        if (timeCode && transport->GetTimeCodeInfo(&frames, &offset) == AAX_SUCCESS && frameRate(frames, x.timecode_base, x.timecode_flags)) {
+            // The session start as a count of frames at the real rate. AAX has no host clock.
+            const double fps = (x.timecode_flags & OP_TIMECODE_PULL_DOWN) ? x.timecode_base * 1000.0 / 1001.0 : static_cast<double>(x.timecode_base);
+            x.edit_origin = offset / fps;
+            x.flags |= OP_EXTRA_TIMECODE | OP_EXTRA_EDIT_ORIGIN;
+        }
+        *extras = x;
+    }
     return true;
 }
 ProcessState::~ProcessState() {
@@ -587,7 +638,8 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
             }
         }
         OpTransport transport{};
-        const bool haveTransport = context->transport && readTransport(context->transport, state.sampleRate, &transport);
+        OpTransportExtras extras{};
+        const bool haveTransport = context->transport && readTransport(context->transport, state.sampleRate, &transport, &extras, state.timeCode);
         // The host's sidechain: the extra channel after the main inputs; an index of 0 means none.
         const float* sidechain[1] = {nullptr};
         if (sideChainIndex && context->input && *sideChainIndex > 0 && *sideChainIndex < 64) {
@@ -643,6 +695,8 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
             args.event_count = pieceCount;
             args.events = state.pieceEvents.data();
             args.transport = haveTransport ? &pieceTransport : nullptr;
+            // Every piece gets the callback's loop, rate and origin (abiOk() already asked for ABI 15).
+            if (haveTransport) op_shell_set_transport_extras(state.engine, &extras);
             if (!op_shell_process_events(state.engine, &args)) {
                 failed = true;
                 // Output that is fully bypassed does not need the engine.

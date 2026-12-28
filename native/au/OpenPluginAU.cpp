@@ -31,6 +31,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <mach/mach_time.h>
 #include <pthread.h>
 #include <string>
 #include <type_traits>
@@ -282,6 +283,11 @@ public:
         // library of ABI 13 still runs with no preset list (docs/SHELL.md, Versioning).
         // ABI 15's long MIDI calls are made only when op_shell_abi_version() >= 15.
         abiOk_ = op_shell_abi_version() >= 13 && op_shell_info(&info) && info.abi >= 13;
+#if !OP_HAS_ARA
+        // ABI 15: Float64 streams only for a plugin that processes doubles itself. Not in an ARA
+        // build: the ARA renderer reads float.
+        wideOk_ = abiOk_ && op_shell_abi_version() >= 15 && op_shell_supports_f64() != 0;
+#endif
         if (abiOk_) {
             params_.resize(info.param_count);
             loadParameterIds(info.param_count);
@@ -604,6 +610,17 @@ public:
     // ---- buses and channels ------------------------------------------------------------
     // Formats change only while uninitialized (AUEffectBase says the same; MusicDeviceBase leaves it to us).
     bool StreamFormatWritable(AudioUnitScope, AudioUnitElement) override { return !this->IsInitialized(); }
+    // The SDK takes native Float32 only. A plugin that opted in (wideOk_) also takes native
+    // packed Float64, non-interleaved (or one channel); the default format stays Float32.
+    bool ValidFormat(AudioUnitScope scope, AudioUnitElement element, const AudioStreamBasicDescription& format) override {
+        const UInt32 planar = static_cast<UInt32>(kAudioFormatFlagIsNonInterleaved);
+        if (wideOk_ && format.mFormatID == kAudioFormatLinearPCM && format.mBitsPerChannel == 64 && format.mFramesPerPacket == 1 &&
+            (format.mFormatFlags & ~planar) == static_cast<UInt32>(kAudioFormatFlagsNativeFloatPacked) &&
+            ((format.mFormatFlags & planar) != 0 || format.mChannelsPerFrame == 1) && format.mBytesPerFrame == sizeof(double) &&
+            format.mBytesPerPacket == sizeof(double))
+            return true;
+        return Base::ValidFormat(scope, element, format);
+    }
     // A sidechain is one more input element: element 1 of an effect, element 0 of an instrument.
     bool BusCountWritable(AudioUnitScope scope) override { return scope == kAudioUnitScope_Input && hasSidechain_; }
     OSStatus SetBusCount(AudioUnitScope scope, UInt32 count) override {
@@ -734,7 +751,14 @@ public:
         delayPos_ = 0;
         delay_.clear();
         dry_.clear();
-        if (hasMainIn_) {
+        delay64_.clear();
+        dry64_.clear();
+        // The width of this initialization: Float64 streams render through the double buffers.
+        wide_ = wideOk_ && this->Output(0).GetStreamFormat().mBitsPerChannel == 64;
+        if (hasMainIn_ && wide_) {
+            if (delayCap_ > 0) delay64_.assign(static_cast<size_t>(plan.outChannels) * (delayCap_ + 1), 0.0);
+            dry64_.assign(static_cast<size_t>(plan.outChannels) * frames, 0.0);
+        } else if (hasMainIn_) {
             if (delayCap_ > 0) delay_.assign(static_cast<size_t>(plan.outChannels) * (delayCap_ + 1), 0.0f);
             dry_.assign(static_cast<size_t>(plan.outChannels) * frames, 0.0f);
         }
@@ -913,7 +937,9 @@ public:
             scratch_ = std::move(scratch);
             scratchSetup_ = setup;
         }
-        return status;
+        // The plugin took the state, so the host is told so, whatever the base class made of the
+        // dictionary's own keys.
+        return noErr;
     }
     const uint32_t foreignKinds_ = op_shell_foreign_kinds();
     // The base restore, then every parameter value it left that SetParameter would refuse
@@ -1174,12 +1200,13 @@ private:
         if (hasMainIn_) {
             const AudioStreamBasicDescription in = this->Input(0).GetStreamFormat();
             plan.inChannels = in.mChannelsPerFrame;
-            if (in.mSampleRate != out.mSampleRate) return false;
+            // One sample width for every bus: a unit with Float32 on one and Float64 on another does not initialize.
+            if (in.mSampleRate != out.mSampleRate || in.mBitsPerChannel != out.mBitsPerChannel) return false;
         }
         plan.scChannels = 0;
         if (hasSidechain_ && this->Inputs().GetNumberOfElements() > scIndex_ && this->Input(scIndex_).IsActive()) {
             const AudioStreamBasicDescription sc = this->Input(scIndex_).GetStreamFormat();
-            if (sc.mSampleRate != out.mSampleRate) return false;
+            if (sc.mSampleRate != out.mSampleRate || sc.mBitsPerChannel != out.mBitsPerChannel) return false;
             plan.scChannels = sc.mChannelsPerFrame;
         }
         if (plan.outChannels == 0 || plan.outChannels > OP_MAX_CHANNELS || plan.inChannels > OP_MAX_CHANNELS || plan.scChannels > OP_MAX_CHANNELS) return false;
@@ -1248,10 +1275,40 @@ private:
         return events_.push(event);
     }
 
+    // An Audio Unit host's timecode type as base rate and OP_TIMECODE_* flags; false for a type not known here.
+    static bool smpteRate(UInt32 type, uint32_t& base, uint32_t& flags) {
+        switch (type) {
+            case kSMPTETimeType24: base = 24; flags = 0; return true;
+            case kSMPTETimeType2398: base = 24; flags = OP_TIMECODE_PULL_DOWN; return true;
+            case kSMPTETimeType25: base = 25; flags = 0; return true;
+            case kSMPTETimeType30: base = 30; flags = 0; return true;
+            case kSMPTETimeType30Drop: base = 30; flags = OP_TIMECODE_DROP; return true;
+            case kSMPTETimeType2997: base = 30; flags = OP_TIMECODE_PULL_DOWN; return true;
+            case kSMPTETimeType2997Drop: base = 30; flags = OP_TIMECODE_DROP | OP_TIMECODE_PULL_DOWN; return true;
+            case kSMPTETimeType50: base = 50; flags = 0; return true;
+            case kSMPTETimeType60: base = 60; flags = 0; return true;
+            case kSMPTETimeType60Drop: base = 60; flags = OP_TIMECODE_DROP; return true;
+            case kSMPTETimeType5994: base = 60; flags = OP_TIMECODE_PULL_DOWN; return true;
+            case kSMPTETimeType5994Drop: base = 60; flags = OP_TIMECODE_DROP | OP_TIMECODE_PULL_DOWN; return true;
+            default: return false;
+        }
+    }
     // The transport the host reports at the start of this render, or nothing if it reports none.
-    bool fillTransport(const AudioTimeStamp& time, OpTransport& t) {
+    // `x`, when given, takes what OpTransport has no room for (ABI 15): the loop while the host
+    // cycles, the time stamp's SMPTE type and its host time. An Audio Unit host has no edit origin.
+    bool fillTransport(const AudioTimeStamp& time, OpTransport& t, OpTransportExtras* x = nullptr) {
         const HostCallbackInfo& host = this->GetHostCallbackInfo();
         std::memset(&t, 0, sizeof(t));
+        if (x) {
+            *x = OpTransportExtras{};
+            x->struct_size = sizeof(OpTransportExtras);
+            if ((time.mFlags & kAudioTimeStampSMPTETimeValid) && smpteRate(time.mSMPTETime.mType, x->timecode_base, x->timecode_flags)) x->flags |= OP_EXTRA_TIMECODE;
+            if ((time.mFlags & kAudioTimeStampHostTimeValid) && timebase_.denom != 0) {
+                // mHostTime is in mach ticks, which are not nanoseconds on Apple silicon.
+                x->host_time_ns = static_cast<uint64_t>(static_cast<__uint128_t>(time.mHostTime) * timebase_.numer / timebase_.denom);
+                x->flags |= OP_EXTRA_HOST_TIME;
+            }
+        }
         bool any = false;
         double samplePos = 0.0;
         bool havePos = false;
@@ -1268,6 +1325,11 @@ private:
             }
             if (status == noErr) {
                 any = true;
+                if (x && cycling) {
+                    x->loop_start = cycleStart;
+                    x->loop_end = cycleEnd;
+                    x->flags |= OP_EXTRA_LOOP;
+                }
                 if (playing) t.flags |= OP_TRANSPORT_PLAYING;
                 samplePos = pos;
                 havePos = true;
@@ -1444,10 +1506,12 @@ private:
         if (resetPending_.exchange(false, std::memory_order_acquire)) {
             op_shell_reset(engine_);
             std::fill(delay_.begin(), delay_.end(), 0.0f);
+            std::fill(delay64_.begin(), delay64_.end(), 0.0);
             delayPos_ = 0;
         }
         OpTransport transport;
-        const bool haveTransport = fillTransport(time, transport);
+        OpTransportExtras extras;
+        const bool haveTransport = fillTransport(time, transport, &extras);
 
         const bool bypassable = hasMainIn_;
         const UInt32 limit = maxFrames_ > 0 ? maxFrames_ : frames;
@@ -1459,14 +1523,25 @@ private:
             float* canOut[OP_MAX_CHANNELS];
             const float* canSc[OP_MAX_CHANNELS];
             for (uint32_t j = 0; j < nIn; ++j) {
-                hostIn[j] = static_cast<const float*>(inList->mBuffers[j].mData) + base;
+                hostIn[j] = wide_ ? nullptr : static_cast<const float*>(inList->mBuffers[j].mData) + base;
                 canIn[plan_.inPerm[j]] = hostIn[j];
             }
             for (uint32_t j = 0; j < nOut; ++j) {
-                hostOut[j] = static_cast<float*>(outList.mBuffers[j].mData) + base;
+                hostOut[j] = wide_ ? nullptr : static_cast<float*>(outList.mBuffers[j].mData) + base;
                 canOut[plan_.outPerm[j]] = hostOut[j];
             }
-            for (uint32_t j = 0; j < nSc; ++j) canSc[plan_.scPerm[j]] = static_cast<const float*>(scList->mBuffers[j].mData) + base;
+            for (uint32_t j = 0; j < nSc; ++j) canSc[plan_.scPerm[j]] = wide_ ? nullptr : static_cast<const float*>(scList->mBuffers[j].mData) + base;
+            // The same pointers for Float64 streams (wide_), in arrays of their own.
+            const double* hostIn64[OP_MAX_CHANNELS];
+            double* hostOut64[OP_MAX_CHANNELS];
+            const double* canIn64[OP_MAX_CHANNELS];
+            double* canOut64[OP_MAX_CHANNELS];
+            const double* canSc64[OP_MAX_CHANNELS];
+            if (wide_) {
+                for (uint32_t j = 0; j < nIn; ++j) canIn64[plan_.inPerm[j]] = hostIn64[j] = static_cast<const double*>(inList->mBuffers[j].mData) + base;
+                for (uint32_t j = 0; j < nOut; ++j) canOut64[plan_.outPerm[j]] = hostOut64[j] = static_cast<double*>(outList.mBuffers[j].mData) + base;
+                for (uint32_t j = 0; j < nSc; ++j) canSc64[plan_.scPerm[j]] = static_cast<const double*>(scList->mBuffers[j].mData) + base;
+            }
 
 #if OP_HAS_ARA
             const bool araThrough = openplugin_ara::renderer_only(ara_);
@@ -1479,7 +1554,8 @@ private:
             // delay sized at Initialize.
             latency_ = std::min(op_shell_latency_now(engine_), delayCap_);
             // The dry copy is taken before the plugin runs: the host may pass the same buffer for both.
-            if (!settledWet) delayDry(nIn, nOut, hostIn, count);
+            if (!settledWet && wide_) delayDry(nIn, nOut, hostIn64, count);
+            else if (!settledWet) delayDry(nIn, nOut, hostIn, count);
 
             // Events in this piece, offsets counted from its start.
             const OpEvent* pieceEvents = pendingEvents_.data();
@@ -1509,8 +1585,27 @@ private:
             args.event_count = pieceCount;
             args.events = pieceCount ? pieceEvents : nullptr;
             args.transport = haveTransport ? &pieceTransport : nullptr;
-            if (!op_shell_process_events(engine_, &args)) return kAudioUnitErr_FailedInitialization;
-            if (!settledWet) crossfade(nOut, target, hostOut, count);
+            if (haveTransport && extrasAbi_) {
+                // A later piece of a cut render: the same loop and rate, the clock at the piece's first sample.
+                OpTransportExtras pieceExtras = extras;
+                if (base > 0 && rate_ > 0.0) pieceExtras.host_time_ns += static_cast<uint64_t>(base * 1e9 / rate_);
+                op_shell_set_transport_extras(engine_, &pieceExtras);
+            }
+            OpProcess64 wide{};
+            wide.struct_size = sizeof(OpProcess64);
+            wide.frames = count;
+            wide.inputs = nIn ? canIn64 : nullptr;
+            wide.input_channels = nIn;
+            wide.output_channels = nOut;
+            wide.outputs = canOut64;
+            wide.sidechain = nSc ? canSc64 : nullptr;
+            wide.sidechain_channels = nSc;
+            wide.event_count = args.event_count;
+            wide.events = args.events;
+            wide.transport = args.transport;
+            if (wide_ ? !op_shell_process_events_f64(engine_, &wide) : !op_shell_process_events(engine_, &args)) return kAudioUnitErr_FailedInitialization;
+            if (!settledWet && wide_) crossfade(nOut, target, hostOut64, count);
+            else if (!settledWet) crossfade(nOut, target, hostOut, count);
             if (hasMidiOut_) sendMidi(time, base);
             base += count;
         }
@@ -1530,21 +1625,30 @@ private:
     // Initialize) and is written on every block, bypassed or not, so it is already full when
     // bypass starts or the latency moves: a new latency only moves the read point. An output
     // channel without an input is dry silence.
-    void delayDry(uint32_t nIn, uint32_t nOut, const float* const* in, uint32_t count) {
+    // The dry buffer and the delay ring of sample type T (float, or double for Float64 streams).
+    template <typename T> std::vector<T>& dryOf() {
+        if constexpr (std::is_same_v<T, double>) return dry64_;
+        else return dry_;
+    }
+    template <typename T> std::vector<T>& ringOf() {
+        if constexpr (std::is_same_v<T, double>) return delay64_;
+        else return delay_;
+    }
+    template <typename T> void delayDry(uint32_t nIn, uint32_t nOut, const T* const* in, uint32_t count) {
         const size_t size = static_cast<size_t>(delayCap_) + 1;
         for (uint32_t ch = 0; ch < nOut; ++ch) {
-            const float* src = ch < nIn ? in[ch] : nullptr;
-            float* dry = dry_.data() + static_cast<size_t>(ch) * maxFrames_;
+            const T* src = ch < nIn ? in[ch] : nullptr;
+            T* dry = dryOf<T>().data() + static_cast<size_t>(ch) * maxFrames_;
             if (delayCap_ == 0) {
-                if (src) std::memcpy(dry, src, count * sizeof(float));
-                else std::memset(dry, 0, count * sizeof(float));
+                if (src) std::memcpy(dry, src, count * sizeof(T));
+                else std::memset(dry, 0, count * sizeof(T));
                 continue;
             }
-            float* ring = delay_.data() + static_cast<size_t>(ch) * size;
+            T* ring = ringOf<T>().data() + static_cast<size_t>(ch) * size;
             size_t pos = delayPos_;
             size_t read = pos >= latency_ ? pos - latency_ : pos + size - latency_;
             for (uint32_t i = 0; i < count; ++i) {
-                ring[pos] = src ? src[i] : 0.0f;
+                ring[pos] = src ? src[i] : T(0);
                 dry[i] = ring[read];
                 if (++pos == size) pos = 0;
                 if (++read == size) read = 0;
@@ -1554,10 +1658,11 @@ private:
     }
     // Moves mix_ (0 dry, 1 plugin) toward the target over about 10 ms and writes the blend.
     // Settled bypass is the delayed input exactly; settled processing leaves the output alone.
-    void crossfade(uint32_t nOut, float target, float* const* out, uint32_t count) {
+    template <typename T> void crossfade(uint32_t nOut, float target, T* const* out, uint32_t count) {
         if (mix_ == target && target == 1.0f) return;
+        const std::vector<T>& dry_ = dryOf<T>();
         if (mix_ == target) {
-            for (uint32_t ch = 0; ch < nOut; ++ch) std::memcpy(out[ch], dry_.data() + static_cast<size_t>(ch) * maxFrames_, count * sizeof(float));
+            for (uint32_t ch = 0; ch < nOut; ++ch) std::memcpy(out[ch], dry_.data() + static_cast<size_t>(ch) * maxFrames_, count * sizeof(T));
             return;
         }
         float mix = mix_;
@@ -1565,7 +1670,7 @@ private:
             if (mix < target) mix = std::min(target, mix + mixStep_);
             else mix = std::max(target, mix - mixStep_);
             for (uint32_t ch = 0; ch < nOut; ++ch) {
-                const float dry = dry_[static_cast<size_t>(ch) * maxFrames_ + i];
+                const T dry = dry_[static_cast<size_t>(ch) * maxFrames_ + i];
                 out[ch][i] = mix == 0.0f ? dry : out[ch][i] * mix + dry * (1.0f - mix);
             }
         }
@@ -1768,6 +1873,9 @@ private:
     std::atomic<bool> trackPending_{false};
     void* engine_ = nullptr;
     bool abiOk_ = false;
+    // ABI 15's op_shell_set_transport_extras is called only on a library that has it.
+    const bool extrasAbi_ = op_shell_abi_version() >= 15;
+    const mach_timebase_info_data_t timebase_ = [] { mach_timebase_info_data_t info{}; mach_timebase_info(&info); return info; }();
     bool kindOk_ = false;
     bool hasMainIn_ = true;
     bool hasMidiOut_ = false;
@@ -1817,6 +1925,11 @@ private:
     float mixStep_ = 1.0f;
     std::vector<float> delay_;
     std::vector<float> dry_;
+    // The same for Float64 streams (ABI 15). wideOk_: the plugin opted in; wide_: this initialization is Float64.
+    bool wideOk_ = false;
+    bool wide_ = false;
+    std::vector<double> delay64_;
+    std::vector<double> dry64_;
     std::vector<CachedParam> params_;
     // Factory presets: the AUPreset structs and their strings are owned here and
     // never move after construction; factoryPresetArray_ points at them.

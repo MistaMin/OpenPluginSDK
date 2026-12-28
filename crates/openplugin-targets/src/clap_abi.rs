@@ -14,6 +14,8 @@ pub const PROCESS_ERROR: i32 = 0;
 pub const PROCESS_CONTINUE: i32 = 1;
 
 pub const AUDIO_PORT_IS_MAIN: u32 = 1 << 0;
+pub const AUDIO_PORT_SUPPORTS_64BITS: u32 = 1 << 1;
+pub const AUDIO_PORT_REQUIRES_COMMON_SAMPLE_SIZE: u32 = 1 << 3;
 pub const PARAM_IS_STEPPED: u32 = 1 << 0;
 pub const PARAM_IS_HIDDEN: u32 = 1 << 2;
 pub const PARAM_IS_READONLY: u32 = 1 << 3;
@@ -35,6 +37,7 @@ pub const TRANSPORT_HAS_SECONDS: u32 = 1 << 2;
 pub const TRANSPORT_HAS_SIGNATURE: u32 = 1 << 3;
 pub const TRANSPORT_IS_PLAYING: u32 = 1 << 4;
 pub const TRANSPORT_IS_RECORDING: u32 = 1 << 5;
+pub const TRANSPORT_IS_LOOP_ACTIVE: u32 = 1 << 6;
 pub const AMBISONIC_ORDERING_ACN: u32 = 1;
 pub const AMBISONIC_NORMALIZATION_SN3D: u32 = 1;
 
