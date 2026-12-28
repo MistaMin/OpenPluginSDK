@@ -20,5 +20,9 @@ struct EventsProbe {
     // Counted over the whole process, and written when the state is saved:
     uint32_t creates;        // op_shell_create calls
     uint32_t param_sets;     // op_shell_set_plain and op_shell_set_normalized calls
+    // ABI 15: what op_shell_set_transport_extras gave for the last block with a transport
+    // (all zero when the shell did not call it for that block), and its calls on this instance.
+    uint32_t extras_calls;
+    OpTransportExtras extras;
 };
 constexpr uint32_t kEventsProbeMagic = 0x45565054;  // 'EVPT'

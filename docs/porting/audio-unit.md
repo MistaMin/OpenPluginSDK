@@ -90,7 +90,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | The component type `aumu` or `aumf`; `MusicDeviceBase`, `AUMIDIEffectBase` | The same types | `PluginInfo::is_instrument`, `note_ports()` | The shell picks the type from the plugin's kind; `-DOP_AU_TYPE=aumf` makes an effect a music effect |
 | `HandleNoteOn`, `HandleNoteOff`, `HandleMIDIEvent` with an offset frame | `AURenderEventMIDI` in the render event list | `note_on(offset, note, velocity)`, `note_off(offset, note)`, `midi(offset, [u8; 3])` | The shell cuts the block at each event. A note-on with velocity 0 arrives as a note-off |
 | `kAudioUnitProperty_MIDIOutputCallback` | `MIDIOutputEventBlock` | `pull_midi() -> Option<(u32, [u8; 3])>` | Drained after each piece of the block |
-| `HandleSysEx` | SysEx in the event list | Not available | See the list at the end |
+| `HandleSysEx` | SysEx in the event list | `midi_long(offset, &[u8])` in, `pull_midi_long()` out | A whole SysEx, `F0` to `F7`, of at most 8192 bytes; a longer one is dropped whole, and `MusicDeviceSysEx` has no offset, so it arrives at sample 0 of the next render ([FORMATS.md](../FORMATS.md#long-midi)) |
 
 ### Threading
 
@@ -337,5 +337,5 @@ That holds for a unit whose state was only its parameters. If the old unit added
 - **True parameter ramps.** A ramped event arrives as steps 16 frames apart.
 - **Custom value text.** A parameter prints and parses by its `Unit` and its choice names.
 - **More than one output element, or more than one sidechain, in the Audio Unit itself.** A plugin lists them with `Plugin::bus_list` and gets them in CLAP, LV2 and VST3 ([Several buses](../SURROUND.md#several-buses)); the Audio Unit and AAX shells refuse a plugin whose list has a further bus.
-- **SysEx and MIDI 2 event lists.** MIDI reaches the plugin as messages of up to three bytes.
+- **MIDI 2 event lists.** MIDI reaches the plugin as MIDI 1.0: messages of up to three bytes, and SysEx through `midi_long`.
 - **Custom properties.** A host or a view cannot read a property the plugin defines; the editor shares state through `Plugin::editor_state`.

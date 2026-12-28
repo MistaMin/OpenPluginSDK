@@ -97,7 +97,7 @@ A gain parameter in nih-plug is often stored as linear gain with a skewed range 
 | `NoteEvent::MidiCC`, `MidiPitchBend`, `MidiChannelPressure` | `midi(offset, [u8; 3])` | Raw MIDI 1.0 bytes |
 | `NoteEvent::PolyPressure`, `PolyTuning`, `PolyBrightness`, `PolyPan`, `PolyVolume` | `note_expressions()`, `note_expression(offset, note, expression, value)` | See [EXPRESSION.md](../EXPRESSION.md) |
 | `context.send_event(..)` | `pull_midi() -> Option<(u32, [u8; 3])>` | The entry drains it after each block |
-| `type SysExMessage` | Not available | See the list at the end |
+| `type SysExMessage` | `midi_long(offset, &[u8])` in, `pull_midi_long()` out | The raw bytes of a whole SysEx, `F0` to `F7`, of at most 8192 bytes; a longer one is dropped whole ([FORMATS.md](../FORMATS.md#long-midi)) |
 
 ### Threading
 
@@ -302,7 +302,6 @@ What moved where:
 - **Custom value formatters.** A parameter prints and parses by its `Unit` and its choice names.
 - **A JSON reader for old state.** `openplugin::core::foreign_state` reads binary records, tagged chunks, XML and property lists. A port that must open nih-plug state adds its own JSON parsing inside `load_state`, with the same rule: validate everything, then change the plugin.
 - **Auxiliary outputs, or more than one sidechain.** An `IoConfig` is one main input, one main output and one optional sidechain.
-- **SysEx.** MIDI reaches the plugin as messages of up to three bytes.
 - **A failing `process`.** There is no error status to return.
 - **GUI toolkit adapters** for vizia, egui or iced.
 - **Keeping the old plugin's state in VST3.** The identity itself carries over: `VST3_CLASS_ID` goes into `Plugin::vst3_ids`, and nih-plug's hashed parameter ids into `ParamInfo::with_host_id` (see [Identity pinning](../PORTING.md#identity-pinning); `openplugin-port scan` writes both). The VST3, Audio Unit and AAX shells still accept only state they wrote themselves, so state saved by the old plugin reaches `load_state` only through CLAP; that part is open.

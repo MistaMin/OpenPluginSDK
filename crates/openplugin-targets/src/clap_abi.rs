@@ -14,6 +14,8 @@ pub const PROCESS_ERROR: i32 = 0;
 pub const PROCESS_CONTINUE: i32 = 1;
 
 pub const AUDIO_PORT_IS_MAIN: u32 = 1 << 0;
+pub const AUDIO_PORT_SUPPORTS_64BITS: u32 = 1 << 1;
+pub const AUDIO_PORT_REQUIRES_COMMON_SAMPLE_SIZE: u32 = 1 << 3;
 pub const PARAM_IS_STEPPED: u32 = 1 << 0;
 pub const PARAM_IS_HIDDEN: u32 = 1 << 2;
 pub const PARAM_IS_READONLY: u32 = 1 << 3;
@@ -35,6 +37,7 @@ pub const TRANSPORT_HAS_SECONDS: u32 = 1 << 2;
 pub const TRANSPORT_HAS_SIGNATURE: u32 = 1 << 3;
 pub const TRANSPORT_IS_PLAYING: u32 = 1 << 4;
 pub const TRANSPORT_IS_RECORDING: u32 = 1 << 5;
+pub const TRANSPORT_IS_LOOP_ACTIVE: u32 = 1 << 6;
 pub const AMBISONIC_ORDERING_ACN: u32 = 1;
 pub const AMBISONIC_NORMALIZATION_SN3D: u32 = 1;
 
@@ -49,6 +52,7 @@ pub const EVENT_PARAM_MOD: u16 = 6;
 pub const EVENT_PARAM_GESTURE_BEGIN: u16 = 7;
 pub const EVENT_PARAM_GESTURE_END: u16 = 8;
 pub const EVENT_MIDI: u16 = 10;
+pub const EVENT_MIDI_SYSEX: u16 = 11;
 
 pub const EXT_AUDIO_PORTS: &[u8] = b"clap.audio-ports\0";
 pub const EXT_AUDIO_PORTS_CONFIG: &[u8] = b"clap.audio-ports-config\0";
@@ -193,6 +197,14 @@ pub struct clap_event_midi {
     pub header: clap_event_header,
     pub port_index: u16,
     pub data: [u8; 3],
+}
+
+#[repr(C)]
+pub struct clap_event_midi_sysex {
+    pub header: clap_event_header,
+    pub port_index: u16,
+    pub buffer: *const u8,
+    pub size: u32,
 }
 
 #[repr(C)]

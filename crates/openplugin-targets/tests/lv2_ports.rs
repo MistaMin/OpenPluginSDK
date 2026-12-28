@@ -188,6 +188,7 @@ fn time_position_reaches_the_plugin_as_transport() {
     assert!((t.seconds - 2.0).abs() < 1e-9);
     // Six eighths per bar is three quarters; bar 3 starts at 9, and 1.5 eighths in is 0.75.
     assert_eq!(t.bar_start, 9.0);
+    assert_eq!((t.loop_range, t.timecode, t.host_time_ns, t.edit_origin), (None, None, None, None));
     assert!((t.quarter_notes - 9.75).abs() < 1e-9);
 
     // No new position: the transport carries on from where it was.
@@ -196,6 +197,8 @@ fn time_position_reaches_the_plugin_as_transport() {
     rig.run(256);
     let t = TRANSPORT.lock().unwrap().unwrap();
     assert_eq!(t.sample_pos, 96_256);
+    // LV2's `time:Position` has no loop, timecode rate, host clock or edit origin: always empty.
+    assert_eq!((t.loop_range, t.timecode, t.host_time_ns, t.edit_origin), (None, None, None, None));
     assert!((t.quarter_notes - (9.75 + 256.0 / 48_000.0 * 2.0)).abs() < 1e-6);
 
     // A stop (Double speed 0, Blank object, Int/Double fields) is read too.

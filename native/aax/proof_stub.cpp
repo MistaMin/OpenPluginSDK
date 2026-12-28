@@ -21,7 +21,9 @@
 #include "../vst3/stub_session.h"
 #include "proof_stub.h"
 #define OP_STUB_OWN_ABI9 1
+#define OP_STUB_OWN_EXTRAS 1
 #include "stub_identity.h"
+#include "stub_long_midi.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -76,8 +78,10 @@ struct Stub {
     int32_t layout = -1;         // selected layout, -1 until op_shell_set_layout
     float amp = 0.f;             // note level
     StubSeen seen{};
+    OpTransportExtras pendingExtras{};  // from op_shell_set_transport_extras, for the next block only
     OpMidiEvent midi[kMaxMidi];
     uint32_t midiCount = 0;
+    LongStore longIn, longOut;  // every SysEx is echoed at its offset
     std::vector<float> plain;
     std::vector<uint8_t> chunk;
     uint32_t growOnQuery = 0;  // bytes the chunk grows by right after the next too-small answer
@@ -300,6 +304,17 @@ void op_shell_set_offline(void* instance, uint32_t offline) {
     if (instance) static_cast<Stub*>(instance)->seen.offline = offline;
 }
 uint32_t op_shell_midi_dropped(const void*) { return 0; }
+uint32_t op_shell_midi_long_in(void* instance, const uint8_t* bytes, uint32_t size) {
+    return instance ? static_cast<Stub*>(instance)->longIn.push(0, bytes, size) : OP_MIDI_LONG_REFUSED;
+}
+const uint8_t* op_shell_midi_long_out(void* instance, uint32_t index, uint32_t* offset, uint32_t* size) {
+    if (!instance || !offset || !size) return nullptr;
+    const LongStore& out = static_cast<Stub*>(instance)->longOut;
+    if (index >= out.count) return nullptr;
+    *offset = out.offset[index];
+    *size = out.size[index];
+    return out.bytes + out.start[index];
+}
 uint32_t op_shell_midi_out(void* instance, OpMidiEvent* out, uint32_t capacity) {
     if (!instance) return 0;
     Stub& stub = *static_cast<Stub*>(instance);
@@ -310,6 +325,13 @@ uint32_t op_shell_midi_out(void* instance, OpMidiEvent* out, uint32_t capacity) 
     stub.midiCount -= n;
     return n;
 }
+uint32_t op_shell_set_transport_extras(void* instance, const OpTransportExtras* extras) {
+    if (!instance || !extras || extras->struct_size < sizeof(OpTransportExtras)) return 0;
+    Stub& stub = *static_cast<Stub*>(instance);
+    stub.pendingExtras = *extras;
+    ++stub.seen.extrasCalls;
+    return 1;
+}
 // A note-driven stand-in: note on sets a level (velocity / 127) from its sample, note off clears it;
 // the level is added to every output channel. A note or raw MIDI event is echoed on the MIDI output (notes
 // an octave up). The first sidechain channel is added to output 0.
@@ -317,6 +339,8 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
     if (!instance || !args || args->struct_size < sizeof(OpProcess)) return 0;
     Stub& stub = *static_cast<Stub*>(instance);
     StubSeen& seen = stub.seen;
+    const OpTransportExtras pendingExtras = stub.pendingExtras;
+    stub.pendingExtras = OpTransportExtras{};
     OpBus in{}, out{}, side{};
     if (stub.layout >= 0) {
         in = declared().layouts[stub.layout].input;
@@ -339,12 +363,14 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
     if (args->transport) {
         ++seen.transportCalls;
         seen.transport = *args->transport;
+        seen.extras = pendingExtras;
     } else {
         ++seen.transportMissing;
     }
     for (uint32_t k = 0; k < OP_STUB_CHANNELS; ++k) seen.input0[k] = k < args->input_channels ? args->inputs[k][0] : 0.f;
     seen.sidechain0 = args->sidechain && args->sidechain_channels ? args->sidechain[0][0] : 0.f;
     stub.midiCount = 0;
+    stub.longOut.clear();
     const auto record = [&](const OpEvent& e) {
         if (seen.logCount >= OP_STUB_LOG) return;
         StubLogEvent& l = seen.log[seen.logCount++];
@@ -383,6 +409,9 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
                 echo(i, static_cast<uint8_t>(0x80 | ev.channel), static_cast<uint8_t>(ev.note + 12), ev.velocity);
                 break;
             case OP_EVENT_MIDI: echo(i, ev.midi[0], ev.midi[1], ev.midi[2]); break;
+            case OP_EVENT_MIDI_LONG:
+                if (ev.index < stub.longIn.count) stub.longOut.push(i, stub.longIn.bytes + stub.longIn.start[ev.index], stub.longIn.size[ev.index]);
+                break;
             case OP_EVENT_PARAM_PLAIN:
             case OP_EVENT_PARAM_NORMALIZED:
                 if (ev.index < kParams) stub.plain[ev.index] = ev.value;
@@ -399,6 +428,7 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
         }
     }
     seen.frameCounter += args->frames;
+    stub.longIn.clear();
     return 1;
 }
 void op_stub_configure(uint32_t kind, uint32_t ports, uint32_t count, const OpLayout* layouts) {

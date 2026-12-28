@@ -166,6 +166,7 @@ vnum() { echo "$1" | awk -F. '{ print $1 * 1000000 + $2 * 1000 + $3 }'; }
 triple() { case "$1" in arm64) echo aarch64-apple-darwin ;; x86_64) echo x86_64-apple-darwin ;; *) die "unknown architecture $1" ;; esac; }
 
 # ---------- validate ----------
+[ "$(uname -s)" = Darwin ] || die "this script builds macOS bundles on macOS; on Linux use scripts/build_plugin_linux.sh"
 [ -n "$MANIFEST" ] || die "--manifest-path is required"
 [ -f "$MANIFEST" ] || die "$MANIFEST not found"
 MANIFEST="$(abspath "$MANIFEST")"

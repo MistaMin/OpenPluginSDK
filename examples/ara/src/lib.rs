@@ -297,7 +297,7 @@ impl Plugin for AraExample {
         for (region, clip, peak) in &table.plays {
             let Some(last) = clip.channels.len().checked_sub(1) else { continue };
             if clip.rate != self.rate {
-                continue; // no resampling in this example
+                continue; // no resampling in this example (the shells resample: docs/ARA.md)
             }
             let song = region.song_samples(self.rate);
             let first_in_source = region.source_samples(clip.rate).start;

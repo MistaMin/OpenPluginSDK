@@ -26,7 +26,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `deactivate`, `start_processing`, `stop_processing` | Nothing to write | |
 | `reset` | `reset()` | Must not allocate |
 | `process(const clap_process*)`: `audio_inputs[0].data32`, `audio_outputs[0].data32`, `frames_count` | `process(io: &mut [&mut [f32]], frames)` | In place, planar: `io[channel][..frames]` |
-| `data64` | Not available | `process` is `f32`; see the list at the end |
+| `data64` | `supports_f64() -> true`, `process_f64`, `process_buses_f64` | The ports then carry `CLAP_AUDIO_PORT_SUPPORTS_64BITS`; `process` stays for 32-bit hosts |
 | The return value: `CLAP_PROCESS_CONTINUE`, `CLAP_PROCESS_TAIL`, `CLAP_PROCESS_SLEEP` | Nothing to return | The entry answers from `Plugin::tail` |
 | `clap_plugin_latency::get`, `clap_host_latency::changed` | `Plugin::latency` | The entry asks for the restart CLAP requires when the value changes. `HostNotifier::latency_changed` reports a change made outside `process` |
 | `clap_plugin_tail::get` | `Plugin::tail` returning `Tail::Finite(n)` or `Tail::Infinite` (`Tail::from_samples(n)` for a count) | |
@@ -102,7 +102,8 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `CLAP_EVENT_NOTE_EXPRESSION` | `note_expressions()`, `note_expression(offset, note, expression, value)` | |
 | `CLAP_NOTE_DIALECT_MIDI_MPE` | `mpe_input() -> Option<MpeZones>` | |
 | Events pushed to `out_events` | `pull_midi() -> Option<(u32, [u8; 3])>` | The entry drains it after each block |
-| `CLAP_EVENT_MIDI_SYSEX`, `CLAP_EVENT_MIDI2` | Not available | See the list at the end |
+| `CLAP_EVENT_MIDI_SYSEX` | `midi_long(offset, &[u8])` in, `pull_midi_long()` out | A whole SysEx, `F0` to `F7`, of at most 8192 bytes; a longer one is dropped whole ([FORMATS.md](../FORMATS.md#long-midi)) |
+| `CLAP_EVENT_MIDI2` | Not available | See the list at the end |
 
 ### Threading
 
@@ -341,8 +342,7 @@ When `preset_count() > 0`, the CLAP entry publishes `clap.preset-load/2` (plus d
 - **Nothing for parameter ids.** A plugin that used ids other than `0..n` in table order (hashes, sparse numbers) keeps them with `ParamInfo::with_clap_id`, and its automation links with them (see [Identity pinning](../PORTING.md#identity-pinning)).
 - **Custom value text.** A parameter prints and parses by its `Unit` and its choice names.
 - **`mark_dirty`.** A change to state that is not a parameter cannot be reported to the host.
-- **64-bit audio buffers** (`data64`).
 - **More than one output bus or sidechain in an Audio Unit or in AAX.** CLAP, LV2 and VST3 have them through `Plugin::bus_list` ([Several buses](../SURROUND.md#several-buses)); the Audio Unit and AAX shells refuse a plugin whose list has a further bus.
-- **SysEx and MIDI 2.** MIDI reaches the plugin as messages of up to three bytes.
+- **MIDI 2.** MIDI reaches the plugin as MIDI 1.0: messages of up to three bytes, and SysEx through `midi_long`.
 - **The host's thread pool** (`clap_plugin_thread_pool`).
 - **Other extensions** such as `remote-controls`, `param-indication`, `state-context` and `voice-info`.

@@ -11,11 +11,12 @@
 //! Channels cross this boundary in the SDK's canonical order. The shells
 //! reorder from the host's order at their own edge.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use openplugin_core::{mpe, Expression, IoConfig, NoteRef, Transport, MAX_AUDIO_CHANNELS};
+use openplugin_core::{mpe, Expression, FrameRate, IoConfig, NoteRef, Transport, MAX_AUDIO_CHANNELS};
 
 use crate::{Audio, HostSession};
+use openplugin_core::midi::LONG_QUEUE_MESSAGES;
 
 /// Most events one block may carry. A longer list is refused whole.
 pub const MAX_EVENTS: usize = 1024;
@@ -42,6 +43,12 @@ pub const EVENT_NOTE_OFF_ID: u32 = 7;
 /// ([`Expression::range`]). Delivered to `Plugin::note_expression` when the
 /// plugin lists the expression, clamped; NaN is skipped.
 pub const EVENT_NOTE_EXPRESSION: u32 = 8;
+// ---- ABI 15: long MIDI ----
+/// A whole SysEx: `index` is what [`HostSession::push_midi_long`] returned
+/// for it since the last block that ran. Delivered to `Plugin::midi_long`.
+pub const EVENT_MIDI_LONG: u32 = 9;
+/// `op_shell_midi_long_in` refused the message.
+pub const MIDI_LONG_REFUSED: u32 = u32::MAX;
 /// `channel` or `note` of an [`EVENT_NOTE_EXPRESSION`]: any.
 pub const NOTE_ANY: u8 = 0xFF;
 
@@ -127,6 +134,76 @@ impl OpTransport {
     }
 }
 
+pub const EXTRA_LOOP: u32 = 1;
+pub const EXTRA_TIMECODE: u32 = 2;
+pub const EXTRA_HOST_TIME: u32 = 4;
+pub const EXTRA_EDIT_ORIGIN: u32 = 8;
+pub const TIMECODE_DROP: u32 = 1;
+pub const TIMECODE_PULL_DOWN: u32 = 2;
+
+/// What `OpTransport` has no room for (ABI 15): loop, timecode rate, host
+/// clock and edit origin. A value whose `EXTRA_` flag is clear is absent.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OpTransportExtras {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub loop_start: f64,
+    pub loop_end: f64,
+    pub timecode_base: u32,
+    pub timecode_flags: u32,
+    pub host_time_ns: u64,
+    pub edit_origin: f64,
+}
+
+/// The extras the shell gave for the next block. Written and taken on the
+/// audio thread only; atomics because the session is shared.
+#[derive(Default)]
+pub(crate) struct PendingExtras {
+    flags: AtomicU32,
+    timecode: AtomicU32,
+    loop_start: AtomicU64,
+    loop_end: AtomicU64,
+    host_time_ns: AtomicU64,
+    edit_origin: AtomicU64,
+}
+
+impl PendingExtras {
+    fn set(&self, e: &OpTransportExtras) {
+        self.timecode.store(e.timecode_base.min(0x00FF_FFFF) | (e.timecode_flags & 3) << 24, Ordering::Relaxed);
+        self.loop_start.store(e.loop_start.to_bits(), Ordering::Relaxed);
+        self.loop_end.store(e.loop_end.to_bits(), Ordering::Relaxed);
+        self.host_time_ns.store(e.host_time_ns, Ordering::Relaxed);
+        self.edit_origin.store(e.edit_origin.to_bits(), Ordering::Relaxed);
+        self.flags.store(e.flags, Ordering::Relaxed);
+    }
+
+    /// Moves the pending values into `out` and leaves none pending. A loop that
+    /// is not finite or not longer than zero, a rate of 0 and an origin that is
+    /// not finite are absent.
+    fn take(&self, out: &mut Transport) {
+        let flags = self.flags.swap(0, Ordering::Relaxed);
+        if flags & EXTRA_LOOP != 0 {
+            let start = f64::from_bits(self.loop_start.load(Ordering::Relaxed));
+            let end = f64::from_bits(self.loop_end.load(Ordering::Relaxed));
+            if start.is_finite() && end.is_finite() && end > start {
+                out.loop_range = Some((start, end));
+            }
+        }
+        let timecode = self.timecode.load(Ordering::Relaxed);
+        if flags & EXTRA_TIMECODE != 0 && timecode & 0x00FF_FFFF != 0 {
+            out.timecode = Some(FrameRate::new(timecode & 0x00FF_FFFF, timecode >> 24 & TIMECODE_DROP != 0, timecode >> 24 & TIMECODE_PULL_DOWN != 0));
+        }
+        if flags & EXTRA_HOST_TIME != 0 {
+            out.host_time_ns = Some(self.host_time_ns.load(Ordering::Relaxed));
+        }
+        let origin = f64::from_bits(self.edit_origin.load(Ordering::Relaxed));
+        if flags & EXTRA_EDIT_ORIGIN != 0 && origin.is_finite() {
+            out.edit_origin = Some(origin);
+        }
+    }
+}
+
 /// Everything one block needs. `struct_size` is `sizeof(OpProcess)` as the
 /// caller compiled it; a smaller value is refused, so the struct can grow at
 /// the end.
@@ -147,6 +224,24 @@ pub struct OpProcess {
     pub event_count: u32,
     pub events: *const OpEvent,
     /// Null leaves the plugin's transport as it was.
+    pub transport: *const OpTransport,
+}
+
+/// [`OpProcess`] with 64-bit samples (ABI 15, `op_shell_process_events_f64`): the same fields
+/// in the same places, the three audio arrays pointing at doubles.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct OpProcess64 {
+    pub struct_size: u32,
+    pub frames: u32,
+    pub inputs: *const *const f64,
+    pub input_channels: u32,
+    pub output_channels: u32,
+    pub outputs: *const *mut f64,
+    pub sidechain: *const *const f64,
+    pub sidechain_channels: u32,
+    pub event_count: u32,
+    pub events: *const OpEvent,
     pub transport: *const OpTransport,
 }
 
@@ -175,7 +270,7 @@ fn engine_channel(index: usize, channels: usize) -> usize {
 ///
 /// # Safety
 /// `inputs` addresses `count` pointers.
-unsafe fn input_for(inputs: *const *const f32, count: usize, index: usize) -> *const f32 {
+unsafe fn input_for<T>(inputs: *const *const T, count: usize, index: usize) -> *const T {
     if inputs.is_null() || count == 0 {
         return std::ptr::null();
     }
@@ -191,6 +286,21 @@ unsafe fn input_for(inputs: *const *const f32, count: usize, index: usize) -> *c
 /// # Safety
 /// `src` is null or addresses `start + dst.len()` floats.
 unsafe fn read_span(src: *const f32, start: usize, dst: &mut [f32]) {
+    if src.is_null() {
+        dst.fill(0.0);
+        return;
+    }
+    for (i, out) in dst.iter_mut().enumerate() {
+        let sample = unsafe { *src.add(start + i) };
+        *out = if sample.is_finite() { sample } else { 0.0 };
+    }
+}
+
+/// [`read_span`] for doubles.
+///
+/// # Safety
+/// `src` is null or addresses `start + dst.len()` doubles.
+unsafe fn read_span_f64(src: *const f64, start: usize, dst: &mut [f64]) {
     if src.is_null() {
         dst.fill(0.0);
         return;
@@ -223,6 +333,8 @@ fn valid_event(event: &OpEvent, frames: usize) -> bool {
         }
         EVENT_MIDI => event.midi[0] & 0x80 != 0 && event.midi[1] < 0x80 && event.midi[2] < 0x80,
         EVENT_PARAM_PLAIN | EVENT_PARAM_NORMALIZED => event.value.is_finite(),
+        // A handle that names no message is skipped at delivery.
+        EVENT_MIDI_LONG => true,
         _ => false,
     }
 }
@@ -317,6 +429,11 @@ impl HostSession {
                     0x80 => audio.inner.note_off(0, event.midi[1]),
                     _ => audio.inner.midi(0, [event.midi[0], event.midi[1], event.midi[2]]),
                 },
+                EVENT_MIDI_LONG => {
+                    if let Some((_, msg)) = unsafe { &*self.long_in.get() }.get(event.index as usize) {
+                        audio.inner.midi_long(0, msg);
+                    }
+                }
                 EVENT_PARAM_PLAIN => {
                     self.store_host(event.index as usize, event.value);
                 }
@@ -332,10 +449,13 @@ impl HostSession {
     ///
     /// # Safety
     /// Pointers in `args` are valid for `frames` floats per channel.
-    unsafe fn run_span(&self, audio: &mut Audio, args: &OpProcess, aux: Option<&OpAux>, start: usize, end: usize, side: bool) {
+    unsafe fn run_span(&self, audio: &mut Audio, args: &OpProcess, aux: Option<&OpAux>, start: usize, end: usize, side: bool, wide: bool) {
         let n = end - start;
         if n == 0 {
             return;
+        }
+        if wide {
+            return unsafe { self.run_span_f64(audio, &*(args as *const OpProcess as *const OpProcess64), start, n, side) };
         }
         let channels = audio.channels;
         for (c, buffer) in audio.buffers.iter_mut().enumerate().take(channels) {
@@ -355,18 +475,7 @@ impl HostSession {
         self.pull_plane(audio);
         // With a bus list the scratch was just filled (silence where the host gave nothing).
         crate::run_buses(audio, channels, n, side || audio.bus_list.is_some());
-        // Drain the plugin's MIDI output; bounded so a plugin that never stops cannot hang the block.
-        let mut budget = MAX_MIDI_OUT * 2;
-        while budget > 0 {
-            budget -= 1;
-            let Some((time, data)) = audio.inner.pull_midi() else { break };
-            if audio.midi_out.len() < MAX_MIDI_OUT {
-                let offset = (start as u32).saturating_add(time.min(n.saturating_sub(1) as u32));
-                audio.midi_out.push(OpMidiEvent { offset, data: [data[0], data[1], data[2], 0] });
-            } else {
-                self.midi_dropped.fetch_add(1, Ordering::Relaxed);
-            }
-        }
+        self.drain_midi(audio, start, n);
         for c in 0..args.output_channels as usize {
             let dst = unsafe { *args.outputs.add(c) };
             if dst.is_null() {
@@ -390,12 +499,86 @@ impl HostSession {
         }
     }
 
+    /// The plugin's MIDI output of the span `[start, start + n)`, into the block's lists.
+    fn drain_midi(&self, audio: &mut Audio, start: usize, n: usize) {
+        // Short messages, then long ones; both bounded so a plugin that never stops cannot hang the block.
+        let mut budget = MAX_MIDI_OUT * 2;
+        while budget > 0 {
+            budget -= 1;
+            let Some((time, data)) = audio.inner.pull_midi() else { break };
+            if audio.midi_out.len() < MAX_MIDI_OUT {
+                let offset = (start as u32).saturating_add(time.min(n.saturating_sub(1) as u32));
+                audio.midi_out.push(OpMidiEvent { offset, data: [data[0], data[1], data[2], 0] });
+            } else {
+                self.midi_dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let mut budget = LONG_QUEUE_MESSAGES * 2;
+        while budget > 0 {
+            budget -= 1;
+            let Some((time, msg)) = audio.inner.pull_midi_long() else { break };
+            let offset = (start as u32).saturating_add(time.min(n.saturating_sub(1) as u32));
+            if !audio.long_out.push(offset, msg) {
+                self.midi_dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// [`Self::run_span`] on doubles: the samples never pass through `f32` for a plugin with
+    /// `supports_f64`; any other plugin is converted as in `HostSession::render_f64`.
+    ///
+    /// # Safety
+    /// Pointers in `args` are valid for `frames` doubles per channel.
+    unsafe fn run_span_f64(&self, audio: &mut Audio, args: &OpProcess64, start: usize, n: usize, side: bool) {
+        let channels = audio.channels;
+        for (c, buffer) in audio.buffers64.iter_mut().enumerate().take(channels) {
+            let src = unsafe { input_for(args.inputs, args.input_channels as usize, c) };
+            unsafe { read_span_f64(src, start, &mut buffer[..n]) };
+        }
+        for (c, channel) in audio.sidechain64.iter_mut().enumerate() {
+            let src = if side && c < args.sidechain_channels as usize {
+                unsafe { *args.sidechain.add(c) }
+            } else {
+                std::ptr::null()
+            };
+            unsafe { read_span_f64(src, start, &mut channel[..n]) };
+        }
+        self.pull_plane(audio);
+        Self::run_f64(audio, channels, n, side);
+        self.drain_midi(audio, start, n);
+        for c in 0..args.output_channels as usize {
+            let dst = unsafe { *args.outputs.add(c) };
+            if dst.is_null() {
+                continue;
+            }
+            let src = &audio.buffers64[engine_channel(c, channels)][..n];
+            for (i, sample) in src.iter().enumerate() {
+                unsafe { *dst.add(start + i) = *sample };
+            }
+        }
+    }
+
     /// Dry block: the input (or silence) goes to the output.
     ///
     /// # Safety
-    /// Pointers in `args` are valid for `frames` floats per channel.
-    unsafe fn dry(args: &OpProcess) {
+    /// Pointers in `args` are valid for `frames` floats per channel (doubles when `wide`).
+    unsafe fn dry(args: &OpProcess, wide: bool) {
         let frames = args.frames as usize;
+        if wide {
+            let args = unsafe { &*(args as *const OpProcess as *const OpProcess64) };
+            for c in 0..args.output_channels as usize {
+                let dst = unsafe { *args.outputs.add(c) };
+                if dst.is_null() {
+                    continue;
+                }
+                let src = unsafe { input_for(args.inputs, args.input_channels as usize, c) };
+                for i in 0..frames {
+                    let sample = if src.is_null() { 0.0 } else { unsafe { *src.add(i) } };
+                    unsafe { *dst.add(i) = if sample.is_finite() { sample } else { 0.0 } };
+                }
+            }
+            return;
+        }
         for c in 0..args.output_channels as usize {
             let dst = unsafe { *args.outputs.add(c) };
             if dst.is_null() {
@@ -405,6 +588,24 @@ impl HostSession {
             for i in 0..frames {
                 let sample = if src.is_null() { 0.0 } else { unsafe { *src.add(i) } };
                 unsafe { *dst.add(i) = if sample.is_finite() { sample } else { 0.0 } };
+            }
+        }
+    }
+
+    /// `op_shell_set_transport_extras`: the loop, timecode rate, host clock and
+    /// edit origin of the next [`Self::process_block`], which hands them to the
+    /// plugin with its transport and forgets them. `None` or a struct that is
+    /// too small leaves none pending and returns false. Audio thread.
+    #[doc(hidden)] // takes the C ABI's own struct; `op_shell_*` is the contract
+    pub fn set_transport_extras(&self, extras: Option<&OpTransportExtras>) -> bool {
+        match extras {
+            Some(e) if e.struct_size as usize >= std::mem::size_of::<OpTransportExtras>() => {
+                self.extras.set(e);
+                true
+            }
+            _ => {
+                self.extras.set(&OpTransportExtras::default());
+                false
             }
         }
     }
@@ -426,7 +627,18 @@ impl HostSession {
     /// and `frames` it states; an input may alias an output.
     #[doc(hidden)] // takes the C ABI's own struct; `op_shell_*` is the contract
     pub unsafe fn process_block(&self, args: &OpProcess) -> bool {
-        unsafe { self.process_block_aux(args, None) }
+        unsafe { self.block(args, None, false) }
+    }
+
+    /// [`Self::process_block`] on 64-bit samples. A plugin with `supports_f64` gets them in
+    /// `process_buses_f64`; any other plugin is converted to `f32` and back.
+    ///
+    /// # Safety
+    /// As [`Self::process_block`], with `frames` doubles per channel.
+    #[doc(hidden)]
+    pub unsafe fn process_block_f64(&self, args: &OpProcess64) -> bool {
+        // Same layout: only the sample type behind the three audio arrays differs.
+        unsafe { self.block(&*(args as *const OpProcess64 as *const OpProcess), None, true) }
     }
 
     /// [`Self::process_block`] with the further buses of `Plugin::bus_list`.
@@ -442,6 +654,15 @@ impl HostSession {
     /// Every input is read before an output is written, span by span.
     #[doc(hidden)]
     pub unsafe fn process_block_aux(&self, args: &OpProcess, aux: Option<&OpAux>) -> bool {
+        unsafe { self.block(args, aux, false) }
+    }
+
+    /// # Safety
+    /// As [`Self::process_block`]; `wide` says `args` is an [`OpProcess64`] (then without `aux`).
+    unsafe fn block(&self, args: &OpProcess, aux: Option<&OpAux>, wide: bool) -> bool {
+        // Taken before any early return, so a refused or dry block's extras never reach a later one.
+        let mut extras = Transport::default();
+        self.extras.take(&mut extras);
         if (args.struct_size as usize) < std::mem::size_of::<OpProcess>() {
             return false;
         }
@@ -475,7 +696,9 @@ impl HostSession {
         let Some(_gate) = self.enter_block() else {
             unsafe {
                 self.carry_events(args);
-                Self::dry(args);
+                // The long output still in the queue is the block before's: sent already.
+                self.long_stale.store(true, Ordering::Release);
+                Self::dry(args, wide);
                 if let Some(aux) = aux {
                     for c in 0..aux.output_channels as usize {
                         let dst = *aux.outputs.add(c);
@@ -495,12 +718,18 @@ impl HostSession {
             return false;
         }
         if !args.transport.is_null() {
-            let transport = unsafe { &*args.transport }.to_transport();
+            let mut transport = unsafe { &*args.transport }.to_transport();
+            transport.loop_range = extras.loop_range;
+            transport.timecode = extras.timecode;
+            transport.host_time_ns = extras.host_time_ns;
+            transport.edit_origin = extras.edit_origin;
             audio.inner.set_transport(&transport);
         }
         self.apply_offline(audio);
         audio.midi_out.clear();
         audio.midi_read = 0;
+        audio.long_out.clear();
+        self.long_stale.store(false, Ordering::Release);
 
         // What skipped blocks left (offset 0), then this block's valid events,
         // stably sorted by offset, in the list made at creation.
@@ -527,15 +756,45 @@ impl HostSession {
                 group_end += 1;
             }
             if at > cursor {
-                unsafe { self.run_span(audio, args, aux, cursor, at, side) };
+                unsafe { self.run_span(audio, args, aux, cursor, at, side, wide) };
                 cursor = at;
             }
             self.apply_events(audio, next, group_end);
             next = group_end;
         }
-        unsafe { self.run_span(audio, args, aux, cursor, frames, side) };
+        unsafe { self.run_span(audio, args, aux, cursor, frames, side, wide) };
+        // Every handle of this block and of the skipped ones before it is used up.
+        unsafe { &mut *self.long_in.get() }.clear();
         self.publish(audio);
         true
+    }
+
+    /// Copy one long MIDI message in for the next block: the handle an
+    /// [`EVENT_MIDI_LONG`] event of that block carries in `index`. `None`,
+    /// with nothing kept, for a message that is not a whole SysEx of at most
+    /// `midi::LONG_MAX` bytes, or when the block's storage is full. No
+    /// allocation.
+    ///
+    /// # Safety
+    /// The caller is the audio thread, between blocks.
+    #[doc(hidden)] // `op_shell_midi_long_in` is the contract
+    pub unsafe fn push_midi_long(&self, msg: &[u8]) -> Option<u32> {
+        let queue = unsafe { &mut *self.long_in.get() };
+        queue.push(0, msg).then(|| queue.len() as u32 - 1)
+    }
+
+    /// Long MIDI message `index` of the last block: its offset, bytes and
+    /// length. The bytes stay until the next block. `None` past the last one,
+    /// while a state call holds the gate, and after a block that a state call
+    /// skipped (the messages before it were read already).
+    #[doc(hidden)] // `op_shell_midi_long_out` is the contract
+    pub fn midi_long_out(&self, index: u32) -> Option<(u32, *const u8, u32)> {
+        let _gate = self.enter_audio()?;
+        let audio = unsafe { &*self.audio.get() };
+        if self.long_stale.load(Ordering::Acquire) {
+            return None;
+        }
+        audio.long_out.get(index as usize).map(|(offset, msg)| (offset, msg.as_ptr(), msg.len() as u32))
     }
 
     /// Channels of all further inputs and of all further outputs, as the scratch holds them;

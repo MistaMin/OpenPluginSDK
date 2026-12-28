@@ -24,6 +24,7 @@ use std::sync::atomic::{fence, AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use openplugin_core::midi::{self, LongQueue};
 use openplugin_core::DenormalGuard;
 #[cfg(feature = "editor")]
 use openplugin_core::EditorFactory;
@@ -163,6 +164,8 @@ const KIND_EXPRESSION: u8 = 4;
 const KIND_MOD: u8 = 5;
 /// A queued note start withdrawn by `push_sched`; `apply_event` skips it.
 const KIND_CANCELLED: u8 = 6;
+/// A whole SysEx; `param` is its place in the instance's `long_in`.
+const KIND_MIDI_LONG: u8 = 7;
 
 #[derive(Clone, Copy)]
 struct Sched {
@@ -262,8 +265,19 @@ struct Instance {
     expressions: ExpressionSet,
     /// The MPE receiver for a plugin that asked for MPE ([`Plugin::mpe_input`]).
     mpe: Option<MpeReceiver>,
+    /// The SysEx of the block in flight and of skipped blocks before it, copied in.
+    long_in: LongQueue,
+    /// The SysEx the plugin sent in the last block: the host may read the bytes until the next one.
+    long_out: LongQueue,
+    /// Three-byte MIDI output of the block being rendered, at the block's sample.
+    midi_out: Vec<(u32, [u8; 3])>,
     buffers: Vec<Vec<f32>>,
     sidechain: Vec<Vec<f32>>,
+    /// [`Plugin::supports_f64`], read once at creation: the ports then carry the 64-bit flag
+    /// and `activate` makes the two scratch buses below, which a `data64` block uses.
+    wide: bool,
+    buffers64: Vec<Vec<f64>>,
+    sidechain64: Vec<Vec<f64>>,
     /// [`Plugin::bus_list`], read once. With a list `sidechain` holds every further input,
     /// `aux_out` every further output, and `aux_ports` the host's ports of the block in flight.
     bus_list: Option<&'static BusList>,
@@ -418,6 +432,7 @@ struct Events<'a> {
     sched: &'a mut [Sched; MAX_SCHED],
     sched_count: &'a mut usize,
     carried: &'a mut usize,
+    long_in: &'a mut LongQueue,
     overflow: &'a mut [OverflowSlot],
     overflow_touched: &'a mut Vec<u32>,
     overflow_epoch: &'a mut u32,
@@ -438,6 +453,7 @@ unsafe fn events_of<'a>(raw: *mut Instance, live: bool) -> Events<'a> {
             sched: &mut *std::ptr::addr_of_mut!((*raw).sched),
             sched_count: &mut *std::ptr::addr_of_mut!((*raw).sched_count),
             carried: &mut *std::ptr::addr_of_mut!((*raw).carried),
+            long_in: &mut *std::ptr::addr_of_mut!((*raw).long_in),
             overflow: &mut *std::ptr::addr_of_mut!((*raw).overflow),
             overflow_touched: &mut *std::ptr::addr_of_mut!((*raw).overflow_touched),
             overflow_epoch: &mut *std::ptr::addr_of_mut!((*raw).overflow_epoch),
@@ -495,7 +511,7 @@ fn push_sched(instance: &mut Events, event: Sched) {
         _ => return,
     };
     match instance.plugin.as_mut() {
-        Some((inner, mpe)) => apply_event(instance.plane, &mut **inner, mpe, &event),
+        Some((inner, mpe)) => apply_event(instance.plane, &mut **inner, mpe, instance.long_in, &event),
         // A skipped block must not touch the plugin: unless the end withdrew its own
         // start, it takes the place of the last queued event that ends nothing.
         None if !cancelled => {
@@ -547,6 +563,10 @@ fn collect_events(instance: &mut Instance, events: *const clap_input_events) {
 }
 
 fn collect_into(instance: &mut Events, events: *const clap_input_events) {
+    // Nothing carried: no queued event names a message of an earlier block.
+    if *instance.carried == 0 {
+        instance.long_in.clear();
+    }
     *instance.sched_count = std::mem::take(instance.carried);
     *instance.overflow_epoch = instance.overflow_epoch.wrapping_add(1);
     if *instance.overflow_epoch == 0 {
@@ -656,6 +676,22 @@ fn collect_into(instance: &mut Events, events: *const clap_input_events) {
                 let event = unsafe { &*(header as *const clap_event_header as *const clap_event_midi) };
                 push_sched(instance, Sched { time: header.time, kind: KIND_MIDI, midi: event.data, ..Sched::empty() });
             }
+            EVENT_MIDI_SYSEX => {
+                if header.space_id != 0 || !sized::<clap_event_midi_sysex>(header) {
+                    continue;
+                }
+                let event = unsafe { &*(header as *const clap_event_header as *const clap_event_midi_sysex) };
+                // The size is checked before the bytes are looked at; the queue checks the rest
+                // and refuses a message whole.
+                if event.buffer.is_null() || event.size as usize > midi::LONG_MAX {
+                    continue;
+                }
+                let msg = unsafe { std::slice::from_raw_parts(event.buffer, event.size as usize) };
+                if instance.long_in.push(0, msg) {
+                    let param = instance.long_in.len() as u32 - 1;
+                    push_sched(instance, Sched { time: header.time, kind: KIND_MIDI_LONG, param, ..Sched::empty() });
+                }
+            }
             _ => {}
         }
     }
@@ -669,16 +705,50 @@ fn collect_into(instance: &mut Events, events: *const clap_input_events) {
     }
 }
 
-fn apply_event(plane: &ParamPlane, inner: &mut dyn Plugin, mpe: &mut Option<MpeReceiver>, event: &Sched) {
+/// A raw three-byte event that is a whole SysEx: `F0 xx F7`, or `F0 F7` and a zero.
+fn short_sysex(data: &[u8; 3]) -> Option<&[u8]> {
+    if midi::is_long(data) {
+        Some(data)
+    } else if data[2] == 0 && midi::is_long(&data[..2]) {
+        Some(&data[..2])
+    } else {
+        None
+    }
+}
+
+/// The most three-byte MIDI output messages one block carries, as in the shell library.
+pub(crate) const MIDI_OUT_MAX: usize = 1024;
+
+/// Move what the plugin queued in the span `[start, start + n)` to the block's lists, at
+/// the block's sample. Bounded, so a plugin that never stops cannot hang the block, and
+/// without allocation: `short` was made with room for [`MIDI_OUT_MAX`]. What does not fit
+/// is dropped.
+pub(crate) fn collect_midi(inner: &mut dyn Plugin, short: &mut Vec<(u32, [u8; 3])>, long: &mut LongQueue, start: usize, n: usize) {
+    let at = |time: u32| (start as u32).saturating_add(time.min(n.saturating_sub(1) as u32));
+    for _ in 0..2 * MIDI_OUT_MAX {
+        let Some((time, data)) = inner.pull_midi() else { break };
+        if short.len() < MIDI_OUT_MAX {
+            // rt-lint: allow(RT-1) created with room for MIDI_OUT_MAX.
+            short.push((at(time), data));
+        }
+    }
+    for _ in 0..2 * midi::LONG_QUEUE_MESSAGES {
+        let Some((time, msg)) = inner.pull_midi_long() else { break };
+        long.push(at(time), msg);
+    }
+}
+
+fn apply_event(plane: &ParamPlane, inner: &mut dyn Plugin, mpe: &mut Option<MpeReceiver>, long: &LongQueue, event: &Sched) {
     match event.kind {
         KIND_PARAM => {
             plane.store(event.param as usize, event.value);
         }
         KIND_NOTE_ON => inner.note_on_ref(0, event.target, event.velocity),
         KIND_NOTE_OFF => inner.note_off_ref(0, event.target, event.velocity),
-        KIND_MIDI => match mpe.as_mut() {
-            Some(receiver) => mpe::receive_into(receiver, inner, 0, event.midi),
-            None => inner.midi(0, event.midi),
+        KIND_MIDI => match (short_sysex(&event.midi), mpe.as_mut()) {
+            (Some(msg), _) => inner.midi_long(0, msg),
+            (None, Some(receiver)) => mpe::receive_into(receiver, inner, 0, event.midi),
+            (None, None) => inner.midi(0, event.midi),
         },
         KIND_EXPRESSION => {
             if let Some(expression) = Expression::from_id(i64::from(event.expression)) {
@@ -686,6 +756,11 @@ fn apply_event(plane: &ParamPlane, inner: &mut dyn Plugin, mpe: &mut Option<MpeR
             }
         }
         KIND_MOD => inner.param_modulation(0, event.param as usize, event.target, event.value),
+        KIND_MIDI_LONG => {
+            if let Some((_, msg)) = long.get(event.param as usize) {
+                inner.midi_long(0, msg);
+            }
+        }
         _ => {}
     }
 }
@@ -693,7 +768,7 @@ fn apply_event(plane: &ParamPlane, inner: &mut dyn Plugin, mpe: &mut Option<MpeR
 fn apply_group(instance: &mut Instance, start: usize, end: usize) {
     for index in start..end {
         let event = instance.sched[index];
-        apply_event(&instance.plane, instance.inner.as_mut(), &mut instance.mpe, &event);
+        apply_event(&instance.plane, instance.inner.as_mut(), &mut instance.mpe, &instance.long_in, &event);
     }
     let group = &mut instance.sched[start..end];
     if !group.iter().any(|event| event.kind == KIND_PARAM) {
@@ -818,6 +893,9 @@ fn process_span(instance: &mut Instance, input: &clap_audio_buffer, sidechain: O
     if n == 0 || instance.buffers.is_empty() || instance.buffers[0].len() < n {
         return;
     }
+    if instance.bus_list.is_none() && output.data32.is_null() {
+        return process_span_f64(instance, input, sidechain, output, start, n);
+    }
     copy_bus(&mut instance.buffers, input, start, n);
     if let Some(list) = instance.bus_list {
         // Every input is in scratch before an output is written: the host may share buffers.
@@ -832,8 +910,9 @@ fn process_span(instance: &mut Instance, input: &clap_audio_buffer, sidechain: O
             }
             first = end;
         }
-        let Instance { inner, buffers, sidechain, aux_out, .. } = instance;
+        let Instance { inner, buffers, sidechain, aux_out, midi_out, long_out, .. } = instance;
         AuxIo::run(inner.as_mut(), list, &mut ChannelsMut::new(buffers), sidechain, aux_out, n);
+        collect_midi(inner.as_mut(), midi_out, long_out, start, n);
         write_bus(buffers, output, start, n);
         let mut first = 0;
         for (bus, info) in list.outputs().iter().enumerate() {
@@ -855,10 +934,11 @@ fn process_span(instance: &mut Instance, input: &clap_audio_buffer, sidechain: O
             channel[..n].fill(0.0);
         }
     }
-    let Instance { inner, buffers, sidechain, .. } = instance;
+    let Instance { inner, buffers, sidechain, midi_out, long_out, .. } = instance;
     let sidechain_arg = Channels::new(sidechain);
     let sidechain_arg = (!sidechain_arg.is_empty()).then_some(&*sidechain_arg);
     inner.process_buses(&mut ChannelsMut::new(buffers), sidechain_arg, n);
+    collect_midi(inner.as_mut(), midi_out, long_out, start, n);
     let out_channels = (output.channel_count as usize).min(buffers.len());
     if output.data32.is_null() {
         return;
@@ -873,11 +953,75 @@ fn process_span(instance: &mut Instance, input: &clap_audio_buffer, sidechain: O
     }
 }
 
+/// A bus of a 64-bit block into the scratch: `data64`, or `data32` widened for a host that mixes
+/// the two. Missing channels are silent; a sample that is not finite reads as 0.
+fn copy_bus_f64(buffers: &mut [Vec<f64>], input: &clap_audio_buffer, start: usize, frames: usize) {
+    let host_channels = input.channel_count as usize;
+    for (channel, dst_buf) in buffers.iter_mut().enumerate() {
+        let dst = &mut dst_buf[..frames];
+        dst.fill(0.0);
+        if channel >= host_channels {
+            continue;
+        }
+        if !input.data64.is_null() {
+            let src = unsafe { *input.data64.add(channel) };
+            if !src.is_null() {
+                let samples = unsafe { std::slice::from_raw_parts(src.add(start), frames) };
+                for (out, sample) in dst.iter_mut().zip(samples) {
+                    *out = if sample.is_finite() { *sample } else { 0.0 };
+                }
+            }
+        } else if !input.data32.is_null() {
+            let src = unsafe { *input.data32.add(channel) };
+            if !src.is_null() {
+                let samples = unsafe { std::slice::from_raw_parts(src.add(start), frames) };
+                for (out, sample) in dst.iter_mut().zip(samples) {
+                    *out = if sample.is_finite() { f64::from(*sample) } else { 0.0 };
+                }
+            }
+        }
+    }
+}
+
+/// [`process_span`] for a block whose output is `data64`: the samples go to
+/// [`Plugin::process_buses_f64`] and back without passing through `f32`.
+fn process_span_f64(instance: &mut Instance, input: &clap_audio_buffer, sidechain: Option<&clap_audio_buffer>, output: &mut clap_audio_buffer, start: usize, n: usize) {
+    if output.data64.is_null() || instance.buffers64.is_empty() || instance.buffers64[0].len() < n {
+        return;
+    }
+    copy_bus_f64(&mut instance.buffers64, input, start, n);
+    match sidechain {
+        Some(side) => copy_bus_f64(&mut instance.sidechain64, side, start, n),
+        None => instance.sidechain64.iter_mut().for_each(|channel| channel[..n].fill(0.0)),
+    }
+    let Instance { inner, buffers64, sidechain64, midi_out, long_out, .. } = instance;
+    let mut main: [&mut [f64]; MAX_AUDIO_CHANNELS] = std::array::from_fn(|_| Default::default());
+    let channels = buffers64.len().min(MAX_AUDIO_CHANNELS);
+    for (slot, buffer) in main.iter_mut().zip(buffers64.iter_mut()) {
+        *slot = &mut buffer[..n];
+    }
+    let mut side: [&[f64]; MAX_AUDIO_CHANNELS] = [&[]; MAX_AUDIO_CHANNELS];
+    let side_len = sidechain64.len().min(MAX_AUDIO_CHANNELS);
+    for (slot, buffer) in side.iter_mut().zip(sidechain64.iter()) {
+        *slot = &buffer[..n];
+    }
+    inner.process_buses_f64(&mut main[..channels], (side_len > 0).then_some(&side[..side_len]), n);
+    collect_midi(inner.as_mut(), midi_out, long_out, start, n);
+    for (channel, buffer) in buffers64.iter().enumerate().take(output.channel_count as usize) {
+        let dst = unsafe { *output.data64.add(channel) };
+        if !dst.is_null() {
+            unsafe { std::slice::from_raw_parts_mut(dst.add(start), n) }.copy_from_slice(&buffer[..n]);
+        }
+    }
+}
+
 fn render_block(instance: &mut Instance, input: &clap_audio_buffer, sidechain: Option<&clap_audio_buffer>, output: &mut clap_audio_buffer, frames: usize) {
     let max_block = instance.max_block.max(1);
     let count = instance.sched_count;
     let mut done = 0;
     let mut event = 0;
+    instance.midi_out.clear();
+    instance.long_out.clear();
     while done < frames {
         let chunk_end = (done + max_block).min(frames);
         pull_params(instance);
@@ -976,6 +1120,10 @@ unsafe extern "C" fn plugin_activate(plugin: *const clap_plugin, sample_rate: f6
             instance.max_block = max_block;
             instance.buffers = vec![vec![0.0; max_block]; main];
             instance.sidechain = vec![vec![0.0; max_block]; side];
+            if instance.wide {
+                instance.buffers64 = vec![vec![0.0; max_block]; main];
+                instance.sidechain64 = vec![vec![0.0; max_block]; side];
+            }
             if let Some(list) = instance.bus_list {
                 (instance.sidechain, instance.aux_out) = list.scratch(max_block);
             }
@@ -1146,15 +1294,42 @@ unsafe fn skipped_block(raw: *mut Instance, process: &clap_process) -> i32 {
         return PROCESS_CONTINUE;
     }
     let output = unsafe { &*process.audio_outputs };
-    if output.data32.is_null() {
-        return PROCESS_ERROR;
-    }
     let frames = process.frames_count as usize;
     let input = if !main_in || process.audio_inputs_count == 0 || process.audio_inputs.is_null() {
         None
     } else {
         Some(unsafe { &*process.audio_inputs })
     };
+    if output.data32.is_null() {
+        // As a block that runs: refused, with nothing written, unless the plugin opted in
+        // (both fields are set once, at creation and at the ARA binding, never by a state call).
+        let wide = unsafe { *std::ptr::addr_of!((*raw).wide) && (*std::ptr::addr_of!((*raw).ara.ext)).is_null() };
+        if output.data64.is_null() || !wide {
+            return PROCESS_ERROR;
+        }
+        // A 64-bit block: the same dry copy on doubles; an input in `data32` only is widened.
+        for channel in 0..output.channel_count as usize {
+            let dst = unsafe { *output.data64.add(channel) };
+            if dst.is_null() {
+                continue;
+            }
+            let (src, narrow) = match input {
+                Some(input) if channel < input.channel_count as usize && !input.data64.is_null() => (unsafe { *input.data64.add(channel) }, std::ptr::null_mut()),
+                Some(input) if channel < input.channel_count as usize && !input.data32.is_null() => (std::ptr::null_mut(), unsafe { *input.data32.add(channel) }),
+                _ => (std::ptr::null_mut(), std::ptr::null_mut()),
+            };
+            if !narrow.is_null() {
+                for i in 0..frames {
+                    unsafe { *dst.add(i) = f64::from(*narrow.add(i)) };
+                }
+            } else if src.is_null() {
+                unsafe { std::ptr::write_bytes(dst, 0, frames) };
+            } else if src != dst {
+                unsafe { std::ptr::copy(src, dst, frames) };
+            }
+        }
+        return PROCESS_CONTINUE;
+    }
     for channel in 0..output.channel_count as usize {
         let dst = unsafe { *output.data32.add(channel) };
         if dst.is_null() {
@@ -1240,7 +1415,7 @@ fn process_block(instance: &mut Instance, process: *const clap_process) -> i32 {
     let main_out = usize::from(instance.bus_list.is_none() || layout.output != SpeakerLayout::Absent);
     let mut no_main = clap_audio_buffer { data32: std::ptr::null_mut(), data64: std::ptr::null_mut(), channel_count: 0, latency: 0, constant_mask: 0 };
     let output = if main_out == 1 { unsafe { &mut *process.audio_outputs } } else { &mut no_main };
-    if main_out == 1 && output.data32.is_null() {
+    if main_out == 1 && output.data32.is_null() && !takes_data64(instance, output) {
         return PROCESS_ERROR;
     }
     let frames = process.frames_count as usize;
@@ -1256,6 +1431,10 @@ fn process_block(instance: &mut Instance, process: *const clap_process) -> i32 {
         (Some(input), side)
     };
     if instance.buffers.is_empty() {
+        return PROCESS_ERROR;
+    }
+    // A 32-bit block cannot read a sidechain the host gave in `data64` only.
+    if sidechain.is_some_and(|side| !output.data32.is_null() && side.data32.is_null() && !side.data64.is_null()) {
         return PROCESS_ERROR;
     }
     // ARA playback renderer: the input is the host's regions at the song position.
@@ -1294,7 +1473,8 @@ fn process_block(instance: &mut Instance, process: *const clap_process) -> i32 {
     // An instrument's first input port is its first further input, not a main input.
     let input = input.filter(|_| layout.input != SpeakerLayout::Absent || instance.bus_list.is_none());
     if let Some(input) = input {
-        if input.data32.is_null() && layout.input_channels() > 0 {
+        // A 64-bit block (output `data64` only) reads either width of an input.
+        if input.data32.is_null() && layout.input_channels() > 0 && (instance.bus_list.is_some() || !output.data32.is_null() || input.data64.is_null()) {
             return PROCESS_ERROR;
         }
         render_block(instance, input, sidechain, output, frames);
@@ -1322,6 +1502,23 @@ fn port_type_ptr(layout: SpeakerLayout) -> *const c_char {
         _ => return std::ptr::null(),
     };
     bytes.as_ptr() as *const c_char
+}
+
+/// The 64-bit flags of every audio port: set for a plugin with [`Plugin::supports_f64`], all
+/// ports at one sample size. Not in a bundle that carries the ARA library, whose renderer is
+/// `f32`.
+fn wide_port_flags(instance: &Instance) -> u32 {
+    #[cfg(target_os = "macos")]
+    if ara::loaded().is_some() {
+        return 0;
+    }
+    if instance.wide { AUDIO_PORT_SUPPORTS_64BITS | AUDIO_PORT_REQUIRES_COMMON_SAMPLE_SIZE } else { 0 }
+}
+
+/// Whether a block whose output has only `data64` can run: the plugin opted in, `activate`
+/// made the scratch, and the instance is not bound to ARA.
+fn takes_data64(instance: &Instance, output: &clap_audio_buffer) -> bool {
+    !output.data64.is_null() && !instance.buffers64.is_empty() && instance.ara.ext.is_null()
 }
 
 /// `paired`: the main port on the other side exists, so the main ports are an in-place
@@ -1407,6 +1604,7 @@ unsafe extern "C" fn audio_ports_get(plugin: *const clap_plugin, index: u32, is_
         unsafe {
             std::ptr::write_bytes(info, 0, 1);
             write_audio_port(&mut *info, id, name, layout, main, main_pair_exists(selected, is_input));
+            (*info).flags |= wide_port_flags(instance);
         }
         true
     })
@@ -1998,6 +2196,11 @@ fn apply_transport(instance: &mut Instance, transport: *const clap_event_transpo
         info.quarter_notes = transport.song_pos_beats as f64 / beat;
         info.bar_start = transport.bar_start as f64 / beat;
         info.bar_number = i64::from(transport.bar_number);
+        // The loop in beats needs the beats timeline; CLAP has no timecode, host clock or edit origin.
+        let (start, end) = (transport.loop_start_beats as f64 / beat, transport.loop_end_beats as f64 / beat);
+        if flags & TRANSPORT_IS_LOOP_ACTIVE != 0 && end > start {
+            info.loop_range = Some((start, end));
+        }
     }
     if flags & TRANSPORT_HAS_SECONDS != 0 {
         info.seconds = transport.song_pos_seconds as f64 / beat;
@@ -2011,16 +2214,36 @@ fn drain_midi(instance: &mut Instance, out: *const clap_output_events) {
     }
     let out = unsafe { &*out };
     let Some(push) = out.try_push else { return };
-    while let Some((time, data)) = instance.inner.pull_midi() {
+    // What the spans of the block collected, in time order: at one time the three-byte
+    // messages first. The lists stay until the next block, so the host may read the bytes
+    // of a SysEx until then.
+    let mut sent = 0;
+    let mut send_long = |queue: &LongQueue, until: Option<u32>| {
+        while let Some((time, msg)) = queue.get(sent).filter(|(time, _)| until.is_none_or(|until| *time < until)) {
+            sent += 1;
+            let event = clap_event_midi_sysex {
+                header: clap_event_header { size: std::mem::size_of::<clap_event_midi_sysex>() as u32, time, space_id: 0, type_: EVENT_MIDI_SYSEX, flags: 0 },
+                port_index: 0,
+                buffer: msg.as_ptr(),
+                size: msg.len() as u32,
+            };
+            if !unsafe { push(out, &event.header) } {
+                return false;
+            }
+        }
+        true
+    };
+    for &(time, data) in &instance.midi_out {
         let event = clap_event_midi {
             header: clap_event_header { size: std::mem::size_of::<clap_event_midi>() as u32, time, space_id: 0, type_: EVENT_MIDI, flags: 0 },
             port_index: 0,
             data,
         };
-        if !unsafe { push(out, &event.header) } {
-            break;
+        if !send_long(&instance.long_out, Some(time)) || !unsafe { push(out, &event.header) } {
+            return;
         }
     }
+    send_long(&instance.long_out, None);
 }
 
 /// The most `CLAP_EVENT_NOTE_END` events one block sends.
@@ -2182,6 +2405,7 @@ unsafe extern "C" fn config_info_get(plugin: *const clap_plugin, config_id: u32,
         unsafe {
             std::ptr::write_bytes(info, 0, 1);
             write_audio_port(&mut *info, id, name, speakers, main, main_pair_exists(layout, is_input));
+            (*info).flags |= wide_port_flags(instance);
         }
         true
     })
@@ -2413,9 +2637,9 @@ fn discovery() -> Option<&'static DiscoveryData> {
             if presets.is_empty() {
                 return None;
             }
-            let plugin_id = unsafe { CStr::from_ptr(published.desc.id) }.to_string_lossy().into_owned();
             let info = plugin.info();
-            let id = cstring(&format!("{plugin_id}.presets"));
+            // The plugin's own id: REAPER 7.80 opens only a provider whose id is the plugin's.
+            let id = unsafe { CStr::from_ptr(published.desc.id) }.to_owned();
             let name = cstring(&format!("{} Factory Presets", info.name));
             let vendor = cstring(info.vendor);
             let desc = clap_preset_discovery_provider_descriptor { clap_version: CLAP_VERSION, id: id.as_ptr(), name: name.as_ptr(), vendor: vendor.as_ptr() };
@@ -2813,6 +3037,8 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
     let expressions = inner.note_expressions();
     let mpe = MpeReceiver::for_plugin(inner.as_ref());
     let flush_denormals = inner.flush_denormals();
+    // The further buses of a list have no 64-bit call: such a plugin is offered as 32-bit.
+    let wide = inner.supports_f64() && inner.bus_list().is_none();
     let instance = Box::new(Instance {
         plugin: clap_plugin {
             desc: std::ptr::null(),
@@ -2870,8 +3096,14 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
         overflow_epoch: 0,
         expressions,
         mpe,
+        long_in: LongQueue::new(),
+        long_out: LongQueue::new(),
+        midi_out: Vec::with_capacity(MIDI_OUT_MAX),
         buffers: Vec::new(),
         sidechain: Vec::new(),
+        wide,
+        buffers64: Vec::new(),
+        sidechain64: Vec::new(),
         bus_list,
         aux_out: Vec::new(),
         aux_ports: AuxPorts::NONE,
@@ -3104,6 +3336,11 @@ mod ara {
         link_assign: Option<unsafe extern "C" fn(u64, u32, *const u64, usize, *const u64, usize)>,
         archive_store: Option<unsafe extern "C" fn(u64, u32, *const u64, usize, Option<abi::OpAraWrite>, *mut c_void) -> u32>,
         archive_restore: Option<unsafe extern "C" fn(u64, u32, *const u8, usize, Option<abi::OpAraMap>, *mut c_void) -> u32>,
+        /// Fourth version (ABI 15): a source at another sample rate.
+        resample: Option<unsafe extern "C" fn(*const f32, u64, f64, f64, *mut f32, u64) -> u64>,
+    }
+    unsafe extern "C" fn resample(input: *const f32, frames: u64, from: f64, to: f64, out: *mut f32, capacity: u64) -> u64 {
+        unsafe { crate::shell::ara_resample_raw(input, frames, from, to, out, capacity) }
     }
 
     pub struct Lib {
@@ -3180,6 +3417,7 @@ mod ara {
             link_assign: Some(abi::link_assign),
             archive_store: Some(abi::archive_store),
             archive_restore: Some(abi::archive_restore),
+            resample: Some(resample),
         };
         // The library copies the strings.
         if unsafe { init(&data) } == 0 {
@@ -5018,6 +5256,87 @@ mod tests {
         assert_overflow_value(unsafe { overflow_host_value(plugin, 31) } as f32, 0.75, "get_value p31");
         assert_overflow_value(unsafe { overflow_inner_param(plugin, 31) }, 0.75, "inner p31");
         assert_eq!(unique.plane().unwrap().load(31), Some(0.75));
+    }
+
+    /// Opted in to 64-bit audio; the audio itself is left alone.
+    struct WidePlugin;
+    impl Plugin for WidePlugin {
+        fn info(&self) -> &'static PluginInfo {
+            &OVERFLOW_INFO
+        }
+        fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+        fn reset(&mut self) {}
+        fn set_param(&mut self, _: &str, _: f32) -> bool {
+            true
+        }
+        fn param(&self, _: &str) -> Option<f32> {
+            Some(0.0)
+        }
+        fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
+        fn supports_f64(&self) -> bool {
+            true
+        }
+        fn process_f64(&mut self, _: &mut [&mut [f64]], _: usize) {}
+    }
+
+    /// One stereo block of 8 frames: `data64` out, the input in `data64` or `data32`.
+    unsafe fn wide_block(plugin: *const clap_plugin, narrow_input: bool) -> (i32, [[f64; 8]; 2]) {
+        let x = 1.0 + 1.0 / (1u64 << 40) as f64;
+        let mut in64 = [[x; 8]; 2];
+        let mut in32 = [[0.375f32; 8]; 2];
+        let mut out = [[9.0f64; 8]; 2];
+        let mut in64_ptrs = in64.each_mut().map(|c| c.as_mut_ptr());
+        let mut in32_ptrs = in32.each_mut().map(|c| c.as_mut_ptr());
+        let mut out_ptrs = out.each_mut().map(|c| c.as_mut_ptr());
+        let input = clap_audio_buffer {
+            data32: if narrow_input { in32_ptrs.as_mut_ptr() } else { std::ptr::null_mut() },
+            data64: if narrow_input { std::ptr::null_mut() } else { in64_ptrs.as_mut_ptr() },
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let mut output = clap_audio_buffer { data32: std::ptr::null_mut(), data64: out_ptrs.as_mut_ptr(), channel_count: 2, latency: 0, constant_mask: 0 };
+        let process = clap_process {
+            steady_time: 0,
+            frames_count: 8,
+            transport: std::ptr::null(),
+            audio_inputs: &input,
+            audio_outputs: &mut output,
+            audio_inputs_count: 1,
+            audio_outputs_count: 1,
+            in_events: std::ptr::null(),
+            out_events: std::ptr::null(),
+        };
+        let result = unsafe { (*plugin).process.unwrap()(plugin, &process) };
+        (result, out)
+    }
+
+    #[test]
+    fn a_skipped_64_bit_block_is_the_dry_input_as_a_block_that_runs() {
+        let x = 1.0 + 1.0 / (1u64 << 40) as f64;
+        let mut adapter = ClapAdapter::new(WidePlugin);
+        let plugin = adapter.as_plugin();
+        assert!(adapter.activate(48_000.0, 1, 64));
+        let raw = unsafe { (*plugin).plugin_data as *mut Instance };
+        // What a block that runs gives, then the same block skipped by a state call.
+        let ran = [unsafe { wide_block(plugin, false) }, unsafe { wide_block(plugin, true) }];
+        let held = unsafe { &*std::ptr::addr_of!((*raw).gate) }.enter_state(Duration::from_secs(1)).expect("the idle gate is free");
+        let skipped = [unsafe { wide_block(plugin, false) }, unsafe { wide_block(plugin, true) }];
+        assert!(adapter.dry_blocks() >= 2, "the blocks must be skipped, not processed");
+        drop(held);
+        assert_eq!(ran[0], (PROCESS_CONTINUE, [[x; 8]; 2]));
+        assert_eq!(ran[1], (PROCESS_CONTINUE, [[0.375; 8]; 2]), "a data32 input is widened");
+        assert_eq!(skipped, ran);
+
+        // A plugin that did not opt in refuses the block and writes nothing, skipped or not.
+        let mut adapter = ClapAdapter::new(OverflowPlugin::new(Arc::new(OverflowLog::default())));
+        let plugin = adapter.as_plugin();
+        assert!(adapter.activate(48_000.0, 1, 64));
+        let raw = unsafe { (*plugin).plugin_data as *mut Instance };
+        assert_eq!(unsafe { wide_block(plugin, false) }, (PROCESS_ERROR, [[9.0; 8]; 2]));
+        let held = unsafe { &*std::ptr::addr_of!((*raw).gate) }.enter_state(Duration::from_secs(1)).expect("the idle gate is free");
+        assert_eq!(unsafe { wide_block(plugin, false) }, (PROCESS_ERROR, [[9.0; 8]; 2]));
+        drop(held);
     }
 
     #[test]

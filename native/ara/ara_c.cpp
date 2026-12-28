@@ -33,6 +33,8 @@ struct Callbacks {
     void (*link_assign)(uint64_t, uint32_t, const uint64_t*, size_t, const uint64_t*, size_t) = nullptr;
     uint32_t (*archive_store)(uint64_t, uint32_t, const uint64_t*, size_t, OpAraWrite, void*) = nullptr;
     uint32_t (*archive_restore)(uint64_t, uint32_t, const uint8_t*, size_t, OpAraMap, void*) = nullptr;
+    // ABI 15, from the fourth version; without it a source at another rate stays silent.
+    uint64_t (*resample)(const float*, uint64_t, double, double, float*, uint64_t) = nullptr;
 };
 Callbacks& callbacks() {
     static Callbacks c;
@@ -90,6 +92,9 @@ extern "C" uint32_t op_ara_archive_store(uint64_t document, uint32_t flags, cons
 extern "C" uint32_t op_ara_archive_restore(uint64_t document, uint32_t flags, const uint8_t* data, size_t size, OpAraMap map, void* context) {
     return callbacks().archive_restore ? callbacks().archive_restore(document, flags, data, size, map, context) : 1;
 }
+extern "C" uint64_t op_shell_ara_resample(const float* input, uint64_t frames, double from, double to, float* out, uint64_t capacity) {
+    return callbacks().resample ? callbacks().resample(input, frames, from, to, out, capacity) : 0;
+}
 
 struct OpAraClapInit {
     uint32_t struct_size;
@@ -111,6 +116,8 @@ struct OpAraClapInit {
     void (*link_assign)(uint64_t, uint32_t, const uint64_t*, size_t, const uint64_t*, size_t);
     uint32_t (*archive_store)(uint64_t, uint32_t, const uint64_t*, size_t, OpAraWrite, void*);
     uint32_t (*archive_restore)(uint64_t, uint32_t, const uint8_t*, size_t, OpAraMap, void*);
+    // Since the fourth version (shell ABI 15): op_shell_ara_resample, or NULL.
+    uint64_t (*resample)(const float*, uint64_t, double, double, float*, uint64_t);
 };
 
 // Called once by the CLAP entry before anything else.
@@ -126,7 +133,7 @@ OP_ARA_EXPORT int op_ara_clap_init(const OpAraClapInit* init) {
     c.url = init->url ? init->url : "";
     c.analyze = init->analyze;
     c.select = init->struct_size >= kSecond ? init->select : nullptr;
-    const bool third = init->struct_size >= sizeof(OpAraClapInit) && init->document && init->source && init->region && init->link_new &&
+    const bool third = init->struct_size >= offsetof(OpAraClapInit, resample) && init->document && init->source && init->region && init->link_new &&
                        init->link_free && init->link_bind && init->link_assign && init->archive_store && init->archive_restore;
     if (third) {
         c.document = init->document;
@@ -139,6 +146,7 @@ OP_ARA_EXPORT int op_ara_clap_init(const OpAraClapInit* init) {
         c.archive_store = init->archive_store;
         c.archive_restore = init->archive_restore;
     }
+    c.resample = init->struct_size >= sizeof(OpAraClapInit) ? init->resample : nullptr;
     return 1;
 }
 

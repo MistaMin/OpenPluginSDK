@@ -47,6 +47,8 @@ enum Fault {
     Loud,
     /// Reads its session data as the text it wrote, and panics on bytes that are not.
     SessionDataPanics,
+    /// Takes notes and panics on the SysEx the kit sends.
+    LongMidiPanics,
 }
 
 struct Faulty {
@@ -127,7 +129,13 @@ impl Plugin for Faulty {
         (id == "gain").then_some(self.gain)
     }
     fn note_ports(&self) -> NotePorts {
-        NotePorts { input: false, output: false }
+        NotePorts { input: self.fault == Fault::LongMidiPanics, output: false }
+    }
+    fn midi_long(&mut self, _: usize, msg: &[u8]) {
+        assert!(openplugin_core::midi::is_long(msg) && msg.len() > 3, "the kit sends a whole SysEx");
+        if self.fault == Fault::LongMidiPanics {
+            panic!("deliberate panic");
+        }
     }
     fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
         self.calls += 1;
@@ -325,6 +333,11 @@ fn nan_output_fails_finite_output() {
 #[test]
 fn panic_fails_no_panic() {
     only(Fault::Panic, Check::NoPanic);
+}
+
+#[test]
+fn panic_in_midi_long_fails_no_panic() {
+    only(Fault::LongMidiPanics, Check::NoPanic);
 }
 
 #[test]

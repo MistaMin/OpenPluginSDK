@@ -156,7 +156,8 @@ pub trait Plugin: Send + 'static {
     /// calls [`Self::process`] or [`Self::process_buses`], and converts the
     /// result back, so an existing plug-in works unchanged. A plug-in that
     /// overrides [`Self::process_f64`] returns true so a caller knows the
-    /// f64 block reaches it without conversion.
+    /// f64 block reaches it without conversion. The VST3, Audio Unit and
+    /// CLAP entries offer their host 64-bit buffers only when this is true.
     fn supports_f64(&self) -> bool {
         false
     }
@@ -279,7 +280,19 @@ pub trait Plugin: Send + 'static {
     }
 
     /// One queued MIDI output event, in block-sample order. `None` ends the drain.
+    /// The offset counts from the start of the `process` call before the drain.
     fn pull_midi(&mut self) -> Option<(u32, [u8; 3])> {
+        None
+    }
+
+    /// One queued long MIDI output message (a whole SysEx, `F0` to `F7`
+    /// included), in block-sample order. `None` ends the drain. The bytes are
+    /// copied before the next call into the plugin. A message that is not a
+    /// whole SysEx, or is longer than [`crate::midi::LONG_MAX`], is dropped
+    /// whole. At one offset a host gets the three-byte messages of
+    /// [`Self::pull_midi`] first. Audio thread: return bytes the plugin
+    /// already holds ([`crate::midi::LongQueue`] is one way).
+    fn pull_midi_long(&mut self) -> Option<(u32, &[u8])> {
         None
     }
 
@@ -315,6 +328,19 @@ pub trait Plugin: Send + 'static {
 
     /// Raw MIDI 1.0 message (CC, pitch bend, etc.).
     fn midi(&mut self, _offset: usize, _msg: [u8; 3]) {}
+
+    /// A whole SysEx at block sample offset: `F0`, data bytes below `0x80`,
+    /// `F7`, at most [`crate::midi::LONG_MAX`] bytes in all. Every SysEx
+    /// comes here, also one of two or three bytes; a format entry never
+    /// hands one to [`Self::midi`] itself. The default passes a SysEx of two
+    /// or three bytes on to [`Self::midi`] (`F0 F7` as `F0 F7 00`) and ignores
+    /// a longer one. A longer or malformed one is dropped whole by the format
+    /// entry. `msg` is only valid during the call.
+    fn midi_long(&mut self, offset: usize, msg: &[u8]) {
+        if let [first, second] | [first, second, _] = *msg {
+            self.midi(offset, [first, second, msg.get(2).copied().unwrap_or(0)]);
+        }
+    }
 
     /// Panic / All Notes Off.
     fn all_notes_off(&mut self) {}

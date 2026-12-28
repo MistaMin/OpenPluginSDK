@@ -128,6 +128,7 @@ impl<P: Plugin> Rig<P> {
         if self.plugin.note_ports().output {
             // A host always empties the queue. The bound stops a plugin that never says `None`.
             let _ = (0..4096).find(|_| self.plugin.pull_midi().is_none());
+            let _ = (0..4096).find(|_| self.plugin.pull_midi_long().is_none());
         }
     }
 

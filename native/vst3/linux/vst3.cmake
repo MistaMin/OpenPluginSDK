@@ -246,6 +246,18 @@ if(NOT OP_EDITOR)
     add_dependencies(VST3SessionProof OpenPluginVST3Session)
     add_test(NAME vst3_session_data_proof COMMAND VST3SessionProof "${OP_VST3_DIR_OpenPluginVST3Session}")
   endif()
+
+  # A previous plugin's state (ABI 10): the shell over examples/foreign_state.
+  if(OP_FOREIGN_PROOFS)
+    op_vst3_module(OpenPluginVST3Foreign "Ported Echo")
+    op_link_rust(OpenPluginVST3Foreign "${OP_FOREIGN_LIB}")
+    op_vst3_proof(VST3ForeignProof foreign_host.cpp
+      "${OP_SDK_SOURCE}/common/memorystream.cpp"
+      "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"
+      "${OP_SDK_SOURCE}/vst/hosting/pluginterfacesupport.cpp")
+    add_dependencies(VST3ForeignProof OpenPluginVST3Foreign)
+    add_test(NAME vst3_foreign_state_proof COMMAND VST3ForeignProof "${OP_VST3_DIR_OpenPluginVST3Foreign}")
+  endif()
 endif()
 
 if(OP_EDITOR)

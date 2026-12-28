@@ -181,6 +181,8 @@ struct Audio {
     midi_out: Vec<block::OpMidiEvent>,
     /// Entries of `midi_out` already handed to the host.
     midi_read: usize,
+    /// Long MIDI the plugin produced in the last block. Made at creation.
+    long_out: openplugin_core::midi::LongQueue,
     /// Index into `supported_layouts` last selected.
     layout_index: u32,
     /// The layout selected before the session was prepared ([`HostSession::prepare_held`]).
@@ -288,6 +290,7 @@ pub struct HostSession {
     /// `current_info` has been read after the change.
     info_pending: AtomicBool,
     offline: AtomicU32,
+    extras: block::PendingExtras,
     preset: AtomicI32,
     info: &'static PluginInfo,
     presets: Vec<PresetEntry>,
@@ -306,6 +309,11 @@ pub struct HostSession {
     /// Notes and MIDI of blocks a state call made the audio thread skip, for
     /// the next block. Audio thread only; capacity fixed at creation.
     carry: UnsafeCell<Vec<block::OpEvent>>,
+    /// Long MIDI the shell handed in for the next block that runs, addressed
+    /// by `EVENT_MIDI_LONG` events. Audio thread only; made at creation.
+    long_in: UnsafeCell<openplugin_core::midi::LongQueue>,
+    /// Set by a block that a state call skipped: `Audio::long_out` is the block before's.
+    long_stale: std::sync::atomic::AtomicBool,
     /// Serialises state calls with each other (message thread only).
     state_lock: Mutex<()>,
     /// A `reset` that found the gate busy; the next block performs it.
@@ -389,6 +397,7 @@ impl HostSession {
                 events: Vec::with_capacity(2 * block::MAX_EVENTS),
                 midi_out: Vec::with_capacity(block::MAX_MIDI_OUT),
                 midi_read: 0,
+                long_out: openplugin_core::midi::LongQueue::new(),
                 layout_index: 0,
                 layout: None,
                 chunk: Vec::new(),
@@ -409,6 +418,7 @@ impl HostSession {
             current_info: AtomicPtr::new(info as *const PluginInfo as *mut PluginInfo),
             info_pending: AtomicBool::new(false),
             offline: AtomicU32::new(0),
+            extras: block::PendingExtras::default(),
             preset: AtomicI32::new(-1),
             info,
             presets,
@@ -418,6 +428,8 @@ impl HostSession {
             tail: AtomicU64::new(tail.to_bits()),
             gate: PluginGate::new(),
             carry: UnsafeCell::new(Vec::with_capacity(block::MAX_EVENTS)),
+            long_in: UnsafeCell::new(openplugin_core::midi::LongQueue::new()),
+            long_stale: std::sync::atomic::AtomicBool::new(false),
             state_lock: Mutex::new(()),
             reset_pending: AtomicBool::new(false),
             midi_dropped: AtomicU32::new(0),
@@ -1429,6 +1441,12 @@ impl HostSession {
     fn render_f64(&self, audio: &mut Audio, channels: usize, frames: usize, with_sidechain: bool) {
         self.apply_offline(audio);
         self.pull_plane(audio);
+        Self::run_f64(audio, channels, frames, with_sidechain);
+        self.publish(audio);
+    }
+
+    /// The plugin's part of [`HostSession::render_f64`], on the f64 scratch.
+    pub(crate) fn run_f64(audio: &mut Audio, channels: usize, frames: usize, with_sidechain: bool) {
         // shortcut: a plugin with a bus list runs in f32, an f64 aux call when 64-bit aux audio is asked for.
         if audio.inner.supports_f64() && audio.bus_list.is_none() {
             let Audio { inner, buffers64, sidechain64, .. } = audio;
@@ -1461,7 +1479,6 @@ impl HostSession {
                 f32_to_f64(&src[..frames], &mut dst[..frames]);
             }
         }
-        self.publish(audio);
     }
 }
 

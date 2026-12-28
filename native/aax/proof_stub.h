@@ -23,6 +23,8 @@ typedef struct StubSeen {
     uint32_t transportCalls;     // calls with a transport
     uint32_t transportMissing;   // calls without one
     OpTransport transport;       // the last one
+    uint32_t extrasCalls;        // op_shell_set_transport_extras calls (ABI 15)
+    OpTransportExtras extras;    // what it gave for the last call with a transport; all zero if it was not called for it
     uint32_t offline;
     uint32_t logCount;
     StubLogEvent log[OP_STUB_LOG];

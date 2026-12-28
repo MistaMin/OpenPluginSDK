@@ -96,6 +96,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `DISTRHO_PLUGIN_WANT_MIDI_INPUT`, `DISTRHO_PLUGIN_WANT_MIDI_OUTPUT` | `note_ports() -> NotePorts { input, output }` | An effect that reads no MIDI returns both `false` |
 | The `MidiEvent` array passed to `run`, each with a `frame` | `note_on(offset, note, velocity)`, `note_off(offset, note)`, `midi(offset, [u8; 3])` | The entries split the block at each event, so there is no array to walk. A note-on with velocity 0 arrives as a note-on |
 | `writeMidiEvent` | `pull_midi() -> Option<(u32, [u8; 3])>` | The entry drains it after each block |
+| A `MidiEvent` with `dataExt` (more than four bytes) | `midi_long(offset, &[u8])` in, `pull_midi_long()` out | A whole SysEx, `F0` to `F7`, of at most 8192 bytes; a longer one is dropped whole ([FORMATS.md](../FORMATS.md#long-midi)) |
 | `MidiEvent::dataExt` for long messages | Not available | Messages of up to three bytes |
 
 ### Threading
@@ -317,7 +318,6 @@ What moved where:
 - **A parameter bound to a MIDI CC in the descriptor** (`midiCC`). Read the CC in `Plugin::midi` and map it yourself.
 - **A parameter change requested by the plugin** (`requestParameterValueChange`). Only the host and the editor change parameters.
 - **Notes sent from the UI** (`sendNote`).
-- **Long MIDI messages.** MIDI reaches the plugin as messages of up to three bytes.
 - **OpenGL, Cairo or NanoVG drawing.** The editor contract is a frame of pixels; drawing code is rewritten against `openplugin::dri` or your own rasteriser.
 - **More than one output bus or sidechain in an Audio Unit or in AAX.** CLAP, LV2 and VST3 have them through `Plugin::bus_list` ([Several buses](../SURROUND.md#several-buses)); the Audio Unit and AAX shells refuse a plugin whose list has a further bus.
 - **Keeping the old plugin's saved state outside CLAP and LV2.** The identity itself carries over: the CLAP id, the LV2 URI, the VST3 class ids and the parameter ids are pinned in the plugin (see [Identity pinning](../PORTING.md#identity-pinning)). The VST3, Audio Unit and AAX shells still accept only state they wrote themselves, so state saved by the old plugin reaches `load_state` only through CLAP; that part is open.
