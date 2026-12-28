@@ -53,3 +53,17 @@ uint32_t op_shell_load_foreign_state(void*, uint32_t, const uint8_t*, uint32_t) 
 uint32_t op_shell_foreign_kinds(void) { return 0; }
 }
 #endif
+
+// ABI 14: a stand-in with no factory presets lists none and refuses to apply one.
+// A stand-in with presets defines OP_STUB_OWN_PRESETS and these four itself.
+#ifndef OP_STUB_OWN_PRESETS
+extern "C" {
+uint32_t op_shell_preset_count(void) { return 0; }
+size_t op_shell_preset_name(uint32_t, char* buf, size_t cap) {
+    if (buf && cap > 0) buf[0] = '\0';
+    return 0;
+}
+uint32_t op_shell_apply_preset(void*, uint32_t) { return 0; }
+int32_t op_shell_preset_index(const void*) { return -1; }
+}
+#endif

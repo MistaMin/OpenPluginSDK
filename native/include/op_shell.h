@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 enum {
-    OP_SHELL_ABI = 13,
+    OP_SHELL_ABI = 14,
     OP_PARAM_LOG = 1,
     OP_PARAM_DISCRETE = 2,
     OP_PARAM_AUTOMATABLE = 4,
@@ -104,10 +104,14 @@ uint32_t op_shell_foreign_kinds(void);
 // Versioning: OP_SHELL_ABI is the version of this header. op_shell_abi_version()
 // is the version of the library. A version only ever adds functions, enum
 // values and struct fields at the end; nothing is removed or changed. A shell
-// compiled against OP_SHELL_ABI = N works with a library of version >= N and
-// must refuse one below N. A change that cannot be additive gets new symbol
-// names instead. Channel order on every bus is the SDK's canonical order (the
-// CLAP surround ids); the shell reorders from the host's order.
+// compiled against OP_SHELL_ABI = N works with a library of version >= N. A shell
+// may also accept libraries below N down to the oldest ABI whose functions it
+// calls unconditionally (its floor), calling each newer function only after
+// checking op_shell_abi_version() >= the ABI that added it; the VST3 and Audio
+// Unit shells have floor 13 and gate ABI 14's preset calls on >= 14. A shell must
+// refuse a library below its floor. A change that cannot be additive gets new
+// symbol names instead. Channel order on every bus is the SDK's canonical order
+// (the CLAP surround ids); the shell reorders from the host's order.
 uint32_t op_shell_abi_version(void);
 
 enum {
@@ -595,6 +599,36 @@ void* op_shell_create_unprepared(double sample_rate, uint32_t max_block, uint32_
 // that panicked, or a state call on another thread that did not end within 2 seconds.
 uint32_t op_shell_prepare(void* instance);
 // ---- end of ABI 13 ----------------------------------------------------------
+
+// ---- ABI 14: factory presets ------------------------------------------------
+// The plugin's factory presets (Plugin::preset_count, preset_name, preset_values).
+// A plugin with no presets answers op_shell_preset_count() == 0 and shows no list.
+// Indexes in the list are 0 .. op_shell_preset_count()-1. A preset whose values
+// are None (missing) is not listed; choosing a preset whose value count differs
+// from the parameter count is refused.
+// Number of factory presets. No instance; message thread (it builds a plugin to
+// ask it on the first call; does not allocate after that).
+uint32_t op_shell_preset_count(void);
+// Preset name as UTF-8 plus a NUL, with the length rules of op_shell_param_group:
+// returns the whole byte length, a cut falls on a UTF-8 boundary, `buf` NULL with
+// `cap` 0 asks for the length, an unknown index returns 0 and writes an empty
+// string. No instance; message thread (it builds a plugin to ask it on the first call).
+size_t op_shell_preset_name(uint32_t index, char* buf, size_t cap);
+// Sets every parameter to preset `index`'s plain values, as HostSession::apply_preset
+// does: a NaN value becomes the parameter's default, out-of-range values are
+// clamped to the range and steps. Message thread, safe while audio runs: it only
+// writes the parameter plane (no plugin gate, so no block is passed dry for it),
+// serialises preset writers on message threads (never the audio
+// thread) and stores inside a versioned window, so the audio thread never
+// locks or allocates and pulls the whole preset together. Returns 1, or 0 with nothing changed for a NULL instance or an
+// unknown index (negative values arrive as large uint32_t and are refused). Does
+// not add any field to the saved state: a session saves the parameter values as today.
+uint32_t op_shell_apply_preset(void* instance, uint32_t index);
+// The preset last applied with op_shell_apply_preset on this instance (as an int,
+// -1 when none has been), or -1 for a NULL instance. Storing a parameter afterwards
+// does not clear it. Any thread; never blocks, never allocates.
+int32_t op_shell_preset_index(const void* instance);
+// ---- end of ABI 14 ----------------------------------------------------------
 
 #if OP_HAS_TAIL
 // Optional, with -DOP_TAIL=ON: how long the output rings after the input

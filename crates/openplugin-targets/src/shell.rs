@@ -91,6 +91,11 @@ pub use openplugin_host::shell::{
     // ABI 13: an engine prepared once, with its state and values.
     create_unprepared,
     prepare,
+    // ABI 14: factory presets.
+    apply_preset,
+    preset_count,
+    preset_index,
+    preset_name,
     // ABI 12: the instance's session data.
     session_data_attach,
     session_data_compose,
@@ -1143,6 +1148,27 @@ macro_rules! export_shell {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn op_shell_prepare(instance: *mut ::std::ffi::c_void) -> u32 {
             unsafe { $crate::shell::prepare(instance as *mut $crate::shell::ShellInstance) }
+        }
+
+        // ABI 14: factory presets.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn op_shell_preset_count() -> u32 {
+            $crate::shell::preset_count::<$plugin>()
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_preset_name(index: u32, buf: *mut ::std::ffi::c_char, cap: usize) -> usize {
+            unsafe { $crate::shell::preset_name::<$plugin>(index, buf as *mut u8, cap) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_apply_preset(instance: *mut ::std::ffi::c_void, index: u32) -> u32 {
+            unsafe { $crate::shell::apply_preset(instance as *mut $crate::shell::ShellInstance, index) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_preset_index(instance: *const ::std::ffi::c_void) -> i32 {
+            unsafe { $crate::shell::preset_index(instance as *const $crate::shell::ShellInstance) }
         }
 
         #[unsafe(no_mangle)]

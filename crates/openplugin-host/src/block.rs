@@ -335,7 +335,7 @@ impl HostSession {
             };
             unsafe { read_span(src, start, &mut channel[..n]) };
         }
-        audio.cursor.pull(&self.plane, audio.inner.as_mut());
+        self.pull_plane(audio);
         {
             let Audio { inner, buffers, sidechain, .. } = &mut *audio;
             let side_arg = openplugin_core::Channels::new(sidechain);
@@ -534,7 +534,7 @@ impl HostSession {
                 return true;
             }
             audio.cursor.invalidate();
-            audio.cursor.pull(&self.plane, audio.inner.as_mut());
+            self.pull_plane(audio);
             self.latency.store(audio.inner.latency() as u32, Ordering::Release);
             self.declared_max_latency.store(crate::declared_max(audio.inner.as_ref()), Ordering::Release);
             true
