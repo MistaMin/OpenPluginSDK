@@ -1,0 +1,19 @@
+[package]
+name = "example-foreign-state"
+description = "The worked echo of docs/porting/juce.md as a crate: a port that lists every foreign state kind and opens the old plugin's VST3, Audio Unit and AAX states"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# staticlib: the VST3, Audio Unit and AAX foreign state proofs in native/ link it in place of the
+# example (native/CMakeLists.txt finds libexample_foreign_state.a next to OP_RUST_LIB, or takes
+# -DOP_FOREIGN_LIB).
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+openplugin = { workspace = true }
+
+[dev-dependencies]
+openplugin-testing = { workspace = true }

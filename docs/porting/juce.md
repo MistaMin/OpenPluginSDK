@@ -127,7 +127,7 @@ The port names the first parameter `time` and declares it in milliseconds, which
 
 ```rust
 use openplugin::core::foreign_state::import::{import, ImportedState, ParamMap, StateFormat};
-use openplugin::core::foreign_state::{xml, ErrorKind, ForeignError};
+use openplugin::core::foreign_state::{plist, xml, ErrorKind, ForeignError, ForeignStateKind};
 use openplugin::dsp::{Glide, Interpolation, ModDelay};
 use openplugin::prelude::*;
 use openplugin_testing::{conformance, Options};
@@ -183,6 +183,25 @@ fn old_params() -> ParamMap {
     map.map("feedback", "feedback");
     map.map("mix", "mix");
     map
+}
+
+/// The values of an old state, all three or none: `None` when the bytes are not an old state,
+/// `Some(None)` when they are one that is damaged. Nothing is changed here.
+fn old_values(data: &[u8]) -> Option<Option<[f32; 3]>> {
+    let state = match import(&OLD_FORMATS, data)? {
+        Ok(state) => state,
+        // Recognised but damaged: refuse it, do not guess.
+        Err(_) => return Some(None),
+    };
+    let applied = old_params().apply(&PARAMS, &state);
+    let mut values = [None; 3];
+    for (index, value) in applied.values {
+        values[index] = Some(value);
+    }
+    Some(match values {
+        [Some(time), Some(feedback), Some(mix)] if applied.unmapped.is_empty() => Some([time, feedback, mix]),
+        _ => None,
+    })
 }
 
 // ---- The port's own state ---------------------------------------------------
@@ -252,9 +271,12 @@ impl PortedEcho {
         self.tail = (self.delay_samples() * repeats).ceil() as usize;
     }
 
-    fn apply(&mut self, values: [f32; 3]) {
-        self.values = values;
-        self.update();
+    fn apply(&mut self, values: Option<[f32; 3]>) -> bool {
+        if let Some(values) = values {
+            self.values = values;
+            self.update();
+        }
+        values.is_some()
     }
 }
 
@@ -329,27 +351,29 @@ impl Plugin for PortedEcho {
     // `setStateInformation`: the old format if it is one, else the port's own.
     // Everything is decoded and checked before anything changes.
     fn load_state(&mut self, data: &[u8]) -> bool {
-        let values = match import(&OLD_FORMATS, data) {
-            Some(Ok(state)) => {
-                let applied = old_params().apply(&PARAMS, &state);
-                if !applied.unmapped.is_empty() || applied.values.len() != PARAMS.len() {
-                    return false;
-                }
-                let mut values = self.values;
-                for (index, value) in applied.values {
-                    values[index] = value;
-                }
-                values
+        let values = old_values(data).unwrap_or_else(|| decode_own(data));
+        self.apply(values)
+    }
+
+    // The VST3, Audio Unit and AAX shells keep state formats of their own and
+    // offer a state they did not write only for a kind listed here.
+    fn foreign_state_kinds(&self) -> &'static [ForeignStateKind] {
+        &[ForeignStateKind::Vst3Component, ForeignStateKind::Vst3Controller, ForeignStateKind::AuClassInfo, ForeignStateKind::AaxChunk]
+    }
+
+    // The old bytes out of the shell's container, then the same reader. The
+    // dictionary key and the chunk id are what the captures showed.
+    fn load_foreign_state(&mut self, kind: ForeignStateKind, data: &[u8]) -> bool {
+        let dictionary;
+        let old = match kind {
+            ForeignStateKind::Vst3Component | ForeignStateKind::Vst3Controller => Some(data),
+            ForeignStateKind::AaxChunk => data.strip_prefix(b"juce"),
+            ForeignStateKind::AuClassInfo => {
+                dictionary = plist::parse(data).ok();
+                dictionary.as_ref().and_then(|d| d.get("jucePluginState")).and_then(|v| v.as_data())
             }
-            // Recognised but damaged: refuse it, do not guess.
-            Some(Err(_)) => return false,
-            None => match decode_own(data) {
-                Some(values) => values,
-                None => return false,
-            },
         };
-        self.apply(values);
-        true
+        self.apply(old.and_then(old_values).flatten())
     }
 }
 
@@ -385,6 +409,11 @@ fn main() {
     assert!(plugin.load_state(&old));
     assert_eq!(plugin.values, [250.0, 60.0, 45.0]);
 
+    // The same state as the AAX shell offers it: the old chunk's id in front.
+    let mut plugin = PortedEcho::default();
+    assert!(plugin.load_foreign_state(ForeignStateKind::AaxChunk, &[b"juce".as_slice(), &old].concat()));
+    assert_eq!(plugin.values, [250.0, 60.0, 45.0]);
+
     // The port's own format round-trips.
     let saved = plugin.save_state().unwrap();
     let mut fresh = PortedEcho::default();
@@ -409,6 +438,7 @@ What moved where:
 - `getTailLengthSeconds` became `tail`, computed when a parameter changes, because the entries read it once per block on the audio thread.
 - `setStateInformation` became `load_state` with the import pattern: detect by looking at the front of the bytes, decode into the old ids and values, map them to the port's ids and units, and only then change the plugin. A state that is recognised but damaged is refused.
 - The port saves a chunk of its own, with the parameter values in it. A plugin that saves no chunk has its parameters stored by the SDK and is never handed foreign bytes.
+- A CLAP host hands `load_state` the old bytes. The VST3, Audio Unit and AAX shells store formats of their own, so the port lists the containers it reads in `foreign_state_kinds` and takes the old bytes out of each in `load_foreign_state` ([PORTING.md](../PORTING.md#foreign-state-through-the-shells)). This echo is the crate `examples/foreign_state`; the proofs in `native/` load its old state through the built VST3, Audio Unit and AAX shells.
 
 Keep the captured blobs in the port's repository and load each one in a test, comparing every parameter with the values the capture recorded. `crates/openplugin-port/tests/state_import.rs` is that test for the SDK's own example.
 

@@ -2614,6 +2614,17 @@ public:
             return kResultOk;
         }
         if (!(foreignKinds_ & (1u << (OP_FOREIGN_VST3_CONTROLLER - 1)))) return kResultOk;
+        // A scratch plugin reads it first, as in setComponentState: its values are the controller's,
+        // and a state the plugin refuses fails here and changes nothing on either half.
+        std::vector<double> foreign(count_);
+        bool taken = false;
+        if (void* scratch = op_shell_create_unprepared(48000.0, 512, 2)) {
+            taken = op_shell_load_foreign_state(scratch, OP_FOREIGN_VST3_CONTROLLER, raw.data(), static_cast<uint32_t>(raw.size())) != 0;
+            for (uint32_t i = 0; taken && i < count_; ++i) foreign[i] = static_cast<double>(op_shell_get_normalized(scratch, i));
+            op_shell_destroy(scratch);
+        }
+        if (!taken) return kResultFalse;
+        applyValuesOnController(foreign.data(), -1);
         if (IPtr<IMessage> message = owned(allocateMessage())) {
             message->setMessageID(kForeignMessage);
             message->getAttributes()->setInt("kind", OP_FOREIGN_VST3_CONTROLLER);

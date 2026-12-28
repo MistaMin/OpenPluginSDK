@@ -482,7 +482,7 @@ jobs:
       # the per-note expression proof Expression Synth, found next to it.
       - name: Build the example, Role Tags, Expression Synth and Session Data as static libraries
         working-directory: OpenPluginSDK
-        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-session-data
+        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-session-data -p example-foreign-state
       - name: Configure the VST3 shell
         working-directory: OpenPluginSDK
         run: |
@@ -735,7 +735,7 @@ jobs:
       # (examples/pinned/builds).
       - name: Build the example, Role Tags, Expression Synth, Pinned and Session Data as static libraries
         working-directory: OpenPluginSDK
-        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-pinned-a -p example-pinned-b -p example-pinned-plain-a -p example-pinned-plain-b -p example-session-data
+        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-pinned-a -p example-pinned-b -p example-pinned-plain-a -p example-pinned-plain-b -p example-session-data -p example-foreign-state
       # Only the VST3 shell: no Audio Unit or AAX SDK, no editor.
       - name: Configure the VST3 shell
         working-directory: OpenPluginSDK
@@ -781,7 +781,7 @@ jobs:
       # links the four builds of Pinned (examples/pinned/builds).
       - name: Build the example plugin, Role Tags, Expression Synth, Pinned and Session Data as static libraries
         working-directory: OpenPluginSDK
-        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-pinned-a -p example-pinned-b -p example-pinned-plain-a -p example-pinned-plain-b -p example-session-data
+        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-pinned-a -p example-pinned-b -p example-pinned-plain-a -p example-pinned-plain-b -p example-session-data -p example-foreign-state
       - name: Configure the Audio Unit shell only
         working-directory: OpenPluginSDK
         run: >
