@@ -184,6 +184,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-binaural"
+version = "1.0.0-beta.2"
+dependencies = [
+ "openplugin",
+ "openplugin-binaural",
+ "openplugin-testing",
+]
+
+[[package]]
 name = "example-compressor"
 version = "1.0.0-beta.2"
 dependencies = [
@@ -503,6 +512,14 @@ dependencies = [
  "openplugin-host",
  "openplugin-targets",
  "openplugin-testing",
+]
+
+[[package]]
+name = "openplugin-binaural"
+version = "1.0.0-beta.2"
+dependencies = [
+ "openplugin-core",
+ "openplugin-dsp",
 ]
 
 [[package]]

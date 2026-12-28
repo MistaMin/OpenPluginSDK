@@ -24,6 +24,7 @@ const ALL_CRATES: &[&str] = &[
     "openplugin-host",
     "openplugin-standalone",
     "openplugin-device",
+    "openplugin-binaural",
     "openplugin-testing",
     "openplugin-port",
 ];
@@ -239,6 +240,15 @@ const PAGES: &[PageSpec] = &[
         page: "device",
         crate_dir: "openplugin-device",
         summary: "Audio devices, MIDI inputs",
+        include_root: true,
+        modules: &[],
+        include_all_pub_mods: false,
+        extract_macro_exports: false,
+    },
+    PageSpec {
+        page: "binaural",
+        crate_dir: "openplugin-binaural",
+        summary: "Binaural speaker layouts to headphones",
         include_root: true,
         modules: &[],
         include_all_pub_mods: false,

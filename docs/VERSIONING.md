@@ -1,6 +1,6 @@
 # Versioning and breaking changes
 
-This is the policy for what a version number of OpenPluginSDK promises. It covers the nine publishable crates (`openplugin`, `openplugin-core`, `openplugin-dsp`, `openplugin-dri`, `openplugin-targets`, `openplugin-host`, `openplugin-standalone`, `openplugin-device`, `openplugin-testing`), which share one version. Releases are recorded in [../CHANGELOG.md](../CHANGELOG.md). What the 1.0 freeze covers is in [The frozen surface](#the-frozen-surface) below; the review that led to it, item by item, is [archive/API_REVIEW.md](archive/API_REVIEW.md).
+This is the policy for what a version number of OpenPluginSDK promises. It covers the ten publishable crates (`openplugin`, `openplugin-core`, `openplugin-dsp`, `openplugin-dri`, `openplugin-targets`, `openplugin-host`, `openplugin-standalone`, `openplugin-device`, `openplugin-binaural`, `openplugin-testing`), which share one version. Releases are recorded in [../CHANGELOG.md](../CHANGELOG.md). What the 1.0 freeze covers is in [The frozen surface](#the-frozen-surface) below; the review that led to it, item by item, is [archive/API_REVIEW.md](archive/API_REVIEW.md).
 
 ## Semantic versioning
 
@@ -106,7 +106,7 @@ This is what the public Rust API of section 1 is, from 1.0. It was fixed by appl
 
 **In the surface:**
 
-- Every public item of the seven crates that rustdoc shows: an item that is not `#[doc(hidden)]`, in a module that is not `#[doc(hidden)]`, with the crate's default features.
+- Every public item of these crates that rustdoc shows: an item that is not `#[doc(hidden)]`, in a module that is not `#[doc(hidden)]`, with the crate's default features.
 - Both paths to an item that has two: its module (`openplugin_core::layout::IoConfig`) and the crate root (`openplugin_core::IoConfig`). The root path is the documented one. Items do not move.
 - The facade: `openplugin::core`, `dsp`, `dri`, `targets`, `host`, with the feature `testing` also `testing`, and `openplugin::prelude`, which holds twenty-three names (`Category`, `Channels`, `ChannelsMut`, `Editor`, `EditorFactory`, `EditorHost`, `EditorState`, `Frame`, `HostSpace`, `IoConfig`, `MeterFrame`, `NotePorts`, `ParamFlags`, `ParamInfo`, `Plugin`, `PluginInfo`, `SessionData`, `Skew`, `SpeakerLayout`, `Tail`, `Taper`, `Transport`, `Unit`) and the macros `export_clap!`, `export_lv2!` and `export_shell!`. A name may be added to the prelude in a minor release; none is removed.
 - The three export macros and their two argument forms (`export_clap!(P)` and `export_clap!(P, editor = make_editor)`, the same for the other two).
@@ -118,7 +118,7 @@ This is what the public Rust API of section 1 is, from 1.0. It was fixed by appl
 - Structs: `PluginInfo` (built with `PluginInfo::new` and `with_*`), `ParamInfo` (`ParamInfo::new` and `with_*`), `Transport` and `TrackInfo` (from `default()`; `Transport` gained `loop_range`, `timecode`, `host_time_ns` and `edit_origin` this way), `FrameRate` (`FrameRate::new`), `MeterFrame` (from `MeterFrame::SILENT`), `Frame` (`Frame::new`), `openplugin_dsp::MeterReadings`, `openplugin_dsp::UpwardCurve` (`UpwardCurve::new`), and in `openplugin_dri::check` `GuiReport` and `Finding`.
 - Enums in `openplugin-core`: `Category`, `Unit`, `Taper`, `GroupError`, `Gesture`, `Key`, `AccessRole`, `AccessAction`, `ParamMenuAction`, `SpeakerLayout`, `PortKind`, `Tail`, `Expression`, `midi::Message`, `MidiError`, `MpeEvent`, `PinError`, `PinFormat`, `PresetError`, and in `foreign_state` `ErrorKind`, `ForeignId`, `ValueKind`, `plist::Value` and `xml::Node`.
 - Every public enum of `openplugin-dsp`.
-- In `openplugin-dri`: `DrawCmd`, `MeterStyle`, `ControlKind`, `DoubleClick`, `DesignEditorError`, `IssueKind`, `Look`, `check::FindingKind`. In `openplugin-testing`: `Check`, `Status`, `bench::Verdict`.
+- In `openplugin-dri`: `DrawCmd`, `MeterStyle`, `ControlKind`, `DoubleClick`, `DesignEditorError`, `IssueKind`, `Look`, `check::FindingKind`. In `openplugin-testing`: `Check`, `Status`, `bench::Verdict`. In `openplugin-binaural`: `Head`, `Error`.
 
 Every other public struct and enum is complete as it is, and adding a field or a variant to one is a major change.
 

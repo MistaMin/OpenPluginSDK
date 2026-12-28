@@ -7,10 +7,12 @@ members = [
     "crates/openplugin-host",
     "crates/openplugin-standalone",
     "crates/openplugin-device",
+    "crates/openplugin-binaural",
     "crates/openplugin-testing",
     "crates/openplugin",
     "crates/openplugin-port",
     "examples/gain",
+    "examples/binaural",
     "examples/console_eq",
     "examples/compressor",
     "examples/editor",
@@ -55,6 +57,7 @@ openplugin-dri = { path = "crates/openplugin-dri", version = "1.0.0-beta.2" }
 openplugin-targets = { path = "crates/openplugin-targets", version = "1.0.0-beta.2" }
 openplugin-host = { path = "crates/openplugin-host", version = "1.0.0-beta.2" }
 openplugin-testing = { path = "crates/openplugin-testing", version = "1.0.0-beta.2" }
+openplugin-binaural = { path = "crates/openplugin-binaural", version = "1.0.0-beta.2" }
 openplugin = { path = "crates/openplugin", version = "1.0.0-beta.2" }
 # GoodLookin DRI lives in the tree (git subtree of MistaMin/GoodLookinDri) and
 # keeps its own workspace, so it is excluded from this one.

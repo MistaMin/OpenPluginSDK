@@ -66,6 +66,10 @@ Limits: the link lags by one chunk, so a transient on one pair reaches the other
 
 A fold layout is surround in, stereo out (`IoConfig { input: Surround51, output: Stereo, .. }`). Per block the adapter computes `stereo = Downmix(input)` (BS.775 by default; `fold_settings` changes the levels, and the LFE is dropped unless `lfe_db` is set), runs one inner engine on `stereo`, and writes the result to channels 0 and 1. The other channels are zeroed. So `out = inner(Downmix(in))`, with no added latency. The roles come from the layout, so every SDK layout with a speaker map folds.
 
+## Binaural
+
+`openplugin-binaural` renders any speaker layout from mono to 9.1.6 to stereo headphones: each speaker is filtered with the measured left- and right-ear response of its direction (SADIE II KU100 or KEMAR, 48 kHz, 256 taps; one leading sample cut, one gain per head) and summed. It is its own crate because the data is Apache-2.0 only; no other SDK crate depends on it, and a plugin that does not use it carries none of the data. `Binaural::new(layout, head, sample_rate)` allocates and prepares both heads; `process`, `set_head` (20 ms crossfade), `set_lfe_db` (20 ms glide) and `reset` allocate nothing. No buffering latency is added, but the measured responses hold the sound back by about 2 ms (energy centre of FC near sample 107 at 48 kHz), which the plugin does not report to the host; other sample rates resample the responses with `SincKernel`. The LFE is silent by default (BS.775 and A/52 drop it) until `set_lfe_db` sends it unfiltered and equally to both ears, delayed by 76 samples at 48 kHz to match the measured low-frequency group delay. `examples/binaural` is the plugin: all speaker layouts in, stereo out, head and LFE level parameters.
+
 ## Several buses
 
 A plugin has one main input and one main output, described by `IoConfig`, and by default at most one sidechain. A plugin that needs more (a drum instrument with an output per drum, a dynamics plugin with two keys) returns a `BusList` from `Plugin::bus_list`:

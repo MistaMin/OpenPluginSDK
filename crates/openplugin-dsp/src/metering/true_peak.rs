@@ -79,6 +79,7 @@ fn tap_major(phases: usize, taps: usize, beta: f64) -> [[f32; MAX_PHASES]; MAX_T
 
 /// The taps of [`TruePeak::new`], for the limiter's detector
 /// (`intersample`): `[p][k]` multiplies `x[n - k]`, 12 taps a phase.
+#[cfg(feature = "dynamics")]
 pub(crate) fn standard_taps() -> [[f32; MAX_TAPS]; MAX_PHASES] {
     design(4, STANDARD_TAPS, STANDARD_BETA)
 }

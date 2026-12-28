@@ -32,16 +32,17 @@ Each crate must be on the registry, and visible in the index, before the next on
 | 4 | `openplugin-device`  | none                                                   | not run yet                                                |
 | 5 | `openplugin-dri`     | core, `goodlookindri`, `goodlookindri-shell`           | blocked: GoodLookin DRI and `openplugin-core` not published |
 | 6 | `openplugin-standalone` | core, host, device, dri                              | blocked: SDK crates above not published                    |
-| 7 | `openplugin-targets` | core, dsp, dri, host                                   | blocked: SDK crates above not published                    |
-| 8 | `openplugin`         | core, dsp, dri, targets, host                          | blocked: SDK crates above not published                    |
+| 7 | `openplugin-binaural` | core, dsp                                             | blocked: `openplugin-core` is not on crates.io yet         |
+| 8 | `openplugin-targets` | core, dsp, dri, host                                   | blocked: SDK crates above not published                    |
+| 9 | `openplugin`         | core, dsp, dri, targets, host                          | blocked: SDK crates above not published                    |
 
-`dsp` and `host` do not depend on each other and can swap places. `targets` depends on `dsp` (the ARA shells resample with its kernel), so `dsp` must be published before `targets`.
+`dsp` and `host` do not depend on each other and can swap places. `targets` depends on `dsp` (the ARA shells resample with its kernel), so `dsp` must be published before `targets`. `openplugin-binaural` depends on core and dsp, is not a dependency of any other SDK crate, and has the different licence `(MIT OR Apache-2.0) AND Apache-2.0` for its Apache-2.0 SADIE II data (`NOTICE` and `data/LICENSE` travel with it).
 
-Every blocker above is an unpublished dependency. Metadata, package contents and package size were checked and need nothing more: each package holds `Cargo.toml`, `README.md`, `src/` and, where present, `tests/` (6 to 38 files).
+Every blocker above is an unpublished dependency. Metadata, package contents and package size were checked and need nothing more: each package holds `Cargo.toml`, `README.md`, `src/` and, where present, `tests/` (6 to 38 files). `openplugin-binaural` also holds `NOTICE`, `data/` and its example.
 
 ## What each crate carries
 
-All eight crates inherit `version`, `edition`, `rust-version`, `license`, `repository`, `homepage`, `authors`, `keywords` and `categories` from the workspace, and set `description`, `documentation` (docs.rs) and `readme` (`crates/<name>/README.md`). Examples are `publish = false`.
+All nine crates inherit `version`, `edition`, `rust-version`, `repository`, `homepage`, `authors`, `keywords` and `categories` from the workspace, and set `description`, `documentation` (docs.rs) and `readme` (`crates/<name>/README.md`). All but `openplugin-binaural`, which sets its own, inherit `license` too. Examples are `publish = false`.
 
 Before publishing, copy both licence texts (`LICENSE-MIT`, `LICENSE-APACHE`) from the repository root into the folder of each crate, and `NOTICE` into those of `openplugin-core` and `openplugin-dsp`, which hold the code it names. crates.io takes a package without them because `license` is set, but `openplugin-port licenses` ([BUILD.md](BUILD.md#licences)) then fails for every plugin that takes the SDK from crates.io.
 
@@ -74,6 +75,7 @@ cargo publish -p openplugin-core
 cargo publish -p openplugin-dsp
 cargo publish -p openplugin-host
 cargo publish -p openplugin-device
+cargo publish -p openplugin-binaural
 cargo publish -p openplugin-dri
 cargo publish -p openplugin-standalone
 cargo publish -p openplugin-targets
