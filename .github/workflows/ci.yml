@@ -158,7 +158,7 @@ jobs:
         run: >
           cargo test --locked
           -p openplugin-core -p openplugin-dsp -p openplugin-dri
-          -p openplugin-targets -p openplugin-host -p openplugin-standalone -p openplugin-port
+          -p openplugin-targets -p openplugin-host -p openplugin-standalone -p openplugin-binaural -p openplugin-port
           -p openplugin-testing -p openplugin
           -p example-porting-guides
       # GoodLookin DRI (crates/goodlookindri, a git subtree) keeps its own

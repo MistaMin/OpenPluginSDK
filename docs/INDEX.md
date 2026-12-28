@@ -1,10 +1,10 @@
 # OpenPluginSDK Documentation Index
 
-Start here. Open only the 1–2 module or recipe pages relevant to your task; open `.rs` source files only if the docs do not answer your question.
+Open only the 1–2 pages for your task; open `.rs` only if the docs do not answer.
 
 ## Layer model
 
-`openplugin` re-exports `openplugin-core`, `openplugin-dsp`, `openplugin-dri`, `openplugin-host`, `openplugin-targets`, and optional `openplugin-testing`. `openplugin-standalone` is the audio engine and stand-in. `openplugin-port` is the porting CLI.
+`openplugin` re-exports `openplugin-core`, `openplugin-dsp`, `openplugin-dri`, `openplugin-host`, `openplugin-targets`, and `openplugin-testing`. `openplugin-standalone` is the engine. `openplugin-binaural` renders speaker layouts to headphones. `openplugin-port` is the porting CLI.
 
 ## `openplugin::prelude::*`
 
@@ -19,15 +19,15 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 | Create a new plugin | [recipes/new-plugin.md](recipes/new-plugin.md), [modules/core-plugin.md](modules/core-plugin.md), [modules/targets.md](modules/targets.md) |
 | Add a GUI | [recipes/add-editor.md](recipes/add-editor.md) (nothing else) |
 | Draw a GUI by hand | [recipes/custom-editor.md](recipes/custom-editor.md), [modules/dri.md](modules/dri.md), [modules/dri-scene.md](modules/dri-scene.md) |
-| Build EQ / filter / dynamics DSP | [recipes/dsp-eq-comp.md](recipes/dsp-eq-comp.md), [modules/dsp-filters.md](modules/dsp-filters.md), [modules/dsp-dynamics.md](modules/dsp-dynamics.md) |
-| Add state, presets, or identity pins | [recipes/state-and-presets.md](recipes/state-and-presets.md), [modules/core-plugin.md](modules/core-plugin.md) |
-| Add MIDI, MPE, or polyphonic synth | [recipes/midi-and-mpe.md](recipes/midi-and-mpe.md), [modules/core-rt-midi.md](modules/core-rt-midi.md), [modules/dsp-synth.md](modules/dsp-synth.md) |
-| Run conformance, benches, or builds | [recipes/conformance-and-build.md](recipes/conformance-and-build.md), [modules/testing.md](modules/testing.md) |
+| Build EQ / filter / dynamics | [recipes/dsp-eq-comp.md](recipes/dsp-eq-comp.md), [modules/dsp-filters.md](modules/dsp-filters.md), [modules/dsp-dynamics.md](modules/dsp-dynamics.md) |
+| Add state, presets, identity pins | [recipes/state-and-presets.md](recipes/state-and-presets.md), [modules/core-plugin.md](modules/core-plugin.md) |
+| Add MIDI, MPE, or synth | [recipes/midi-and-mpe.md](recipes/midi-and-mpe.md), [modules/core-rt-midi.md](modules/core-rt-midi.md), [modules/dsp-synth.md](modules/dsp-synth.md) |
+| Run conformance or builds | [recipes/conformance-and-build.md](recipes/conformance-and-build.md), [modules/testing.md](modules/testing.md) |
 | Work on metering / loudness / scope | [modules/dsp-metering.md](modules/dsp-metering.md) |
-| Work on delays, reverb, or convolution | [modules/dsp-time-reverb.md](modules/dsp-time-reverb.md) |
-| Work on STFT, spectral, or pitch detect | [modules/dsp-spectral.md](modules/dsp-spectral.md) |
-| Work on analog, WDF, physical, or neural DSP | [modules/dsp-analog-phys-neural.md](modules/dsp-analog-phys-neural.md) |
-| Embed/host a plugin in Rust | [modules/host.md](modules/host.md) |
+| Work on delays, reverb, convolution | [modules/dsp-time-reverb.md](modules/dsp-time-reverb.md) |
+| Work on STFT, spectral, pitch detect | [modules/dsp-spectral.md](modules/dsp-spectral.md) |
+| Work on analog, WDF, physical, neural DSP | [modules/dsp-analog-phys-neural.md](modules/dsp-analog-phys-neural.md) |
+| Embed/host a plugin | [modules/host.md](modules/host.md) |
 | Port an existing plugin | [modules/port.md](modules/port.md), [PORTING.md](PORTING.md) |
 
 ## Module reference
@@ -50,6 +50,7 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 | [targets](modules/targets.md) | export_clap!, export_lv2!, export_shell!, export_ara!, LV2 TTL generation | ~1047t |
 | [host](modules/host.md) | In-process HostSession, parameter plane, gated state, rendering | ~865t |
 | [standalone](modules/standalone.md) | Standalone Player, MIDI queue, stand-in | ~790t |
+| [binaural](modules/binaural.md) | Binaural speaker layouts to headphones | ~1196t |
 | [testing](modules/testing.md) | Conformance suite, allocation check, RNG, benchmarks | ~1741t |
 | [port](modules/port.md) | Plugin scanner, state capture, null-tester, and project scaffolder | ~1977t |
 | [dri-scene](modules/dri-scene.md) | Hand-curated GoodLookin DRI scene, controls, and text API | ~2205t |
