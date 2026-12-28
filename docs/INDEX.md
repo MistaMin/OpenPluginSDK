@@ -4,7 +4,7 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 
 ## Layer model
 
-`openplugin` re-exports `openplugin-core`, `openplugin-dsp`, `openplugin-dri`, `openplugin-host`, `openplugin-targets`, and optional `openplugin-testing`. `openplugin-standalone` is the audio engine and stand-in. `openplugin-port` is the porting CLI.
+`openplugin` re-exports `openplugin-core`, `openplugin-dsp`, `openplugin-dri`, `openplugin-host`, `openplugin-targets`, and optional `openplugin-testing`. `openplugin-standalone` is the audio engine and stand-in. `openplugin-device` opens audio devices and MIDI inputs. `openplugin-port` is the porting CLI.
 
 ## `openplugin::prelude::*`
 
@@ -50,6 +50,7 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 | [targets](modules/targets.md) | export_clap!, export_lv2!, export_shell!, export_ara!, LV2 TTL generation | ~1047t |
 | [host](modules/host.md) | In-process HostSession, parameter plane, gated state, rendering | ~865t |
 | [standalone](modules/standalone.md) | Standalone Player, MIDI queue, stand-in | ~790t |
+| [device](modules/device.md) | Audio devices, MIDI inputs | ~1108t |
 | [testing](modules/testing.md) | Conformance suite, allocation check, RNG, benchmarks | ~1741t |
 | [port](modules/port.md) | Plugin scanner, state capture, null-tester, and project scaffolder | ~1977t |
 | [dri-scene](modules/dri-scene.md) | Hand-curated GoodLookin DRI scene, controls, and text API | ~2205t |
@@ -57,9 +58,9 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 
 ## Deep dives (open on demand only)
 
-- Current plan: [ROADMAP.md](ROADMAP.md).
-- Architecture & contracts: [ARCHITECTURE.md](ARCHITECTURE.md), [VERSIONING.md](VERSIONING.md), [PLATFORMS.md](PLATFORMS.md), [STABILITY.md](STABILITY.md), [PERFORMANCE.md](PERFORMANCE.md)
-- Formats & native shells: [FORMATS.md](FORMATS.md), [FORMAT_PARITY.md](FORMAT_PARITY.md), [SHELL.md](SHELL.md), [ARA.md](ARA.md), [BUILD.md](BUILD.md), [PUBLISHING.md](PUBLISHING.md), [CPP_BRIDGE.md](CPP_BRIDGE.md)
-- Editor & DRI details: [EDITOR.md](EDITOR.md), [DRI_GUIDE.md](DRI_GUIDE.md), [EXPRESSION.md](EXPRESSION.md), [SURROUND.md](SURROUND.md)
-- DSP & tools: [DSP_COOKBOOK.md](DSP_COOKBOOK.md), [CONVOLVE.md](CONVOLVE.md), [FREEQ.md](FREEQ.md), [TESTING_PLUGINS.md](TESTING_PLUGINS.md), [HOST_TESTS.md](HOST_TESTS.md), [AAX_VALIDATOR.md](AAX_VALIDATOR.md)
-- Historical archive: [archive/API_REVIEW.md](archive/API_REVIEW.md), [archive/ROADMAP.md](archive/ROADMAP.md), [archive/ROADMAP_WINDOWS_LINUX.md](archive/ROADMAP_WINDOWS_LINUX.md), [archive/STATUS.md](archive/STATUS.md)
+- Current plan: [ROADMAP](ROADMAP.md)
+- Architecture & contracts: [ARCHITECTURE](ARCHITECTURE.md), [VERSIONING](VERSIONING.md), [PLATFORMS](PLATFORMS.md), [STABILITY](STABILITY.md), [PERFORMANCE](PERFORMANCE.md)
+- Formats & native shells: [FORMATS](FORMATS.md), [FORMAT_PARITY](FORMAT_PARITY.md), [SHELL](SHELL.md), [ARA](ARA.md), [BUILD](BUILD.md), [PUBLISHING](PUBLISHING.md), [CPP_BRIDGE](CPP_BRIDGE.md)
+- Editor & DRI details: [EDITOR](EDITOR.md), [DRI_GUIDE](DRI_GUIDE.md), [EXPRESSION](EXPRESSION.md), [SURROUND](SURROUND.md)
+- DSP & tools: [DSP_COOKBOOK](DSP_COOKBOOK.md), [CONVOLVE](CONVOLVE.md), [FREEQ](FREEQ.md), [TESTING_PLUGINS](TESTING_PLUGINS.md), [HOST_TESTS](HOST_TESTS.md), [AAX_VALIDATOR](AAX_VALIDATOR.md)
+- Archive: [API_REVIEW](archive/API_REVIEW.md), [ROADMAP](archive/ROADMAP.md), [ROADMAP_WINDOWS_LINUX](archive/ROADMAP_WINDOWS_LINUX.md), [STATUS](archive/STATUS.md)
