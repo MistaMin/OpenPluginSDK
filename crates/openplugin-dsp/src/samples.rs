@@ -1,4 +1,4 @@
-//! Reading WAV, RF64, AIFF and AIFF-C files into planar `f32` samples.
+//! Reading WAV, RF64, AIFF, AIFF-C and Opus files into planar `f32` samples.
 //!
 //! [`decode`] takes the whole file as bytes and returns the sample rate and
 //! one `Vec<f32>` per channel. The format is recognised from the bytes, not a
@@ -13,6 +13,11 @@
 //! - AIFF and AIFF-C: 8-bit signed, 16, 24 and 32-bit big-endian PCM (`NONE`,
 //!   `twos`), little-endian PCM (`sowt`), and 32/64-bit big-endian float
 //!   (`fl32`/`FL32`, `fl64`/`FL64`). The sample rate is an 80-bit float.
+//! - Opus in Ogg (RFC 6716, 8251 and 7845), always at 48 kHz: 1 to 8 channels
+//!   (mapping families 0 and 1) in the order of `SpeakerLayout`, with the
+//!   header's gain and exactly the number of frames that was encoded. Samples
+//!   may lie outside [-1, 1]. A frame without data (silence that the encoder
+//!   did not send) is filled in with noise that fades out.
 //!
 //! Integer samples use the full scale of [`crate::pcm`]: the half-open range
 //! [-1, 1), so `-32768` is `-1.0` for 16-bit PCM. Float samples that are not
@@ -28,25 +33,27 @@ use crate::pcm::{i16_to_f32, i24_to_f32, i32_to_f32};
 
 #[path = "samples/ogg.rs"]
 mod ogg;
+#[path = "samples/opus/mod.rs"]
+mod opus;
 
 /// Why [`decode`] refused a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SampleError {
-    /// The bytes are not a WAV, RF64, AIFF or AIFF-C file.
+    /// The bytes are not a WAV, RF64, AIFF, AIFF-C or Opus file.
     UnknownFormat,
     /// The header chunk or the sound data runs past the end of the bytes given.
     Truncated,
     /// The file is well formed but uses a codec this reader does not decode.
     UnsupportedCodec,
-    /// The header is malformed or inconsistent with the format.
+    /// The header, or a page or packet of an Ogg file, is malformed or inconsistent with the format.
     DamagedHeader,
 }
 
 impl std::fmt::Display for SampleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::UnknownFormat => "not a WAV, RF64, AIFF or AIFF-C file",
+            Self::UnknownFormat => "not a WAV, RF64, AIFF, AIFF-C or Opus file",
             Self::Truncated => "audio file is truncated",
             Self::UnsupportedCodec => "unsupported audio codec",
             Self::DamagedHeader => "damaged audio file header",
@@ -65,13 +72,14 @@ pub struct Samples {
     pub channels: Vec<Vec<f32>>,
 }
 
-/// Decodes WAV, RF64, AIFF or AIFF-C bytes into planar `f32` channels.
+/// Decodes WAV, RF64, AIFF, AIFF-C or Opus bytes into planar `f32` channels.
 ///
 /// The format is recognised from the bytes, not a file name. A file whose
 /// header chunk or sound data is cut off, and a damaged header, are errors;
 /// bytes after the header chunk and sound data have been read completely are
-/// ignored. Memory is allocated only in proportion to the audio bytes present:
-/// call off the audio thread.
+/// ignored. Memory is allocated only in proportion to the audio bytes present,
+/// never for a length that a header claims. A packed format grows: each Opus
+/// packet, of 2 bytes or more, holds up to 120 ms. Call off the audio thread.
 ///
 /// # Example
 ///

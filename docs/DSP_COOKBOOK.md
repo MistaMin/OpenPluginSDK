@@ -587,7 +587,7 @@ tan(w_k / 2) = tan(pi f / fs) * tan((2k + 1) pi / (2N))      for 2k + 1 < N
 
 ## Samples
 
-`openplugin_dsp::samples` turns the bytes of a WAV, RF64, AIFF or AIFF-C file into the file's sample rate and one planar `f32` buffer per channel. It does no file access, recognises the format from the bytes, and allocates in proportion to the audio bytes present, so read and decode off the audio thread.
+`openplugin_dsp::samples` turns the bytes of a WAV, RF64, AIFF, AIFF-C or Opus file into the file's sample rate and one planar `f32` buffer per channel. It does no file access, recognises the format from the bytes, and allocates in proportion to the audio bytes present (an Opus packet of 2 bytes or more holds up to 120 ms), so read and decode off the audio thread.
 
 ```rust
 use openplugin_dsp::samples::{decode, SampleError};
@@ -608,11 +608,12 @@ Supported formats:
 
 - WAV: PCM 8-bit unsigned, 16, 24 and 32-bit integer, 32 and 64-bit IEEE float, plain and `WAVE_FORMAT_EXTENSIBLE` (the whole SubFormat GUID and `cbSize` are checked; PCM valid bits from 1 to the container width, or 0, decode as the container, while nonzero float valid bits must equal the container), plus RF64 with a `ds64` chunk. Chunks may appear in any order, unknown chunks are skipped, and odd chunk sizes are padded.
 - AIFF and AIFF-C: 8-bit signed, 16, 24 and 32-bit big-endian PCM (`NONE`, `twos`), little-endian PCM (`sowt`), and 32/64-bit big-endian float (`fl32`/`FL32`, `fl64`/`FL64`). The 80-bit sample rate keeps its fraction in `f64`.
+- Opus in Ogg (RFC 6716 with RFC 8251, and RFC 7845): SILK, CELT and hybrid at every bandwidth and frame size, always at 48 kHz, with exactly the number of frames that was encoded and the header's output gain. 1 to 8 channels come in `SpeakerLayout` order ([SURROUND.md](SURROUND.md)). Samples may lie outside [-1, 1]. Other channel mapping families (ambisonics, unnamed channels) and chained files are `UnsupportedCodec`. Frames that the encoder left empty are filled in with fading noise; there is no concealment for lost packets.
 - Every channel count from 1 is returned in order.
 
 Integer samples follow the full scale of `pcm` (the half-open range [-1, 1), so `-32768` is `-1.0` for 16-bit PCM). Non-finite float samples read as `0.0`; a finite 64-bit sample beyond the `f32` range saturates to the largest finite `f32`.
 
-Errors are `SampleError`: `UnknownFormat`, `Truncated`, `UnsupportedCodec` or `DamagedHeader`. A file whose header chunk (`fmt ` or `COMM`) or sound data is cut off is refused, including a data or SSND chunk that claims more bytes than are present, a partial last frame, or AIFF sound data shorter or longer than the frame count in `COMM`; stray bytes or a cut-off chunk after the header and sound data have been read are ignored. A zero channel count, zero or non-finite rate, a block size or align that does not fit the format, more valid bits than the container, nonzero float valid bits other than the container's, and a missing header or data chunk are refused as well.
+Errors are `SampleError`: `UnknownFormat`, `Truncated`, `UnsupportedCodec` or `DamagedHeader`. A file whose header chunk (`fmt ` or `COMM`) or sound data is cut off is refused, including a data or SSND chunk that claims more bytes than are present, a partial last frame, or AIFF sound data shorter or longer than the frame count in `COMM`; stray bytes or a cut-off chunk after the header and sound data have been read are ignored. A zero channel count, zero or non-finite rate, a block size or align that does not fit the format, more valid bits than the container, nonzero float valid bits other than the container's, and a missing header or data chunk are refused as well. An Ogg file with a wrong checksum, a missing page or a damaged packet is `DamagedHeader`.
 
 ### Key-zoned sampler voice
 

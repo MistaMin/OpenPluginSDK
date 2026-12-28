@@ -443,7 +443,7 @@ fn five_channels_deinterleave() {
 #[test]
 fn refuses_unknown_truncated_unsupported_and_damaged_files() {
     assert_eq!(decode(&[]), Err(SampleError::UnknownFormat));
-    assert_eq!(decode(b"OggS\0\0\0\0"), Err(SampleError::UnknownFormat));
+    assert_eq!(decode(b"OggS\0\0\0\0"), Err(SampleError::Truncated));
     assert_eq!(decode(b"RIFF"), Err(SampleError::Truncated));
     assert_eq!(decode(b"FORM\0\0\0\0"), Err(SampleError::Truncated));
 

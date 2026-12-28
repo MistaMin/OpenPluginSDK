@@ -21,6 +21,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Samples, SampleError> {
     let packets = packets(bytes)?;
     match &packets[0].data[..] {
         // Decoded in the next commit.
+        first if first.starts_with(b"OpusHead") => super::opus::decode(packets.iter().map(|p| (&p.data[..], p.granule))),
         first if first.starts_with(b"\x01vorbis") => Err(SampleError::UnsupportedCodec),
         _ => Err(SampleError::UnsupportedCodec),
     }
