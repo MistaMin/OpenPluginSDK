@@ -175,6 +175,13 @@ impl SincKernel {
         2.0 * self.cutoff - 0.5
     }
 
+    /// Table and points per input sample for other modules in this crate that
+    /// run their own tap loops (`sampler`). Read-only.
+    #[inline]
+    pub(crate) fn table_and_phases(&self) -> (&[f32], f64) {
+        (&self.table, self.phases as f64)
+    }
+
     /// Kernel value at distance `x` samples (even function), linear between table points.
     pub fn kernel_at(&self, x: f64) -> f32 {
         let u = x.abs() * self.phases as f64;
