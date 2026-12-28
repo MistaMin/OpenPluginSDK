@@ -107,6 +107,14 @@ The musical blocks are already in `openplugin-dsp`. These are the `juce_dsp` pie
 
 `AudioBlock`, `ProcessorChain`, and public SIMD registers are not a goal. Plugins already own their buffers, and `openplugin-dsp` has its SIMD paths.
 
+## 1.9 Binaural
+
+A surround mix on headphones. The measurements are the owner's choice: SADIE II of the University of York (Apache-2.0), with both of its dummy heads, D1 (Neumann KU100) and D2 (KEMAR).
+
+1. **Speaker layouts to two ears.** Every speaker layout from mono to 9.1.6 is filtered with the measured response of each speaker's direction. The head can be changed while audio runs. The crate carries only the directions the layouts need, and a plugin that does not depend on it carries none of the data. Owns `crates/openplugin-binaural`, `examples/binaural`, `NOTICE`. Proof: an impulse on each speaker gives that direction's measured response at both ears for both heads; a left speaker is louder and earlier at the left ear; a head change does not click; the audio path does not allocate; the conformance kit passes on the example.
+
+2. **Ambisonic layouts.** After task 1, and only if the owner asks. Decode to virtual speakers and use the same responses.
+
 ## Later, only if the owner asks
 
 Do not start these while 1.1 to 1.8 are open. Each one is its own milestone.
@@ -114,7 +122,6 @@ Do not start these while 1.1 to 1.8 are open. Each one is its own milestone.
 - **MIDI 2.0 UMP, then MIDI-CI.** After 1.4. A translator between MIDI 1.0 and UMP, then the CI discovery classes. Not before long MIDI works.
 - **AUv3.** Already named in the archived plan. An app extension for iPhone, iPad, and the Mac, on the shell ABI, in its own milestone.
 - **A plugin graph.** `openplugin-host` renders this SDK's own plugins. A host that loads foreign CLAP, VST3, and Audio Unit plugins, and a graph of them, is a separate product. `openplugin-port` stays a scanner.
-- **Binaural.** Any SDK layout to headphones through head-related impulse responses, as the archived plan describes. The HRTF set is the owner's choice.
 - **Faust.** The archived porting task 6. It needs the Faust compiler installed by the owner.
 - **A web view or an OpenGL editor.** Either one replaces the pixel-frame contract for plugins that opt in. DRI stays the default. Not started from this document alone.
 - **Writing audio files, and MP3 or the system's own formats.** After 1.6, which only reads.
@@ -124,4 +131,4 @@ Do not start these while 1.1 to 1.8 are open. Each one is its own milestone.
 
 ## Order
 
-Ship in this order: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8. A later milestone may start when the previous one's proofs are green. The items under "Later" wait for a yes.
+Ship in this order: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8. A later milestone may start when the previous one's proofs are green. 1.9 depends on none of them and may be built beside them. The items under "Later" wait for a yes.
