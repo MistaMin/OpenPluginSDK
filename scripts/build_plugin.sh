@@ -487,11 +487,12 @@ if [ "$VERIFY" = 1 ] && [ "$DRY" = 0 ]; then
     codesign --verify --deep --strict "$b"
     echo "codesign ok: $b"
   done
-  # No build path in a shipped binary.
+  # No build path in a shipped binary. grep -q must not end a pipe: it stops at the first match,
+  # the closed pipe fails the writer, and pipefail makes that a miss.
   for b in ${BUNDLES[@]+"${BUNDLES[@]}"}; do
     while IFS= read -r f; do
       for p in "$WORK" "$WS_PARENT" "$MANIFEST_DIR" "$SDK_ROOT" "$HOME"; do
-        if strings -a "$f" | grep -qF "$p"; then echo "path leak: $f contains $p"; leaks=1; fi
+        if grep -qF "$p" < <(strings -a "$f"); then echo "path leak: $f contains $p"; leaks=1; fi
       done
     done < <(find "$b" -type f \( -perm -u+x -o -name '*.dylib' \))
     case "$b" in *.dylib) echo "install name: $(otool -D "$b" | tail -1)" ;; esac

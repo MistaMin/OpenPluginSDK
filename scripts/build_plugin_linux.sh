@@ -365,6 +365,11 @@ if [ "$VERIFY" = 1 ] && [ "$DRY" = 0 ]; then
     done
     if ! grep -qF "lv2:binary <$STEM.so>" "$B/manifest.ttl"; then echo "manifest.ttl does not name $STEM.so as lv2:binary"; bad=1; fi
   fi
+  if has_format vst3; then
+    B="$OUT/$NAME.vst3"
+    t=Contents/Resources/VST3-SDK-LICENSE.txt
+    if [ -s "$B/$t" ]; then echo "vst3 file: $t"; else echo "missing or empty: $B/$t"; bad=1; fi
+  fi
   if has_format standalone; then
     D="$OUT/$DESKTOP_ID.desktop"
     if [ -s "$D" ]; then echo "desktop entry: $DESKTOP_ID.desktop"; else echo "missing or empty: $D"; bad=1; fi
