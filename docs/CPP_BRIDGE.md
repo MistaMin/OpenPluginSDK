@@ -197,4 +197,4 @@ Port the C++ class function by function behind the same `Plugin`, keeping the C+
 - The bridge costs one function call per channel per block, no more. It is not a way to run C++ with a GUI; editors are described in the SDK's editor docs.
 - cxx supports a subset of C++ types across the boundary. Anything else (templates, overloaded names, references to standard containers) stays behind your shim.
 - A `noexcept` function that throws terminates the host process. The kit cannot test that in process; review the C++ audio path for throwing calls, and use `-fno-exceptions` in a separate build of the DSP-only code if you want the compiler to prove it.
-- `malloc_logger` is macOS only. On other platforms use that platform's allocation hooks.
+- `malloc_logger` is macOS only, and so is the fault test that uses it. On other platforms use that platform's allocation hooks.

@@ -28,15 +28,18 @@
 //     that it cannot show;
 //   - the host may close the view, and release it, while its menu is open: the menu's
 //     own loop runs inside the view's pump;
-//   - the view does not offer IPlugViewContentScaleSupport: its scale is the
-//     display's (Xft.dpi);
+//   - the host's scale (IPlugViewContentScaleSupport): given before the view is
+//     attached or while it is open, the window is that many times larger; a value
+//     that is no scale changes nothing, nor does a 1 from a host that never gave
+//     another scale; without a host's scale the size told before
+//     the view opens is the one it opens at, also when the display's has changed;
 //   - removed() takes the child window out, and tearing down with the processor
 //     first, while a second view is open, does not crash.
 //
 //   VST3EditorProof <module.vst3 folder> [x y param]   (x, y in editor points from the top left)
 //
 // Every size here is in pixels, as a host sees them: on a display that asks for a
-// scale (Xft.dpi) the view is larger than the editor's points. Clicks are X events
+// scale the view is larger than the editor's points. Clicks are X events
 // sent to the editor's window, at pixels. It needs an X display (DISPLAY): a
 // desktop session, Xwayland, or Xvfb.
 #include "CoreFoundation/CoreFoundation.h"
@@ -275,7 +278,8 @@ struct Display {
     // Returns once the server has handled everything sent so far.
     void sync() { std::free(xcb_get_input_focus_reply(conn, xcb_get_input_focus(conn), nullptr)); }
 
-    // Pixels per point as the editor's view reads it: Xft.dpi over 96, from 1 to 3.
+    // Pixels per point as the editor's view reads it: Xft.dpi over 96, from 1 to 3. The
+    // proof's display has no other source (main clears the environment's).
     double scale() {
         double result = 1.0;
         xcb_get_property_reply_t* reply =
@@ -421,6 +425,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    for (const char* name : {"OPENPLUGIN_EDITOR_SCALE", "GDK_SCALE"}) unsetenv(name);
     Display display;
     if (!display.open()) {
         std::printf("VST3 editor proof: no X display (DISPLAY is %s)\n", std::getenv("DISPLAY") ? std::getenv("DISPLAY") : "not set");
@@ -479,8 +484,6 @@ int main(int argc, char** argv) {
     CHECK(view->isPlatformTypeSupported(kPlatformTypeX11EmbedWindowID) == kResultTrue);
     CHECK(view->isPlatformTypeSupported(kPlatformTypeNSView) != kResultTrue);
     CHECK(view->isPlatformTypeSupported(kPlatformTypeHWND) != kResultTrue);
-    // The scale is the display's; a host is not asked for one.
-    CHECK(!FUnknownPtr<IPlugViewContentScaleSupport>(view));
     ViewRect rect{};
     CHECK(view->getSize(&rect) == kResultOk && rect.getWidth() > 0 && rect.getHeight() > 0);
     const xcb_window_t parent = display.makeParent(rect.getWidth(), rect.getHeight());
@@ -759,6 +762,68 @@ int main(int argc, char** argv) {
     }
     handler.menu.result = kResultOk;
     std::printf("the view closed 20 times while the host's menu was open\n");
+    // The scale. `rect` is the editor at the display's own.
+    const auto at = [&](double s) {
+        return ViewRect(0, 0, static_cast<int32>(std::lround(rect.getWidth() / scale * s)), static_cast<int32>(std::lround(rect.getHeight() / scale * s)));
+    };
+    // Whether a 1 counts: only from a host that gave another scale before.
+    bool knows = false;
+    // A view opened with the host's scale (0: none): the size told before it is
+    // attached, the size after, and the window are all the editor's at `want`.
+    const auto opensAt = [&](float factor, double want, float then) -> int {
+        IPlugView* scaled = controller->createView(ViewType::kEditor);
+        CHECK(scaled && scaled->setFrame(&plugFrame) == kResultOk);
+        FUnknownPtr<IPlugViewContentScaleSupport> support(scaled);
+        CHECK(support);
+        for (const float bad : {0.0f, -2.0f, NAN, INFINITY, 1000.0f}) CHECK(support->setContentScaleFactor(bad) != kResultTrue);
+        if (factor > 0.0f) CHECK((support->setContentScaleFactor(factor) == kResultTrue) == (knows || factor != 1.0f));
+        knows = knows || factor > 1.0f;
+        const ViewRect size = at(want);
+        ViewRect told{};
+        CHECK(scaled->getSize(&told) == kResultOk);
+        const xcb_window_t place = display.makeParent(size.getWidth(), size.getHeight());
+        CHECK(place && scaled->attached(handle(place), kPlatformTypeX11EmbedWindowID) == kResultOk);
+        ViewRect opened{};
+        CHECK(scaled->getSize(&opened) == kResultOk);
+        display.sync();
+        const xcb_window_t window = display.children(place)[0];
+        std::printf("host scale %.2f: told %dx%d, opened %dx%d, want %dx%d\n", factor, told.getWidth(), told.getHeight(), opened.getWidth(), opened.getHeight(), size.getWidth(), size.getHeight());
+        CHECK(told.getWidth() == size.getWidth() && told.getHeight() == size.getHeight());
+        CHECK(opened.getWidth() == size.getWidth() && opened.getHeight() == size.getHeight());
+        CHECK(spinUntil([&] { return display.sizeIs(window, size.getWidth(), size.getHeight()); }));
+        // Nothing left to ask of the frame.
+        const int requests = plugFrame.requests;
+        spin(0.1);
+        CHECK(plugFrame.requests == requests);
+        if (then > 0.0f) {
+            const ViewRect next = at(then);
+            CHECK(support->setContentScaleFactor(NAN) != kResultTrue);
+            CHECK(support->setContentScaleFactor(then) == kResultTrue);
+            CHECK(plugFrame.requests == requests + 1 && plugFrame.width == next.getWidth() && plugFrame.height == next.getHeight());
+            CHECK(spinUntil([&] { return display.sizeIs(window, next.getWidth(), next.getHeight()); }));
+            spin(0.1);
+            CHECK(plugFrame.requests == requests + 1);
+            std::printf("host scale %.2f on the open view: %dx%d, asked of the frame once\n", then, next.getWidth(), next.getHeight());
+        }
+        CHECK(scaled->removed() == kResultOk);
+        CHECK(scaled->setFrame(nullptr) == kResultOk);
+        support = nullptr;
+        scaled->release();
+        display.destroy(place);
+        return 0;
+    };
+    // The display's scale is another than when the module first asked.
+    setenv("OPENPLUGIN_EDITOR_SCALE", "2", 1);
+    CHECK(opensAt(0.0f, 2.0, 0.0f) == 0);
+    unsetenv("OPENPLUGIN_EDITOR_SCALE");
+    // A host that has only ever said 1: the display's scale stays, however often it says so.
+    CHECK(opensAt(1.0f, scale, 0.0f) == 0);
+    CHECK(opensAt(1.0f, scale, 0.0f) == 0);
+    CHECK(opensAt(2.0f, 2.0, 1.5f) == 0);
+    // More than the view draws at: the size told is still the one it opens at.
+    CHECK(opensAt(5.0f, 3.0, 0.0f) == 0);
+    CHECK(opensAt(1.0f, 1.0, 2.0f) == 0);
+    CHECK(opensAt(1.0f, 1.0, 0.0f) == 0);
     // Open once more, then tear down with the processor going first.
     view = controller->createView(ViewType::kEditor);
     CHECK(view && view->setFrame(&plugFrame) == kResultOk);
