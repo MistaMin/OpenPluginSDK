@@ -95,6 +95,26 @@ int main(int argc, char** argv) {
     clump.inDesiredLength = kAudioUnitParameterName_Full;
     UInt32 clumpSize = sizeof(clump);
     CHECK(AudioUnitGetProperty(unit, kAudioUnitProperty_ParameterClumpName, kAudioUnitScope_Global, 0, &clump, &clumpSize) != noErr);
+    // The stand-in has no factory presets (ABI 14): FactoryPresets is not supported,
+    // no preset list is returned, choosing one is refused and changes nothing, and the
+    // parameter list is the four parameters it always had.
+    UInt32 presetSize = 0;
+    Boolean presetWritable = false;
+    CHECK(AudioUnitGetPropertyInfo(unit, kAudioUnitProperty_FactoryPresets, kAudioUnitScope_Global, 0, &presetSize, &presetWritable) != noErr);
+    CFArrayRef presets = nullptr;
+    presetSize = sizeof(presets);
+    CHECK(AudioUnitGetProperty(unit, kAudioUnitProperty_FactoryPresets, kAudioUnitScope_Global, 0, &presets, &presetSize) != noErr && !presets);
+    AUPreset bad{0, nullptr};
+    CHECK(AudioUnitSetProperty(unit, kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0, &bad, sizeof(bad)) != noErr);
+    AUPreset current{77, nullptr};
+    UInt32 currentSize = sizeof(current);
+    CHECK(AudioUnitGetProperty(unit, kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0, &current, &currentSize) == noErr);
+    CHECK(current.presetNumber == -1);
+    if (current.presetName) CFRelease(current.presetName);
+    UInt32 listSize = 0;
+    CHECK(AudioUnitGetPropertyInfo(unit, kAudioUnitProperty_ParameterList, kAudioUnitScope_Global, 0, &listSize, nullptr) == noErr);
+    CHECK(listSize == 4 * sizeof(AudioUnitParameterID));
+    std::puts("AU text proof: a stand-in with no presets exposes no FactoryPresets list, refuses PresentPreset and keeps its parameter list");
     CHECK(AudioComponentInstanceDispose(unit) == noErr);
     std::puts("AU text proof: choice labels (indexed), toggle labels, dB text and typed values through the plug-in, stepped numbers not indexed, a non-UTF-8 name falls back to the id, a parameter that is not automatable is flagged and still settable, bad requests refused, no clumps without groups: PASS");
     return 0;

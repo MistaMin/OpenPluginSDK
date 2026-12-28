@@ -596,6 +596,40 @@ if(OP_BUILD_VST3)
       add_dependencies(VST3ExpressionProof OpenPluginVST3Expression)
       add_test(NAME vst3_expression_proof COMMAND VST3ExpressionProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Expression>")
     endif()
+    # Factory presets (ABI 14): IUnitInfo program list and program-change parameter over the
+    # example (Push, Quiet), pre-change state fixtures, sample-accurate program queue points,
+    # rapid apply with no audio-thread allocation, invalid choices refused, and library ABI
+    # mixing (ABI 14, 15, 13 accepted; 12 refused; 13 never calls preset functions) over preset_abi_stub.cpp.
+    set(OP_PRODUCT_SAVED "${OP_PRODUCT}")
+    set(OP_PRODUCT "PresetAbi")
+    configure_file(vst3/Info.plist.in "${CMAKE_BINARY_DIR}/vst3-presets-abi-Info.plist" @ONLY)
+    set(OP_PRODUCT "${OP_PRODUCT_SAVED}")
+    add_library(OpenPluginVST3PresetAbi MODULE
+      vst3/OpenPluginVST3.cpp
+      preset_abi_stub.cpp
+      "${OP_VST3_SDK}/public.sdk/source/main/macmain.cpp")
+    target_include_directories(OpenPluginVST3PresetAbi PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/vst3")
+    set_target_properties(OpenPluginVST3PresetAbi PROPERTIES
+      OUTPUT_NAME "PresetAbi"
+      BUNDLE TRUE
+      BUNDLE_EXTENSION vst3
+      PREFIX ""
+      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/vst3-presets-abi-Info.plist")
+    target_link_libraries(OpenPluginVST3PresetAbi PRIVATE sdk "-framework CoreFoundation")
+    op_macos_exports(OpenPluginVST3PresetAbi GetPluginFactory bundleEntry bundleExit "op_stub_*")
+    add_executable(VST3PresetsProof vst3/presets_host.cpp
+      "${OP_VST3_SDK}/public.sdk/source/common/memorystream.cpp"
+      "${OP_VST3_SDK}/public.sdk/source/vst/hosting/hostclasses.cpp"
+      "${OP_VST3_SDK}/public.sdk/source/vst/hosting/pluginterfacesupport.cpp"
+      "${OP_VST3_SDK}/public.sdk/source/vst/hosting/parameterchanges.cpp")
+    target_include_directories(VST3PresetsProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(VST3PresetsProof PRIVATE sdk "-framework CoreFoundation")
+    op_link_rust(VST3PresetsProof)
+    add_dependencies(VST3PresetsProof OpenPluginVST3 OpenPluginVST3PresetAbi OpenPluginVST3Track)
+    add_test(NAME vst3_presets_proof COMMAND VST3PresetsProof
+      "$<TARGET_BUNDLE_DIR:OpenPluginVST3>" "$<TARGET_BUNDLE_DIR:OpenPluginVST3PresetAbi>" "$<TARGET_BUNDLE_DIR:OpenPluginVST3Track>"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../examples/editor/tests/fixtures/pre_presets")
+    set_tests_properties(vst3_presets_proof PROPERTIES TIMEOUT 60)
   endif()
   if(OP_EDITOR)
     # The editor in the VST3 shell. OP_EDITOR_PROOF_CLICK is "x;y;param":
@@ -1102,6 +1136,43 @@ if(OP_BUILD_AU)
       add_dependencies(AUMpeProof OpenPluginAUExpression)
       add_test(NAME au_mpe_proof COMMAND AUMpeProof "$<TARGET_BUNDLE_DIR:OpenPluginAUExpression>" 1)
     endif()
+    # Factory presets (ABI 14): kAudioUnitProperty_FactoryPresets and PresentPreset over the example
+    # (Push, Quiet), parameter listeners and ClassInfo/PresentPreset notices, pre-change ClassInfo
+    # fixtures, invalid choices refused, rapid apply with no render-thread allocation, and library
+    # ABI mixing over preset_abi_stub.cpp.
+    function(op_au_presets_abi_plist)
+      set(OP_PRODUCT "PresetAbi")
+      set(OP_BUNDLE_ID "com.opengrid.test.presetsabi")
+      set(OP_VERSION "1")
+      set(OP_MANUFACTURER "OpenPlugin")
+      set(OP_AU_SUBTYPE "PrAb")
+      set(OP_AU_MANUFACTURER "OpTs")
+      set(OP_AU_TYPE "aufx")
+      configure_file(au/Info.plist.in "${CMAKE_BINARY_DIR}/au-presets-abi-Info.plist" @ONLY)
+    endfunction()
+    op_au_presets_abi_plist()
+    add_library(OpenPluginAUPresetAbi MODULE au/OpenPluginAU.cpp preset_abi_stub.cpp)
+    op_au_set_type(OpenPluginAUPresetAbi aufx)
+    target_compile_features(OpenPluginAUPresetAbi PRIVATE cxx_std_23)
+    target_include_directories(OpenPluginAUPresetAbi PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${OP_AU_SDK}/include")
+    set_target_properties(OpenPluginAUPresetAbi PROPERTIES
+      OUTPUT_NAME "PresetAbi"
+      BUNDLE TRUE
+      BUNDLE_EXTENSION component
+      PREFIX ""
+      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/au-presets-abi-Info.plist")
+    target_link_libraries(OpenPluginAUPresetAbi PRIVATE openplugin_au_sdk)
+    op_macos_exports(OpenPluginAUPresetAbi OpenPluginAUFactory "op_stub_*")
+    add_executable(AUPresetsProof au/presets_host.cpp)
+    target_compile_features(AUPresetsProof PRIVATE cxx_std_23)
+    target_include_directories(AUPresetsProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/au")
+    target_link_libraries(AUPresetsProof PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
+    op_link_rust(AUPresetsProof)
+    add_dependencies(AUPresetsProof OpenPluginAU OpenPluginAUPresetAbi)
+    add_test(NAME au_presets_proof COMMAND AUPresetsProof
+      "$<TARGET_BUNDLE_DIR:OpenPluginAU>" "$<TARGET_BUNDLE_DIR:OpenPluginAUPresetAbi>"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../examples/editor/tests/fixtures/pre_presets")
+    set_tests_properties(au_presets_proof PROPERTIES TIMEOUT 60)
   endif()
   # The host's track (kAudioUnitProperty_ContextName): the shell over the stand-in that records
   # op_shell_set_track_info (vst3/track_stub.cpp, shared with the VST3 proof), because the example

@@ -53,13 +53,16 @@ using namespace Steinberg;
 using namespace Steinberg::Vst;
 
 namespace openplugin_vst {
-// The library must be at least the ABI this shell was written for (see
-// docs/SHELL.md, Versioning): a newer library only adds. Checked before any
-// ABI 2 symbol is called, so the shell never runs on an older library.
+// The oldest library ABI this shell can run: it calls ABI 13 entry points
+// (op_shell_create_unprepared, op_shell_prepare) unconditionally. ABI 14's preset
+// entry points are only called when op_shell_abi_version() >= 14, so a library of
+// ABI 13 still runs in a shell built for header ABI 14 (with no preset list), and
+// any newer library runs as well (docs/SHELL.md, Versioning).
+constexpr uint32_t kShellMinAbi = 13;
 bool load_info(OpShellInfo& info) {
     std::memset(&info, 0, sizeof(info));
-    if (op_shell_abi_version() < OP_SHELL_ABI) return false;
-    return op_shell_info(&info) && info.abi >= OP_SHELL_ABI && info.param_count > 0;
+    if (op_shell_abi_version() < kShellMinAbi) return false;
+    return op_shell_info(&info) && info.abi >= kShellMinAbi && info.param_count > 0;
 }
 
 // ---- Channel order at the edge ---------------------------------------------
@@ -235,6 +238,27 @@ private:
     std::vector<std::pair<ParamID, uint32_t>> sorted_;
     bool identity_ = true;
 };
+
+// ---- Factory presets (ABI 14) -> IUnitInfo program lists ---------------------
+// One program list on the root unit when op_shell_preset_count() > 0, and one
+// program-change parameter appended after every existing parameter (plugin
+// parameters, bypass and MIDI controller parameters never move or renumber).
+constexpr uint32_t kPresetsMinAbi = 14;
+constexpr ParamID kProgramParamBase = 0x5052474D;  // 'PRGM', clear of kBypassId and kMidiParamBase
+
+ParamID program_param_id(const ParamIds& ids) {
+    for (ParamID id = kProgramParamBase; id <= 0x7FFFFFFFu; ++id) {
+        const bool midi = id >= kMidiParamBase && id - kMidiParamBase < kMidiParamCount;
+        if (id != kBypassId && !midi && ids.index(id) < 0) return id;
+    }
+    return kProgramParamBase;
+}
+
+int32 program_index_of(ParamValue normalized, uint32_t count) {
+    if (!std::isfinite(normalized) || count == 0 || normalized < 0.0 || normalized > 1.0) return -1;
+    if (count <= 1) return 0;
+    return static_cast<int32>(std::lround(normalized * static_cast<double>(count - 1)));
+}
 
 // ---- The head of the component state -------------------------------------------
 // Version 1 (a plugin without pinned parameter IDs writes it, as always):
@@ -461,6 +485,98 @@ static std::string strip_unit(const std::string& text, const char* unit) {
     return rest.empty() ? text : rest;
 }
 
+// Preset names and the normalized value each parameter takes for each preset,
+// computed once per shell object on the main thread from one scratch engine.
+// A preset whose value count the library refuses (apply_preset answers 0) has
+// valid[p] == 0 and can never be selected. Never called from the audio thread.
+struct ShellPresetData {
+    uint32_t count = 0;
+    std::vector<std::string> names;
+    std::vector<uint8_t> valid;
+    std::vector<double> norms;  // count * paramCount, row-major per preset
+};
+
+ShellPresetData load_shell_presets(uint32_t paramCount) {
+    ShellPresetData out;
+    if (op_shell_abi_version() < kPresetsMinAbi || paramCount == 0) return out;
+    const uint32_t count = op_shell_preset_count();
+    if (count == 0) return out;
+    out.count = count;
+    out.names.resize(count);
+    out.valid.assign(count, 0);
+    out.norms.assign(static_cast<size_t>(count) * paramCount, 0.0);
+    for (uint32_t p = 0; p < count; ++p) {
+        std::string name = op_shell_calls::text([p](char* buf, size_t cap) { return op_shell_preset_name(p, buf, cap); });
+        if (name.empty()) name = "Preset " + std::to_string(p + 1);
+        out.names[p] = std::move(name);
+    }
+    void* scratch = nullptr;
+    for (double rate : {48000.0, 44100.0, 96000.0, 1000.0}) {
+        scratch = op_shell_create(rate, 512, 2);
+        if (scratch) break;
+    }
+    if (!scratch) return out;
+    for (uint32_t p = 0; p < count; ++p) {
+        if (!op_shell_apply_preset(scratch, p)) continue;
+        out.valid[p] = 1;
+        for (uint32_t i = 0; i < paramCount; ++i) {
+            out.norms[static_cast<size_t>(p) * paramCount + i] = std::clamp<double>(op_shell_get_normalized(scratch, i), 0.0, 1.0);
+        }
+    }
+    op_shell_destroy(scratch);
+    return out;
+}
+
+// The program-change parameter: a string list of the factory preset names, one
+// step per program, in the root unit, flagged kIsProgramChange. Independent of
+// op_shell_to_plain (it is not a plugin parameter). Never throws on bad input.
+class ProgramParameter final : public Parameter {
+public:
+    ProgramParameter(ParamID tag, const ShellPresetData& presets)
+        : Parameter(STR16("Program"), tag, nullptr, 0.0, presets.count > 0 ? static_cast<int32>(presets.count - 1) : 0,
+                    ParameterInfo::kCanAutomate | ParameterInfo::kIsList | ParameterInfo::kIsProgramChange, kRootUnitId),
+          count_(presets.count), presets_(presets) {
+        std::memset(info.units, 0, sizeof(info.units));
+        std::memset(info.shortTitle, 0, sizeof(info.shortTitle));
+        info.unitId = kRootUnitId;
+    }
+    ParamValue indexToNormalized(int32 index) const {
+        if (count_ <= 1 || index <= 0) return 0.0;
+        return static_cast<double>(index) / static_cast<double>(count_ - 1);
+    }
+    ParamValue toPlain(ParamValue normalized) const SMTG_OVERRIDE {
+        const int32 index = program_index_of(normalized, count_);
+        return index < 0 ? 0.0 : static_cast<ParamValue>(index);
+    }
+    ParamValue toNormalized(ParamValue plain) const SMTG_OVERRIDE {
+        if (!std::isfinite(plain) || count_ <= 1) return 0.0;
+        return indexToNormalized(static_cast<int32>(std::lround(std::clamp(plain, 0.0, static_cast<double>(count_ - 1)))));
+    }
+    void toString(ParamValue normalized, String128 string) const SMTG_OVERRIDE {
+        if (!string) return;
+        if (count_ == 0 || presets_.names.empty()) { string[0] = 0; return; }
+        const int32 found = program_index_of(normalized, count_);
+        const uint32_t index = static_cast<uint32_t>(found < 0 ? 0 : found);
+        const std::string& name = presets_.names[std::min<size_t>(index, presets_.names.size() - 1)];
+        utf8_to_utf16(name.data(), name.size(), string, 128);
+    }
+    bool fromString(const TChar* string, ParamValue& normalized) const SMTG_OVERRIDE {
+        if (!string || count_ == 0) return false;
+        const std::string text = utf16_to_utf8(string);
+        for (uint32_t i = 0; i < count_; ++i) {
+            if (presets_.names[i] == text) {
+                normalized = indexToNormalized(static_cast<int32>(i));
+                return true;
+            }
+        }
+        return false;
+    }
+    OBJ_METHODS(ProgramParameter, Parameter)
+private:
+    uint32_t count_;
+    const ShellPresetData& presets_;
+};
+
 class ShellParameter final : public Parameter {
 public:
     // `tag` is the ID the host stores, `index` the parameter's place in the ABI.
@@ -533,8 +649,10 @@ constexpr double kBypassFadeSeconds = 0.010;
 // parameter table it reads (ABI 9). Attribute "engine" (int, the pointer).
 constexpr const char* kEngineMessage = "openplugin.engine";
 // Processor to controller (ABI 6): the plugin's latency or parameter info
-// changed. Attribute "flags" (int, OP_CHANGE_*). Sent from the processor's
-// main-thread timer; the controller answers with restartComponent.
+// changed. Attribute "flags" (int, OP_CHANGE_*), and optionally "preset" (int,
+// preset index chosen through a processor parameter queue, or -1 for none).
+// Sent from the processor's main-thread timer; the controller answers with
+// restartComponent.
 constexpr const char* kChangesMessage = "openplugin.changes";
 // A flag of kChangesMessage beside the library's OP_CHANGE_* ones: the plugin set new session data,
 // so the instance's state changed (the controller tells the host: IComponentHandler2::setDirty).
@@ -670,6 +788,8 @@ public:
         setControllerClass(fuid_from(info.controller_cid));
         count_ = info.param_count;
         ids_.load(count_);
+        presets_ = load_shell_presets(count_);
+        programParamId_ = program_param_id(ids_);
         values_ = std::make_unique<std::atomic<double>[]>(count_);
         defaults_.assign(count_, 0.0);
         for (uint32_t i = 0; i < count_; ++i) {
@@ -1100,6 +1220,16 @@ public:
             int32 offset = 0;
             ParamValue value = 0.0;
             if (points <= 0 || queue->getPoint(points - 1, offset, value) != kResultOk || !std::isfinite(value)) continue;
+            if (presets_.count > 0 && queue->getParameterId() == programParamId_) {
+                const int32 program = program_index_of(value, presets_.count);
+                if (program < 0 || program >= static_cast<int32>(presets_.count) || !presets_.valid[static_cast<size_t>(program)]) continue;
+                const double* row = presets_.norms.data() + static_cast<size_t>(program) * count_;
+                for (uint32_t i = 0; i < count_; ++i) values_[i].store(row[i]);
+                lastProgram_.store(program, std::memory_order_relaxed);
+                presetSeq_.fetch_add(1, std::memory_order_release);
+                kept = true;
+                continue;
+            }
             value = std::clamp(value, 0.0, 1.0);
             if (queue->getParameterId() == kBypassId) {
                 bypass_.store(value >= 0.5);
@@ -1119,6 +1249,7 @@ public:
         collect(data, numSamples);
         if (data.numSamples == 0) {
             applyHeld(0, engine);
+            noteProgramSeen();
             return kResultOk;
         }
         if (data.symbolicSampleSize != kSample32 || data.numSamples < 0) return kResultFalse;
@@ -1190,11 +1321,30 @@ public:
             op_shell_set_offline(engine, offline ? 1 : 0);
             offline_ = offline;
         }
-        for (uint32_t i = 0; i < nTagged_; ++i) {
-            const OpEvent& ev = tagged_[i].ev;
-            if (ev.kind != OP_EVENT_PARAM_NORMALIZED) continue;
-            values_[ev.index].store(ev.value);
-            repush_[ev.index] = 1;
+        // Record the values this block leaves behind: tagged_ and progPoints_ are
+        // each sorted by (offset, order); a later point of a parameter wins, and a
+        // program point writes every parameter at its place in that order. The
+        // engine gets each point at its sample offset in the loop below.
+        uint32_t ti = 0, pi = 0;
+        while (ti < nTagged_ || pi < nProg_) {
+            if (pi < nProg_ && (ti >= nTagged_ || progPoints_[pi].offset < static_cast<int32>(tagged_[ti].ev.offset) ||
+                                (progPoints_[pi].offset == static_cast<int32>(tagged_[ti].ev.offset) && progPoints_[pi].order < tagged_[ti].order))) {
+                const uint32_t program = progPoints_[pi++].program;
+                if (program < presets_.count) {
+                    const double* row = presets_.norms.data() + static_cast<size_t>(program) * count_;
+                    for (uint32_t p = 0; p < count_; ++p) {
+                        values_[p].store(row[p]);
+                        repush_[p] = 1;
+                    }
+                    programSeen_ = static_cast<int32>(program);
+                }
+            } else {
+                const OpEvent& ev = tagged_[ti++].ev;
+                if (ev.kind == OP_EVENT_PARAM_NORMALIZED) {
+                    values_[ev.index].store(ev.value);
+                    repush_[ev.index] = 1;
+                }
+            }
         }
         const bool haveTransport = data.processContext != nullptr;
         if (haveTransport) buildTransport(*data.processContext);
@@ -1206,10 +1356,21 @@ public:
         int32 start = 0;
         uint32_t next = 0;
         uint32_t nextBypass = 0;
+        uint32_t nextProg = 0;
         while (start < data.numSamples) {
             while (nextBypass < nBypass_ && bypassPoints_[nextBypass].offset <= start) bypass_.store(bypassPoints_[nextBypass++].on);
+            // Program points at or before this chunk's first sample go to the
+            // engine plane first; its parameter events follow in the block call.
+            while (nextProg < nProg_ && progPoints_[nextProg].offset <= start) {
+                const uint32_t program = progPoints_[nextProg++].program;
+                if (program < presets_.count) {
+                    const double* row = presets_.norms.data() + static_cast<size_t>(program) * count_;
+                    for (uint32_t i = 0; i < count_; ++i) op_shell_set_normalized(engine, i, static_cast<float>(row[i]));
+                }
+            }
             int32 end = std::min(data.numSamples, start + limit);
             if (nextBypass < nBypass_) end = std::min(end, bypassPoints_[nextBypass].offset);
+            if (nextProg < nProg_) end = std::min(end, progPoints_[nextProg].offset);
             uint32_t count = 0;
             while (next + count < nTagged_ && count < OP_MAX_EVENTS && static_cast<int32>(tagged_[next + count].ev.offset) < end) ++count;
             if (count == OP_MAX_EVENTS && next + count < nTagged_ && static_cast<int32>(tagged_[next + count].ev.offset) < end) {
@@ -1218,10 +1379,13 @@ public:
                 end = std::max(static_cast<int32>(tagged_[next + count].ev.offset), start + 1);
                 while (count > 0 && static_cast<int32>(tagged_[next + count - 1].ev.offset) >= end) --count;
             }
+            uint32_t nChunk = 0;
             for (uint32_t k = 0; k < count; ++k) {
-                chunk_[k] = tagged_[next + k].ev;
-                const int32 at = static_cast<int32>(chunk_[k].offset);
-                chunk_[k].offset = at > start ? static_cast<uint32_t>(at - start) : 0;
+                const OpEvent& src = tagged_[next + k].ev;
+                chunk_[nChunk] = src;
+                const int32 at = static_cast<int32>(src.offset);
+                chunk_[nChunk].offset = at > start ? static_cast<uint32_t>(at - start) : 0;
+                ++nChunk;
             }
             const uint32_t frames = static_cast<uint32_t>(end - start);
             if (hostIn)
@@ -1239,8 +1403,8 @@ public:
             args.outputs = hostOut ? outPtr_ : nullptr;
             args.sidechain = hostSide ? sidePtr_ : nullptr;
             args.sidechain_channels = hostSide ? sideCh_ : 0;
-            args.event_count = count;
-            args.events = count ? chunk_ : nullptr;
+            args.event_count = nChunk;
+            args.events = nChunk ? chunk_ : nullptr;
             args.transport = haveTransport ? &transport_ : nullptr;
             const float target = (bypass_.load() || araThrough) ? 1.0f : 0.0f;
             // The delayed dry signal is taken before the engine runs, because the
@@ -1254,6 +1418,23 @@ public:
         }
         // Points at the very end of the block hold for the next one.
         applyHeld(next, engine);
+        while (nextProg < nProg_) {
+            const uint32_t program = progPoints_[nextProg++].program;
+            if (program < presets_.count) {
+                const double* row = presets_.norms.data() + static_cast<size_t>(program) * count_;
+                for (uint32_t i = 0; i < count_; ++i) op_shell_set_normalized(engine, i, static_cast<float>(row[i]));
+            }
+        }
+        // A program chosen through an input queue also goes out on the output
+        // parameter queues (hosts that mirror automation from output queues).
+        if (programSeen_ >= 0 && data.outputParameterChanges) {
+            for (uint32_t i = 0; i < count_; ++i) {
+                int32 index = 0;
+                IParamValueQueue* queue = data.outputParameterChanges->addParameterData(ids_.id(i), index);
+                if (queue) queue->addPoint(0, values_[i].load(), index);
+            }
+        }
+        noteProgramSeen();
         if (hostOut) hostOut->silenceFlags = 0;
         return kResultOk;
     }
@@ -1461,7 +1642,8 @@ private:
 
     // ---- events ------------------------------------------------------------
     bool relevant(ParamID id) const {
-        return ids_.index(id) >= 0 || id == kBypassId || (noteIn_ && id >= kMidiParamBase && id < kMidiParamBase + kMidiParamCount);
+        return ids_.index(id) >= 0 || id == kBypassId || (presets_.count > 0 && id == programParamId_) ||
+               (noteIn_ && id >= kMidiParamBase && id < kMidiParamBase + kMidiParamCount);
     }
     static uint8_t to_midi7(double normalized) {
         return static_cast<uint8_t>(std::lround(std::clamp(normalized, 0.0, 1.0) * 127.0));
@@ -1487,6 +1669,15 @@ private:
     // its offset), the bypass switch (kept apart: it cuts the block), or a
     // mapped MIDI controller (a MIDI message).
     void addPoint(ParamID id, int32 at, double value, int32 numSamples) {
+        if (presets_.count > 0 && id == programParamId_) {
+            if (!std::isfinite(value) || value < 0.0 || value > 1.0) return;
+            const int32 program = program_index_of(value, presets_.count);
+            if (program < 0 || program >= static_cast<int32>(presets_.count) || !presets_.valid[static_cast<size_t>(program)]) return;
+            if (nProg_ < progPoints_.size()) {
+                progPoints_[nProg_++] = ProgramPoint{std::clamp(at, 0, std::max(numSamples, 0)), order_++, static_cast<uint32_t>(program)};
+            }
+            return;
+        }
         if (id == kBypassId) {
             if (nBypass_ < bypassPoints_.size())
                 bypassPoints_[nBypass_++] = BypassPoint{std::clamp(at, 0, numSamples), order_++, value >= 0.5};
@@ -1637,7 +1828,9 @@ private:
     void collect(ProcessData& data, int32 numSamples) {
         nTagged_ = 0;
         nBypass_ = 0;
+        nProg_ = 0;
         order_ = 0;
+        programSeen_ = -1;
         collectParams(data.inputParameterChanges, numSamples);
         collectNotes(data.inputEvents, numSamples);
         auto before = [](const Tagged& a, const Tagged& b) { return a.ev.offset != b.ev.offset ? a.ev.offset < b.ev.offset : a.order < b.order; };
@@ -1645,6 +1838,9 @@ private:
         auto bypassBefore = [](const BypassPoint& a, const BypassPoint& b) { return a.offset != b.offset ? a.offset < b.offset : a.order < b.order; };
         if (!std::is_sorted(bypassPoints_.begin(), bypassPoints_.begin() + nBypass_, bypassBefore))
             std::sort(bypassPoints_.begin(), bypassPoints_.begin() + nBypass_, bypassBefore);
+        auto progBefore = [](const ProgramPoint& a, const ProgramPoint& b) { return a.offset != b.offset ? a.offset < b.offset : a.order < b.order; };
+        if (!std::is_sorted(progPoints_.begin(), progPoints_.begin() + nProg_, progBefore))
+            std::sort(progPoints_.begin(), progPoints_.begin() + nProg_, progBefore);
     }
     // ProcessContext to the ABI transport. Quarter notes, tempo and signature
     // are passed when the host marks them valid. VST3 has no bar number and
@@ -1747,11 +1943,20 @@ private:
     void applyHeld(uint32_t from, void* const engine) {
         for (uint32_t i = from; i < nTagged_; ++i) {
             const OpEvent& ev = tagged_[i].ev;
-            if (ev.kind != OP_EVENT_PARAM_NORMALIZED) continue;
-            values_[ev.index].store(ev.value);
-            if (engine) op_shell_set_normalized(engine, ev.index, ev.value);
+            if (ev.kind == OP_EVENT_PARAM_NORMALIZED) {
+                values_[ev.index].store(ev.value);
+                if (engine) op_shell_set_normalized(engine, ev.index, ev.value);
+            }
         }
         if (nBypass_ > 0) bypass_.store(bypassPoints_[nBypass_ - 1].on);
+    }
+    // Audio thread, after applying a block's events: records that a program from an
+    // input queue was applied, for the main-thread timer to tell the controller.
+    void noteProgramSeen() {
+        if (programSeen_ < 0) return;
+        lastProgram_.store(programSeen_, std::memory_order_relaxed);
+        presetSeq_.fetch_add(1, std::memory_order_release);
+        programSeen_ = -1;
     }
 
     // ---- bypass ------------------------------------------------------------
@@ -1818,6 +2023,7 @@ private:
         tagged_.assign(paramCapacity_ + kNoteCapacity, Tagged{});
         repush_.assign(count_, 0);
         bypassPoints_.assign(paramCapacity_, BypassPoint{0, 0, false});
+        progPoints_.assign(paramCapacity_, ProgramPoint{0, 0, 0});
         dry_.assign(outCh_, std::vector<float>(block, 0.0f));
         line_.assign(outCh_, std::vector<float>());
         for (uint32_t h = 0; h < outCh_ && h < inCh_; ++h) line_[h].assign(delay_, 0.0f);
@@ -1839,23 +2045,38 @@ public:
     void pollChanges() {
         flushMain();
         uint32_t flags = 0;
+        int64 preset = -1;
+        std::vector<double> presetValues;
         {
             std::unique_lock<std::recursive_mutex> life(life_, std::try_to_lock);
             if (!life.owns_lock()) return;  // a lifecycle call runs: the next tick
             // Engines a flush could not bury after its notice (the lock was taken) go now.
             bury(false);
-            if (!engine_) {
+            if (engine_) {
+                flags = op_shell_take_changes(engine_) & (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO);
+                if (op_shell_session_data_take_changed(sessionData_)) flags |= kSessionChanged;
+            }
+            const uint32_t seq = presetSeq_.load(std::memory_order_acquire);
+            if (seq != presetSeqSeen_) {
+                presetSeqSeen_ = seq;
+                preset = static_cast<int64>(lastProgram_.load(std::memory_order_acquire));
+            }
+            if (!engine_ && preset < 0) {
                 // Inactive, and the controller told (flushMain): nothing left to poll for.
                 if (!announce_.load()) stopPolling();
                 return;
             }
-            flags = op_shell_take_changes(engine_) & (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO);
-            if (op_shell_session_data_take_changed(sessionData_)) flags |= kSessionChanged;
+            if (preset >= 0) {
+                presetValues.resize(count_);
+                for (uint32_t i = 0; i < count_; ++i) presetValues[i] = values_[i].load();
+            }
         }
-        if (flags == 0) return;
+        if (flags == 0 && preset < 0) return;
         if (IPtr<IMessage> message = owned(allocateMessage())) {
             message->setMessageID(kChangesMessage);
             message->getAttributes()->setInt("flags", static_cast<int64>(flags));
+            message->getAttributes()->setInt("preset", preset);
+            if (!presetValues.empty()) message->getAttributes()->setBinary("values", presetValues.data(), static_cast<uint32>(presetValues.size() * 8));
             sendMessage(message);
         }
     }
@@ -1977,6 +2198,11 @@ private:
     TrackState track_;
     uint32_t count_ = 0;
     ParamIds ids_;
+    uint32_t programParamId_ = 0;
+    ShellPresetData presets_;
+    std::atomic<uint32_t> presetSeq_{0};
+    std::atomic<int32> lastProgram_{-1};
+    uint32_t presetSeqSeen_ = 0;
     // The normalized default of each parameter: what a state that does not name it leaves.
     std::vector<double> defaults_;
     uint32_t channels_ = 2;  // engine bus width given to op_shell_create (the legacy path)
@@ -2018,15 +2244,22 @@ private:
         uint32_t order;
         bool on;
     };
+    struct ProgramPoint {
+        int32 offset;
+        uint32_t order;
+        uint32_t program;
+    };
     // Room for this many parameter points per block; a block never allocates.
     // One point per parameter always fits.
     static constexpr uint32_t kMinChangeCapacity = 4096;
     static constexpr uint32_t kNoteCapacity = OP_MAX_EVENTS;
     std::vector<Tagged> tagged_;
     std::vector<BypassPoint> bypassPoints_;
+    std::vector<ProgramPoint> progPoints_;
     uint32_t pushed_ = 0;          // the generation_ the engine last got every value of
     std::vector<uint8_t> repush_;  // per parameter: the last block carried a point for it
-    uint32_t paramCapacity_ = 0, nTagged_ = 0, nBypass_ = 0, order_ = 0;
+    uint32_t paramCapacity_ = 0, nTagged_ = 0, nBypass_ = 0, nProg_ = 0, order_ = 0;
+    int32 programSeen_ = -1;
     OpEvent chunk_[OP_MAX_EVENTS] = {};
     OpMidiEvent midi_[OP_MAX_MIDI_OUT] = {};
     OpTransport transport_{};
@@ -2057,7 +2290,13 @@ public:
     Controller() {
         OpShellInfo info{};
         if (load_info(info)) {
+            ids_.load(info.param_count);
+            presets_ = load_shell_presets(info.param_count);
+            programParamId_ = program_param_id(ids_);
             units_ = shell_units(info.param_count);
+            if (presets_.count > 0 && units_.units.empty()) units_.units.push_back({kRootUnitId, kNoParentUnitId, "Root", ""});
+            programListName_ = std::string(info.name, strnlen(info.name, sizeof(info.name)));
+            if (programListName_.empty()) programListName_ = "Factory Presets";
             if (op_shell_note_ports() & OP_NOTE_PORT_INPUT) expressions_.load();
         }
     }
@@ -2121,9 +2360,10 @@ public:
         }
         return kResultOk;
     }
-    // ---- IUnitInfo: one unit per group (see shell_units); offered only when
-    // the plugin has groups, so a plugin without them is what it was. No
-    // program lists.
+    // ---- IUnitInfo: one unit per group (see shell_units), plus the root unit
+    // alone when the plugin has factory presets but no groups; offered only when
+    // the plugin has groups or presets, so a plugin with neither is what it was.
+    // The factory preset program list (when any) sits on the root unit.
     int32 PLUGIN_API getUnitCount() SMTG_OVERRIDE { return static_cast<int32>(units_.units.size()); }
     tresult PLUGIN_API getUnitInfo(int32 unitIndex, UnitInfo& info) SMTG_OVERRIDE {
         if (unitIndex < 0 || unitIndex >= getUnitCount()) return kInvalidArgument;
@@ -2132,12 +2372,23 @@ public:
         info.parentUnitId = unit.parent;
         std::memset(info.name, 0, sizeof(info.name));
         utf8_to_utf16(unit.name.data(), unit.name.size(), info.name, 128);
-        info.programListId = kNoProgramListId;
+        info.programListId = unit.id == kRootUnitId && presets_.count > 0 ? programListId() : kNoProgramListId;
         return kResultOk;
     }
-    int32 PLUGIN_API getProgramListCount() SMTG_OVERRIDE { return 0; }
-    tresult PLUGIN_API getProgramListInfo(int32, ProgramListInfo&) SMTG_OVERRIDE { return kResultFalse; }
-    tresult PLUGIN_API getProgramName(ProgramListID, int32, String128) SMTG_OVERRIDE { return kResultFalse; }
+    int32 PLUGIN_API getProgramListCount() SMTG_OVERRIDE { return presets_.count > 0 ? 1 : 0; }
+    tresult PLUGIN_API getProgramListInfo(int32 listIndex, ProgramListInfo& info) SMTG_OVERRIDE {
+        if (presets_.count == 0 || listIndex != 0) return kResultFalse;
+        info.id = programListId();
+        utf8_to_utf16(programListName_.data(), programListName_.size(), info.name, 128);
+        info.programCount = static_cast<int32>(presets_.count);
+        return kResultOk;
+    }
+    tresult PLUGIN_API getProgramName(ProgramListID listId, int32 programIndex, String128 name) SMTG_OVERRIDE {
+        if (!name || presets_.count == 0 || listId != programListId() || programIndex < 0 || programIndex >= static_cast<int32>(presets_.count)) return kResultFalse;
+        const std::string& preset = presets_.names[static_cast<size_t>(programIndex)];
+        utf8_to_utf16(preset.data(), preset.size(), name, 128);
+        return kResultOk;
+    }
     tresult PLUGIN_API getProgramInfo(ProgramListID, int32, Steinberg::Vst::CString, String128) SMTG_OVERRIDE { return kResultFalse; }
     tresult PLUGIN_API hasProgramPitchNames(ProgramListID, int32) SMTG_OVERRIDE { return kResultFalse; }
     tresult PLUGIN_API getProgramPitchName(ProgramListID, int32, int16, String128) SMTG_OVERRIDE { return kResultFalse; }
@@ -2234,6 +2485,13 @@ public:
                                             kMidiParamBase + channel * kMidiControllers + number);
                 }
             }
+        }
+        // The program-change parameter comes last, so every existing parameter
+        // keeps its position, its ParamID and its default.
+        if (presets_.count > 0) {
+            auto* program = new ProgramParameter(programParamId_, presets_);
+            program->setUnitID(kRootUnitId);
+            parameters.addParameter(program);
         }
         return kResultOk;
     }
@@ -2332,6 +2590,26 @@ public:
             int64 flags = 0;
             if (!message->getAttributes() || message->getAttributes()->getInt("flags", flags) != kResultOk) return kInvalidArgument;
             tellHost(static_cast<uint32_t>(flags));
+            // Optional: a program chosen through the processor's parameter queue
+            // (a message from before it has no "preset" attribute). Applies the
+            // processor's exact end-of-block values and shows the chosen program.
+            int64 preset = -1;
+            if (message->getAttributes()->getInt("preset", preset) == kResultOk && preset >= 0 && preset < static_cast<int64>(presets_.count)) {
+                const void* data = nullptr;
+                uint32 size = 0;
+                const double* values = nullptr;
+                std::vector<double> fallback;
+                if (message->getAttributes()->getBinary("values", data, size) == kResultOk && data && size == count_ * sizeof(double)) {
+                    values = static_cast<const double*>(data);
+                } else {
+                    fallback.assign(presets_.norms.begin() + static_cast<size_t>(preset) * count_, presets_.norms.begin() + static_cast<size_t>(preset + 1) * count_);
+                    values = fallback.data();
+                }
+                if (applyValuesOnController(values, static_cast<int32>(preset))) {
+                    if (componentHandler) componentHandler->restartComponent(kParamValuesChanged);
+                    setDirty(true);
+                }
+            }
             return kResultOk;
         }
         if (id && std::strcmp(id, kEngineMessage) == 0) {
@@ -2368,7 +2646,30 @@ public:
         if (flags & kSessionChanged) setDirty(true);
     }
     // A value from the host: the editor shows it, and the processor hears it (kEditMessage).
+    // For the program-change parameter: sets every parameter to the preset's value
+    // here, sends the values to the processor (kValuesMessage, as a loaded state
+    // does), and tells the host the values changed (kParamValuesChanged, setDirty).
     tresult PLUGIN_API setParamNormalized(ParamID tag, ParamValue value) SMTG_OVERRIDE {
+        if (presets_.count > 0 && tag == programParamId_) {
+            if (!std::isfinite(value) || value < 0.0 || value > 1.0) return kInvalidArgument;
+            const int32 index = program_index_of(value, presets_.count);
+            if (index < 0 || index >= static_cast<int32>(presets_.count) || !presets_.valid[static_cast<size_t>(index)]) return kResultFalse;
+            const uint32_t program = static_cast<uint32_t>(index);
+            const double* row = presets_.norms.data() + static_cast<size_t>(program) * count_;
+            applyValuesOnController(row, static_cast<int32>(program));
+            EditController::setParamNormalized(programParamId_, value);
+            std::vector<double> values(static_cast<size_t>(count_) + 1, 0.0);
+            for (uint32_t i = 0; i < count_; ++i) values[i] = row[i];
+            values[count_] = getParamNormalized(kBypassId);
+            if (IPtr<IMessage> message = owned(allocateMessage())) {
+                message->setMessageID(kValuesMessage);
+                message->getAttributes()->setBinary("values", values.data(), static_cast<uint32>(values.size() * 8));
+                sendMessage(message);
+            }
+            if (componentHandler) componentHandler->restartComponent(kParamValuesChanged);
+            setDirty(true);
+            return kResultOk;
+        }
         const tresult result = EditController::setParamNormalized(tag, value);
 #if OP_HAS_EDITOR
         if (const int32 index = ids_.index(tag); editor_ && result == kResultOk && index >= 0) {
@@ -2462,6 +2763,31 @@ private:
 #endif
 
 private:
+    ProgramListID programListId() const { return static_cast<ProgramListID>(programParamId_); }
+    // Applies normalized parameter values (and, when >= 0, program index `program`)
+    // to the controller's parameters and the open editor, under the loading guard
+    // so nothing is echoed to the processor one parameter at a time. True when any
+    // displayed value changed. Main thread.
+    bool applyValuesOnController(const double* values, int32 program) {
+        if (!values || count_ == 0) return false;
+        bool changed = false;
+        loading_ = true;
+        for (uint32_t i = 0; i < count_; ++i) {
+            if (!std::isfinite(values[i])) continue;
+            const double v = std::clamp(values[i], 0.0, 1.0);
+            const ParamID id = ids_.id(i);
+            if (getParamNormalized(id) != v) changed = true;
+            setParamNormalized(id, v);
+        }
+        if (program >= 0 && presets_.count > 0) {
+            const auto* param = static_cast<const ProgramParameter*>(parameters.getParameter(programParamId_));
+            const ParamValue programNorm = param ? param->indexToNormalized(program) : 0.0;
+            if (getParamNormalized(programParamId_) != programNorm) changed = true;
+            EditController::setParamNormalized(programParamId_, programNorm);
+        }
+        loading_ = false;
+        return changed;
+    }
     // kEditMessage to the processor. Not while a state is loaded: the processor has it.
     void sendEdit(ParamID id, ParamValue value) {
         if (loading_ || !peerConnection) return;
@@ -2501,6 +2827,9 @@ private:
     // setComponentState is setting the values it read (sendEdit stays quiet).
     bool loading_ = false;
     ShellUnits units_;
+    ShellPresetData presets_;
+    ParamID programParamId_ = kProgramParamBase;
+    std::string programListName_ = "Factory Presets";
     UnitID selectedUnit_ = kRootUnitId;
     ShellExpressions expressions_;
 };

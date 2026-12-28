@@ -64,21 +64,71 @@ static std::vector<float> shell_defaults() {
     }
     return values;
 }
+static void utf8_to_u16(const std::string& src, String128 dst) {
+    std::memset(dst, 0, 128 * sizeof(TChar));
+    size_t out = 0, i = 0;
+    while (i < src.size() && out + 1 < 128) {
+        const uint8_t b = static_cast<uint8_t>(src[i++]);
+        uint32_t cp = b;
+        int extra = 0;
+        if (b >= 0xF0 && b < 0xF5) { cp = b & 0x07; extra = 3; }
+        else if (b >= 0xE0 && b < 0xF0) { cp = b & 0x0F; extra = 2; }
+        else if (b >= 0xC2 && b < 0xE0) { cp = b & 0x1F; extra = 1; }
+        else if (b >= 0x80) cp = 0xFFFD;
+        for (int k = 0; k < extra && i < src.size(); ++k) {
+            const uint8_t c = static_cast<uint8_t>(src[i]);
+            if ((c & 0xC0) != 0x80) break;
+            ++i;
+            cp = (cp << 6) | (c & 0x3F);
+        }
+        if (cp > 0xFFFF && out + 2 < 128) {
+            cp -= 0x10000;
+            dst[out++] = static_cast<TChar>(0xD800 + (cp >> 10));
+            dst[out++] = static_cast<TChar>(0xDC00 + (cp & 0x3FF));
+        } else if (cp <= 0xFFFF) {
+            dst[out++] = static_cast<TChar>(cp);
+        }
+    }
+}
+static std::string preset_name_abi(uint32_t index) {
+    char small[128];
+    const size_t len = op_shell_preset_name(index, small, sizeof(small));
+    if (len < sizeof(small)) return std::string(small, len);
+    std::vector<char> big(len + 1, 0);
+    op_shell_preset_name(index, big.data(), big.size());
+    return std::string(big.data(), len);
+}
 // Every parameter the host exposes must describe the same parameter the shell
 // declares: same id, name, unit, default, step count and automation flag, and
-// the same plain <-> normalized mapping at the ends and at the default.
+// the same plain <-> normalized mapping at the ends and at the default. The
+// plugin's parameters come first and never move; the program-change parameter,
+// when the plugin has factory presets, is appended last and shares no id.
 static void check_parameters(IEditController* controller) {
     OpShellInfo info{};
     CHECK(op_shell_info(&info) != 0);
     CHECK(info.abi >= OP_SHELL_ABI && op_shell_abi_version() >= OP_SHELL_ABI);
-    // The plugin's parameters, then the host bypass parameter.
-    CHECK(controller->getParameterCount() == static_cast<int32>(info.param_count) + 1);
+    const uint32_t presets = op_shell_preset_count();
+    // The plugin's parameters, then the host bypass parameter, and the program parameter when presets exist.
+    CHECK(controller->getParameterCount() == static_cast<int32>(info.param_count) + 1 + (presets > 0 ? 1 : 0));
+    int programParams = 0;
+    for (int32 p = 0; p < controller->getParameterCount(); ++p) {
+        ParameterInfo all{};
+        CHECK(controller->getParameterInfo(p, all) == kResultOk);
+        for (int32 q = 0; q < p; ++q) {
+            ParameterInfo prev{};
+            CHECK(controller->getParameterInfo(q, prev) == kResultOk);
+            CHECK(prev.id != all.id);
+        }
+        if (all.flags & ParameterInfo::kIsProgramChange) ++programParams;
+    }
+    CHECK(programParams == (presets > 0 ? 1 : 0));
     for (uint32_t i = 0; i < info.param_count; ++i) {
         OpParamDesc desc{};
         CHECK(op_shell_param(i, &desc) != 0);
         ParameterInfo host{};
         CHECK(controller->getParameterInfo(static_cast<int32>(i), host) == kResultOk);
         CHECK(host.id == static_cast<ParamID>(i));
+        CHECK((host.flags & ParameterInfo::kIsProgramChange) == 0);
         CHECK(ascii_of(host.title) == desc.name);
         CHECK(ascii_of(host.units) == desc.unit);
         CHECK(std::fabs(host.defaultNormalizedValue - desc.default_normalized) < 1e-9);
@@ -91,15 +141,46 @@ static void check_parameters(IEditController* controller) {
         CHECK(std::fabs(controller->plainParamToNormalized(id, desc.default_plain) - desc.default_normalized) < 1e-9);
         CHECK(std::fabs(controller->normalizedParamToPlain(id, desc.default_normalized) - desc.default_plain) < 1e-9);
     }
+    if (presets > 0) {
+        ParameterInfo program{};
+        CHECK(controller->getParameterInfo(controller->getParameterCount() - 1, program) == kResultOk);
+        CHECK((program.flags & ParameterInfo::kIsList) != 0);
+        CHECK((program.flags & ParameterInfo::kIsReadOnly) == 0);
+        CHECK(program.stepCount == static_cast<int32>(presets - 1));
+        CHECK(program.unitId == kRootUnitId);
+        CHECK(program.defaultNormalizedValue >= 0.0 && program.defaultNormalizedValue <= 1.0);
+        for (uint32_t p = 0; p < presets; ++p) {
+            const double norm = presets > 1 ? static_cast<double>(p) / (presets - 1) : 0.0;
+            String128 text{};
+            CHECK(controller->getParamStringByValue(program.id, norm, text) == kResultOk);
+            double back = -1.0;
+            CHECK(controller->getParamValueByString(program.id, text, back) == kResultOk);
+            CHECK(std::fabs(back - norm) < 1e-6);
+        }
+        // Preset names match the ABI's names, character for character (UTF-16).
+        for (uint32_t p = 0; p < presets; ++p) {
+            const double norm = presets > 1 ? static_cast<double>(p) / (presets - 1) : 0.0;
+            String128 want{}, got{};
+            utf8_to_u16(preset_name_abi(p), want);
+            CHECK(controller->getParamStringByValue(program.id, norm, got) == kResultOk);
+            bool same = true;
+            for (size_t k = 0; k < 128; ++k) {
+                if (want[k] != got[k]) { same = false; break; }
+                if (want[k] == 0) break;
+            }
+            CHECK(same);
+        }
+    }
 }
 // The bypass parameter: found by its flag, not by an assumed id. It must be
 // automatable, a two-state switch off by default, and outside 0..n-1 so the
 // plugin's own ids stay the ABI indices.
 // Parameter groups (ABI 5) as units: the root unit, one unit per group path
 // and per parent of a path, nested by path and named by the last name; every
-// parameter's unitId is the unit of its group, the bypass is in the root. A
-// plugin without groups offers no IUnitInfo and keeps every parameter in the
-// root unit, as before groups existed. The expected tree comes from the ABI.
+// parameter's unitId is the unit of its group, the bypass is in the root. The
+// factory program list, when presets exist, is on the root unit. A plugin with
+// neither groups nor presets offers no IUnitInfo; one with presets and no groups
+// offers IUnitInfo with just the root unit. The expected tree comes from the ABI.
 static std::string abi_group(uint32_t index) {
     char buf[512];
     const size_t length = op_shell_param_group(index, buf, sizeof(buf));
@@ -109,58 +190,22 @@ static std::string abi_group(uint32_t index) {
 static void check_units(IEditController* controller) {
     OpShellInfo info{};
     CHECK(op_shell_info(&info) != 0);
+    const uint32_t presets = op_shell_preset_count();
     IUnitInfo* units = nullptr;
     const bool offered = controller->queryInterface(IUnitInfo::iid, reinterpret_cast<void**>(&units)) == kResultOk && units;
     bool grouped = false;
     for (uint32_t i = 0; i < info.param_count; ++i) grouped = grouped || !abi_group(i).empty();
-    if (!grouped) {
-        CHECK(!offered);
+    if (!offered) {
+        CHECK(!grouped && presets == 0);
         for (int32 i = 0; i < controller->getParameterCount(); ++i) {
             ParameterInfo host{};
             CHECK(controller->getParameterInfo(i, host) == kResultOk);
             CHECK(host.unitId == kRootUnitId);
         }
-        std::printf("VST3 units: the plugin has no groups; no IUnitInfo, every parameter in the root unit\n");
+        std::printf("VST3 units: the plugin has neither groups nor presets; no IUnitInfo, every parameter in the root unit\n");
         return;
     }
-    CHECK(offered);
-    // Units by id: path, parent, name. Id 0 is the root.
-    struct Expected {
-        UnitID parent;
-        std::string path;
-        std::string name;
-    };
-    const int32 count = units->getUnitCount();
-    CHECK(count >= 2);
-    std::vector<Expected> seen(static_cast<size_t>(count));
-    bool root = false;
-    for (int32 n = 0; n < count; ++n) {
-        UnitInfo unit{};
-        CHECK(units->getUnitInfo(n, unit) == kResultOk);
-        CHECK(unit.id >= 0 && unit.id < count);
-        CHECK(unit.programListId == kNoProgramListId);
-        const std::string name = ascii_of(unit.name);
-        CHECK(!name.empty());
-        if (unit.id == kRootUnitId) {
-            CHECK(unit.parentUnitId == kNoParentUnitId);
-            root = true;
-            continue;
-        }
-        CHECK(unit.parentUnitId >= 0 && unit.parentUnitId < count && unit.parentUnitId != unit.id);
-        seen[static_cast<size_t>(unit.id)] = {unit.parentUnitId, "", name};
-    }
-    CHECK(root);
-    // A unit's path is its parents' names and its own, from the root.
-    for (int32 id = 1; id < count; ++id) {
-        std::string path = seen[static_cast<size_t>(id)].name;
-        for (UnitID up = seen[static_cast<size_t>(id)].parent, hops = 0; up != kRootUnitId; up = seen[static_cast<size_t>(up)].parent, ++hops) {
-            CHECK(hops < count);
-            path = seen[static_cast<size_t>(up)].name + "/" + path;
-        }
-        seen[static_cast<size_t>(id)].path = path;
-        std::printf("VST3 unit %d: \"%s\" (parent %d), path \"%s\"\n", id, seen[static_cast<size_t>(id)].name.c_str(),
-                    seen[static_cast<size_t>(id)].parent, path.c_str());
-    }
+    CHECK(grouped || presets > 0);
     // Every path and every parent of a path has exactly one unit, and nothing else does.
     std::vector<std::string> paths;
     for (uint32_t i = 0; i < info.param_count; ++i) {
@@ -173,7 +218,52 @@ static void check_units(IEditController* controller) {
             at = slash + 1;
         }
     }
-    CHECK(paths.size() == static_cast<size_t>(count - 1));
+    // Units by id: path, parent, name. Id 0 is the root.
+    struct Expected {
+        UnitID parent;
+        std::string path;
+        std::string name;
+    };
+    const int32 count = units->getUnitCount();
+    CHECK(count == static_cast<int32>(paths.size()) + 1);
+    ProgramListID listId = kNoProgramListId;
+    if (presets > 0) {
+        ProgramListInfo list{};
+        CHECK(units->getProgramListInfo(0, list) == kResultOk);
+        CHECK(list.id != kNoProgramListId && list.id >= 0);
+        listId = list.id;
+    }
+    std::vector<Expected> seen(static_cast<size_t>(count));
+    bool root = false;
+    for (int32 n = 0; n < count; ++n) {
+        UnitInfo unit{};
+        CHECK(units->getUnitInfo(n, unit) == kResultOk);
+        CHECK(unit.id >= 0 && unit.id < count);
+        CHECK(unit.programListId == (unit.id == kRootUnitId ? listId : kNoProgramListId));
+        const std::string name = ascii_of(unit.name);
+        CHECK(!name.empty());
+        if (unit.id == kRootUnitId) {
+            CHECK(unit.parentUnitId == kNoParentUnitId);
+            root = true;
+            continue;
+        }
+        CHECK(unit.parentUnitId >= 0 && unit.parentUnitId < count && unit.parentUnitId != unit.id);
+        seen[static_cast<size_t>(unit.id)] = {unit.parentUnitId, "", name};
+    }
+    CHECK(root);
+    if (grouped) {
+        // A unit's path is its parents' names and its own, from the root.
+        for (int32 id = 1; id < count; ++id) {
+            std::string path = seen[static_cast<size_t>(id)].name;
+            for (UnitID up = seen[static_cast<size_t>(id)].parent, hops = 0; up != kRootUnitId; up = seen[static_cast<size_t>(up)].parent, ++hops) {
+                CHECK(hops < count);
+                path = seen[static_cast<size_t>(up)].name + "/" + path;
+            }
+            seen[static_cast<size_t>(id)].path = path;
+        }
+    } else {
+        CHECK(count == 1);
+    }
     auto unitOf = [&](const std::string& path) -> UnitID {
         if (path.empty()) return kRootUnitId;
         UnitID found = -1;
@@ -197,14 +287,39 @@ static void check_units(IEditController* controller) {
         CHECK(host.unitId == kRootUnitId);
     }
     CHECK(units->getSelectedUnit() == kRootUnitId);
-    CHECK(units->selectUnit(1) == kResultTrue && units->getSelectedUnit() == 1);
-    CHECK(units->selectUnit(count) == kResultFalse && units->getSelectedUnit() == 1);
+    if (count > 1) {
+        CHECK(units->selectUnit(1) == kResultTrue && units->getSelectedUnit() == 1);
+        CHECK(units->selectUnit(count) == kResultFalse && units->getSelectedUnit() == 1);
+    } else {
+        CHECK(units->selectUnit(1) == kResultFalse);
+    }
     CHECK(units->selectUnit(kRootUnitId) == kResultTrue);
     UnitInfo outside{};
     CHECK(units->getUnitInfo(count, outside) != kResultOk);
-    CHECK(units->getProgramListCount() == 0);
+    CHECK(units->getProgramListCount() == (presets > 0 ? 1 : 0));
+    std::printf("VST3 units: %d (groups %d, presets %u); program list count %d\n", count, grouped ? 1 : 0, presets, units->getProgramListCount());
+    if (presets > 0) {
+        ProgramListInfo list{};
+        CHECK(units->getProgramListInfo(0, list) == kResultOk);
+        CHECK(list.programCount == static_cast<int32>(presets));
+        CHECK(ascii_of(list.name).size() > 0);
+        ProgramListInfo extra{};
+        CHECK(units->getProgramListInfo(1, extra) != kResultOk);
+        CHECK(units->getProgramListInfo(-1, extra) != kResultOk);
+        for (int32 p = 0; p < static_cast<int32>(presets); ++p) {
+            String128 name{};
+            CHECK(units->getProgramName(list.id, p, name) == kResultOk);
+            CHECK(name[0] != 0);
+        }
+        String128 name{};
+        CHECK(units->getProgramName(list.id, static_cast<int32>(presets), name) != kResultOk);
+        CHECK(units->getProgramName(list.id, -1, name) != kResultOk);
+        CHECK(units->getProgramName(list.id + 1, 0, name) != kResultOk);
+    } else {
+        ProgramListInfo list{};
+        CHECK(units->getProgramListInfo(0, list) != kResultOk);
+    }
     units->release();
-    std::printf("VST3 units: %d, nested by path; every parameter in its group's unit\n", count);
 }
 
 static ParamID check_bypass_parameter(IEditController* controller) {

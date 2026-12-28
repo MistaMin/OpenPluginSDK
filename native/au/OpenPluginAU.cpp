@@ -24,6 +24,7 @@
 #include <AudioUnitSDK/AUPlugInDispatch.h>
 #include <AudioUnitSDK/MusicDeviceBase.h>
 #include <CoreMIDI/CoreMIDI.h>
+#include <AudioToolbox/AudioToolbox.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -245,8 +246,10 @@ public:
     explicit OpenPluginAUImpl(AudioComponentInstance instance) : Base(instance) {
         this->CreateElements();
         OpShellInfo info{};
-        // The library must be at least the ABI this shell was written for; a newer one only adds.
-        abiOk_ = op_shell_abi_version() >= OP_SHELL_ABI && op_shell_info(&info) && info.abi >= OP_SHELL_ABI;
+        // Floor is ABI 13 (the library ABI this shell's baseline calls need); ABI 14
+        // preset calls below are made only when op_shell_abi_version() >= 14, so a
+        // library of ABI 13 still runs with no preset list (docs/SHELL.md, Versioning).
+        abiOk_ = op_shell_abi_version() >= 13 && op_shell_info(&info) && info.abi >= 13;
         if (abiOk_) {
             params_.resize(info.param_count);
             loadParameterIds(info.param_count);
@@ -265,6 +268,33 @@ public:
                 auto known = std::find(clumps_.begin(), clumps_.end(), group);
                 if (known == clumps_.end()) known = clumps_.insert(clumps_.end(), group);
                 params_[i].clump = static_cast<UInt32>(known - clumps_.begin()) + 1;
+            }
+            // Factory presets (ABI 14): one AUPreset per listed preset, its name a
+            // CFString kept by this unit. Built only when the plugin has presets;
+            // otherwise FactoryPresets stays unsupported and nothing changes.
+            if (op_shell_abi_version() >= 14) {
+                const uint32_t presetCount = op_shell_preset_count();
+                if (presetCount > 0) {
+                    factoryPresets_.reserve(presetCount);
+                    bool namesOk = true;
+                    for (uint32_t p = 0; p < presetCount; ++p) {
+                        std::string name = op_shell_calls::text([p](char* buf, size_t cap) { return op_shell_preset_name(p, buf, cap); });
+                        if (name.empty()) name = "Preset " + std::to_string(p + 1);
+                        CFStringRef cfName = CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8*>(name.data()), static_cast<CFIndex>(name.size()), kCFStringEncodingUTF8, false);
+                        if (!cfName) { namesOk = false; break; }
+                        factoryPresets_.push_back(AUPreset{static_cast<SInt32>(p), cfName});
+                    }
+                    if (namesOk && !factoryPresets_.empty()) {
+                        std::vector<const void*> pointers(factoryPresets_.size(), nullptr);
+                        for (size_t i = 0; i < factoryPresets_.size(); ++i) pointers[i] = &factoryPresets_[i];
+                        // NULL callbacks: the array holds AUPreset pointers, and the unit owns the structs and strings.
+                        factoryPresetArray_ = CFArrayCreate(nullptr, pointers.data(), static_cast<CFIndex>(pointers.size()), nullptr);
+                    }
+                    if (!factoryPresetArray_) {
+                        for (AUPreset& preset : factoryPresets_) CFRelease(preset.presetName);
+                        factoryPresets_.clear();
+                    }
+                }
             }
             const uint32_t kind = op_shell_kind();
             // aumu is the instrument; aufx and aumf are both audio effects (an aumf also takes MIDI).
@@ -311,6 +341,15 @@ public:
 #endif
     }
     ~OpenPluginAUImpl() override {
+        // AUBase releases mCurrentPreset.presetName in its own destructor, and holds
+        // its own reference to it (SetAFactoryPresetAsCurrent retained it), so the
+        // strings here can go now.
+        if (factoryPresetArray_) { CFRelease(factoryPresetArray_); factoryPresetArray_ = nullptr; }
+        for (AUPreset& preset : factoryPresets_) {
+            if (preset.presetName) CFRelease(preset.presetName);
+            preset.presetName = nullptr;
+        }
+        factoryPresets_.clear();
         stopPolling();
 #if OP_HAS_EDITOR
         {
@@ -959,6 +998,31 @@ public:
         *strings = array;  // the host releases it
         return noErr;
     }
+    // ---- factory presets (kAudioUnitProperty_FactoryPresets / PresentPreset) ----------
+    // kAudioUnitProperty_FactoryPresets: AUBase asks GetPresets(nullptr) in
+    // GetPropertyInfo and calls GetPresets(&array) in GetProperty, returning the
+    // CFArray (+1) of AUPreset pointers. With no presets the base class's error
+    // stands, so the property is not supported and there is no list.
+    OSStatus GetPresets(CFArrayRef* outData) const override {
+        if (!factoryPresetArray_ || factoryPresets_.empty()) return Base::GetPresets(outData);
+        if (outData) *outData = static_cast<CFArrayRef>(CFRetain(factoryPresetArray_));
+        return noErr;
+    }
+    // A factory preset is chosen by presetNumber (0 .. count-1). An invalid
+    // number is refused before touching parameters, preset name or engine, and
+    // AUBase then sends no PresentPreset notice. On success AUBase sends the
+    // PresentPreset notice once.
+    OSStatus NewFactoryPresetSet(const AUPreset& inPreset) override {
+        const int64_t number = static_cast<int64_t>(inPreset.presetNumber);
+        if (number < 0 || number >= static_cast<int64_t>(factoryPresets_.size())) return kAudioUnitErr_InvalidPropertyValue;
+        return applyFactoryPreset(static_cast<uint32_t>(number));
+    }
+    // AUBase routes presetNumber < 0 here. Factory presets are chosen by their
+    // presetNumber (>= 0); negative numbers and custom names are refused with
+    // nothing changed and no notice.
+    OSStatus NewCustomPresetSet(const AUPreset&) override {
+        return kAudioUnitErr_InvalidPropertyValue;
+    }
     bool validValue(AudioUnitParameterID id, AudioUnitParameterValue value) const {
         const int index = indexOf(id);
         if (index < 0 || !std::isfinite(value)) return false;
@@ -1469,6 +1533,57 @@ private:
     void syncParameters(void* engine) {
         for (uint32_t i = 0; i < params_.size(); ++i) this->Globals()->SetParameter(ids_[i], op_shell_get_plain(engine, i));
     }
+    // Applies factory preset `index` to the engine (or a scratch engine before
+    // Initialize) and to the unit's parameters, marks it present, and tells the
+    // host: AUParameterListenerNotify for each parameter and a ClassInfo property
+    // notice (the session changed). AUBase sends PresentPreset's own notice once
+    // after NewFactoryPresetSet returns noErr. Main thread.
+    OSStatus applyFactoryPreset(uint32_t index) {
+        if (index >= factoryPresets_.size() || !factoryPresets_[index].presetName) return kAudioUnitErr_InvalidPropertyValue;
+        if (engine_) {
+            if (!op_shell_apply_preset(engine_, index)) return kAudioUnitErr_InvalidPropertyValue;
+            syncParameters(engine_);
+            pushAll_.store(true, std::memory_order_release);
+        } else {
+            Plan plan;
+            if (!makePlan(plan)) {
+                plan = Plan{};
+                plan.select = false;
+                plan.outChannels = 2;
+            }
+            EngineSetup setup = engineSetup(plan);
+            if (!(setup.rate > 0.0)) setup.rate = 44100.0;
+            std::unique_ptr<void, EngineDeleter> scratch;
+            void* target = nullptr;
+            if (scratch_ && scratchSetup_ == setup) {
+                target = scratch_.get();
+            } else {
+                scratch.reset(makeEngine(setup));
+                target = scratch.get();
+            }
+            // op_shell_apply_preset refuses a wrong value count before writing any slot.
+            if (!target || !op_shell_apply_preset(target, index)) return kAudioUnitErr_InvalidPropertyValue;
+            syncParameters(target);
+            std::vector<uint8_t> blob;
+            if (saveBlob(target, blob)) pending_ = std::move(blob);
+            pushAll_.store(true, std::memory_order_release);
+            if (scratch) {
+                scratch_ = std::move(scratch);
+                scratchSetup_ = setup;
+            }
+        }
+        if (!this->SetAFactoryPresetAsCurrent(factoryPresets_[index])) return kAudioUnitErr_InvalidPropertyValue;
+        for (uint32_t i = 0; i < params_.size(); ++i) {
+            AudioUnitParameter parameter{};
+            parameter.mAudioUnit = this->GetComponentInstance();
+            parameter.mParameterID = ids_[i];
+            parameter.mScope = kAudioUnitScope_Global;
+            parameter.mElement = 0;
+            AUParameterListenerNotify(nullptr, nullptr, &parameter);
+        }
+        this->PropertyChanged(kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0);
+        return noErr;
+    }
     void destroy() {
         if (engine_) {
             op_shell_destroy(engine_);
@@ -1647,6 +1762,10 @@ private:
     std::vector<float> delay_;
     std::vector<float> dry_;
     std::vector<CachedParam> params_;
+    // Factory presets: the AUPreset structs and their strings are owned here and
+    // never move after construction; factoryPresetArray_ points at them.
+    std::vector<AUPreset> factoryPresets_;
+    CFArrayRef factoryPresetArray_ = nullptr;
     // ---- parameter IDs (ABI 8) ---------------------------------------------------------
     // The AudioUnitParameterID the host stores for each parameter (op_shell_param_host_id):
     // the parameter's index for a plugin without pins, as always, or its pinned ID, which
