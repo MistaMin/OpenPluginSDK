@@ -37,7 +37,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `ScopedNoDenormals` | Nothing to write | Every entry flushes denormals around the audio calls (`Plugin::flush_denormals`) |
 | `dsp::ProcessSpec`, `dsp::IIR`, `dsp::DelayLine`, `dsp::Oversampling`, `dsp::DryWetMixer`, `dsp::LookupTable`, `SmoothedValue` | `openplugin::dsp`: `Biquad`, `Svf`, `ModDelay`, `MinPhaseHalfband`, `LinearPhaseOversampler`, `DryWet`, `LookupTable`; `OnePole`, `SampleRamp` | Not drop-in equivalents: responses differ in detail. See [DSP_COOKBOOK.md](../DSP_COOKBOOK.md) and check with the null test |
 | `StandaloneFilterWindow`, `AudioDeviceManager` in a standalone | `openplugin_standalone::run(title, plugin, make_editor)` | Default output and first MIDI input. No audio input and no device chooser |
-| `AudioFormatManager`, `AudioFormatReader` for WAV, AIFF and FLAC | `openplugin_dsp::samples::decode` (feature `dsp-samples`) | The caller reads the file; `decode` does no file access. Ogg and MP3 have no counterpart |
+| `AudioFormatManager`, `AudioFormatReader` for WAV, AIFF, FLAC and Ogg Vorbis | `openplugin_dsp::samples::decode` (feature `dsp-samples`) | The caller reads the file; `decode` does no file access. FLAC in Ogg and MP3 have no counterpart |
 
 ### Parameters
 

@@ -1,4 +1,4 @@
-//! Reading WAV, RF64, AIFF, AIFF-C and FLAC files into planar `f32` samples.
+//! Reading WAV, RF64, AIFF, AIFF-C, FLAC and Ogg Vorbis files into planar `f32` samples.
 //!
 //! [`decode`] takes the whole file as bytes and returns the sample rate and
 //! one `Vec<f32>` per channel. The format is recognised from the bytes, not a
@@ -18,6 +18,10 @@
 //!   The checksums of every frame are checked: one damaged frame refuses the
 //!   file, and so does a rate, depth or channel count that changes in it. If
 //!   the sample count is unknown (0), frames must fill the file to its end.
+//! - Ogg Vorbis: Vorbis I with 1 to 8 channels, in the channel order of
+//!   `openplugin_core::SpeakerLayout`, cut to the exact number of frames that
+//!   was encoded. A file with several streams, at once or one after the other,
+//!   is an unsupported codec, and a wrong page checksum a damaged header.
 //!
 //! Integer samples use the full scale of [`crate::pcm`]: the half-open range
 //! [-1, 1), so `-32768` is `-1.0` for 16-bit PCM and `-2048` for 12-bit FLAC.
@@ -34,27 +38,33 @@ mod flac;
 use crate::finite_f32;
 use crate::pcm::{i16_to_f32, i24_to_f32, i32_to_f32};
 
+#[path = "samples/ogg.rs"]
+mod ogg;
+#[path = "samples/vorbis.rs"]
+mod vorbis;
+
 /// Why [`decode`] refused a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SampleError {
-    /// The bytes are not a WAV, RF64, AIFF, AIFF-C or FLAC file.
+    /// The bytes are not a WAV, RF64, AIFF, AIFF-C, FLAC or Ogg Vorbis file.
     UnknownFormat,
     /// The header chunk or the sound data runs past the end of the bytes given.
     Truncated,
     /// The file is well formed but uses a codec this reader does not decode.
     UnsupportedCodec,
-    /// The header is malformed or inconsistent with the format, or a FLAC frame is damaged.
+    /// The header is malformed or inconsistent with the format, or a FLAC frame
+    /// or an Ogg page is damaged.
     DamagedHeader,
 }
 
 impl std::fmt::Display for SampleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::UnknownFormat => "not a WAV, RF64, AIFF, AIFF-C or FLAC file",
+            Self::UnknownFormat => "not a WAV, RF64, AIFF, AIFF-C, FLAC or Ogg Vorbis file",
             Self::Truncated => "audio file is truncated",
             Self::UnsupportedCodec => "unsupported audio codec",
-            Self::DamagedHeader => "damaged audio file header",
+            Self::DamagedHeader => "damaged audio file",
         })
     }
 }
@@ -70,16 +80,16 @@ pub struct Samples {
     pub channels: Vec<Vec<f32>>,
 }
 
-/// Decodes WAV, RF64, AIFF, AIFF-C or FLAC bytes into planar `f32` channels.
+/// Decodes WAV, RF64, AIFF, AIFF-C, FLAC or Ogg Vorbis bytes into planar `f32` channels.
 ///
 /// The format is recognised from the bytes, not a file name. A file whose
 /// header chunk or sound data is cut off, and a damaged header, are errors;
 /// bytes after the header chunk and sound data have been read completely are
 /// ignored. Memory is allocated for audio that is present, never for a length a
 /// header claims: in proportion to the audio bytes of an unpacked format, and
-/// to the decoded audio of a packed one (FLAC), which can be far larger than
-/// the file (a FLAC frame of 30 bytes can hold 65535 samples of silence for each
-/// of 8 channels). Call off the audio thread.
+/// to the decoded audio of a packed one, which can be far larger than the file:
+/// a FLAC frame of 30 bytes can hold 65535 samples of silence for each of 8
+/// channels, and an Ogg Vorbis packet of 2 bytes 4096. Call off the audio thread.
 ///
 /// # Example
 ///
@@ -99,6 +109,7 @@ pub fn decode(bytes: &[u8]) -> Result<Samples, SampleError> {
         Some(b"RIFF") | Some(b"RF64") => decode_wav(bytes),
         Some(b"FORM") => decode_aiff(bytes),
         Some(b"fLaC") | Some([b'I', b'D', b'3', _]) => flac::decode_flac(bytes),
+        Some(b"OggS") => ogg::decode(bytes),
         _ => Err(SampleError::UnknownFormat),
     }
 }
