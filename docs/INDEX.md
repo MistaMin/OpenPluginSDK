@@ -4,7 +4,7 @@ Open only the 1–2 pages for your task; open `.rs` only if the docs do not answ
 
 ## Layer model
 
-`openplugin` re-exports `openplugin-core`, `openplugin-dsp`, `openplugin-dri`, `openplugin-host`, `openplugin-targets`, and `openplugin-testing`. `openplugin-standalone` is the engine. `openplugin-binaural` renders speaker layouts to headphones. `openplugin-port` is the porting CLI.
+`openplugin` re-exports `openplugin-core`, `openplugin-dsp`, `openplugin-dri`, `openplugin-host`, `openplugin-targets`, and optional `openplugin-testing`. `openplugin-standalone` is the engine. `openplugin-binaural` renders layouts to headphones. `openplugin-port` is the porting CLI.
 
 ## `openplugin::prelude::*`
 
@@ -23,7 +23,7 @@ Open only the 1–2 pages for your task; open `.rs` only if the docs do not answ
 | Add state, presets, identity pins | [recipes/state-and-presets.md](recipes/state-and-presets.md), [modules/core-plugin.md](modules/core-plugin.md) |
 | Add MIDI, MPE, or synth | [recipes/midi-and-mpe.md](recipes/midi-and-mpe.md), [modules/core-rt-midi.md](modules/core-rt-midi.md), [modules/dsp-synth.md](modules/dsp-synth.md) |
 | Run conformance or builds | [recipes/conformance-and-build.md](recipes/conformance-and-build.md), [modules/testing.md](modules/testing.md) |
-| Work on metering / loudness / scope | [modules/dsp-metering.md](modules/dsp-metering.md) |
+| Metering, loudness, scope | [modules/dsp-metering.md](modules/dsp-metering.md) |
 | Work on delays, reverb, convolution | [modules/dsp-time-reverb.md](modules/dsp-time-reverb.md) |
 | Work on STFT, spectral, pitch detect | [modules/dsp-spectral.md](modules/dsp-spectral.md) |
 | Work on analog, WDF, physical, neural DSP | [modules/dsp-analog-phys-neural.md](modules/dsp-analog-phys-neural.md) |
@@ -50,7 +50,7 @@ Open only the 1–2 pages for your task; open `.rs` only if the docs do not answ
 | [targets](modules/targets.md) | export_clap!, export_lv2!, export_shell!, export_ara!, LV2 TTL generation | ~1047t |
 | [host](modules/host.md) | In-process HostSession, parameter plane, gated state, rendering | ~865t |
 | [standalone](modules/standalone.md) | Standalone Player, MIDI queue, stand-in | ~790t |
-| [binaural](modules/binaural.md) | Binaural speaker layouts to headphones | ~1196t |
+| [binaural](modules/binaural.md) | Binaural speaker layouts to headphones | ~1384t |
 | [testing](modules/testing.md) | Conformance suite, allocation check, RNG, benchmarks | ~1741t |
 | [port](modules/port.md) | Plugin scanner, state capture, null-tester, and project scaffolder | ~1977t |
 | [dri-scene](modules/dri-scene.md) | Hand-curated GoodLookin DRI scene, controls, and text API | ~2205t |

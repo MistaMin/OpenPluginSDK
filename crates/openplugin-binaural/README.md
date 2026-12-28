@@ -7,7 +7,10 @@ and summed; the head can change while audio runs with a 20 ms crossfade.
 
 The crate carries only the directions the layouts use and is not a dependency
 of any other SDK crate, so a plugin that does not use it carries none of the
-data. Latency is zero and the audio path allocates nothing.
+data. The audio path allocates nothing and adds no buffering latency, but the
+measured responses themselves hold the sound back by about 2 ms (the energy
+centre of FC is near sample 107 at 48 kHz), which the plugin does not report
+to the host.
 
 ## Data
 

@@ -7,3 +7,4 @@ Copyright (c) 2026 ArtCraft Team and the craft-libs contributors.
 Used under MIT or Apache-2.0 (see `LICENSE-MIT` and `LICENSE-APACHE`).
 
 This product includes data developed at The Audio Lab, University of York, UK (Cal Armstrong, Lewis Thresh, Gavin Kearney) as part of the SADIE Project
+This notice covers `crates/openplugin-binaural/data`, licensed Apache-2.0, https://doi.org/10.5281/zenodo.12092466.
