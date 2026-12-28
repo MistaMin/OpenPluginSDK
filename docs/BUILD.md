@@ -227,7 +227,7 @@ CI runs the same commands in the `linux-package` job on `ubuntu-latest`. Its `ap
 VST3 is the one format on Linux that needs the native shell: CLAP and LV2 are Rust alone, and there is no Audio Unit or AAX. `native/CMakeLists.txt` hands a Linux build machine to `native/cmake/linux.cmake`, which holds the options, the Rust library and its system libraries, and includes `native/vst3/linux/vst3.cmake`. The compiler is GCC or Clang. `scripts/build_plugin_linux.sh --formats vst3` drives this build for a plugin crate; what follows is the build underneath it, which is also how the SDK's own proofs are built. From the repository root, with the VST3 SDK outside the tree:
 
 ```bash
-cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth
+cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-foreign-state
 cmake -S native -B build-shell -DCMAKE_BUILD_TYPE=Release \
   -DOP_RUST_LIB="$PWD/target/release/libexample_editor.a" \
   -DOP_VST3_SDK=/path/to/vst3sdk \

@@ -227,6 +227,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-foreign-state"
+version = "1.0.0-beta.2"
+dependencies = [
+ "openplugin",
+ "openplugin-testing",
+]
+
+[[package]]
 name = "example-gain"
 version = "1.0.0-beta.2"
 dependencies = [

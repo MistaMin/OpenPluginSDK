@@ -879,7 +879,9 @@ public:
             scratch_ = std::move(scratch);
             scratchSetup_ = setup;
         }
-        return status;
+        // The plugin took the state, so the host is told so, whatever the base class made of the
+        // dictionary's own keys.
+        return noErr;
     }
     const uint32_t foreignKinds_ = op_shell_foreign_kinds();
     // The base restore, then every parameter value it left that SetParameter would refuse
