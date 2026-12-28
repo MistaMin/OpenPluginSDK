@@ -2,6 +2,7 @@
 // A previous plug-in's chunk through the AAX shell (ABI 10), over examples/foreign_state: Ported
 // Echo, the worked port of docs/porting/juce.md, which lists every foreign state kind. The old
 // chunk has the id 'juce' and the old plug-in's state (include/foreign_fixture.h) as its data.
+// The id is the example's own choice: no AAX chunk of a real plug-in was looked at.
 // The real data model from createParameters without a controller, and the algorithm callback
 // over its process state and its packet, as the host runs them.
 //
@@ -144,7 +145,7 @@ int main() {
     refused(old(kOtherXml), 'ecuj');
     expect(a, kLoaded);
     gWhat = "the legal cut";
-    CHECK(a.loadOld(old(kOtherXml)) == AAX_SUCCESS);
+    CHECK(a.loadOld(withBytesAfter(kOtherXml)) == AAX_SUCCESS);
     expect(a, kOther);
     CHECK(a.loadOld(withoutLastByte()) == AAX_SUCCESS);
     expect(a, kLoaded);

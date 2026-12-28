@@ -121,11 +121,13 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 
 The original is a stereo echo. Its parameter layout has `delayTime` in seconds (0.01 to 1, default 0.3), `feedback` in percent (0 to 90, default 35) and `mix` in percent (0 to 100, default 30). `prepareToPlay` sizes two delay lines, `processBlock` reads the three values, and `getTailLengthSeconds` reports the decay. `getStateInformation` writes the parameter tree as XML.
 
-A capture of the old plugin's state (`openplugin-port capture`, see [PORTING.md](../PORTING.md#foreign-state-import)) shows what the port must read: a short binary header, then an XML document whose root has one `PARAM` element per parameter with `id` and `value` attributes holding the plain value, then a zero byte. Your plugin's capture will differ; read your own.
+A capture of the old plugin's state (`openplugin-port capture`, see [PORTING.md](../PORTING.md#foreign-state-import)) shows what the port must read: the four bytes `VC2!`, the length of an XML document in four bytes (little-endian, 153 here), then the XML document whose root has one `PARAM` element per parameter with `id` and `value` attributes holding the plain value, then a zero byte. Your plugin's capture will differ; read your own.
 
 The port names the first parameter `time` and declares it in milliseconds, which reads better in a host. That is a deliberate change, so the import converts it.
 
 ```rust
+use openplugin::core::foreign_state::bytes::Reader;
+use openplugin::core::foreign_state::chunk::has_magic;
 use openplugin::core::foreign_state::import::{import, ImportedState, ParamMap, StateFormat};
 use openplugin::core::foreign_state::{plist, xml, ErrorKind, ForeignError, ForeignStateKind};
 use openplugin::dsp::{Glide, Interpolation, ModDelay};
@@ -150,16 +152,23 @@ static INFO: PluginInfo = PluginInfo::new(
 
 // ---- The old plugin's state -------------------------------------------------
 
-/// The XML document inside an old state: from the first `<` (which must be
-/// near the front) to the last `>`.
+/// The four bytes every old state starts with.
+const OLD_MAGIC: &[u8; 4] = b"VC2!";
+
+/// The XML document inside an old state: after the magic number comes the
+/// document's length in bytes, little-endian, then the document. What follows
+/// it (a zero byte; in a VST3 state more bytes of the old wrapper) is not read.
 fn xml_part(data: &[u8]) -> Option<&[u8]> {
-    let start = data.iter().position(|b| *b == b'<')?;
-    let end = data.iter().rposition(|b| *b == b'>')?;
-    (start <= 16 && end > start).then(|| &data[start..=end])
+    let mut reader = Reader::little(data);
+    if !reader.eat(OLD_MAGIC) {
+        return None;
+    }
+    let length = reader.u32().ok()?;
+    reader.bytes(length as usize).ok()
 }
 
 fn old_detect(data: &[u8]) -> Option<u32> {
-    xml_part(data).map(|_| 1)
+    has_magic(data, OLD_MAGIC).then_some(1)
 }
 
 fn old_decode(data: &[u8], version: u32) -> Result<ImportedState, ForeignError> {
@@ -362,7 +371,8 @@ impl Plugin for PortedEcho {
     }
 
     // The old bytes out of the shell's container, then the same reader. The
-    // dictionary key and the chunk id are what the captures showed.
+    // Audio Unit key is what a capture showed; the AAX chunk id is not
+    // captured (`capture` loads no AAX), so check it in your own session.
     fn load_foreign_state(&mut self, kind: ForeignStateKind, data: &[u8]) -> bool {
         let dictionary;
         let old = match kind {
@@ -399,8 +409,10 @@ fn main() {
     assert!(io[0][1..470].iter().all(|s| *s == 0.0));
     assert!((io[0][480] - 0.5).abs() < 1e-3, "{}", io[0][480]);
 
-    // A state as the old plugin saved it: a header, XML, a zero byte.
-    let mut old = vec![0x10, 0x32, 0x54, 0x76, 0x60, 0, 0, 0];
+    // A state as the old plugin saved it: the magic number, the length of
+    // the XML, the XML, a zero byte.
+    let mut old = b"VC2!".to_vec();
+    old.extend_from_slice(&153u32.to_le_bytes());
     old.extend_from_slice(
         br#"<?xml version="1.0" encoding="UTF-8"?> <Echo><PARAM id="delayTime" value="0.25"/><PARAM id="feedback" value="60.0"/><PARAM id="mix" value="45.0"/></Echo>"#,
     );

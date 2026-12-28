@@ -16,9 +16,10 @@ const LOADED: [f32; 3] = [250.0, 60.0, 45.0];
 /// Values that are neither the defaults nor the loaded ones.
 const BEFORE: [f32; 3] = [777.0, 12.0, 88.0];
 
-/// A state as the old plugin saved it: a header, XML, a zero byte.
+/// A state as the old plugin saved it: the magic number, the length of the XML, the XML, a zero byte.
 fn old(xml: &str) -> Vec<u8> {
-    let mut out = vec![0x10, 0x32, 0x54, 0x76, 0x60, 0, 0, 0];
+    let mut out = b"VC2!".to_vec();
+    out.extend_from_slice(&(xml.len() as u32).to_le_bytes());
     out.extend_from_slice(xml.as_bytes());
     out.push(0);
     out
@@ -98,6 +99,17 @@ fn a_damaged_or_unknown_state_changes_nothing() {
     ] {
         bad.push((what.into(), old(&xml)));
     }
+    let with = |at: usize, byte: u8| {
+        let mut bytes = good.clone();
+        bytes[at] = byte;
+        bytes
+    };
+    assert_eq!(good[4..8], [153, 0, 0, 0]);
+    bad.push(("another magic number".into(), with(3, b'?')));
+    bad.push(("a length one too short".into(), with(4, 152)));
+    bad.push(("a length past the zero byte".into(), with(4, 155)));
+    bad.push(("a length of 4 GiB".into(), [b"VC2!".as_slice(), &[0xFF; 4], XML.as_bytes()].concat()));
+    bad.push(("the document without its header".into(), good[8..].to_vec()));
     bad.push(("the document far from the front".into(), [[0u8; 32].as_slice(), &good].concat()));
     bad.push(("bytes of no format".into(), (0..300u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect()));
     for kind in KINDS {
@@ -110,8 +122,11 @@ fn a_damaged_or_unknown_state_changes_nothing() {
         let mut plugin = changed();
         assert!(!plugin.load_foreign_state(kind, &[]));
         assert_eq!(values(&plugin), BEFORE);
-        // The legal cut.
+        // The legal cut, and bytes after the zero byte, as a VST3 state of the old plugin has them.
         assert!(plugin.load_foreign_state(kind, &wrap(kind, &good[..good.len() - 1])), "{kind:?}");
+        assert_eq!(values(&plugin), LOADED);
+        let mut plugin = changed();
+        assert!(plugin.load_foreign_state(kind, &wrap(kind, &[good.as_slice(), b"\0\0Private\0\x01"].concat())), "{kind:?}");
         assert_eq!(values(&plugin), LOADED);
     }
     // Another plug-in's chunk id, and a dictionary without the old key.

@@ -145,20 +145,23 @@ void run(bool initialized) {
     // 1. A project of the old plugin opens. The base keys say the defaults; the plugin's values win.
     CHECK(restoreOld(a, defaults, old()) == noErr);
     expect(a, kLoaded);
-    // 2. Damaged old states, from values that are not the defaults. The base keys hold the
-    //    unit's own values, as a host's copy of this state would.
+    // 2. Damaged old states, from values that are neither the defaults nor the ones a damaged
+    //    state would set if it were taken. The base keys hold the unit's own values, as a host's
+    //    copy of this state would.
+    CHECK(restoreOld(a, defaults, old(kOtherXml)) == noErr);
+    expect(a, kOther);
     const Bytes before = a.saved();
     for (const auto& [what, bytes] : bad()) {
         gWhat = what;
         CHECK(restoreOld(a, a, bytes) == noErr);
-        CHECK(same(a.values(), kLoaded));
+        CHECK(same(a.values(), kOther));
         CHECK(a.saved() == before);
     }
     gWhat = "empty data, and a key of another type";
     CHECK(restoreOld(a, a, {}) == noErr);
     CHECK(restoreOld(a, a, {}, CFSTR("text")) == noErr);
     CHECK(a.saved() == before);
-    expect(a, kLoaded);
+    expect(a, kOther);
     //    With other base values the dictionary is an old preset to the shell, which restores the
     //    base keys when the plugin does not take the state (docs/SHELL.md): the parameters follow
     //    them, and the damaged state itself still sets nothing.
@@ -175,7 +178,7 @@ void run(bool initialized) {
         expect(b, {700.0, 5.0, 10.0});
     }
     gWhat = "the legal cut";
-    CHECK(restoreOld(a, defaults, old(kOtherXml)) == noErr);
+    CHECK(restoreOld(a, defaults, withBytesAfter(kOtherXml)) == noErr);
     expect(a, kOther);
     CHECK(restoreOld(a, defaults, withoutLastByte()) == noErr);
     expect(a, kLoaded);

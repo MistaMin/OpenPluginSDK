@@ -2648,8 +2648,11 @@ public:
                     op_shell_destroy(scratch);
                 }
                 if (ok) {
+                    // The processor read the same state: nothing to send it back (sendEdit).
+                    loading_ = true;
                     for (uint32_t i = 0; i < count_; ++i) setParamNormalized(ids_.id(i), loaded[i]);
                     setProgramZeroCurrent();
+                    loading_ = false;
                     return kResultOk;
                 }
             }

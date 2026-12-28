@@ -2,8 +2,8 @@
 //! proofs of the native shells (`native/vst3/foreign_host.cpp`, `native/au/foreign_host.cpp`,
 //! `native/aax/host_foreign.cpp`) and as the example that lists every [`ForeignStateKind`].
 //!
-//! The old plugin saved a short binary header, an XML document with one `PARAM` element per
-//! parameter, and a zero byte. A CLAP host hands those bytes to `load_state`. The VST3, Audio Unit
+//! The old plugin saved the magic number `VC2!`, the length of an XML document (four bytes,
+//! little-endian), the document with one `PARAM` element per parameter, and a zero byte. A CLAP host hands those bytes to `load_state`. The VST3, Audio Unit
 //! and AAX shells keep formats of their own, so they offer a state they did not write to
 //! `load_foreign_state`, each in its container:
 //!
@@ -13,8 +13,16 @@
 //! | `AuClassInfo` | the data under [`OLD_AU_KEY`] of the dictionary |
 //! | `AaxChunk` | after the chunk id [`OLD_AAX_ID`] |
 //!
-//! The key and the chunk id are what a capture of the old plugin showed; read your own.
+//! The old echo is made up, and so are its states: this repository holds no state a real plugin
+//! saved. The shape was compared once with `openplugin-port capture` of a VST3 and an Audio Unit
+//! built with JUCE: the magic number, the length (the document's bytes, without the zero byte),
+//! the zero byte, `PARAM` elements with `id` and `value`, the Audio Unit key, and that the VST3
+//! component state has further bytes after the zero byte. Not compared with a real state: the
+//! AAX chunk id (`capture` does not load AAX) and a VST3 controller state (that plugin wrote
+//! none). Capture your own plugin and read what it shows.
 
+use openplugin::core::foreign_state::bytes::Reader;
+use openplugin::core::foreign_state::chunk::has_magic;
 use openplugin::core::foreign_state::import::{import, ImportedState, ParamMap, StateFormat};
 use openplugin::core::foreign_state::{plist, xml, ErrorKind, ForeignError, ForeignStateKind};
 use openplugin::dsp::{Glide, Interpolation, ModDelay};
@@ -36,16 +44,23 @@ pub const OLD_AAX_ID: &[u8; 4] = b"juce";
 
 // ---- The old plugin's state -------------------------------------------------
 
-/// The XML document inside an old state: from the first `<` (which must be
-/// near the front) to the last `>`.
+/// The four bytes every old state starts with.
+const OLD_MAGIC: &[u8; 4] = b"VC2!";
+
+/// The XML document inside an old state: after the magic number comes the
+/// document's length in bytes, little-endian, then the document. What follows
+/// it (a zero byte; in a VST3 state more bytes of the old wrapper) is not read.
 fn xml_part(data: &[u8]) -> Option<&[u8]> {
-    let start = data.iter().position(|b| *b == b'<')?;
-    let end = data.iter().rposition(|b| *b == b'>')?;
-    (start <= 16 && end > start).then(|| &data[start..=end])
+    let mut reader = Reader::little(data);
+    if !reader.eat(OLD_MAGIC) {
+        return None;
+    }
+    let length = reader.u32().ok()?;
+    reader.bytes(length as usize).ok()
 }
 
 fn old_detect(data: &[u8]) -> Option<u32> {
-    xml_part(data).map(|_| 1)
+    has_magic(data, OLD_MAGIC).then_some(1)
 }
 
 fn old_decode(data: &[u8], version: u32) -> Result<ImportedState, ForeignError> {

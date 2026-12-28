@@ -14,6 +14,7 @@
 //    parameter and not one byte of the next saved state;
 //  - the shell's own state still loads, and a damaged one is refused, not taken for an old state;
 //  - bypass, which an old state does not carry, stays as it was;
+//  - the controller sends the processor no edit while a state loads (the host counts them);
 //  - the old controller state (IEditController::setState) sets both halves, and a damaged one is
 //    refused and changes neither.
 //
@@ -54,12 +55,36 @@ struct Stream : MemoryStream {
     }
 };
 
+// The host's side of a connection, as a DAW puts itself between the halves: it passes each
+// message on and counts the edits (openplugin.edit) the controller sends the processor.
+struct Wire final : IConnectionPoint {
+    IConnectionPoint* to = nullptr;
+    int edits = 0;
+    tresult PLUGIN_API connect(IConnectionPoint*) override { return kResultOk; }
+    tresult PLUGIN_API disconnect(IConnectionPoint*) override { return kResultOk; }
+    tresult PLUGIN_API notify(IMessage* message) override {
+        if (message && message->getMessageID() && std::strcmp(message->getMessageID(), "openplugin.edit") == 0) ++edits;
+        return to->notify(message);
+    }
+    tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override {
+        if (FUnknownPrivate::iidEqual(iid, IConnectionPoint::iid) || FUnknownPrivate::iidEqual(iid, FUnknown::iid)) {
+            *obj = this;
+            return kResultOk;
+        }
+        *obj = nullptr;
+        return kNoInterface;
+    }
+    uint32 PLUGIN_API addRef() override { return 1; }
+    uint32 PLUGIN_API release() override { return 1; }
+};
+
 struct Instance {
     IComponent* component = nullptr;
     IAudioProcessor* processor = nullptr;
     IEditController* controller = nullptr;
     IConnectionPoint* fromComponent = nullptr;
     IConnectionPoint* fromController = nullptr;
+    Wire toComponent, toController;
     ParamID ids[3] = {};
     ParamID bypassId = 0;
     bool active = false;
@@ -80,7 +105,9 @@ struct Instance {
         CHECK(processor->setupProcessing(setup) == kResultOk);
         CHECK(component->queryInterface(IConnectionPoint::iid, reinterpret_cast<void**>(&fromComponent)) == kResultOk);
         CHECK(controller->queryInterface(IConnectionPoint::iid, reinterpret_cast<void**>(&fromController)) == kResultOk);
-        CHECK(fromComponent->connect(fromController) == kResultOk && fromController->connect(fromComponent) == kResultOk);
+        toComponent.to = fromComponent;
+        toController.to = fromController;
+        CHECK(fromComponent->connect(&toController) == kResultOk && fromController->connect(&toComponent) == kResultOk);
         // Time, Feedback and Mix come first, in the plugin's order; bypass is flagged.
         const char* titles[3] = {"Time", "Feedback", "Mix"};
         bool haveBypass = false;
@@ -134,12 +161,15 @@ struct Instance {
         const auto* bytes = reinterpret_cast<const uint8_t*>(stream.getData());
         return Bytes(bytes, bytes + stream.getSize());
     }
-    // What a host does with a component state: the component, then the controller.
+    // What a host does with a component state: the component, then the controller. The processor
+    // has read the state itself, so the controller sends it no edit, old state or not.
     bool load(const Bytes& state) {
         Stream forComponent(state), forController(state);
+        const int edits = toComponent.edits;
         const bool component_ok = component->setState(&forComponent) == kResultOk;
         const bool controller_ok = controller->setComponentState(&forController) == kResultOk;
         CHECK(component_ok == controller_ok);
+        CHECK(toComponent.edits == edits);
         return component_ok;
     }
     // The component alone, for a state a host would not pass on to the controller once refused.
@@ -147,9 +177,13 @@ struct Instance {
         Stream stream(state);
         return component->setState(&stream) == kResultOk;
     }
+    // The old controller state goes to the processor whole, not as one edit per value.
     bool loadControllerState(const Bytes& state) {
         Stream stream(state);
-        return controller->setState(&stream) == kResultOk;
+        const int edits = toComponent.edits;
+        const bool ok = controller->setState(&stream) == kResultOk;
+        CHECK(toComponent.edits == edits);
+        return ok;
     }
     Values shown() {
         double plain[3];
@@ -158,8 +192,8 @@ struct Instance {
     }
     ~Instance() {
         if (active) deactivate();
-        fromComponent->disconnect(fromController);
-        fromController->disconnect(fromComponent);
+        fromComponent->disconnect(&toController);
+        fromController->disconnect(&toComponent);
         fromComponent->release();
         fromController->release();
         processor->release();
@@ -225,7 +259,7 @@ void run(bool active) {
     // 2. Damaged states, from values that are not the defaults.
     refuseAll(a, kLoaded);
     gWhat = "the legal cut";
-    CHECK(a.load(old(kOtherXml)));
+    CHECK(a.load(withBytesAfter(kOtherXml)));  // as an old component state has them
     expect(a, kOther);
     CHECK(a.load(withoutLastByte()));
     expect(a, kLoaded);
@@ -258,7 +292,9 @@ void run(bool active) {
     // 5. Bypass is not in an old state: it stays as the host set it.
     gWhat = "bypass";
     a.deactivate();  // the processor takes a controller's edit only while idle
+    const int edits = a.toComponent.edits;
     CHECK(a.controller->setParamNormalized(a.bypassId, 1.0) == kResultOk);
+    CHECK(a.toComponent.edits == edits + 1);  // the count does see an edit
     a.activate();
     for (int i = 0; i < 4; ++i) a.block(false);
     expect(a, kLoaded, true);
