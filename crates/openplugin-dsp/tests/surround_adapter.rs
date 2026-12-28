@@ -642,9 +642,10 @@ const EXPRESSION: usize = 2;
 const MODULATION: usize = 3;
 const TRACK: usize = 4;
 const MADE: usize = 5;
+const LONG: usize = 6;
 
 #[derive(Default)]
-struct Calls([AtomicUsize; 6]);
+struct Calls([AtomicUsize; 7]);
 
 struct Probe {
     calls: Arc<Calls>,
@@ -685,6 +686,14 @@ impl Plugin for Probe {
     }
     fn note_expressions(&self) -> ExpressionSet {
         ExpressionSet::from_bits(self.engine as u32 + 1)
+    }
+    fn midi_long(&mut self, _: usize, msg: &[u8]) {
+        assert_eq!(msg, [0xF0, 1, 2, 0xF7]);
+        self.calls.0[LONG].fetch_add(1, Ordering::Relaxed);
+    }
+    fn pull_midi_long(&mut self) -> Option<(u32, &[u8])> {
+        const OUT: [[u8; 3]; 4] = [[0xF0, 0, 0xF7], [0xF0, 1, 0xF7], [0xF0, 2, 0xF7], [0xF0, 3, 0xF7]];
+        Some((7, &OUT[self.engine]))
     }
     fn mpe_input(&self) -> Option<MpeZones> {
         Some(MpeZones::new(self.engine as u8 + 1, 0))
@@ -749,6 +758,14 @@ fn track_info_changed_reaches_every_engine() {
     let (mut a, calls) = probe();
     a.track_info_changed(&TrackInfo::default());
     assert_eq!(reached(&calls, TRACK), 4);
+}
+
+#[test]
+fn midi_long_reaches_every_engine_and_long_output_comes_from_the_first() {
+    let (mut a, calls) = probe();
+    a.midi_long(0, &[0xF0, 1, 2, 0xF7]);
+    assert_eq!(reached(&calls, LONG), 4);
+    assert_eq!(a.pull_midi_long(), Some((7, &[0xF0, 0, 0xF7][..])));
 }
 
 #[test]

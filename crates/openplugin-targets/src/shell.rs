@@ -18,6 +18,8 @@ pub use openplugin_host::shell::{
     layout_count,
     layout_selected,
     midi_dropped,
+    midi_long_in,
+    midi_long_out,
     midi_out,
     note_ports,
     process_events,
@@ -1009,6 +1011,16 @@ macro_rules! export_shell {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn op_shell_midi_out(instance: *mut ::std::ffi::c_void, out: *mut $crate::shell::OpMidiEvent, capacity: u32) -> u32 {
             unsafe { $crate::shell::midi_out(instance as *mut $crate::shell::ShellInstance, out, capacity) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_midi_long_in(instance: *mut ::std::ffi::c_void, bytes: *const u8, size: u32) -> u32 {
+            unsafe { $crate::shell::midi_long_in(instance as *mut $crate::shell::ShellInstance, bytes, size) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_midi_long_out(instance: *mut ::std::ffi::c_void, index: u32, offset: *mut u32, size: *mut u32) -> *const u8 {
+            unsafe { $crate::shell::midi_long_out(instance as *mut $crate::shell::ShellInstance, index, offset, size) }
         }
 
         #[unsafe(no_mangle)]

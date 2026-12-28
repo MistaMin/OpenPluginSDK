@@ -98,7 +98,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `IMidiMapping::getMidiControllerAssignment` and the parameters behind it | `midi(offset, [u8; 3])` | The shell implements the mapping with hidden parameters and hands you CC, channel pressure and pitch bend as MIDI bytes |
 | `data.outputEvents` | `pull_midi() -> Option<(u32, [u8; 3])>` | Drained after each piece of the block |
 | `INoteExpressionController`, `kNoteExpressionValueEvent` | `note_expressions()`, `note_expression(offset, note, expression, value)` | See [EXPRESSION.md](../EXPRESSION.md) |
-| `kDataEvent` with SysEx | Not available | See the list at the end |
+| `kDataEvent` with `kMidiSysEx` | `midi_long(offset, &[u8])` in, `pull_midi_long()` out | A whole SysEx, `F0` to `F7`, of at most 8192 bytes; a longer one is dropped whole ([FORMATS.md](../FORMATS.md#long-midi)) |
 
 ### Threading
 
@@ -304,5 +304,5 @@ What moved where:
 - **Custom curves between normalised and plain values.** `Taper` is linear or logarithmic.
 - **Custom value text.** A parameter prints and parses by its `Unit` and its choice names.
 - **More than one output bus, or more than one aux input.**
-- **SysEx and other data events.** MIDI reaches the plugin as messages of up to three bytes.
+- **Data events other than SysEx.** A `kDataEvent` that is not `kMidiSysEx` is not passed on.
 - **Messages between controller and processor.** Use the shared editor state.

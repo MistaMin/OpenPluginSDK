@@ -35,8 +35,8 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 <!-- BEGIN:GENERATED index -->
 | Module page | Covers | Tokens |
 |---|---|---:|
-| [core-plugin](modules/core-plugin.md) | Plugin trait, descriptors, layouts, identity, state, session data, presets, foreign state | ~2991t |
-| [core-rt-midi](modules/core-rt-midi.md) | Plane/seqlock/SPSC/worker, smoothers, channels, MIDI/MPE/expression, MIDI files, ARA | ~2445t |
+| [core-plugin](modules/core-plugin.md) | Plugin trait, descriptors, layouts, identity, state, session data, presets, foreign state | ~2999t |
+| [core-rt-midi](modules/core-rt-midi.md) | Plane/seqlock/SPSC/worker, smoothers, channels, MIDI/MPE/expression, MIDI files, ARA | ~2649t |
 | [core-editor](modules/core-editor.md) | Editor trait, EditorHost, damage, accessibility, gestures, keys | ~1414t |
 | [dsp-base-util](modules/dsp-base-util.md) | Rate, gain, PCM, samples, dither, bypass, dry/wet, lookup table, delay, windows, SIMD, surround | ~2630t |
 | [dsp-filters](modules/dsp-filters.md) | Biquad, SVF, matched EQ, Butterworth, crossover, FIR, resample, oversample | ~1772t |

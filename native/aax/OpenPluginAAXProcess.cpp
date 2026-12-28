@@ -416,6 +416,7 @@ bool ProcessState::prepareStems(double rate, AAX_EStemFormat inputStem, AAX_ESte
 }
 void ProcessState::reset() {
     if (engine) op_shell_reset(engine);
+    sysexOpen = false;
     for (auto& l : line) std::fill(l.begin(), l.end(), 0.f);
     linePos = 0;
     mixPending = true;
@@ -474,18 +475,81 @@ void applyBypass(ProcessState& state, Context* context, unsigned offset, unsigne
     }
     state.mix = mix;
 }
+// One input packet seen as part of a SysEx (ABI 15). True when it was one: the packet is
+// used up. A whole message becomes an OP_EVENT_MIDI_LONG at the offset of the packet that
+// ends it, `index` its place in longReady; one that does not fit there is dropped whole.
+bool sysexPacket(ProcessState& state, const AAX_CMidiPacket& packet, uint32_t frames, uint32_t& events) {
+    if (packet.mLength == 0 || packet.mLength > 4) return false;
+    const uint8_t first = packet.mData[0];
+    if (first == 0xF0) {
+        state.sysexOpen = true;
+        state.sysexOver = false;
+        state.sysexLen = 0;
+    } else if (!state.sysexOpen || first >= 0xF8) {
+        return false;  // not SysEx; a real-time message leaves the one in flight open, also inside a packet
+    } else if ((first & 0x80) && first != 0xF7) {
+        state.sysexOpen = false;  // another message: the SysEx in flight never ended
+        return false;
+    }
+    for (uint32_t i = 0; i < packet.mLength; ++i) {
+        const uint8_t byte = packet.mData[i];
+        if (byte >= 0xF8) continue;
+        if (i > 0 && (byte & 0x80) && byte != 0xF7) {
+            state.sysexOpen = false;
+            return true;
+        }
+        if (state.sysexLen < OP_MIDI_LONG_MAX) state.sysex[state.sysexLen++] = byte;
+        else state.sysexOver = true;
+        if (byte != 0xF7) continue;
+        state.sysexOpen = false;
+        if (!state.sysexOver && events < OP_MAX_EVENTS && state.longCount < OP_MIDI_LONG_BLOCK_MESSAGES &&
+            state.sysexLen <= OP_MIDI_LONG_BLOCK_BYTES - state.longUsed) {
+            std::memcpy(state.longReady + state.longUsed, state.sysex, state.sysexLen);
+            state.longStart[state.longCount] = state.longUsed;
+            state.longSize[state.longCount] = state.sysexLen;
+            state.longUsed += state.sysexLen;
+            OpEvent& event = state.events[events++];
+            event = OpEvent{};
+            event.kind = OP_EVENT_MIDI_LONG;
+            event.offset = std::min(packet.mTimestamp, frames - 1);
+            event.index = state.longCount++;
+        }
+        return true;
+    }
+    return true;
+}
 // MIDI the plugin produced in the piece that started at `offset`, posted to the output node.
 void postMidi(ProcessState& state, AAX_IMIDINode* node, unsigned offset) {
+    // In time order; at one sample the three-byte messages first. A SysEx before `until`
+    // goes out as a run of packets of up to four bytes with one timestamp.
+    uint32_t next = 0;
+    const auto postLong = [&](uint32_t until) {
+        for (; node; ++next) {
+            uint32_t at = 0, size = 0;
+            const uint8_t* bytes = op_shell_midi_long_out(state.engine, next, &at, &size);
+            if (!bytes || at >= until) break;
+            for (uint32_t done = 0; done < size; done += 4) {
+                AAX_CMidiPacket packet{};
+                packet.mTimestamp = offset + at;
+                packet.mLength = std::min<uint32_t>(4, size - done);
+                std::memcpy(packet.mData, bytes + done, packet.mLength);
+                packet.mIsImmediate = packet.mTimestamp == 0 ? 1 : 0;
+                node->PostMIDIPacket(&packet);
+            }
+        }
+    };
     OpMidiEvent events[64];
     for (;;) {
         const uint32_t n = op_shell_midi_out(state.engine, events, 64);
         if (node)
             for (uint32_t i = 0; i < n; ++i) {
+                postLong(events[i].offset);
                 AAX_CMidiPacket packet = midiFromEvent(events[i], offset + events[i].offset);
                 node->PostMIDIPacket(&packet);
             }
         if (n < 64) break;
     }
+    postLong(UINT32_MAX);
 }
 }
 void AAX_CALLBACK process(Context* const begin[], const void* end) {
@@ -500,6 +564,7 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
             }
         };
         if (!state.engine || !context->controls || state.out.aax == 0 || state.events.empty()) {
+            state.sysexOpen = false;  // this buffer's packets are not read: a SysEx in flight is lost
             silence();
             continue;
         }
@@ -511,6 +576,7 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
             for (uint32_t c = 0; wired && c < state.in.aax; ++c) wired = context->input[c] != nullptr;
         }
         if (!wired) {
+            state.sysexOpen = false;
             silence();
             continue;
         }
@@ -523,11 +589,13 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
         // A refused packet silences the block, unless the signal is bypassed:
         // that does not depend on the values.
         if (!valid && !bypass) {
+            state.sysexOpen = false;
             silence();
             continue;
         }
         // Events for the whole AAX buffer. MIDI first: it has the room it needs.
         uint32_t events = 0;
+        state.longCount = state.longUsed = 0;
         // Fields Describe did not register hold undefined values in a real host, so each
         // optional field is read only when this plugin registered it.
         AAX_IMIDINode* const midiIn = (state.notePorts & OP_NOTE_PORT_INPUT) ? context->midiIn : nullptr;
@@ -535,9 +603,13 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
         const int32_t* const sideChainIndex = state.sidechain ? context->sideChain : nullptr;
         if (midiIn) {
             if (const AAX_CMidiStream* stream = midiIn->GetNodeBuffer(); stream && stream->mBuffer) {
-                for (uint32_t i = 0; i < stream->mBufferSize && events < OP_MAX_EVENTS; ++i) {
+                uint32_t i = 0;
+                for (; i < stream->mBufferSize && events < OP_MAX_EVENTS; ++i) {
+                    if (sysexPacket(state, stream->mBuffer[i], frames, events)) continue;
                     if (midiToEvent(stream->mBuffer[i], frames, &state.events[events])) ++events;
                 }
+                // The event list is full and packets stay unread: a SysEx in flight is lost.
+                if (i < stream->mBufferSize) state.sysexOpen = false;
             }
         }
         if (valid) {
@@ -592,6 +664,12 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
                 const OpEvent& event = state.events[i];
                 if (event.offset < offset || event.offset >= offset + count) continue;
                 state.pieceEvents[pieceCount] = event;
+                if (event.kind == OP_EVENT_MIDI_LONG) {
+                    // The bytes go to the library with the piece they fall in; a refused message is left out.
+                    const uint32_t handle = op_shell_midi_long_in(state.engine, state.longReady + state.longStart[event.index], state.longSize[event.index]);
+                    if (handle == OP_MIDI_LONG_REFUSED) continue;
+                    state.pieceEvents[pieceCount].index = handle;
+                }
                 state.pieceEvents[pieceCount++].offset = event.offset - offset;
             }
             OpTransport pieceTransport = transport;

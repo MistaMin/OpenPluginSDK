@@ -67,6 +67,8 @@ uint32_t op_shell_layout_selected(void*) { return 0; }
 void op_shell_set_offline(void*, uint32_t) {}
 uint32_t op_shell_midi_out(void*, OpMidiEvent*, uint32_t) { return 0; }
 uint32_t op_shell_midi_dropped(const void*) { return 0; }
+uint32_t op_shell_midi_long_in(void*, const uint8_t*, uint32_t) { return OP_MIDI_LONG_REFUSED; }
+const uint8_t* op_shell_midi_long_out(void*, uint32_t, uint32_t*, uint32_t*) { return nullptr; }
 // ABI 4: these stand-ins keep no track.
 uint32_t op_shell_set_track_info(void*, const char*, uint32_t, uint32_t) { return 1; }
 #ifndef OP_STUB_OWN_CHANGES

@@ -19,6 +19,8 @@
 #include "probe.h"
 #define OP_STUB_OWN_EXTRAS 1
 #include "stub_identity.h"
+#include "stub_long_midi.h"
+#include <atomic>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -95,6 +97,7 @@ struct Engine {
     OpMidiEvent midi[OP_MAX_MIDI_OUT];
     uint32_t midi_count = 0;
     uint32_t midi_read = 0;
+    LongStore long_in, long_out;  // every SysEx is echoed at its offset
     bool offline = false;
     OpTransportExtras pending_extras{};
 };
@@ -124,7 +127,10 @@ size_t op_shell_param_group(uint32_t, char* buf, size_t cap) {
     if (buf && cap > 0) buf[0] = '\0';
     return 0;
 }
-uint32_t op_shell_abi_version(void) { return OP_PROBE_ABI; }
+// The version this stand-in reports: the proof sets an older one and puts this one back.
+static std::atomic<uint32_t> gAbi{OP_PROBE_ABI};
+void op_probe_set_abi(uint32_t abi) { gAbi.store(abi, std::memory_order_relaxed); }
+uint32_t op_shell_abi_version(void) { return gAbi.load(std::memory_order_relaxed); }
 // ABI 6: the probes never change their latency or parameter info.
 uint32_t op_shell_take_changes(void*) { return 0; }
 // ABI 4: the probes keep no track.
@@ -142,7 +148,7 @@ uint32_t op_shell_note_ports(void) {
 uint32_t op_shell_info(OpShellInfo* out) {
     if (!out) return 0;
     std::memset(out, 0, sizeof(*out));
-    out->abi = OP_PROBE_ABI;
+    out->abi = gAbi.load(std::memory_order_relaxed);
     out->param_count = 2;
     copy(out->name, sizeof(out->name), "Probe");
     copy(out->vendor, sizeof(out->vendor), "OpenPlugin");
@@ -252,6 +258,7 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
     for (uint32_t c = 0; args->inputs && c < args->input_channels && c < kProbeMaxChannels; ++c) gReport.input_first[c] = args->frames ? args->inputs[c][0] : 0.0f;
     for (uint32_t c = 0; args->sidechain && c < args->sidechain_channels && c < kProbeMaxChannels; ++c) gReport.sidechain_first[c] = args->frames ? args->sidechain[c][0] : 0.0f;
     e->midi_count = e->midi_read = 0;
+    e->long_out.clear();
 
     // The events in offset order, and kept in the report.
     static thread_local OpEvent sorted[OP_MAX_EVENTS];
@@ -286,6 +293,8 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
                 if (e->midi_count < OP_MAX_MIDI_OUT) e->midi[e->midi_count++] = {ev.offset, {static_cast<uint8_t>(0x80 | ev.channel), static_cast<uint8_t>(ev.note + 12), ev.velocity, 0}};
             } else if (ev.kind == OP_EVENT_MIDI) {
                 if (e->midi_count < OP_MAX_MIDI_OUT) e->midi[e->midi_count++] = {ev.offset, {ev.midi[0], ev.midi[1], ev.midi[2], 0}};
+            } else if (ev.kind == OP_EVENT_MIDI_LONG && ev.index < e->long_in.count) {
+                e->long_out.push(ev.offset, e->long_in.bytes + e->long_in.start[ev.index], e->long_in.size[ev.index]);
             }
         }
         for (uint32_t c = 0; c < args->output_channels; ++c) {
@@ -301,6 +310,7 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
             args->outputs[c][i] = value;
         }
     }
+    e->long_in.clear();
     return 1;
 }
 uint32_t op_shell_midi_out(void* instance, OpMidiEvent* out, uint32_t capacity) {
@@ -312,6 +322,19 @@ uint32_t op_shell_midi_out(void* instance, OpMidiEvent* out, uint32_t capacity) 
     return n;
 }
 uint32_t op_shell_midi_dropped(const void*) { return 0; }
+uint32_t op_shell_midi_long_in(void* instance, const uint8_t* bytes, uint32_t size) {
+    stubLongCall(gAbi.load(std::memory_order_relaxed));
+    return instance ? static_cast<Engine*>(instance)->long_in.push(0, bytes, size) : OP_MIDI_LONG_REFUSED;
+}
+const uint8_t* op_shell_midi_long_out(void* instance, uint32_t index, uint32_t* offset, uint32_t* size) {
+    stubLongCall(gAbi.load(std::memory_order_relaxed));
+    if (!instance || !offset || !size) return nullptr;
+    const LongStore& out = static_cast<Engine*>(instance)->long_out;
+    if (index >= out.count) return nullptr;
+    *offset = out.offset[index];
+    *size = out.size[index];
+    return out.bytes + out.start[index];
+}
 
 // State: both parameters.
 uint32_t op_shell_save_state(void* instance, uint8_t* out, uint32_t capacity, uint32_t* needed) {

@@ -184,6 +184,25 @@ public:
         events_[count_++] = event;
         return true;
     }
+    // A SysEx with its bytes (ABI 15), which wait here as the events do: the event's `index`
+    // is the message's place in this store until drain() gives it the library's handle.
+    // False, with nothing kept and the loss counted, when the queue or the store is full.
+    bool pushLong(const uint8_t* bytes, uint32_t size) {
+        Hold hold(flag_);
+        if (count_ >= OP_MAX_EVENTS || longCount_ >= OP_MIDI_LONG_BLOCK_MESSAGES || size > OP_MIDI_LONG_BLOCK_BYTES - longUsed_) {
+            ++dropped_;
+            return false;
+        }
+        std::memcpy(long_ + longUsed_, bytes, size);
+        longStart_[longCount_] = longUsed_;
+        longSize_[longCount_] = size;
+        longUsed_ += size;
+        OpEvent event{};
+        event.kind = OP_EVENT_MIDI_LONG;
+        event.index = longCount_++;
+        events_[count_++] = event;
+        return true;
+    }
     // Events lost to a full queue since the last call.
     uint32_t takeDropped() {
         Hold hold(flag_);
@@ -191,16 +210,23 @@ public:
         dropped_ = 0;
         return dropped;
     }
-    uint32_t drain(OpEvent* out) {
+    // The waiting SysEx go to `engine` for its next block; a refused one leaves its event
+    // with the refused handle, which names no message there.
+    uint32_t drain(OpEvent* out, void* engine) {
         Hold hold(flag_);
         const uint32_t count = count_;
         std::memcpy(out, events_, count * sizeof(OpEvent));
-        count_ = 0;
+        if (longCount_ > 0) {
+            for (uint32_t i = 0; i < longCount_; ++i) longStart_[i] = op_shell_midi_long_in(engine, long_ + longStart_[i], longSize_[i]);
+            for (uint32_t i = 0; i < count; ++i)
+                if (out[i].kind == OP_EVENT_MIDI_LONG) out[i].index = longStart_[out[i].index];
+        }
+        count_ = longCount_ = longUsed_ = 0;
         return count;
     }
     void clear() {
         Hold hold(flag_);
-        count_ = 0;
+        count_ = longCount_ = longUsed_ = 0;
     }
 
 private:
@@ -216,6 +242,11 @@ private:
     uint32_t count_ = 0;
     uint32_t dropped_ = 0;
     OpEvent events_[OP_MAX_EVENTS];
+    uint32_t longCount_ = 0;
+    uint32_t longUsed_ = 0;
+    uint32_t longStart_[OP_MIDI_LONG_BLOCK_MESSAGES];
+    uint32_t longSize_[OP_MIDI_LONG_BLOCK_MESSAGES];
+    uint8_t long_[OP_MIDI_LONG_BLOCK_BYTES];
 };
 
 struct MidiOutTarget {
@@ -250,6 +281,7 @@ public:
         // Floor is ABI 13 (the library ABI this shell's baseline calls need); ABI 14
         // preset calls below are made only when op_shell_abi_version() >= 14, so a
         // library of ABI 13 still runs with no preset list (docs/SHELL.md, Versioning).
+        // ABI 15's long MIDI calls are made only when op_shell_abi_version() >= 15.
         abiOk_ = op_shell_abi_version() >= 13 && op_shell_info(&info) && info.abi >= 13;
 #if !OP_HAS_ARA
         // ABI 15: Float64 streams only for a plugin that processes doubles itself. Not in an ARA
@@ -308,6 +340,8 @@ public:
             hasMainIn_ = kind != OP_KIND_INSTRUMENT;
             const uint32_t notePorts = op_shell_note_ports();
             hasMidiOut_ = (notePorts & OP_NOTE_PORT_OUTPUT) != 0;
+            // Long MIDI (ABI 15) only with a library that has it; an older one gets no SysEx.
+            longMidi_ = op_shell_abi_version() >= 15;
             supportsMpe_ = (notePorts & OP_NOTE_PORT_MPE) != 0;
             const uint32_t count = op_shell_layout_count();
             for (uint32_t i = 0; i < count; ++i) {
@@ -1123,6 +1157,16 @@ public:
         }
         return events_.push(event) ? OSStatus(noErr) : OSStatus(kAudio_ParamError);
     }
+    // MusicDeviceSysEx reaches here, from any thread and with no sample offset: a whole
+    // SysEx (0xF0 ... 0xF7, at most OP_MIDI_LONG_MAX bytes) is copied and delivered at
+    // sample 0 of the next render, in its place among the other events. Anything else,
+    // also a SysEx sent in pieces, is refused whole.
+    OSStatus HandleSysEx(const UInt8* data, UInt32 length) {
+        if (!longMidi_ || !data || length < 2 || length > OP_MIDI_LONG_MAX || data[0] != 0xF0 || data[length - 1] != 0xF7) return kAudio_ParamError;
+        for (UInt32 i = 1; i + 1 < length; ++i)
+            if (data[i] & 0x80) return kAudio_ParamError;
+        return events_.pushLong(data, length) ? OSStatus(noErr) : OSStatus(kAudio_ParamError);
+    }
 #pragma clang diagnostic pop
 
     // ---- render ------------------------------------------------------------------------
@@ -1375,6 +1419,23 @@ private:
             if (count < kMidiBatch) break;
         }
         if (list->numPackets > 0) target->proc(target->userData, &time, 0, list);
+        // The piece's SysEx after its three-byte messages, in a list of their own so that
+        // each list is in time order.
+        if (!longMidi_) return;
+        packet = MIDIPacketListInit(list);
+        for (uint32_t i = 0;; ++i) {
+            uint32_t offset = 0, size = 0;
+            const uint8_t* bytes = op_shell_midi_long_out(engine_, i, &offset, &size);
+            if (!bytes) break;
+            MIDIPacket* next = MIDIPacketListAdd(list, kMidiPacketBytes, packet, base + offset, size, bytes);
+            if (!next) {
+                target->proc(target->userData, &time, 0, list);
+                packet = MIDIPacketListInit(list);
+                next = MIDIPacketListAdd(list, kMidiPacketBytes, packet, base + offset, size, bytes);
+            }
+            if (next) packet = next;
+        }
+        if (list->numPackets > 0) target->proc(target->userData, &time, 0, list);
     }
     static constexpr uint32_t kMidiBatch = 128;
 
@@ -1419,7 +1480,7 @@ private:
 
         // Events: what waited since the last render. Every parameter takes the unit's value now; a
         // parameter with an event changes again at the event, and ends the render on its last one.
-        const uint32_t eventCount = events_.drain(pendingEvents_.data());
+        const uint32_t eventCount = events_.drain(pendingEvents_.data(), engine_);
         std::fill(touched_.begin(), touched_.end(), uint8_t(0));
         for (uint32_t i = 0; i < eventCount; ++i) {
             const OpEvent& event = pendingEvents_[i];
@@ -1818,6 +1879,7 @@ private:
     bool kindOk_ = false;
     bool hasMainIn_ = true;
     bool hasMidiOut_ = false;
+    bool longMidi_ = false;  // the library has the ABI 15 long MIDI calls
     bool supportsMpe_ = false;
     bool hasSidechain_ = false;
     UInt32 scIndex_ = 1;

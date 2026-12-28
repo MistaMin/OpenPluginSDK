@@ -93,9 +93,11 @@ pub const AUDIO_PORTS: u32 = 4;
 const MAX_SIDECHAIN: usize = 8;
 /// An atom sequence larger than this is not a host buffer; it is ignored.
 const MAX_ATOM_BYTES: usize = 1 << 24;
-/// Bytes one MIDI event takes in an output sequence: time, atom header, and
-/// up to three data bytes padded to eight.
-const OUT_EVENT: usize = 24;
+/// The size the TTL asks of an atom port (`rsz:minimumSize`): a block's long MIDI at its
+/// most ([`midi::LONG_QUEUE_BYTES`] in [`midi::LONG_QUEUE_MESSAGES`] events) and as much again.
+const ATOM_PORT_BYTES: usize = 32_768;
+/// Bytes before the data of one MIDI event in an output sequence: time and atom header.
+const OUT_EVENT_HEAD: usize = 16;
 
 /// The layout the LV2 entry runs: the first stereo-output layout, preferring
 /// one with a sidechain. LV2 ports are fixed, so the choice is made once from
@@ -468,7 +470,8 @@ struct OutSequence {
     atom: *mut u8,
     /// Body bytes the host gave us.
     capacity: usize,
-    events: usize,
+    /// Body bytes the events written so far take.
+    used: usize,
 }
 
 impl OutSequence {
@@ -485,14 +488,14 @@ impl OutSequence {
         if !(8..=MAX_ATOM_BYTES).contains(&capacity) {
             return None;
         }
-        let mut out = Self { atom, capacity, events: 0 };
+        let mut out = Self { atom, capacity, used: 0 };
         out.finish(urids);
         Some(out)
     }
 
     fn finish(&mut self, urids: &Urids) {
         let mut head = [0u8; 16];
-        head[0..4].copy_from_slice(&((8 + self.events * OUT_EVENT) as u32).to_ne_bytes());
+        head[0..4].copy_from_slice(&((8 + self.used) as u32).to_ne_bytes());
         head[4..8].copy_from_slice(&urids.sequence.to_ne_bytes());
         // unit 0 (frames) and padding stay zero.
         unsafe { std::ptr::copy_nonoverlapping(head.as_ptr(), self.atom, 16) };
@@ -500,16 +503,22 @@ impl OutSequence {
 
     /// Append one MIDI event. False when it does not fit.
     fn push(&mut self, urids: &Urids, frame: i64, data: &[u8]) -> bool {
-        if 8 + (self.events + 1) * OUT_EVENT > self.capacity {
+        // Time stamp and atom header, then the bytes padded to 8: 24 for a three-byte message.
+        let size = OUT_EVENT_HEAD + data.len().div_ceil(8) * 8;
+        if 8 + self.used + size > self.capacity {
             return false;
         }
-        let mut event = [0u8; OUT_EVENT];
-        event[0..8].copy_from_slice(&frame.to_ne_bytes());
-        event[8..12].copy_from_slice(&(data.len() as u32).to_ne_bytes());
-        event[12..16].copy_from_slice(&urids.midi_event.to_ne_bytes());
-        event[16..16 + data.len()].copy_from_slice(data);
-        unsafe { std::ptr::copy_nonoverlapping(event.as_ptr(), self.atom.add(16 + self.events * OUT_EVENT), OUT_EVENT) };
-        self.events += 1;
+        let mut head = [0u8; OUT_EVENT_HEAD];
+        head[0..8].copy_from_slice(&frame.to_ne_bytes());
+        head[8..12].copy_from_slice(&(data.len() as u32).to_ne_bytes());
+        head[12..16].copy_from_slice(&urids.midi_event.to_ne_bytes());
+        unsafe {
+            let at = self.atom.add(16 + self.used);
+            std::ptr::write_bytes(at, 0, size);
+            std::ptr::copy_nonoverlapping(head.as_ptr(), at, OUT_EVENT_HEAD);
+            std::ptr::copy_nonoverlapping(data.as_ptr(), at.add(OUT_EVENT_HEAD), data.len());
+        }
+        self.used += size;
         true
     }
 }
@@ -827,6 +836,10 @@ struct Instance {
     poisoned: bool,
     /// The MPE receiver of a plugin that asked for MPE ([`Plugin::mpe_input`]).
     mpe: Option<MpeReceiver>,
+    /// The SysEx the plugin sent in the block in flight, on its way to the output port.
+    long_out: midi::LongQueue,
+    /// Three-byte MIDI output of the block being run, at the block's frame.
+    midi_out: Vec<(u32, [u8; 3])>,
     /// [`Plugin::flush_denormals`], read once at instantiation: `run` holds a
     /// [`DenormalGuard`] while it is inside the plugin.
     flush_denormals: bool,
@@ -958,6 +971,8 @@ fn new_instance(sample_rate: f64, features: *const *const Lv2Feature) -> Option<
         schedule,
         handle_key: 0,
         mpe,
+        long_out: midi::LongQueue::new(),
+        midi_out: Vec::with_capacity(crate::clap::MIDI_OUT_MAX),
         flush_denormals,
         has_chunk,
         session_data,
@@ -1033,6 +1048,9 @@ fn render(instance: &mut Instance, offset: usize, frames: usize) {
     let side = Channels::new(&instance.side);
     let side = (!side.is_empty()).then_some(&*side);
     instance.inner.process_buses(&mut ChannelsMut::new(&mut instance.scratch), side, frames);
+    if instance.map.notes_out {
+        crate::clap::collect_midi(instance.inner.as_mut(), &mut instance.midi_out, &mut instance.long_out, offset, frames);
+    }
     for channel in 0..2 {
         let dst = instance.ports[channel + 2];
         if !dst.is_null() {
@@ -1057,6 +1075,14 @@ fn render_range(instance: &mut Instance, start: usize, end: usize) {
 fn handle_event(instance: &mut Instance, event: &AtomEvent<'_>) {
     let urids = instance.urids;
     if event.kind == urids.midi_event {
+        // A SysEx goes whole to `midi_long`, also for an MPE plugin, and never to `midi`;
+        // one that is malformed or over the cap is dropped whole.
+        if event.body.first() == Some(&0xF0) {
+            if midi::is_long(event.body) {
+                instance.inner.midi_long(0, event.body);
+            }
+            return;
+        }
         // A fresh parser per event: LV2 MIDI events carry whole messages.
         if let Ok(Some((message, _))) = Parser::new().pull(event.body) {
             // MPE: the whole message goes through the receiver (notes with
@@ -1097,8 +1123,8 @@ fn advance_transport(instance: &mut Instance, frames: usize) {
     }
 }
 
-/// Write the plugin's queued MIDI into the host's output sequence. Events
-/// that do not fit are dropped; the queue is always emptied.
+/// Write the MIDI the block's pieces collected into the host's output sequence.
+/// Events that do not fit are dropped; the lists are always emptied.
 fn drain_midi(instance: &mut Instance, frames: usize) {
     if !instance.map.notes_out {
         return;
@@ -1107,12 +1133,22 @@ fn drain_midi(instance: &mut Instance, frames: usize) {
     let mut out = unsafe { OutSequence::begin(&urids, instance.atom_out) };
     let last = frames.saturating_sub(1) as i64;
     let mut previous = 0i64;
-    let mut guard = 0u32;
-    while let Some((time, data)) = instance.inner.pull_midi() {
-        guard += 1;
-        if guard > 65_536 {
-            break;
+    // What the pieces of the block collected, written in time order: at one frame the
+    // three-byte messages first.
+    let mut sent = 0;
+    let mut write_long = |out: &mut Option<OutSequence>, previous: &mut i64, until: Option<i64>| {
+        while let Some((time, msg)) = instance.long_out.get(sent).filter(|(time, _)| until.is_none_or(|until| i64::from(*time) < until)) {
+            sent += 1;
+            if let Some(sequence) = out.as_mut() {
+                let frame = i64::from(time).clamp(*previous, last.max(*previous));
+                if sequence.push(&urids, frame, msg) {
+                    *previous = frame;
+                }
+            }
         }
+    };
+    for &(time, data) in &instance.midi_out {
+        write_long(&mut out, &mut previous, Some(i64::from(time)));
         if let Some(sequence) = out.as_mut() {
             let frame = i64::from(time).clamp(previous, last.max(previous));
             let len = midi_len(data[0]);
@@ -1121,9 +1157,12 @@ fn drain_midi(instance: &mut Instance, frames: usize) {
             }
         }
     }
+    write_long(&mut out, &mut previous, None);
     if let Some(sequence) = out.as_mut() {
         sequence.finish(&urids);
     }
+    instance.midi_out.clear();
+    instance.long_out.clear();
 }
 
 /// Runs one `extern "C"` entry so a panic never unwinds into the host. A panic returns `fail`,
@@ -2128,12 +2167,12 @@ pub fn plugin_ttl_sized(plugin: &dyn Plugin, ui: Option<bool>) -> String {
     ));
     if let Some(index) = map.atom_in() {
         ports.push(format!(
-            "    [ a atom:AtomPort , lv2:InputPort ;\n      atom:bufferType atom:Sequence ;\n      atom:supports midi:MidiEvent , time:Position ;\n      lv2:index {index} ; lv2:symbol \"events_in\" ; lv2:name \"Events In\" ;\n      lv2:portProperty lv2:connectionOptional ]"
+            "    [ a atom:AtomPort , lv2:InputPort ;\n      atom:bufferType atom:Sequence ;\n      atom:supports midi:MidiEvent , time:Position ;\n      <http://lv2plug.in/ns/ext/resize-port#minimumSize> {ATOM_PORT_BYTES} ;\n      lv2:index {index} ; lv2:symbol \"events_in\" ; lv2:name \"Events In\" ;\n      lv2:portProperty lv2:connectionOptional ]"
         ));
     }
     if let Some(index) = map.atom_out() {
         ports.push(format!(
-            "    [ a atom:AtomPort , lv2:OutputPort ;\n      atom:bufferType atom:Sequence ;\n      atom:supports midi:MidiEvent ;\n      lv2:index {index} ; lv2:symbol \"events_out\" ; lv2:name \"Events Out\" ;\n      lv2:portProperty lv2:connectionOptional ]"
+            "    [ a atom:AtomPort , lv2:OutputPort ;\n      atom:bufferType atom:Sequence ;\n      atom:supports midi:MidiEvent ;\n      <http://lv2plug.in/ns/ext/resize-port#minimumSize> {ATOM_PORT_BYTES} ;\n      lv2:index {index} ; lv2:symbol \"events_out\" ; lv2:name \"Events Out\" ;\n      lv2:portProperty lv2:connectionOptional ]"
         ));
     }
     for channel in 0..map.sidechain {

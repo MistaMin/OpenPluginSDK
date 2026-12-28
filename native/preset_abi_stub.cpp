@@ -202,6 +202,8 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
 
 uint32_t op_shell_midi_out(void*, OpMidiEvent*, uint32_t) { return 0; }
 uint32_t op_shell_midi_dropped(const void*) { return 0; }
+uint32_t op_shell_midi_long_in(void*, const uint8_t*, uint32_t) { return OP_MIDI_LONG_REFUSED; }
+const uint8_t* op_shell_midi_long_out(void*, uint32_t, uint32_t*, uint32_t*) { return nullptr; }
 
 uint32_t op_shell_save_state(void* instance, uint8_t* out, uint32_t capacity, uint32_t* needed) {
     if (!instance || (!out && capacity > 0)) return OP_STATE_FAILED;

@@ -18,6 +18,7 @@
 #include "OpenPluginAUBridge.h"
 #include <mach/mach_time.h>
 #include <CoreMIDI/CoreMIDI.h>
+#include <cstdlib>
 #include <map>
 
 namespace {
@@ -25,6 +26,7 @@ struct Probe {
     AudioComponent component = nullptr;
     const ProbeReport* (*report)() = nullptr;
     void (*reset)() = nullptr;
+    void (*setAbi)(uint32_t) = nullptr;
 };
 
 Probe load(const char* path) {
@@ -32,7 +34,8 @@ Probe load(const char* path) {
     p.component = proof_register_component(path);
     p.report = reinterpret_cast<const ProbeReport* (*)()>(proof_bundle_symbol("op_probe_report"));
     p.reset = reinterpret_cast<void (*)()>(proof_bundle_symbol("op_probe_reset"));
-    CHECK(p.component && p.report && p.reset);
+    p.setAbi = reinterpret_cast<void (*)(uint32_t)>(proof_bundle_symbol("op_probe_set_abi"));
+    CHECK(p.component && p.report && p.reset && p.setAbi);
     return p;
 }
 
@@ -291,6 +294,34 @@ void instrument_proof(const Probe& p) {
     midi.calls = 0;
     CHECK(render(u, 2, 512, 512, out) == noErr);
     CHECK(midi.calls == 0);
+    // Long MIDI (shell ABI 15): MusicDeviceSysEx has no sample offset, so a whole SysEx is
+    // delivered at sample 0 of the next render, in its place among the other events, and
+    // comes back byte for byte; at the cap it passes, and one byte over, or a piece of a
+    // message, is refused whole with an error.
+    {
+        std::vector<uint8_t> atCap(OP_MIDI_LONG_MAX, 0x11), over(OP_MIDI_LONG_MAX + 1, 0x11);
+        atCap.front() = over.front() = 0xF0;
+        atCap.back() = over.back() = 0xF7;
+        const std::vector<uint8_t> small = {0xF0, 0x7E, 0x01, 0x02, 0xF7};
+        const uint8_t piece[] = {0xF0, 0x01, 0x02}, status[] = {0xF0, 0x90, 0xF7};
+        p.reset();
+        CHECK(MusicDeviceSysEx(u, small.data(), static_cast<UInt32>(small.size())) == noErr);
+        CHECK(MusicDeviceMIDIEvent(u, 0xB0, 7, 99, 0) == noErr);
+        CHECK(MusicDeviceSysEx(u, over.data(), static_cast<UInt32>(over.size())) != noErr);
+        CHECK(MusicDeviceSysEx(u, piece, sizeof(piece)) != noErr);
+        CHECK(MusicDeviceSysEx(u, status, sizeof(status)) != noErr);
+        CHECK(MusicDeviceSysEx(u, atCap.data(), static_cast<UInt32>(atCap.size())) == noErr);
+        CHECK(render(u, 2, 512, 1024, out) == noErr);
+        const ProbeReport* seen = p.report();
+        CHECK(seen->event_total == 3 && seen->events[0].kind == OP_EVENT_MIDI_LONG && seen->events[1].kind == OP_EVENT_MIDI && seen->events[2].kind == OP_EVENT_MIDI_LONG);
+        CHECK(seen->events[0].offset == 0 && seen->events[2].offset == 0);
+        // The three-byte message's list first, then the SysEx in a list of their own.
+        CHECK(midi.calls == 2 && midi.packets.size() == 3 && is(midi.packets[0], 0, {0xB0, 7, 99}));
+        CHECK(midi.packets[1].time == 0 && midi.packets[1].bytes == small && midi.packets[2].time == 0 && midi.packets[2].bytes == atCap);
+        midi.packets.clear();
+        midi.calls = 0;
+        std::printf("AU instrument: SysEx (long MIDI) by MusicDeviceSysEx reaches the plugin at sample 0 of the next render and comes back byte for byte, at the cap of %d bytes; over the cap or in pieces refused whole\n", OP_MIDI_LONG_MAX);
+    }
     // No allocation while rendering notes, a controller, MIDI out and the host's transport.
     {
         Host steady;
@@ -739,6 +770,28 @@ void effect_proof(const Probe& p, bool musicFx) {
     }
 }
 
+// A library of ABI 13 or 14 has no long MIDI calls: the shell refuses a SysEx at the call
+// and never makes them (the stand-in ends the proof if it does); the rest still passes.
+void old_library_proof(const Probe& p) {
+    for (const uint32_t abi : {13u, 14u}) {
+        p.setAbi(abi);
+        p.reset();
+        AudioUnit u = make_unit(p, 0, 2);
+        MidiCapture midi;
+        set_midi_callback(u, &midi);
+        CHECK(AudioUnitInitialize(u) == noErr);
+        const uint8_t small[] = {0xF0, 0x7E, 0x01, 0xF7};
+        CHECK(MusicDeviceSysEx(u, small, sizeof(small)) != noErr);
+        CHECK(MusicDeviceMIDIEvent(u, 0xB0, 7, 99, 10) == noErr);
+        Matrix out;
+        CHECK(render(u, 2, 512, 0, out) == noErr);
+        CHECK(midi.calls == 1 && midi.packets.size() == 1);
+        finish(u);
+        p.setAbi(OP_SHELL_ABI);
+    }
+    std::puts("AU ABI check: a library of ABI 13 or 14 gets no long MIDI call; a SysEx is refused at the call and a controller still passes");
+}
+
 void abi_proof(const Probe& newer, const Probe& older) {
     newer.reset();
     AudioUnit u = make_unit(newer, 2, 2);
@@ -776,6 +829,7 @@ int main(int argc, char** argv) {
     effect_proof(fx, false);
     instrument_proof(inst);
     effect_proof(musicFx, true);
+    old_library_proof(inst);
     abi_proof(newer, older);
     std::puts("AU events proof: component types, MIDI in and out with sample offsets, parameter events, transport, sidechain, layouts and roles, offline, ABI check: PASS");
     return 0;

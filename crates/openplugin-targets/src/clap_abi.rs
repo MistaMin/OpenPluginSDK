@@ -52,6 +52,7 @@ pub const EVENT_PARAM_MOD: u16 = 6;
 pub const EVENT_PARAM_GESTURE_BEGIN: u16 = 7;
 pub const EVENT_PARAM_GESTURE_END: u16 = 8;
 pub const EVENT_MIDI: u16 = 10;
+pub const EVENT_MIDI_SYSEX: u16 = 11;
 
 pub const EXT_AUDIO_PORTS: &[u8] = b"clap.audio-ports\0";
 pub const EXT_AUDIO_PORTS_CONFIG: &[u8] = b"clap.audio-ports-config\0";
@@ -196,6 +197,14 @@ pub struct clap_event_midi {
     pub header: clap_event_header,
     pub port_index: u16,
     pub data: [u8; 3],
+}
+
+#[repr(C)]
+pub struct clap_event_midi_sysex {
+    pub header: clap_event_header,
+    pub port_index: u16,
+    pub buffer: *const u8,
+    pub size: u32,
 }
 
 #[repr(C)]

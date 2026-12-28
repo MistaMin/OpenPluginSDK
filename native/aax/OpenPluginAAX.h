@@ -138,6 +138,19 @@ struct ProcessState {
     // Block scratch, sized in prepare(): the events of the whole AAX buffer and of one piece of it.
     std::vector<OpEvent> events;
     std::vector<OpEvent> pieceEvents;
+    // Long MIDI (ABI 15). AAX carries a SysEx as a run of packets of up to four bytes,
+    // which may go on in the next buffer: `sysex` collects the one in flight; one over
+    // OP_MIDI_LONG_MAX bytes, or broken off by another status byte, is dropped whole.
+    // `longReady` holds the whole ones of this buffer until their piece runs.
+    uint8_t sysex[OP_MIDI_LONG_MAX];
+    uint32_t sysexLen = 0;
+    bool sysexOpen = false;
+    bool sysexOver = false;
+    uint8_t longReady[OP_MIDI_LONG_BLOCK_BYTES];
+    uint32_t longStart[OP_MIDI_LONG_BLOCK_MESSAGES];
+    uint32_t longSize[OP_MIDI_LONG_BLOCK_MESSAGES];
+    uint32_t longCount = 0;
+    uint32_t longUsed = 0;
     // The value the engine holds for each parameter, as far as the algorithm knows, so a
     // block asks the engine only about what may have moved: `check` marks a value sent as
     // an event in the last block (a block during a state call is skipped, events and all),
@@ -193,7 +206,7 @@ inline constexpr double kTicksPerQuarter = 960000.0;
 // while Pro Tools loops and, with `timeCode`, the timecode rate and the edit origin (ABI 15).
 bool readTransport(AAX_IMIDINode* node, double sampleRate, OpTransport* out, OpTransportExtras* extras = nullptr, bool timeCode = false);
 // Converts one AAX MIDI packet to a shell event. False when the packet is not one the ABI carries
-// (SysEx, a data byte over 127, an empty packet).
+// as a three-byte event (SysEx, which goes the long way; a data byte over 127; an empty packet).
 bool midiToEvent(const AAX_CMidiPacket& packet, uint32_t frames, OpEvent* out);
 // The packet for one shell MIDI output event, with its length from the status byte.
 AAX_CMidiPacket midiFromEvent(const OpMidiEvent& event, uint32_t offset);
