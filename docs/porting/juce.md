@@ -104,6 +104,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | Iterating the `MidiBuffer` by sample position | `note_on(offset, note, velocity)`, `note_off(offset, note)`, `midi(offset, [u8; 3])` | The entries split the block at each event, so there is nothing to iterate. A note-on with velocity 0 arrives as a note-on |
 | Adding events to the `MidiBuffer` | `pull_midi() -> Option<(u32, [u8; 3])>` | The entry drains it after each block |
 | `Synthesiser`, `MPESynthesiser` | `openplugin::dsp::voice_alloc`, `Plugin::mpe_input` | See [EXPRESSION.md](../EXPRESSION.md) |
+| `SamplerVoice`, `SamplerSound` | `openplugin_dsp::sampler` (`dsp-sampler` feature) with `samples::decode` | Key and velocity zones on `VoiceAllocator`, forward loops, band-limited pitch and ADSR. `examples/sampler` is a complete instrument. No SFZ, disk streaming, round robin, zone filter or zone editor |
 | SysEx messages | Not available | See the list at the end |
 | `MidiFile::readFrom`, `writeTo` | `openplugin_core::midi_file::{read, write}` | Ticks stay as in the file, notes are not paired, format 2 is refused |
 

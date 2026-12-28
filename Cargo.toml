@@ -19,6 +19,7 @@ members = [
     "examples/role_tags",
     "examples/session_data",
     "examples/expression_synth",
+    "examples/sampler",
     "examples/ara",
     "examples/porting_guides",
     "examples/pinned",

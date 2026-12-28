@@ -305,6 +305,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-sampler"
+version = "1.0.0-beta.2"
+dependencies = [
+ "openplugin",
+ "openplugin-testing",
+]
+
+[[package]]
 name = "example-session-data"
 version = "1.0.0-beta.2"
 dependencies = [
