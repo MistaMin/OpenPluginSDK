@@ -203,6 +203,10 @@ enum Backend {
     Host(Arc<dyn Waker>),
 }
 
+/// How many replaced values a [`Slot`] can keep in its `held` slots at once
+/// (see [`Slot::poll_held`]). Fixed so `held` never allocates after creation.
+pub const HELD_SLOTS: usize = 16;
+
 /// The audio-thread half: owns the live value and picks up new ones. Made by
 /// [`loader`]; the module documentation has an example.
 pub struct Slot<T: Send + 'static> {
@@ -211,6 +215,9 @@ pub struct Slot<T: Send + 'static> {
     retired: spsc::Producer<T>,
     /// An old value the return queue had no room for yet.
     stalled: Option<T>,
+    /// Replaced values kept on the audio side by `poll_held` until `release_held`.
+    /// Only ever handed back through `retired`, never dropped while held.
+    held: Vec<Option<T>>,
     /// Set when an executor runs the task: told after an old value is retired.
     waker: Option<Arc<dyn Waker>>,
     counters: Arc<Counters>,
@@ -252,7 +259,16 @@ pub fn loader<T: Send + 'static>(initial: T, capacity: usize) -> (Loader<T>, Slo
     };
     (
         Loader { jobs: job_tx, counters: counters.clone(), backend },
-        Slot { current: initial, ready: ready_rx, retired: retired_tx, stalled: None, waker, counters, applied: 0 },
+        Slot {
+            current: initial,
+            ready: ready_rx,
+            retired: retired_tx,
+            stalled: None,
+            held: (0..HELD_SLOTS).map(|_| None).collect(),
+            waker,
+            counters,
+            applied: 0,
+        },
     )
 }
 
@@ -478,6 +494,95 @@ impl<T: Send + 'static> Slot<T> {
     pub fn get_mut(&mut self) -> &mut T {
         &mut self.current
     }
+
+    /// Like [`poll`](Self::poll), but instead of sending the replaced value to
+    /// the worker straight away, keeps it in one of the [`HELD_SLOTS`] preallocated
+    /// hold slots and returns its index. The live value at [`get`](Self::get) is
+    /// the new value; the old value stays alive and readable through
+    /// [`held`](Self::held) until the audio side calls
+    /// [`release_held`](Self::release_held) for that index.
+    ///
+    /// Returns `None` when no finished value is waiting OR when all
+    /// [`HELD_SLOTS`] hold slots are occupied: in the second case the new value
+    /// stays in the bounded `ready` queue and is taken on a later call once a
+    /// hold slot has been released, so this never blocks, allocates, locks or
+    /// drops anything on the audio thread. At most one value is taken per call.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use openplugin_core::worker::loader;
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    ///
+    /// let (mut loader, mut slot) = loader::<Arc<Vec<u8>>>(Arc::new(vec![0]), 2);
+    /// let weak = Arc::downgrade(slot.get());
+    /// loader.submit(|| Arc::new(vec![1])).unwrap();
+    /// assert!(loader.wait_idle(Duration::from_secs(5)));
+    ///
+    /// // Audio thread: take the new value, keep reading the old one for now.
+    /// let h = slot.poll_held().unwrap();
+    /// assert_eq!(slot.get()[0], 1);
+    /// assert_eq!(slot.held(h).unwrap()[0], 0);
+    /// assert!(weak.upgrade().is_some());
+    ///
+    /// // Once done with it, hand it back; the worker thread frees it.
+    /// slot.release_held(h);
+    /// assert!(slot.held(h).is_none());
+    /// let start = std::time::Instant::now();
+    /// while weak.upgrade().is_some() && start.elapsed() < Duration::from_secs(2) {
+    ///     std::thread::sleep(Duration::from_millis(1));
+    /// }
+    /// assert!(weak.upgrade().is_none());
+    /// ```
+    pub fn poll_held(&mut self) -> Option<usize> {
+        if let Some(old) = self.stalled.take() {
+            if let Err(old) = self.retired.push(old) {
+                self.stalled = Some(old);
+                return None;
+            }
+            self.wake();
+        }
+        let free = self.held.iter().position(Option::is_none)?;
+        match self.ready.pop() {
+            Some(new) => {
+                let old = std::mem::replace(&mut self.current, new);
+                self.held[free] = Some(old);
+                self.applied = self.applied.wrapping_add(1);
+                Some(free)
+            }
+            None => None,
+        }
+    }
+
+    /// The value kept in hold slot `index` by [`poll_held`](Self::poll_held), or
+    /// `None` when that hold slot is empty (or `index` is out of range). Borrows
+    /// only; never allocates or frees.
+    pub fn held(&self, index: usize) -> Option<&T> {
+        self.held.get(index).and_then(Option::as_ref)
+    }
+
+    /// Hands the value in hold slot `index` back to the worker thread to be
+    /// freed there and empties the hold slot. Never frees on the calling thread:
+    /// if the worker's return queue is full the value stays in its hold slot and
+    /// the call can be repeated later. Does nothing for an empty or invalid slot.
+    pub fn release_held(&mut self, index: usize) {
+        let Some(slot) = self.held.get_mut(index) else { return };
+        let Some(value) = slot.take() else { return };
+        match self.retired.push(value) {
+            Ok(()) => self.wake(),
+            Err(value) => self.held[index] = Some(value),
+        }
+    }
+
+    /// Whether every result of every job submitted so far has become live
+    /// (jobs that panicked count as finished). Like the condition in
+    /// [`wait_offline`](Self::wait_offline), for callers that apply results
+    /// through [`poll_held`](Self::poll_held) instead of [`poll`](Self::poll).
+    pub fn all_applied(&self) -> bool {
+        let failed = self.counters.failed.load(Ordering::Acquire);
+        self.applied.wrapping_add(failed) == self.counters.submitted.load(Ordering::Acquire)
+    }
 }
 
 #[cfg(test)]
@@ -578,5 +683,47 @@ mod tests {
         assert_eq!(tasks.lock().unwrap()[0].work(), Step::Done);
         assert!(slot.poll());
         assert_eq!(*slot.get(), 2);
+    }
+
+    #[test]
+    fn poll_held_full_slots_defer_ready_value_until_released() {
+        let (mut loader, mut slot) = loader::<Arc<u32>>(Arc::new(0), 2);
+        for k in 1..=HELD_SLOTS {
+            let val = k as u32;
+            loader.submit(move || Arc::new(val)).unwrap();
+            assert!(loader.wait_idle(WAIT));
+            assert_eq!(slot.poll_held(), Some(k - 1));
+            assert_eq!(**slot.held(k - 1).unwrap(), val - 1);
+            assert_eq!(**slot.get(), val);
+        }
+        assert!(slot.all_applied());
+
+        loader.submit(|| Arc::new(999u32)).unwrap();
+        assert!(loader.wait_idle(WAIT));
+        assert!(!slot.all_applied());
+        assert_eq!(slot.poll_held(), None, "full hold slots must not take another ready value");
+        assert_eq!(**slot.get(), HELD_SLOTS as u32);
+        assert!(slot.held(HELD_SLOTS).is_none());
+        assert!(slot.held(HELD_SLOTS + 1).is_none());
+
+        slot.release_held(3);
+        assert!(slot.held(3).is_none());
+        assert_eq!(slot.poll_held(), Some(3));
+        assert_eq!(**slot.get(), 999);
+        assert_eq!(**slot.held(3).unwrap(), HELD_SLOTS as u32);
+        assert!(slot.all_applied());
+        // The `retired` queue holds only `capacity` (2) values at a time: full
+        // releases put values back into `held` until the worker drains `retired`.
+        let start = Instant::now();
+        loop {
+            for i in 0..HELD_SLOTS {
+                slot.release_held(i);
+            }
+            if (0..HELD_SLOTS).all(|i| slot.held(i).is_none()) {
+                break;
+            }
+            assert!(start.elapsed() < WAIT);
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }

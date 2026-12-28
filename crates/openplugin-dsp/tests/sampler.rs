@@ -991,3 +991,322 @@ fn pitch_up_sine_near_top_of_band_does_not_alias_badly() {
 
     assert_eq!(SincKernel::new(Quality::Medium).half_width(), 16);
 }
+
+// ---------------------------------------------------------------------------
+// Map swaps during sounding voices/tails, event queue order past MAX_EVENTS,
+// and keeping voices alive until their tails finish fading.
+// ---------------------------------------------------------------------------
+
+use std::sync::Weak;
+
+fn looped_tone_map(freq: f64, gain: f32) -> (ZoneMap, Arc<Samples>) {
+    assert!(freq.fract() == 0.0 && freq > 0.0 && freq < 20_000.0, "use whole-Hz frequencies below 20 kHz");
+    // 48,000 frames at 48 kHz is exactly 1 s: any integer Hz frequency loops seamlessly over it.
+    let total = 48_000usize;
+    let sample = samples(SR, vec![sine(SR, freq, total)]);
+    let zone = SampleZone::new(sample.clone(), (0, 127), (1, 127), 60).with_range(0, total).with_loop(0, total).with_gain(gain);
+    (ZoneMap::new(vec![zone]).unwrap(), sample)
+}
+
+/// Hann-windowed sine amplitude estimate over a short window (no minimum period count).
+fn hann_amp(x: &[f32], freq: f64, sr: f64) -> f64 {
+    let n = x.len();
+    if n < 2 {
+        return 0.0;
+    }
+    let (mut re, mut im, mut wsum) = (0.0f64, 0.0f64, 0.0f64);
+    for (i, &v) in x.iter().enumerate() {
+        let w = 0.5 - 0.5 * (TAU * i as f64 / (n - 1) as f64).cos();
+        let ph = TAU * freq * i as f64 / sr;
+        re += f64::from(v) * w * ph.cos();
+        im += f64::from(v) * w * ph.sin();
+        wsum += w;
+    }
+    2.0 * (re * re + im * im).sqrt() / wsum.max(1e-12)
+}
+
+#[test]
+fn held_note_over_map_swap_keeps_its_pitch_and_new_notes_play_new_map() {
+    use openplugin_testing::alloc::{is_installed, measure};
+    assert!(is_installed());
+
+    let (map_a, sample_a) = looped_tone_map(100.0, 0.5);
+    let weak_a: Weak<Samples> = Arc::downgrade(&sample_a);
+    drop(sample_a); // only Sampler holds map A's buffer from here on
+    let (map_b, _sample_b) = looped_tone_map(1000.0, 0.25);
+
+    let (mut s, mut loader) = Sampler::<8>::with_loader(48_000.0, map_a, 4);
+    s.set_adsr(0.001, 0.0, 1.0, 0.01);
+    s.note_on(0, 60, 127);
+
+    let total = 24_576usize;
+    let mut l = vec![0.0f32; total];
+    let mut r = vec![0.0f32; total];
+    {
+        let (lo, ro) = (&mut l[..4_800], &mut r[..4_800]);
+        s.process(&mut [lo, ro], 4_800);
+    }
+    let f_before = estimate_freq(&l[480..4_800], SR);
+    assert!(cents(f_before, 100.0).abs() < 2.0, "pre-swap pitch {f_before} Hz");
+
+    loader.submit(move || map_b).unwrap();
+    assert!(loader.wait_idle(Duration::from_secs(10)));
+
+    let (swap_at, counts) = measure(|| {
+        let mut swap_at = usize::MAX;
+        let mut pos = 4_800usize;
+        while pos < 4_800 + 12_288 {
+            s.process(&mut [&mut l[pos..pos + 64], &mut r[pos..pos + 64]], 64);
+            pos += 64;
+            if swap_at == usize::MAX && s.map().zones()[0].gain.to_bits() != 0.5f32.to_bits() {
+                swap_at = pos - 64;
+            }
+        }
+        swap_at
+    });
+    assert_eq!((counts.allocs, counts.frees), (0, 0), "process with map swap allocated {} / freed {}", counts.allocs, counts.frees);
+    assert_ne!(swap_at, usize::MAX, "new map never became live");
+
+    // The held note either keeps its 100 Hz pitch on the old map or fades out;
+    // it never plays the new map's 1000 Hz sound, and never clicks.
+    let seg = &l[swap_at + 128..swap_at + 8_000];
+    let held_peak = peak(seg);
+    if held_peak > 0.02 {
+        let f_after = estimate_freq(seg, SR);
+        assert!(cents(f_after, 100.0).abs() < 5.0, "held note changed pitch after map swap: {f_before:.2} Hz before, {f_after:.2} Hz after");
+    }
+    let a1000_after = tone_amplitude(seg, 1000.0, SR).unwrap_or(0.0);
+    assert!(a1000_after < 0.03, "held note plays new map's 1000 Hz sound: amplitude {a1000_after:.4}");
+    let swap_max_step = l[swap_at - 64..swap_at + 8_000].windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+    let fade_step_bound = 0.5 * (TAU * 100.0 / SR).sin() as f32 + 0.5 / 64.0;
+    println!(
+        "map swap held note: {f_before:.2} Hz -> seg peak {held_peak:.4}, 1000 Hz amp {a1000_after:.5}, max step {swap_max_step:.5} (fade bound {fade_step_bound:.5})"
+    );
+    assert!(swap_max_step <= fade_step_bound, "step at map swap {swap_max_step} exceeds fade bound {fade_step_bound}");
+
+    // Notes started after the swap play the new map; releasing the old-map note
+    // (which returns the old map to the worker) also never allocates or frees.
+    let mut nl = vec![0.0f32; 12_000];
+    let mut nr = vec![0.0f32; 12_000];
+    let release_counts = measure(|| {
+        s.note_off(0, 60);
+        let (lo, ro) = (&mut nl[..4_000], &mut nr[..4_000]);
+        s.process(&mut [lo, ro], 4_000);
+    });
+    assert_eq!(
+        (release_counts.1.allocs, release_counts.1.frees),
+        (0, 0),
+        "releasing old-map note allocated {} / freed {} on audio thread",
+        release_counts.1.allocs,
+        release_counts.1.frees
+    );
+    assert_eq!(s.active_voices(), 0, "released old-map note did not free its voice");
+
+    // Old map buffers are really freed in the end (on the worker thread), while Sampler is still alive.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while weak_a.upgrade().is_some() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(weak_a.upgrade().is_none(), "old map's sample buffer was not freed after its notes ended");
+
+    s.note_on(0, 60, 127);
+    let (lo, ro) = (&mut nl[4_000..12_000], &mut nr[4_000..12_000]);
+    s.process(&mut [lo, ro], 8_000);
+    let f_new = estimate_freq(&nl[5_024..11_500], SR);
+    println!("note started after swap: {f_new:.2} Hz (want 1000 Hz)");
+    assert!(cents(f_new, 1000.0).abs() < 5.0, "note started after swap plays {f_new} Hz instead of new map's 1000 Hz");
+}
+
+#[test]
+fn tails_over_map_swap_finish_on_old_map_and_free_old_buffer() {
+    use openplugin_testing::alloc::measure;
+    let (map_a, sample_a) = looped_tone_map(6000.0, 0.5);
+    let weak_a = Arc::downgrade(&sample_a);
+    drop(sample_a);
+    let (map_b, _sb) = looped_tone_map(12000.0, 0.5);
+
+    let (mut s, mut loader) = Sampler::<1>::with_loader(48_000.0, map_a, 4);
+    s.set_adsr(0.0, 0.0, 1.0, 0.02);
+    s.note_on(0, 60, 127);
+    let mut warm_l = [0.0f32; 64];
+    let mut warm_r = [0.0f32; 64];
+    s.process(&mut [&mut warm_l, &mut warm_r], 64);
+    assert_eq!(s.active_voices(), 1);
+
+    // Steal note 60 with a quiet note 64 and swap maps at the same block boundary:
+    // the outgoing tail must keep playing map A's 6000 Hz fade while the new map is live.
+    s.note_on(0, 64, 1);
+    loader.submit(move || map_b).unwrap();
+    assert!(loader.wait_idle(Duration::from_secs(10)));
+    let mut l = vec![0.0f32; 4_096];
+    let mut r = vec![0.0f32; 4_096];
+    let ((), counts) = measure(|| {
+        s.process(&mut [&mut l[..64], &mut r[..64]], 64);
+        let (lo, ro) = (&mut l[64..], &mut r[64..]);
+        s.process(&mut [lo, ro], 4_032);
+    });
+    assert_eq!((counts.allocs, counts.frees), (0, 0), "tail over map swap allocated/freed on audio thread");
+
+    let early = &l[4..60]; // inside the 64-sample tail fade
+    let tail_old = hann_amp(early, 6000.0, SR);
+    let tail_new = hann_amp(early, 12000.0, SR);
+    let max_step = l[..64].windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+    println!("tail over map swap: early 6000 Hz amp {tail_old:.4}, 12000 Hz amp {tail_new:.4}, max step {max_step:.4}");
+    assert!(tail_old > 0.1, "tail stopped sounding its old map's 6000 Hz over the swap: {tail_old}");
+    assert!(tail_new < 0.05, "tail switched to new map's sample ({tail_new} at 12000 Hz)");
+    let fade_slew_bound = 0.5 * (TAU * 6000.0 / SR).sin() as f32 + 0.5 / 64.0;
+    assert!(max_step <= fade_slew_bound * 1.05, "step in tail over swap {max_step} exceeds fade slew bound {}", fade_slew_bound * 1.05);
+
+    // Once the tail has faded it must release map A even though note 64 keeps playing on map B.
+    let mut spin_l = [0.0f32; 64];
+    let mut spin_r = [0.0f32; 64];
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while weak_a.upgrade().is_some() && std::time::Instant::now() < deadline {
+        s.process(&mut [&mut spin_l, &mut spin_r], 64);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(weak_a.upgrade().is_none(), "old map buffer still held after its tail faded");
+    assert_eq!(s.active_voices(), 1, "new map's note 64 should still be sounding on its loop");
+}
+
+#[test]
+fn rapid_map_swaps_within_64_samples_are_rt_safe_and_free_all_old_buffers() {
+    use openplugin_testing::alloc::{is_installed, measure};
+    assert!(is_installed());
+
+    const MAPS: usize = 24;
+    let mut maps: Vec<Option<ZoneMap>> = Vec::new();
+    let mut gains = Vec::new();
+    let mut weaks: Vec<Weak<Samples>> = Vec::new();
+    for k in 0..MAPS {
+        let (m, s) = looped_tone_map(100.0 + 50.0 * k as f64, 0.4 + 0.01 * k as f32);
+        weaks.push(Arc::downgrade(&s));
+        drop(s);
+        gains.push(0.4 + 0.01 * k as f32);
+        maps.push(Some(m));
+    }
+
+    let (mut s, mut loader) = Sampler::<24>::with_loader(48_000.0, maps[0].take().unwrap(), 8);
+    s.set_adsr(0.0, 0.0, 1.0, 0.005);
+    s.note_on(0, 60, 127);
+    let mut l = vec![0.0f32; 64];
+    let mut r = vec![0.0f32; 64];
+    s.process(&mut [&mut l, &mut r], 64);
+
+    // 1) Eleven swaps strictly inside 64 samples (every 4 samples), measured for RT alloc/free.
+    let mut total_allocs = 0u64;
+    let mut total_frees = 0u64;
+    for (k, m_slot) in maps.iter_mut().enumerate().take(12).skip(1) {
+        let m = m_slot.take().unwrap();
+        loader.submit(move || m).unwrap();
+        assert!(loader.wait_idle(Duration::from_secs(10)));
+        let want_gain = gains[k];
+        let ((), c) = measure(|| {
+            s.process(&mut [&mut l[..4], &mut r[..4]], 4);
+        });
+        total_allocs += c.allocs;
+        total_frees += c.frees;
+        assert_eq!(s.map().zones()[0].gain.to_bits(), want_gain.to_bits(), "map {k} not live after its block");
+    }
+    assert_eq!((total_allocs, total_frees), (0, 0), "rapid swaps within 44 samples allocated {total_allocs} / freed {total_frees} on audio thread");
+
+    // Held note 60 never picked up the new maps' frequencies; it kept 100 Hz (or faded).
+    let mut hl = vec![0.0f32; 9_600];
+    let mut hr = vec![0.0f32; 9_600];
+    for (lo, ro) in hl.chunks_exact_mut(64).zip(hr.chunks_exact_mut(64)) {
+        s.process(&mut [lo, ro], 64);
+    }
+    let hp = peak(&hl);
+    let h_freq = estimate_freq(&hl[480..], SR);
+    println!("after 11 swaps in 44 samples: held note peak {hp:.4}, freq {h_freq:.2} Hz");
+    if hp > 0.02 {
+        assert!(cents(h_freq, 100.0).abs() < 5.0, "held note after rapid swaps plays {h_freq} Hz instead of 100 Hz");
+    }
+
+    // 2) More simultaneous old maps than hold slots: notes started on each new map pin old maps;
+    // pool pressure must stay RT-safe and bounded, and all old maps must still free on the worker.
+    for (k, m_slot) in maps.iter_mut().enumerate().take(MAPS).skip(12) {
+        let m = m_slot.take().unwrap();
+        loader.submit(move || m).unwrap();
+        assert!(loader.wait_idle(Duration::from_secs(10)));
+        s.note_on(0, 60 + (k as u8 % 24), 100);
+        let ((), c) = measure(|| {
+            s.process(&mut [&mut l, &mut r], 64);
+        });
+        assert_eq!((c.allocs, c.frees), (0, 0), "pool-pressure swap {k} allocated {} / freed {}", c.allocs, c.frees);
+        assert!(l.iter().all(|v| v.is_finite()));
+    }
+
+    s.all_notes_off();
+    for _ in 0..200 {
+        s.process(&mut [&mut l, &mut r], 64);
+    }
+    // Retire even the last live map so no map is pinned by Slot::current.
+    loader.submit(ZoneMap::empty).unwrap();
+    assert!(loader.wait_idle(Duration::from_secs(10)));
+    s.process(&mut [&mut l, &mut r], 64);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let remaining = weaks.iter().filter(|w| w.upgrade().is_some()).count();
+        if remaining == 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{remaining} old map buffers never freed on worker thread");
+        std::thread::sleep(Duration::from_millis(10));
+        s.process(&mut [&mut l, &mut r], 64); // keep releasing retry-pending slots if queues were full
+    }
+}
+
+#[test]
+fn note_on_300_pitch_bends_and_note_off_in_one_block_keep_order() {
+    let (map, _smp) = looped_tone_map(100.0, 0.5);
+    for extra in [10usize, 300, 600] {
+        let (mut s, _m): (Sampler<8>, _) = Sampler::with_loader(48_000.0, map.clone(), 4);
+        s.set_adsr(0.0, 0.0, 1.0, 0.01);
+        s.note_on(0, 60, 127);
+        for i in 0..extra {
+            s.midi(1 + i, [0xE0, (i % 128) as u8, 64]);
+        }
+        s.note_off(400, 60);
+        for _ in 0..50 {
+            let (mut l, mut r) = ([0.0f32; 512], [0.0f32; 512]);
+            s.process(&mut [&mut l, &mut r], 512);
+        }
+        let active = s.active_voices();
+        println!("{extra} pitch-bend events between note-on and note-off: {active} voices still sounding half a second later");
+        assert_eq!(active, 0, "{extra} pitch-bend events between note-on and note-off: {active} voices still sounding half a second later");
+        assert_eq!(s.pop_ended(), Some(NoteRef::key(60)), "{extra} bends: note 60 did not end exactly once");
+        assert!(s.pop_ended().is_none());
+    }
+}
+
+#[test]
+fn steal_followed_at_once_by_note_off_keeps_tail_until_fade_finishes() {
+    for off_off in [0usize, 3] {
+        let (map, _smp) = looped_tone_map(1000.0, 0.5);
+        let (mut s, _l): (Sampler<1>, _) = Sampler::with_loader(48_000.0, map, 4);
+        s.set_adsr(0.0, 0.0, 1.0, 0.001); // minimum 1 ms release = 48 samples < 64-sample tail fade
+        s.note_on(0, 60, 127);
+        let (mut wl, mut wr) = ([0.0f32; 64], [0.0f32; 64]);
+        s.process(&mut [&mut wl, &mut wr], 64);
+
+        // Steal with a quiet velocity-1 note so its own main layer is tiny next to the tail,
+        // and release it at once: envelope goes idle at ~48 samples, tail fades for 64.
+        s.note_on(0, 64, 1);
+        s.note_off(off_off, 64);
+        let mut l = [0.0f32; 128];
+        let mut r = [0.0f32; 128];
+        s.process(&mut [&mut l[..50], &mut r[..50]], 50);
+        let active_at_50 = s.active_voices();
+        s.process(&mut [&mut l[50..], &mut r[50..]], 78);
+
+        let tail_window_peak = peak(&l[48..64]);
+        let max_step = l[..64].windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        println!("steal+note-off (off {off_off}): active at sample 50 = {active_at_50}, peak[48..64] = {tail_window_peak:.5}, max step[0..64] = {max_step:.5}");
+        assert_eq!(active_at_50, 1, "voice freed while its tail was still fading (active at 50 = {active_at_50})");
+        assert!(tail_window_peak > 0.02, "tail was cut off before finishing its fade: peak[48..64] = {tail_window_peak}");
+        assert_eq!(s.active_voices(), 0, "voice not freed after its tails finished");
+        assert!(max_step < 0.09, "click from cut tail: max step {max_step} >= 0.09");
+    }
+}

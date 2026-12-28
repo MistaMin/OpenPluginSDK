@@ -11,8 +11,8 @@
 //! A [`ZoneMap`] checks and indexes zones off the audio thread
 //! ([`ZoneMap::new`]). It is handed to a running [`Sampler`] through
 //! `openplugin_core::worker`'s `Loader`/`Slot` pair: the audio thread calls
-//! `Slot::poll` at the top of each block, which never allocates, locks or frees;
-//! replaced maps and their `Arc` buffers are dropped on the worker thread. See
+//! `Slot::poll_held` at the top of each block, which never allocates, locks or
+//! frees; replaced maps and their `Arc` buffers are dropped on the worker thread. See
 //! [`Sampler::with_loader`] and [`Sampler::process`]. `Arc<Samples>` values can
 //! also be shared across plugin instances with `openplugin_core::SharedCache`
 //! (`SharedCache<Samples>::get_or_build` returns `Arc<Samples>` directly).
@@ -51,10 +51,25 @@
 //!   (`set_adsr`) and the note's velocity (`0..1` from `velocity / 127`).
 //!   Note-off runs the ADSR release; a loop keeps looping throughout release.
 //!   A voice is freed when its release ends (envelope idle) or when every layer
-//!   has reached the end of its non-looped sample and its steal tails have
-//!   faded. Stolen or retriggered voices keep their outgoing layers sounding
-//!   through a short linear tail fade (64 samples) while the new note attacks,
-//!   so steals do not click. Loops run until release ends.
+//!   has reached the end of its non-looped sample — in both cases only once its
+//!   retiring tails have finished their fades. Stolen or retriggered voices keep
+//!   their outgoing layers sounding through a short linear tail fade (64 samples,
+//!   `TAIL_FADE_SAMPLES`) while the new note attacks, so steals do not click.
+//!   Loops run until release ends.
+//! * **Map swaps (finish-on-old-map rule):** a layer or tail that is already
+//!   sounding when a new map arrives finishes on the map it started with. It
+//!   keeps reading that old map's zones at its original `zone_index` and keeps
+//!   its pitch and ratio rules until it ends or its envelope/tail finishes, so a
+//!   held note never changes to a sound of the new map and does not click.
+//!   Notes started after the swap match and play the new map immediately. Each
+//!   playback head carries an index to its map (live map, or a `Slot` hold slot
+//!   from `openplugin_core::worker`); replaced maps are kept
+//!   in `Slot`'s preallocated hold slots (`Slot::poll_held`) while any head slot
+//!   still references them and are handed back through the worker's return
+//!   queue once unreferenced, so old maps and their `Arc<Samples>` buffers are
+//!   freed only on the worker thread. Holding is bounded by `HELD_SLOTS`: if all
+//!   hold slots are full, taking another map waits in the bounded queue for a
+//!   later `process` call instead of allocating, locking or freeing.
 //!
 //! # Measured pitch-up aliasing and CPU load
 //!
@@ -99,7 +114,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use openplugin_core::mpe::bend_unit;
-use openplugin_core::worker::{loader, Loader, Slot};
+use openplugin_core::worker::{loader, Loader, Slot, HELD_SLOTS};
 use openplugin_core::{Expression, NoteRef};
 
 use crate::adsr::Adsr;
@@ -112,7 +127,8 @@ use crate::voice_alloc::VoiceAllocator;
 pub const MAX_ZONES_PER_NOTE: usize = 4;
 
 /// Events queued for sample-offset application inside one `process` call.
-/// Beyond this, events apply immediately instead of being dropped.
+/// When full, `push` applies the oldest queued event at once and queues the new
+/// one, so older events are never overtaken and none are dropped.
 pub const MAX_EVENTS: usize = 256;
 
 /// Fading tail slots per voice for layers displaced by a steal or retrigger.
@@ -126,6 +142,13 @@ const TAIL_FADE_SAMPLES: f32 = 64.0;
 const END_FADE_FRAMES: f64 = 32.0;
 const LOOP_BLEND_SAMPLES: f32 = 64.0;
 const MIN_RELEASE_S: f32 = 0.001;
+/// `SampleVoice::map_ref` value (and index in the per-block map table) for the
+/// live map (`Slot::get()`); hold slot `h` uses `map_ref == h + 1`.
+const LIVE_MAP: usize = 0;
+/// Power-of-two length of the per-block map table so a masked `map_ref` never
+/// needs a bounds check on the audio thread.
+const MAP_TABLE_LEN: usize = 32;
+const _: () = assert!(HELD_SLOTS < MAP_TABLE_LEN);
 
 /// Why a zone could not go into a [`ZoneMap`]. Checked off the audio thread by
 /// [`SampleZone::validate`] and [`ZoneMap::new`].
@@ -398,6 +421,7 @@ impl ZoneMap {
 #[derive(Clone, Copy, Debug)]
 pub struct SampleVoice {
     zone_index: usize,
+    map_ref: usize,
     pos: f64,
     ratio: f64,
     level: f32,
@@ -421,6 +445,7 @@ impl SampleVoice {
     pub const fn new() -> Self {
         Self {
             zone_index: 0,
+            map_ref: LIVE_MAP,
             pos: 0.0,
             ratio: 1.0,
             level: 1.0,
@@ -899,13 +924,48 @@ impl Default for SamplerVoiceState {
     }
 }
 
+/// Changes a head slot's map reference while keeping `refs` (the per-hold-slot
+/// count of head slots pointing at each held map) exact. Pure integer updates.
+#[inline]
+fn assign_map_ref(refs: &mut [usize], head: &mut SampleVoice, new_ref: usize) {
+    let old = head.map_ref;
+    if old == new_ref {
+        return;
+    }
+    if old != LIVE_MAP {
+        if let Some(r) = refs.get_mut(old) {
+            *r = r.saturating_sub(1);
+        }
+    }
+    if new_ref != LIVE_MAP {
+        if let Some(r) = refs.get_mut(new_ref) {
+            *r += 1;
+        }
+    }
+    head.map_ref = new_ref;
+}
+
+#[inline]
+fn stop_head(refs: &mut [usize], head: &mut SampleVoice) {
+    assign_map_ref(refs, head, LIVE_MAP);
+    head.stop();
+}
+
+/// Replaces tail slot `dst` with `src`, moving `dst`'s old map reference count
+/// to `src`'s map (one reference per tail slot, active or not).
+#[inline]
+fn put_tail(refs: &mut [usize], dst: &mut SampleVoice, src: SampleVoice) {
+    assign_map_ref(refs, dst, src.map_ref);
+    *dst = src;
+}
+
 impl SamplerVoiceState {
-    fn reset(&mut self) {
+    fn reset(&mut self, refs: &mut [usize]) {
         for l in &mut self.layers {
-            l.stop();
+            stop_head(refs, l);
         }
         for t in &mut self.tails {
-            t.stop();
+            stop_head(refs, t);
         }
         self.layer_count = 0;
         self.velocity = 0.0;
@@ -946,8 +1006,10 @@ impl QueuedEvent {
 /// `Sampler` is `Send` and owns the audio-thread half of map handover
 /// (`Slot<ZoneMap>`). Build `ZoneMap` values off the audio thread and submit
 /// them through the matching `Loader<ZoneMap>`; `process` picks them up at
-/// block starts without allocating, locking or freeing. All note, MIDI,
-/// expression and `process` calls are allocation-free and lock-free.
+/// block starts without allocating, locking or freeing. Sounding layers and
+/// tails finish on the map they started with (module docs, "Map swaps"); new
+/// notes play the new map at once. All note, MIDI, expression and `process`
+/// calls are allocation-free and lock-free.
 ///
 /// # Example
 ///
@@ -983,6 +1045,11 @@ pub struct Sampler<const N: usize> {
     offline: bool,
     queue: [QueuedEvent; MAX_EVENTS],
     queued: usize,
+    /// Indexed by `SampleVoice::map_ref`: `held_refs[h + 1]` is the number of
+    /// head slots (`layers` and `tails` across all voices) pointing at `Slot`
+    /// hold slot `h` (`held_refs[0]` stays 0 for `LIVE_MAP`). Maintained through
+    /// `assign_map_ref`; a hold slot with count 0 is returned to the worker.
+    held_refs: [usize; HELD_SLOTS + 1],
 }
 
 impl<const N: usize> Sampler<N> {
@@ -1008,13 +1075,14 @@ impl<const N: usize> Sampler<N> {
             offline: false,
             queue: [QueuedEvent::EMPTY; MAX_EVENTS],
             queued: 0,
+            held_refs: [0; HELD_SLOTS + 1],
         };
         s.voices.set_sample_rate(rate as f32);
         for v in s.voices.voices_mut() {
             v.state.env.set_sample_rate(rate as f32);
             v.state.env.set_adsr(s.adsr[0], s.adsr[1], s.adsr[2], s.adsr[3]);
         }
-        s.slot.poll();
+        s.poll_maps();
         s
     }
 
@@ -1040,8 +1108,8 @@ impl<const N: usize> Sampler<N> {
     }
 
     /// Updates host sample rate (Hz) for the envelope, allocator glide and
-    /// pitch ratios. Non-finite or non-positive rates are ignored. Polls for a
-    /// pending map once. Call from `prepare` (off the audio thread).
+    /// pitch ratios. Non-finite or non-positive rates are ignored. Polls for
+    /// pending maps once. Call from `prepare` (off the audio thread).
     pub fn prepare(&mut self, sample_rate: f32) {
         if sample_rate.is_finite() && sample_rate > 0.0 {
             self.sample_rate = f64::from(sample_rate);
@@ -1050,11 +1118,11 @@ impl<const N: usize> Sampler<N> {
                 v.state.env.set_sample_rate(sample_rate);
             }
         }
-        self.slot.poll();
+        self.poll_maps();
     }
 
-    /// Marks offline rendering. While offline, `process` waits (bounded) for
-    /// submitted maps via `Slot::wait_offline`; otherwise it only polls.
+    /// Marks offline rendering. While offline, `process` waits (bounded, 500 ms)
+    /// for submitted maps through `Slot::poll_held`; otherwise it only polls.
     pub fn set_offline(&mut self, offline: bool) {
         self.offline = offline;
     }
@@ -1183,11 +1251,13 @@ impl<const N: usize> Sampler<N> {
 
     /// Frees every voice, kills envelopes and clears queued events, pitch bend
     /// and the allocator's ended list. Parameters and current map are kept.
+    /// Held old maps are handed back to the worker thread, never freed here.
     pub fn reset(&mut self) {
         self.voices.reset();
         for v in self.voices.voices_mut() {
-            v.state.reset();
+            v.state.reset(&mut self.held_refs);
         }
+        self.release_unused_maps();
         self.queued = 0;
         self.bend = [0.0; 16];
     }
@@ -1201,9 +1271,17 @@ impl<const N: usize> Sampler<N> {
     /// no sample is produced.
     pub fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
         if self.offline {
-            self.slot.wait_offline(Duration::from_millis(500));
+            let start = std::time::Instant::now();
+            let timeout = Duration::from_millis(500);
+            loop {
+                self.poll_maps();
+                if self.slot.all_applied() || start.elapsed() >= timeout {
+                    break;
+                }
+                std::thread::sleep(Duration::from_micros(200));
+            }
         } else {
-            self.slot.poll();
+            self.poll_maps();
         }
         if frames == 0 {
             return;
@@ -1213,16 +1291,22 @@ impl<const N: usize> Sampler<N> {
             return;
         }
 
-        let Self { voices, slot, kernel, sample_rate, gain, adsr, bend_range, bend, queue, queued, .. } = self;
+        let Self { voices, slot, kernel, sample_rate, gain, adsr, bend_range, bend, queue, queued, held_refs, .. } = self;
         let sr = *sample_rate;
-        let map: &ZoneMap = slot.get();
+        let live_map: &ZoneMap = slot.get();
+        let mut maps: [&ZoneMap; MAP_TABLE_LEN] = [live_map; MAP_TABLE_LEN];
+        for i in 0..HELD_SLOTS {
+            if let Some(m) = slot.held(i) {
+                maps[i + 1] = m;
+            }
+        }
         let mut next_event = 0usize;
 
         for i in 0..limit {
             while next_event < *queued && (queue[next_event].offset as usize) <= i {
                 let ev = queue[next_event].kind;
                 next_event += 1;
-                Self::apply_event(voices, map, bend, adsr, *bend_range, sr, ev);
+                Self::apply_event((voices, held_refs), live_map, bend, adsr, *bend_range, sr, ev);
             }
 
             let mut mix_l = 0.0f32;
@@ -1249,8 +1333,9 @@ impl<const N: usize> Sampler<N> {
                                 if !head.is_active() {
                                     continue;
                                 }
-                                let Some(zone) = map.zones().get(head.zone_index()) else {
-                                    head.stop();
+                                let m = maps[head.map_ref & (MAP_TABLE_LEN - 1)];
+                                let Some(zone) = m.zones().get(head.zone_index()) else {
+                                    stop_head(held_refs, head);
                                     continue;
                                 };
                                 let semis = f64::from(pitch) - f64::from(zone.root) + f64::from(zone.fine_tune_cents) * 0.01 + f64::from(b_semi);
@@ -1270,8 +1355,9 @@ impl<const N: usize> Sampler<N> {
                                 if !tail.is_active() {
                                     continue;
                                 }
-                                let Some(zone) = map.zones().get(tail.zone_index()) else {
-                                    tail.stop();
+                                let m = maps[tail.map_ref & (MAP_TABLE_LEN - 1)];
+                                let Some(zone) = m.zones().get(tail.zone_index()) else {
+                                    stop_head(held_refs, tail);
                                     continue;
                                 };
                                 let (l, r) = tail.next(kernel, zone);
@@ -1285,11 +1371,15 @@ impl<const N: usize> Sampler<N> {
                             // Tails carry the old note's envelope and velocity in their level.
                             mix_l += main_l * note_amp + tail_l;
                             mix_r += main_r * note_amp + tail_r;
-                            done = !state.env.is_active() || (!any_main && !any_tail);
+                            done = (!state.env.is_active() || !any_main) && !any_tail;
                             if done {
-                                for tail in &mut state.tails {
-                                    tail.stop();
+                                for layer in &mut state.layers {
+                                    stop_head(held_refs, layer);
                                 }
+                                for tail in &mut state.tails {
+                                    stop_head(held_refs, tail);
+                                }
+                                state.layer_count = 0;
                             }
                         }
                         v.advance(1);
@@ -1325,19 +1415,66 @@ impl<const N: usize> Sampler<N> {
         }
 
         // Events past the block end run at its end.
-        while next_event < *queued {
-            let ev = queue[next_event].kind;
-            next_event += 1;
-            Self::apply_event(voices, map, bend, adsr, *bend_range, sr, ev);
+        {
+            let map_end = slot.get();
+            while next_event < *queued {
+                let ev = queue[next_event].kind;
+                next_event += 1;
+                Self::apply_event((voices, held_refs), map_end, bend, adsr, *bend_range, sr, ev);
+            }
         }
         *queued = 0;
+        for i in 0..HELD_SLOTS {
+            if held_refs[i + 1] == 0 {
+                slot.release_held(i);
+            }
+        }
+    }
+
+    fn poll_maps(&mut self) {
+        // Inactive head slots never read a map and must not pin an old map.
+        // Sweep only while at least one head slot references a held map.
+        if self.held_refs[1..].iter().any(|&r| r != 0) {
+            for v in self.voices.voices_mut() {
+                for head in v.state.layers.iter_mut().chain(v.state.tails.iter_mut()) {
+                    if !head.is_active() {
+                        assign_map_ref(&mut self.held_refs, head, LIVE_MAP);
+                    }
+                }
+            }
+        }
+        self.release_unused_maps();
+        for _ in 0..HELD_SLOTS {
+            let Some(h) = self.slot.poll_held() else { break };
+            // Sounding heads that pointed at the previous live map now read it
+            // from hold slot `h` (`map_ref = h + 1`); heads already on older held
+            // maps keep their own slot.
+            for v in self.voices.voices_mut() {
+                for head in v.state.layers.iter_mut().chain(v.state.tails.iter_mut()) {
+                    if head.is_active() && head.map_ref == LIVE_MAP {
+                        assign_map_ref(&mut self.held_refs, head, h + 1);
+                    }
+                }
+            }
+            self.release_unused_maps();
+        }
+    }
+
+    fn release_unused_maps(&mut self) {
+        for i in 0..HELD_SLOTS {
+            if self.held_refs[i + 1] == 0 {
+                self.slot.release_held(i);
+            }
+        }
     }
 
     fn push(&mut self, offset: usize, kind: EventKind) {
         let off = offset.min(u32::MAX as usize) as u32;
         if self.queued == MAX_EVENTS {
-            self.apply_now(kind);
-            return;
+            let oldest = self.queue[0].kind;
+            self.queue.copy_within(1.., 0);
+            self.queued = MAX_EVENTS - 1;
+            self.apply_now(oldest);
         }
         let mut at = self.queued;
         while at > 0 && self.queue[at - 1].offset > off {
@@ -1349,12 +1486,13 @@ impl<const N: usize> Sampler<N> {
     }
 
     fn apply_now(&mut self, kind: EventKind) {
-        let map = self.slot.get();
-        Self::apply_event(&mut self.voices, map, &mut self.bend, &self.adsr, self.bend_range, self.sample_rate, kind);
+        let Self { voices, slot, bend, adsr, bend_range, sample_rate, held_refs, .. } = self;
+        let map = slot.get();
+        Self::apply_event((voices, held_refs), map, bend, adsr, *bend_range, *sample_rate, kind);
     }
 
     fn apply_event(
-        voices: &mut VoiceAllocator<SamplerVoiceState, N>,
+        target: (&mut VoiceAllocator<SamplerVoiceState, N>, &mut [usize]),
         map: &ZoneMap,
         bend: &mut [f32; 16],
         adsr: &[f32; 4],
@@ -1362,19 +1500,20 @@ impl<const N: usize> Sampler<N> {
         host_rate: f64,
         kind: EventKind,
     ) {
+        let (voices, held_refs) = target;
         match kind {
-            EventKind::On(reference, velocity) => Self::note_on_now(voices, map, bend, adsr, host_rate, reference, velocity),
+            EventKind::On(reference, velocity) => Self::note_on_now((voices, held_refs), map, bend, adsr, host_rate, reference, velocity),
             EventKind::Off(target) => Self::note_off_now(voices, target),
             EventKind::Expression(target, expr, value) => {
                 voices.note_expression(target, expr, value);
             }
-            EventKind::Midi(msg) => Self::midi_now(voices, map, bend, adsr, bend_range, host_rate, msg),
+            EventKind::Midi(msg) => Self::midi_now((voices, held_refs), map, bend, adsr, bend_range, host_rate, msg),
             EventKind::AllNotesOff => Self::all_notes_off_now(voices),
         }
     }
 
     fn note_on_now(
-        voices: &mut VoiceAllocator<SamplerVoiceState, N>,
+        target: (&mut VoiceAllocator<SamplerVoiceState, N>, &mut [usize]),
         map: &ZoneMap,
         bend: &[f32; 16],
         adsr: &[f32; 4],
@@ -1382,6 +1521,7 @@ impl<const N: usize> Sampler<N> {
         reference: NoteRef,
         velocity: u8,
     ) {
+        let (voices, held_refs) = target;
         let Ok(note) = u8::try_from(reference.key) else { return };
         if note > 127 {
             return;
@@ -1425,11 +1565,11 @@ impl<const N: usize> Sampler<N> {
             let mut head = state.layers[k];
             if head.amp > 0.0 {
                 head.to_tail(old_env * old_vel, TAIL_FADE_SAMPLES);
-                state.tails[slot_index] = head;
+                put_tail(held_refs, &mut state.tails[slot_index], head);
             }
         }
         for layer in &mut state.layers {
-            layer.stop();
+            stop_head(held_refs, layer);
         }
 
         state.layer_count = count;
@@ -1495,7 +1635,16 @@ impl<const N: usize> Sampler<N> {
         }
     }
 
-    fn midi_now(voices: &mut VoiceAllocator<SamplerVoiceState, N>, map: &ZoneMap, bend: &mut [f32; 16], adsr: &[f32; 4], bend_range: f32, host_rate: f64, msg: [u8; 3]) {
+    fn midi_now(
+        target: (&mut VoiceAllocator<SamplerVoiceState, N>, &mut [usize]),
+        map: &ZoneMap,
+        bend: &mut [f32; 16],
+        adsr: &[f32; 4],
+        bend_range: f32,
+        host_rate: f64,
+        msg: [u8; 3],
+    ) {
+        let (voices, held_refs) = target;
         let status = msg[0] & 0xF0;
         let channel = msg[0] & 0x0F;
         let data1 = msg[1] & 0x7F;
@@ -1506,7 +1655,7 @@ impl<const N: usize> Sampler<N> {
                 if data2 == 0 {
                     Self::note_off_now(voices, NoteRef::midi(channel, data1));
                 } else {
-                    Self::note_on_now(voices, map, bend, adsr, host_rate, NoteRef::midi(channel, data1), data2);
+                    Self::note_on_now((voices, held_refs), map, bend, adsr, host_rate, NoteRef::midi(channel, data1), data2);
                 }
             }
             0xB0 if data1 == 64 => Self::sustain_now(voices, data2 >= 64),
