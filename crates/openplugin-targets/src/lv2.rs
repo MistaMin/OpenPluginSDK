@@ -874,6 +874,8 @@ struct Instance {
     /// [`openplugin_core::has_state_chunk`], asked once: only then does `state:interface`
     /// call `save_state` and `load_state`.
     has_chunk: bool,
+    /// The chunk the host restored last: loaded once more after the next activation's `prepare`, then dropped.
+    pending_chunk: Option<Vec<u8>>,
     /// The instance's session data ([`Plugin::set_session_data`]), stored under its own key for a
     /// parameters-only plugin. Not touched by `run`.
     session_data: SessionData,
@@ -952,18 +954,10 @@ fn new_instance(sample_rate: f64, features: *const *const Lv2Feature) -> Option<
     }
     let aux_out = aux_outputs(inner.as_ref()) as usize;
     let map = PortMap::of(inner.as_ref());
-    let layout = layout_of(inner.as_ref());
-    let prepare = |inner: &mut Box<dyn Plugin>| {
-        if inner.set_layout(layout) {
-            inner.prepare_layout(rate, PREPARED, layout);
-        } else {
-            inner.prepare(rate, PREPARED, 2);
-        }
-    };
     if schedule.is_some() {
-        worker::with_executor(Arc::new(BridgeHandle(bridge.clone())), || prepare(&mut inner));
+        worker::with_executor(Arc::new(BridgeHandle(bridge.clone())), || prepare_for_layout(&mut inner, rate));
     } else {
-        prepare(&mut inner);
+        prepare_for_layout(&mut inner, rate);
     }
     cursor.invalidate();
     cursor.pull(&plane, inner.as_mut());
@@ -1011,6 +1005,7 @@ fn new_instance(sample_rate: f64, features: *const *const Lv2Feature) -> Option<
         midi_out: Vec::with_capacity(crate::clap::MIDI_OUT_MAX),
         flush_denormals,
         has_chunk,
+        pending_chunk: None,
         session_data,
         gate: PluginGate::new(),
     }))
@@ -1288,12 +1283,49 @@ extern "C" fn lv2_activate(instance: *mut c_void) {
             instance.poisoned = false;
             read_controls(instance);
             read_freewheel(instance);
-            instance.inner.reset();
             instance.cursor.invalidate();
             instance.cursor.pull(&instance.plane, instance.inner.as_mut());
+            // Prepare after the values, as the VST3 shell does: `prepare` snaps the smoothers to the
+            // values it finds, so the first block does not ramp in from the instantiation defaults.
+            // A chunk restored since the last activation is loaded once more after it, since a
+            // plugin may work its latency out only in a `load_state` that finds it prepared.
+            let restored = instance.pending_chunk.take();
+            on_worker(instance, |inner, rate| {
+                prepare_for_layout(inner, rate);
+                if let Some(bytes) = &restored {
+                    inner.load_state(bytes);
+                }
+            });
+            // The host's control values once more: they win over what the state set, as in the VST3 shell.
+            instance.cursor.invalidate();
+            instance.cursor.pull(&instance.plane, instance.inner.as_mut());
+            // `reset` then clears what an earlier activation left behind.
+            instance.inner.reset();
             write_latency(instance);
         }
     })
+}
+
+/// Prepare the plugin at `rate` for its LV2 layout ([`layout_of`]): what [`new_instance`] and
+/// [`lv2_activate`] both do.
+fn prepare_for_layout(inner: &mut Box<dyn Plugin>, rate: f32) {
+    let layout = layout_of(inner.as_ref());
+    if inner.set_layout(layout) {
+        inner.prepare_layout(rate, PREPARED, layout);
+    } else {
+        inner.prepare(rate, PREPARED, 2);
+    }
+}
+
+/// Runs `f` on the plugin at `rate` (the instance's own), with the host's worker in place when the
+/// host offered one, as at instantiation.
+fn on_worker<R>(instance: &mut Instance, f: impl FnOnce(&mut Box<dyn Plugin>, f32) -> R) -> R {
+    let rate = instance.rate;
+    if instance.schedule.is_some() {
+        worker::with_executor(Arc::new(BridgeHandle(instance.bridge.clone())), || f(&mut instance.inner, rate))
+    } else {
+        f(&mut instance.inner, rate)
+    }
 }
 
 /// Write [`Plugin::latency`] to the host's latency port, if it connected one.
@@ -1521,8 +1553,9 @@ unsafe extern "C" fn lv2_state_save(handle: *mut c_void, store: Option<StoreFn>,
     })
 }
 
-/// `state:interface` `restore`: hands a stored chunk to `load_state`. A session without
-/// one (saved before this, or by a plugin without a chunk) leaves the plugin as it is.
+/// `state:interface` `restore`: hands a stored chunk to `load_state` now, and keeps it for the next
+/// activation (see `lv2_activate`). A session without one (saved before this, or by a plugin
+/// without a chunk) leaves the plugin as it is.
 unsafe extern "C" fn lv2_state_restore(
     handle: *mut c_void,
     retrieve: Option<RetrieveFn>,
@@ -1559,6 +1592,7 @@ unsafe extern "C" fn lv2_state_restore(
         if !loaded {
             return STATE_ERR_UNKNOWN;
         }
+        instance.pending_chunk = Some(bytes.to_vec());
         // The chunk changed the plugin directly: republish its values to the plane.
         instance.plane.seed_from(instance.inner.as_ref());
         instance.cursor.invalidate();
