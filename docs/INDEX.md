@@ -49,8 +49,8 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 | [dri](modules/dri.md) | Panel, GUI checker, SceneCanvas, controls, DesignEditor, Cocoa/Win32/X11 views | ~1956t |
 | [targets](modules/targets.md) | export_clap!, export_lv2!, export_shell!, export_ara!, LV2 TTL generation | ~1047t |
 | [host](modules/host.md) | In-process HostSession, parameter plane, gated state, rendering | ~865t |
-| [standalone](modules/standalone.md) | Standalone Player, MIDI queue, stand-in | ~790t |
-| [device](modules/device.md) | Audio devices, MIDI inputs | ~1108t |
+| [standalone](modules/standalone.md) | Standalone run, Player, MIDI queue, stand-in | ~1385t |
+| [device](modules/device.md) | Audio devices, MIDI inputs | ~1113t |
 | [testing](modules/testing.md) | Conformance suite, allocation check, RNG, benchmarks | ~1741t |
 | [port](modules/port.md) | Plugin scanner, state capture, null-tester, and project scaffolder | ~1977t |
 | [dri-scene](modules/dri-scene.md) | Hand-curated GoodLookin DRI scene, controls, and text API | ~2205t |

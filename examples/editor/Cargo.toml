@@ -11,6 +11,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 openplugin = { workspace = true }
+openplugin-standalone = { path = "../../crates/openplugin-standalone" }
 
 [build-dependencies]
 openplugin-core = { workspace = true }
