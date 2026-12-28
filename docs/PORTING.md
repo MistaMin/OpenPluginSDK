@@ -278,7 +278,7 @@ impl Plugin for Verb {
 
 Rules:
 
-- **Defaults are what they were.** A plugin with no pin shows every host the ids it showed before pins existed, bit for bit, and writes the same state bytes. `tests/identity.rs` in `examples/editor`, `examples/role_tags` and `examples/expression_synth` hold those ids as literals.
+- **Defaults are what they were.** A plugin with no pin shows every host the ids it showed before pins existed, bit for bit, and writes the same state bytes. `tests/identity.rs` in `examples/editor`, `examples/role_tags`, `examples/expression_synth` and `examples/sampler` hold those ids as literals.
 - **A parameter without a pin keeps its position as its id**, also in a table where others are pinned. Ids must be unique per format. Pin every parameter of a table you mean to reorder.
 - **Reserved ids.** CLAP: not `0xFFFFFFFF`. VST3: at most `0x7FFFFFFF`, not the shell's bypass parameter (`0x42595053`) and not its MIDI controller range (`0x4D494400` and the 2080 ids from there). Audio Unit: not `0xFFFFFFFF`. AAX: not `MasterBypassID`.
 - **A pin set a format cannot carry is ignored as a whole for that format**, which then uses the derived ids; the same for class ids and codes that are not valid. That keeps a mistake from loading as half a plugin, but it is silent in a host, so test it: `assert_eq!(openplugin::core::identity::check_pins(&MyPlugin::default()), [])` names every unusable pin.

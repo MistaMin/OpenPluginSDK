@@ -214,6 +214,7 @@ version = "1.0.0-beta.2"
 dependencies = [
  "openplugin",
  "openplugin-core",
+ "openplugin-standalone",
  "x11rb",
 ]
 
@@ -310,6 +311,14 @@ name = "example-role-tags"
 version = "1.0.0-beta.2"
 dependencies = [
  "openplugin",
+]
+
+[[package]]
+name = "example-sampler"
+version = "1.0.0-beta.2"
+dependencies = [
+ "openplugin",
+ "openplugin-testing",
 ]
 
 [[package]]
@@ -492,6 +501,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "openplugin-device"
+version = "1.0.0-beta.2"
+
+[[package]]
 name = "openplugin-dri"
 version = "1.0.0-beta.2"
 dependencies = [
@@ -539,6 +552,8 @@ version = "1.0.0-beta.2"
 dependencies = [
  "example-gain",
  "openplugin-core",
+ "openplugin-device",
+ "openplugin-dri",
  "openplugin-host",
  "openplugin-testing",
 ]

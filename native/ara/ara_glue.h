@@ -10,7 +10,8 @@
 //   memory, once, and hands the whole source to the plugin: op_ara_analyze (op_shell.h).
 // - An instance bound as a playback renderer plays the host's playback regions from those
 //   copies: the shell renders them into the plugin's input, so the plugin processes the clips
-//   as it would its input.
+//   as it would its input. A source at another rate than the renderer's plays from a second copy
+//   at that rate, made on the ARA model thread (op_shell_ara_resample, ABI 15).
 // - Shell ABI 11: the document itself (its sources and regions, as the host edits them), each
 //   instance's binding (the regions of its roles, the host's selection) and the plugin's data in
 //   the ARA archive go to the plugin's library through op_ara_* (op_shell.h); each engine of a
@@ -35,10 +36,9 @@ const ARA::ARAFactory* factory() noexcept;
 class Renderer : public ARA::PlugIn::PlaybackRenderer {
 public:
     using ARA::PlugIn::PlaybackRenderer::PlaybackRenderer;
-    void enable(double sampleRate, int channels) noexcept {
-        rate_ = sampleRate;
-        channels_ = channels;
-    }
+    void enable(double sampleRate, int channels) noexcept;
+    // The rate of enable (0 before it). Any thread.
+    double rate() const noexcept { return rate_.load(std::memory_order_relaxed); }
     // Fills out[0..channels) with `frames` samples of the playback regions from song sample
     // `position` (silence while not playing or while the host edits the document).
     void render(float* const* out, int64_t position, int64_t frames, bool playing) noexcept;
@@ -51,7 +51,7 @@ protected:
 
 private:
     void tell() noexcept;
-    double rate_ = 0.0;
+    std::atomic<double> rate_{0.0};
     int channels_ = 0;
     uint64_t link_ = 0;
 };
