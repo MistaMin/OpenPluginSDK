@@ -1406,6 +1406,12 @@ impl HostSession {
     fn render_f64(&self, audio: &mut Audio, channels: usize, frames: usize, with_sidechain: bool) {
         self.apply_offline(audio);
         self.pull_plane(audio);
+        Self::run_f64(audio, channels, frames, with_sidechain);
+        self.publish(audio);
+    }
+
+    /// The plugin's part of [`HostSession::render_f64`], on the f64 scratch.
+    pub(crate) fn run_f64(audio: &mut Audio, channels: usize, frames: usize, with_sidechain: bool) {
         if audio.inner.supports_f64() {
             let Audio { inner, buffers64, sidechain64, .. } = audio;
             let mut main: [&mut [f64]; MAX_AUDIO_CHANNELS] = std::array::from_fn(|_| Default::default());
@@ -1436,7 +1442,6 @@ impl HostSession {
                 f32_to_f64(&src[..frames], &mut dst[..frames]);
             }
         }
-        self.publish(audio);
     }
 }
 

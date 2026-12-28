@@ -8,6 +8,7 @@ Format entry macros (`export_clap!`, `export_lv2!`, `export_shell!`) and offline
 - `export_lv2!` exports `lv2_descriptor` (and `lv2ui_descriptor` with `editor = ...`) from a `cdylib`; `lv2` writes the bundle's `manifest.ttl` and `<binary_stem>.ttl`.
 - `export_shell!` exports the `op_shell_*` C ABI linked by the native VST3, Audio Unit, and AAX shells in `native/`.
 - **Factory presets:** when `preset_count() > 0`, CLAP exports `clap.preset-load/2` and the preset-discovery factory (`PLUGIN` location), LV2 writes `pset:Preset` entries into `manifest.ttl`, and `export_shell!` exports ABI 14 `op_shell_preset_*` so VST3 and Audio Unit shells show program lists / `FactoryPresets` (`op_shell_apply_preset` is epoch-guarded, safe while audio runs, and changes no state bytes beyond parameter values). With no presets nothing extra is exported and `manifest.ttl` bytes are unchanged; AAX SDK 2.8.1 has no preset-list call. See [../FORMATS.md](../FORMATS.md#factory-presets) and [../SHELL.md](../SHELL.md#factory-presets-abi-14).
+- **64-bit audio:** for a plugin with `supports_f64() == true`, CLAP flags its ports `SUPPORTS_64BITS` and runs `data64` blocks in `process_buses_f64`, and `export_shell!` exports ABI 15 `op_shell_supports_f64` / `op_shell_process_events_f64` for the VST3 and Audio Unit shells. LV2 and AAX are `f32`.
 - `export_ara!("https://...")` (in `openplugin_targets`, not in `prelude`) opts a plugin into ARA 2 document hosting; see [../ARA.md](../ARA.md).
 
 ## Cargo features

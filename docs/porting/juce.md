@@ -28,7 +28,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `releaseResources()` | Nothing; `Drop` | |
 | `reset()` | `reset()` | Must not allocate |
 | `processBlock(AudioBuffer<float>&, MidiBuffer&)` | `process(io: &mut [&mut [f32]], frames)` | In place, planar: `io[channel][..frames]`. MIDI arrives separately |
-| `supportsDoublePrecisionProcessing`, the `double` overload | Not available | See the list at the end |
+| `supportsDoublePrecisionProcessing`, the `double` overload | `supports_f64() -> true`, `process_f64`, `process_buses_f64` | VST3, Audio Unit and CLAP hosts; AAX and LV2 are `f32` |
 | `processBlockBypassed`, `getBypassParameter` | `Plugin::set_host_bypass`, `ParamFlags::BYPASS`, `openplugin::dsp::SoftBypass` | The shells already delay and crossfade the dry signal by the reported latency |
 | `setLatencySamples` | `Plugin::latency` | The entries read it after every block. `HostNotifier::latency_changed` reports a change made outside `process` |
 | `getTailLengthSeconds` | `Plugin::tail` | `Tail::from_samples(n)`. `Tail::Infinite` exists |
@@ -458,7 +458,6 @@ Keep the captured blobs in the port's repository and load each one in a test, co
 
 ## What has no counterpart yet
 
-- **64-bit audio buffers.** `process` is `f32`.
 - **More than one output bus, or more than one sidechain.** An `IoConfig` is one main input, one main output and one optional sidechain.
 - **SysEx.** MIDI reaches the plugin as messages of up to three bytes.
 - **OpenGL and web view editors.** The editor contract is a frame of pixels.

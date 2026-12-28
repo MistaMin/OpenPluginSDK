@@ -75,3 +75,11 @@ extern "C" {
 uint32_t op_shell_set_transport_extras(void* instance, const OpTransportExtras* extras) { return instance && extras ? 1 : 0; }
 }
 #endif
+
+// ABI 15: a stand-in is 32-bit only. One that takes doubles defines OP_STUB_OWN_F64 and these two.
+#ifndef OP_STUB_OWN_F64
+extern "C" {
+uint32_t op_shell_supports_f64(void) { return 0; }
+uint32_t op_shell_process_events_f64(void*, const OpProcess64*) { return 0; }
+}
+#endif

@@ -46,7 +46,7 @@ impl Plugin for Gain {
 - **Parameter order without pins:** Without `ParamPins`, CLAP, VST3, and Audio Unit derive numeric parameter IDs from table position. Do not reorder or insert before existing parameters unless you pin their IDs.
 - **`OPST` v1 vs v2 snapshots:** Unpinned tables encode positional v1 (`SNAPSHOT_VERSION = 1`); pinned tables encode id-keyed v2 (`SNAPSHOT_VERSION_KEYED = 2`), which survives reordering and additions. Decoding v1 into a pinned table maps old positions via `ParamIdMap` (CLAP ids).
 - **Tail reporting:** Override `tail()` with `Tail` (or `Tail::from_samples`). `tail_samples()` is deprecated in 1.0.0 and only supplies the default `tail()`.
-- **`1.0.0-beta.2` additions:** `SessionData` (`Plugin::set_session_data`) stores parameters-only session blobs; `process_f64` / `process_buses_f64` provide optional 64-bit audio paths (defaulting to `f32` conversion).
+- **`1.0.0-beta.2` additions:** `SessionData` (`Plugin::set_session_data`) stores parameters-only session blobs; `process_f64` / `process_buses_f64` provide optional 64-bit audio paths (defaulting to `f32` conversion); with `supports_f64` true, VST3, Audio Unit and CLAP hosts pass doubles ([SHELL.md](../SHELL.md#64-bit-audio-abi-15)).
 - **Quick field/method reminders:** `MeterFrame` fields are `input_db`, `output_db`, `reduction_db`, `true_peak_db`, `short_loudness_db`, `integrated_loudness_db`, `correlation`, `sidechain_db`, `clip`. `ParamInfo` converts travel via `to_normalized(plain)` / `from_normalized(t)`.
 
 ## API

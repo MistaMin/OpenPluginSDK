@@ -91,6 +91,10 @@ pub use openplugin_host::shell::{
     // ABI 13: an engine prepared once, with its state and values.
     create_unprepared,
     prepare,
+    // ABI 15: 64-bit audio.
+    process_events_f64,
+    supports_f64,
+    OpProcess64,
     // ABI 14: factory presets.
     apply_preset,
     preset_count,
@@ -1228,6 +1232,17 @@ macro_rules! export_shell {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn op_shell_prepare(instance: *mut ::std::ffi::c_void) -> u32 {
             unsafe { $crate::shell::prepare(instance as *mut $crate::shell::ShellInstance) }
+        }
+
+        // ABI 15: 64-bit audio.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn op_shell_supports_f64() -> u32 {
+            $crate::shell::supports_f64::<$plugin>()
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_process_events_f64(instance: *mut ::std::ffi::c_void, args: *const $crate::shell::OpProcess64) -> u32 {
+            unsafe { $crate::shell::process_events_f64(instance as *mut $crate::shell::ShellInstance, args) }
         }
 
         // ABI 14: factory presets.

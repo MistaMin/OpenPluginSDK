@@ -159,10 +159,70 @@ void run_phase(AudioUnit unit, ProofBuffers& buffers, const char* label, const c
 }
 }
 
+OSStatus feed_wide(void*, AudioUnitRenderActionFlags*, const AudioTimeStamp*, UInt32, UInt32 frames, AudioBufferList* data) {
+    for (UInt32 channel = 0; channel < data->mNumberBuffers; ++channel) {
+        auto* samples = static_cast<double*>(data->mBuffers[channel].mData);
+        if (!samples) return kAudio_ParamError;
+        for (UInt32 i = 0; i < frames; ++i) samples[i] = 0.25;
+    }
+    return noErr;
+}
+// A plugin that opted in to 64-bit audio (the unit takes a Float64 format): renders on doubles,
+// processing and through the bypass delay and crossfade, allocate nothing. Returns false, having
+// done nothing, for a unit that is Float32 only.
+bool run_wide(AudioComponent component) {
+    AudioUnit unit = nullptr;
+    CHECK(AudioComponentInstanceNew(component, &unit) == noErr && unit);
+    AudioStreamBasicDescription format{};
+    UInt32 size = sizeof(format);
+    CHECK(AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &format, &size) == noErr);
+    format.mSampleRate = 48000;
+    format.mChannelsPerFrame = 2;
+    format.mBitsPerChannel = 64;
+    format.mBytesPerFrame = format.mBytesPerPacket = sizeof(double);
+    const bool wide = AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &format, sizeof(format)) == noErr;
+    if (wide) {
+        CHECK(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &format, sizeof(format)) == noErr);
+        AURenderCallbackStruct callback{feed_wide, nullptr};
+        CHECK(AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &callback, sizeof(callback)) == noErr);
+        CHECK(AudioUnitInitialize(unit) == noErr);
+        std::vector<double> left(kProofBlock), right(kProofBlock);
+        uint64_t allocs = 0;
+        double clock = 0.0;
+        // Pass 0 warms every path up, not armed; pass 1 counts.
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int phase = 0; phase < 3; ++phase) {
+                if (phase > 0) proof_set_bypass(unit, phase == 1);
+                for (int i = 0; i < 8; ++i, clock += kProofBlock) {
+                    struct { UInt32 count; AudioBuffer buffer[2]; } list{2, {{1, kProofBlock * 8, left.data()}, {1, kProofBlock * 8, right.data()}}};
+                    AudioTimeStamp stamp{};
+                    stamp.mFlags = kAudioTimeStampSampleTimeValid;
+                    stamp.mSampleTime = clock;
+                    AudioUnitRenderActionFlags flags = 0;
+                    const auto once = [&] { CHECK(AudioUnitRender(unit, &flags, &stamp, 0, kProofBlock, reinterpret_cast<AudioBufferList*>(&list)) == noErr); };
+                    if (pass == 0) once();
+                    else allocs += allocations_during(once);
+                }
+            }
+        }
+        std::printf("AU 64-bit stereo: 24 renders of %u frames on doubles (processing, bypass on, bypass off), %llu allocations\n", kProofBlock, static_cast<unsigned long long>(allocs));
+        CHECK(allocs == 0);
+        CHECK(AudioUnitUninitialize(unit) == noErr);
+    }
+    CHECK(AudioComponentInstanceDispose(unit) == noErr);
+    return wide;
+}
+
 int main(int argc, char** argv) {
-    CHECK(argc == 2);
+    CHECK(argc == 2 || argc == 3);
     self_check();
     AudioComponent component = proof_register_component(argv[1]);
+    // With a second argument "f64" the unit must be one that takes Float64.
+    CHECK(run_wide(component) || argc == 2);
+    if (argc == 3) {
+        std::puts("AU alloc proof, 64-bit: AudioUnitRender on Float64 streams made no allocation, processing and with bypass on and off: PASS");
+        return 0;
+    }
     for (UInt32 channels : {1u, 2u}) {
         const char* label = channels == 1 ? "mono" : "stereo";
         AudioUnit unit = proof_make_unit(component, channels);

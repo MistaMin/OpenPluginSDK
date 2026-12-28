@@ -9,6 +9,7 @@
 #include "../vst3/stub_session.h"
 #include "stub_identity.h"
 #include <cstdio>
+#include <initializer_list>
 #include <cstdlib>
 
 extern "C" {
@@ -39,9 +40,29 @@ size_t op_shell_param_group(uint32_t, char* buf, size_t cap) {
 uint32_t op_shell_abi_version(void) { return OP_SHELL_ABI; }
 uint32_t op_shell_kind(void) { return OP_KIND_EFFECT; }
 uint32_t op_shell_note_ports(void) { return 0; }
+#if OP_STUB_F64
+// The 64-bit stand-in has one layout, stereo with a mono sidechain, for the sidechain part of au_f64_proof.
+uint32_t op_shell_layout_count(void) { return 1; }
+uint32_t op_shell_layout(uint32_t index, OpLayout* out) {
+    if (index != 0 || !out) return 0;
+    std::memset(out, 0, sizeof(*out));
+    for (OpBus* bus : {&out->input, &out->output, &out->sidechain}) std::memset(bus->roles, OP_ROLE_NONE, sizeof(bus->roles));
+    for (OpBus* bus : {&out->input, &out->output}) {
+        bus->kind = OP_BUS_STEREO;
+        bus->channels = 2;
+        bus->roles[0] = 0;
+        bus->roles[1] = 1;
+    }
+    out->sidechain.kind = OP_BUS_MONO;
+    out->sidechain.channels = 1;
+    return 1;
+}
+uint32_t op_shell_set_layout(void*, uint32_t index) { return index == 0; }
+#else
 uint32_t op_shell_layout_count(void) { return 0; }
 uint32_t op_shell_layout(uint32_t, OpLayout*) { return 0; }
 uint32_t op_shell_set_layout(void*, uint32_t) { return 0; }
+#endif
 uint32_t op_shell_layout_selected(void*) { return 0; }
 void op_shell_set_offline(void*, uint32_t) {}
 uint32_t op_shell_midi_out(void*, OpMidiEvent*, uint32_t) { return 0; }

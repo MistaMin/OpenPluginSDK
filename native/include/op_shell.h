@@ -109,7 +109,7 @@ uint32_t op_shell_foreign_kinds(void);
 // calls unconditionally (its floor), calling each newer function only after
 // checking op_shell_abi_version() >= the ABI that added it; the VST3 and Audio
 // Unit shells have floor 13 and gate ABI 14's preset calls on >= 14 and ABI 15's
-// op_shell_set_transport_extras on >= 15. A shell must
+// op_shell_set_transport_extras and 64-bit calls on >= 15. A shell must
 // refuse a library below its floor. A change that cannot be additive gets new
 // symbol names instead. Channel order on every bus is the SDK's canonical order
 // (the CLAP surround ids); the shell reorders from the host's order.
@@ -662,8 +662,8 @@ typedef struct OpTransportExtras {
     uint64_t host_time_ns;    // the host's clock at the block's first sample, nanoseconds
     double edit_origin;       // where the song starts in timecode, seconds
 } OpTransportExtras;
-// Audio thread, before op_shell_process_events; no lock, no allocation. The values
-// belong to the next op_shell_process_events call on this instance only: it hands
+// Audio thread, before op_shell_process_events (or its _f64 form); no lock, no
+// allocation. The values belong to the next such call on this instance only: it hands
 // them to the plugin with its OpTransport and forgets them, whether the block ran,
 // was refused, was passed dry or had a NULL transport (which keeps the plugin's
 // previous transport, these values included). A block not preceded by this call
@@ -672,6 +672,32 @@ typedef struct OpTransportExtras {
 // or 0 with nothing pending for a NULL instance, NULL `extras` or a struct_size
 // below sizeof(OpTransportExtras).
 uint32_t op_shell_set_transport_extras(void* instance, const OpTransportExtras* extras);
+// ---- end of ABI 15 ----------------------------------------------------------
+
+// ---- ABI 15: 64-bit audio ---------------------------------------------------
+// 1 when the plugin processes doubles itself (Plugin::supports_f64), else 0. A
+// shell offers its host 64-bit buffers only for 1. No instance; message thread
+// (it builds a plugin to ask it).
+uint32_t op_shell_supports_f64(void);
+// OpProcess with doubles: the same fields in the same places.
+typedef struct OpProcess64 {
+    uint32_t struct_size;            // sizeof(OpProcess64)
+    uint32_t frames;
+    const double* const* inputs;
+    uint32_t input_channels;
+    uint32_t output_channels;
+    double* const* outputs;
+    const double* const* sidechain;
+    uint32_t sidechain_channels;
+    uint32_t event_count;
+    const OpEvent* events;
+    const OpTransport* transport;
+} OpProcess64;
+// op_shell_process_events on doubles, with every rule of that call. A plugin
+// with op_shell_supports_f64() == 1 gets the samples in process_buses_f64 and
+// they never pass through float; for any other plugin they are converted to
+// float and back. Audio thread. No allocation.
+uint32_t op_shell_process_events_f64(void* instance, const OpProcess64* args);
 // ---- end of ABI 15 ----------------------------------------------------------
 
 #if OP_HAS_TAIL
