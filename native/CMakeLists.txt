@@ -363,6 +363,30 @@ if(OP_BUILD_VST3)
     # What a flush could not bury after its notice goes on the next tick.
     add_test(NAME vst3_lifecycle_strand_proof COMMAND VST3LifeProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Latency>" strand)
     add_test(NAME vst3_bypass_latency_proof COMMAND VST3BypassLatencyProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Latency>")
+    # 64-bit audio (ABI 15): the same stub built to take doubles, so kSample64 is offered, and
+    # a sample that float cannot hold comes back bit-equal, also through the bypass delay.
+    set(OP_PRODUCT "F64 Stub")
+    configure_file(vst3/Info.plist.in "${CMAKE_BINARY_DIR}/vst3-f64-Info.plist" @ONLY)
+    set(OP_PRODUCT "${OP_PRODUCT_SAVED}")
+    add_library(OpenPluginVST3F64 MODULE
+      vst3/OpenPluginVST3.cpp
+      vst3/latency_stub.cpp
+      "${OP_VST3_SDK}/public.sdk/source/main/macmain.cpp")
+    target_compile_definitions(OpenPluginVST3F64 PRIVATE OP_STUB_F64=1)
+    target_include_directories(OpenPluginVST3F64 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    set_target_properties(OpenPluginVST3F64 PROPERTIES
+      OUTPUT_NAME "F64 Stub"
+      BUNDLE TRUE
+      BUNDLE_EXTENSION vst3
+      PREFIX ""
+      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/vst3-f64-Info.plist")
+    target_link_libraries(OpenPluginVST3F64 PRIVATE sdk "-framework CoreFoundation")
+    add_executable(VST3F64Proof vst3/f64_host.cpp
+      "${OP_VST3_SDK}/public.sdk/source/vst/hosting/parameterchanges.cpp")
+    target_include_directories(VST3F64Proof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(VST3F64Proof PRIVATE sdk "-framework CoreFoundation")
+    add_dependencies(VST3F64Proof OpenPluginVST3F64)
+    add_test(NAME vst3_f64_proof COMMAND VST3F64Proof "$<TARGET_BUNDLE_DIR:OpenPluginVST3F64>")
     add_executable(VST3BlockSizeProof vst3/block_size.cpp)
     target_include_directories(VST3BlockSizeProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_link_libraries(VST3BlockSizeProof PRIVATE sdk "-framework CoreFoundation")
@@ -851,6 +875,37 @@ if(OP_BUILD_AU)
     target_link_libraries(AUBypassProof PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
     add_dependencies(AUBypassProof OpenPluginAULatency)
     add_test(NAME au_bypass_proof COMMAND AUBypassProof "$<TARGET_BUNDLE_DIR:OpenPluginAULatency>")
+    # 64-bit audio (ABI 15): the same stand-in built to take doubles. Float64 streams are accepted,
+    # and a sample that float cannot hold comes back bit-equal, also through the bypass delay;
+    # the example (no opt-in) refuses Float64.
+    function(op_au_f64_plist)
+      set(OP_PRODUCT "F64Test")
+      set(OP_BUNDLE_ID "com.opengrid.test.f64")
+      set(OP_VERSION "1")
+      set(OP_MANUFACTURER "OpenPlugin")
+      set(OP_AU_SUBTYPE "F6Ts")
+      set(OP_AU_MANUFACTURER "OpTs")
+      set(OP_AU_TYPE "aufx")
+      configure_file(au/Info.plist.in "${CMAKE_BINARY_DIR}/au-f64-Info.plist" @ONLY)
+    endfunction()
+    op_au_f64_plist()
+    add_library(OpenPluginAUF64 MODULE au/OpenPluginAU.cpp au/latency_shell.cpp)
+    op_au_set_type(OpenPluginAUF64 aufx)
+    target_compile_definitions(OpenPluginAUF64 PRIVATE OP_STUB_F64=1)
+    target_compile_features(OpenPluginAUF64 PRIVATE cxx_std_23)
+    target_include_directories(OpenPluginAUF64 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${OP_AU_SDK}/include")
+    set_target_properties(OpenPluginAUF64 PROPERTIES
+      OUTPUT_NAME "F64Test"
+      BUNDLE TRUE
+      BUNDLE_EXTENSION component
+      PREFIX ""
+      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/au-f64-Info.plist")
+    target_link_libraries(OpenPluginAUF64 PRIVATE openplugin_au_sdk)
+    add_executable(AUF64Proof au/f64_host.cpp)
+    target_include_directories(AUF64Proof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(AUF64Proof PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
+    add_dependencies(AUF64Proof OpenPluginAUF64 OpenPluginAU)
+    add_test(NAME au_f64_proof COMMAND AUF64Proof "$<TARGET_BUNDLE_DIR:OpenPluginAUF64>" "$<TARGET_BUNDLE_DIR:OpenPluginAU>")
     # Allocation with a non-zero latency: the delay line runs.
     add_test(NAME au_alloc_latency_proof COMMAND AUAllocProof "$<TARGET_BUNDLE_DIR:OpenPluginAULatency>")
     set_tests_properties(au_alloc_latency_proof PROPERTIES DEPENDS au_bypass_proof)

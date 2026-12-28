@@ -1083,7 +1083,11 @@ int main(int argc, char** argv) {
         CHECK(controller->initialize(nullptr) == kResultOk);
         check_parameters(controller);
         check_units(controller);
+        // The example did not opt in (Plugin::supports_f64 is false): 64-bit is refused at every
+        // step. vst3_f64_proof shows the same calls accepted for a plugin that did.
         CHECK(processor->canProcessSampleSize(kSample64) == kResultFalse);
+        ProcessSetup wideSetup{kOffline, kSample64, 4096, 48000.0};
+        CHECK(processor->setupProcessing(wideSetup) != kResultOk);
         SpeakerArrangement arrangement = channels == 1 ? SpeakerArr::kMono : SpeakerArr::kStereo;
         CHECK(processor->setBusArrangements(&arrangement, 1, &arrangement, 1) == kResultOk);
         CHECK(component->activateBus(kAudio, kInput, 0, true) == kResultOk);

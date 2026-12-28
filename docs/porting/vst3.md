@@ -24,7 +24,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `initialize`, `terminate` | `Default::default`, `Drop` | |
 | `setupProcessing(ProcessSetup&)`: `sampleRate`, `maxSamplesPerBlock` | `prepare(sample_rate, max_block, channels)` | Allocate here |
 | `ProcessSetup::processMode`, `kOffline` | `Plugin::set_offline` | |
-| `canProcessSampleSize(kSample64)` | Not available | `process` is `f32`; see the list at the end |
+| `canProcessSampleSize(kSample64)` | `supports_f64() -> true`, `process_f64`, `process_buses_f64` | The shell then accepts `kSample64`; `process` stays for 32-bit hosts |
 | `setActive`, `setProcessing` | `prepare` before the first block; `reset` to clear history | `reset` must not allocate |
 | `process(ProcessData&)`: `inputs[0].channelBuffers32`, `outputs[0].channelBuffers32`, `numSamples` | `process(io: &mut [&mut [f32]], frames)` | In place, planar: `io[channel][..frames]` |
 | A `process` call with `numSamples == 0` to flush parameters | Nothing to write | The shell applies the changes |
@@ -303,7 +303,6 @@ What moved where:
 - **Reading the old component state in VST3.** The shell accepts only state it wrote itself, so the old plugin's bytes reach `load_state` only through CLAP. Same task.
 - **Custom curves between normalised and plain values.** `Taper` is linear or logarithmic.
 - **Custom value text.** A parameter prints and parses by its `Unit` and its choice names.
-- **64-bit processing** (`kSample64`).
 - **More than one output bus, or more than one aux input.**
 - **SysEx and other data events.** MIDI reaches the plugin as messages of up to three bytes.
 - **Messages between controller and processor.** Use the shared editor state.

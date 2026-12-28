@@ -35,7 +35,7 @@ CLAP stays. JUCE does not ship it. Nothing in this plan removes a format the SDK
 | Parameters and state | `ParamInfo`, groups, tapers, OPST/OPCH, identity pins, foreign-state readers. Factory presets work in `openplugin-host`, the plugin's own editor, CLAP (`preset-load` and discovery), VST3 (program list), Audio Unit (`FactoryPresets`) and LV2 (`manifest.ttl`). AAX SDK 2.8.1 has no call to publish a factory preset list. |
 | MIDI | MIDI 1.0 messages of three bytes, MPE, per-note expression. SysEx is parsed in `openplugin-core` and dropped before the plugin. LV2 skips `Message::SysEx`. |
 | Buses | One main bus and one optional sidechain. Layouts run from mono through 9.1.6, ambisonics through 7th order, and discrete channels. |
-| 64-bit audio | `Plugin::process_f64` exists. The default converts to `f32` in place. The VST3 shell returns failure for `kSample64`. CLAP, LV2, the Audio Unit, and AAX never call the `f64` path. |
+| 64-bit audio | `Plugin::process_f64` exists. The default converts to `f32` in place. A plugin with `supports_f64` gets doubles from VST3 (`kSample64`), the Audio Unit (Float64) and CLAP (`data64`). AAX and LV2 are `f32` by their formats ([SHELL.md](SHELL.md#64-bit-audio-abi-15)). |
 | Transport | Tempo, time signature, play, record, samples, seconds, quarter notes, bar. No loop range and no timecode frame rate. |
 | ARA | ARA 2 on VST3, Audio Unit, and macOS CLAP. A source at another sample rate plays as silence. |
 | DSP | Wider than `juce_dsp`: filters, dynamics, long convolution, reverb, spectral tools, analog, neural, synth. Missing the small helpers in milestone 1.8. |
