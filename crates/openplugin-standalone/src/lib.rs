@@ -1,8 +1,8 @@
 //! Module: openplugin-standalone
-//! Purpose: Standalone audio engine: a Player around HostSession, a MIDI input queue, and a headless device stand-in.
-//! Dependencies: openplugin-core, openplugin-host.
-//! Entry: `Player`, `MidiHandle`, `StandIn`.
-//! Audio thread: `Player::process` is allocation-free, lock-free and panic-free; `Player::new` and `StandIn` are main-thread.
+//! Purpose: Standalone target: a Player around HostSession, a MIDI input queue, a headless device stand-in, and the window that plays.
+//! Dependencies: openplugin-core, openplugin-host, openplugin-device, openplugin-dri.
+//! Entry: `run`, `Player`, `MidiHandle`, `StandIn`.
+//! Audio thread: `Player::process` is allocation-free, lock-free and panic-free; everything else is main-thread.
 //!
 //! Audio engine for the standalone target. [`Player`] owns an
 //! [`openplugin_host::HostSession`] and renders one audio callback at a time:
@@ -11,8 +11,10 @@
 //! queues three-byte MIDI messages from another thread, and [`StandIn`] is a
 //! headless device stand-in for tests.
 //!
-//! This crate opens no audio or MIDI device yet. The platform devices are a
-//! later step.
+//! [`run`] is the whole standalone: it opens the machine's default output
+//! and its first MIDI input through `openplugin-device`, plays the plugin
+//! there, and shows the editor in a window. With no device the window still
+//! opens, and the audio is silent.
 //!
 //! # Channel rule
 //!
@@ -51,10 +53,21 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
 use openplugin_core::spsc::{self, Consumer, Producer};
 use openplugin_core::{DenormalGuard, Plugin, MAX_AUDIO_CHANNELS};
 use openplugin_host::block::{OpEvent, OpProcess, OpTransport, EVENT_MIDI};
 use openplugin_host::{HostSession, UnsupportedRate};
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+mod sys;
+mod window;
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub use window::run;
+pub use window::{editor_for, engine, Callback, Engine, Poll};
 
 /// How many MIDI messages may wait for the audio callback.
 const MIDI_QUEUE: usize = 256;
@@ -66,7 +79,8 @@ const MIDI_QUEUE: usize = 256;
 /// end with [`Player::midi_handle`], then move it to the audio thread and call
 /// [`Player::process`] once per device callback.
 pub struct Player {
-    session: HostSession,
+    session: Arc<HostSession>,
+    notes_off: Arc<AtomicBool>,
     channels: usize,
     max_block: usize,
     scratch_in: Vec<Vec<f32>>,
@@ -110,17 +124,18 @@ impl Player {
     pub fn new(plugin: Box<dyn Plugin>, sample_rate: f64, max_block: usize) -> Result<Self, UnsupportedRate> {
         let channels = plugin.supported_layouts().first().map(|layout| layout.main_channels()).unwrap_or(2).clamp(1, MAX_AUDIO_CHANNELS);
         let max_block = max_block.clamp(1, 65_536);
-        let session = HostSession::new(plugin, sample_rate, max_block, channels)?;
+        let session = Arc::new(HostSession::new(plugin, sample_rate, max_block, channels)?);
         let (tx, rx) = spsc::channel(MIDI_QUEUE);
         Ok(Self {
             session,
+            notes_off: Arc::new(AtomicBool::new(false)),
             channels,
             max_block,
             scratch_in: (0..channels).map(|_| vec![0.0; max_block]).collect(),
             scratch_out: (0..channels).map(|_| vec![0.0; max_block]).collect(),
             midi: rx,
             midi_tx: Some(tx),
-            midi_events: Vec::with_capacity(MIDI_QUEUE),
+            midi_events: Vec::with_capacity(MIDI_QUEUE + 16),
             transport: OpTransport::default(),
         })
     }
@@ -129,6 +144,20 @@ impl Player {
     /// has been taken.
     pub fn midi_handle(&mut self) -> Option<MidiHandle> {
         self.midi_tx.take().map(|tx| MidiHandle { tx, dropped: 0 })
+    }
+
+    /// The session, shared: the editor's side stores parameters, reads
+    /// meters and saves state through it while the callback runs. The plugin
+    /// lives until the player and every copy of this are dropped.
+    pub fn session(&self) -> Arc<HostSession> {
+        Arc::clone(&self.session)
+    }
+
+    /// Set it to `true` from any thread, and the next block gets All Notes
+    /// Off (controller 123) on all 16 channels: for a MIDI input that went
+    /// away with a key held.
+    pub fn notes_off(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.notes_off)
     }
 
     /// Renders one audio callback. Audio thread; never blocks, never
@@ -193,6 +222,12 @@ impl Player {
             let midi_events = &mut self.midi_events;
             let midi = &mut self.midi;
             drain_midi(midi_events, || midi.pop());
+            if self.notes_off.swap(false, Ordering::AcqRel) {
+                // Room for these 16 is kept beyond MIDI_QUEUE.
+                for channel in 0..16u8 {
+                    midi_events.push(OpEvent { offset: 0, kind: EVENT_MIDI, midi: [0xB0 | channel, 123, 0, 0], ..OpEvent::default() });
+                }
+            }
 
             let mut inputs = [std::ptr::null::<f32>(); MAX_AUDIO_CHANNELS];
             let mut outputs = [std::ptr::null_mut::<f32>(); MAX_AUDIO_CHANNELS];

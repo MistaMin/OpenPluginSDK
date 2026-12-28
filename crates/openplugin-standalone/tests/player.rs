@@ -417,3 +417,55 @@ fn player_and_midi_handle_are_send() {
     assert_send::<Player>();
     assert_send::<MidiHandle>();
 }
+
+static CC_INFO: PluginInfo = PluginInfo::new("com.example.standalone.cc", "Cc", "Test", "0.1.0", Category::Utility, &NO_PARAMS);
+
+/// Plays how many All Notes Off messages it has had, and the sum of their channels.
+#[derive(Default)]
+struct NotesOffCount {
+    count: f32,
+    channels: f32,
+}
+
+impl Plugin for NotesOffCount {
+    fn info(&self) -> &'static PluginInfo {
+        &CC_INFO
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {}
+    fn set_param(&mut self, _: &str, _: f32) -> bool {
+        false
+    }
+    fn param(&self, _: &str) -> Option<f32> {
+        None
+    }
+    fn note_ports(&self) -> NotePorts {
+        NotePorts { input: true, output: false }
+    }
+    fn midi(&mut self, _: usize, message: [u8; 3]) {
+        if message[0] & 0xF0 == 0xB0 && message[1] == 123 {
+            self.count += 1.0;
+            self.channels += f32::from(message[0] & 0x0F);
+        }
+    }
+    fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
+        io[0][..frames].fill(self.count);
+        io[1][..frames].fill(self.channels);
+    }
+}
+
+#[test]
+fn notes_off_reaches_all_16_channels_once_even_with_a_full_queue() {
+    let mut player = Player::new(Box::new(NotesOffCount::default()), 48_000.0, 64).unwrap();
+    let mut midi = player.midi_handle().unwrap();
+    let mut out = [1.0f32; 2];
+    player.process(&mut out, 2, None);
+    assert_eq!(out, [0.0, 0.0]);
+
+    while midi.send([0x90, 60, 100]) {}
+    player.notes_off().store(true, std::sync::atomic::Ordering::Release);
+    player.process(&mut out, 2, None);
+    assert_eq!(out, [16.0, 120.0], "16 messages, channels 0 to 15");
+    player.process(&mut out, 2, None);
+    assert_eq!(out, [16.0, 120.0], "sent once");
+}

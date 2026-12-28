@@ -1,7 +1,7 @@
 # OpenPluginSDK
 
 > **Universal, zero-allocation digital audio plugin development framework with GoodLookin Design Rust Interface (DRI).**  
-> Targets **CLAP**, **LV2**, **VST3**, **Audio Unit (AU)** and **Avid AAX**, with a standalone editor window for development.
+> Targets **CLAP**, **LV2**, **VST3**, **Audio Unit (AU)** and **Avid AAX**, with a standalone application that plays on the machine's audio output and MIDI input.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 [![CI](https://github.com/MistaMin/OpenPluginSDK/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/MistaMin/OpenPluginSDK/actions/workflows/ci.yml)
@@ -18,7 +18,7 @@ It combines:
 1. **Realtime-safe DSP core:** Zero-allocation processing loop (`process()`), hostile parameter sanitization, and no panics.
 2. **Textbook DSP library:** Bundled high-order RBJ biquad filters, overlap-save convolution for impulses up to 1024 taps (`BlockConvolver`), log-domain soft-knee dynamics (compressor/limiter/gate), tape/tube non-linear saturation curves, IEC 60268-17 VU and PPM meters, BS.1770-4 loudness (`Loudness`), loudness-matched auto gain (`LoudnessMatch`), and Delta listening (`Delta`).
 3. **GoodLookin Design Rust Interface (DRI) 0.2:** procedural hardware drawing with no bitmaps: 47 knob styles, 40 faceplate finishes, meters, switches and the spectrum. Knobs are lit by default, shaded per pixel from a light rig, and the classic and flat tiers remain. `SceneCanvas` rasterises a scene, with the static plate cached, into the pixels an editor shows. No JUCE dependency or license. See [docs/DRI_GUIDE.md](docs/DRI_GUIDE.md).
-4. **Format bridges:** CLAP and LV2 are Rust entries. VST3, Audio Unit, and AAX are native C++ shells over `export_shell!`: VST3 on macOS, Windows and Linux, AAX on macOS and Windows, the Audio Unit on macOS. A standalone build opens the editor in a window of its own, without audio. The shell contract is [docs/SHELL.md](docs/SHELL.md).
+4. **Format bridges:** CLAP and LV2 are Rust entries. VST3, Audio Unit, and AAX are native C++ shells over `export_shell!`: VST3 on macOS, Windows and Linux, AAX on macOS and Windows, the Audio Unit on macOS. A standalone build opens the editor in a window of its own and plays on the machine's audio output. The shell contract is [docs/SHELL.md](docs/SHELL.md).
 5. **One editor in every format:** a plugin writes one `Editor` and passes `editor = make_editor` to the export macros. CLAP (`clap.gui`), LV2 (`ui:CocoaUI`), VST3, Audio Unit and AAX all host it in a Rust view: an `NSView` on macOS, an HWND on Windows, an X11 window on Linux. See [docs/EDITOR.md](docs/EDITOR.md) and [`examples/editor`](examples/editor).
 
 ---
@@ -87,7 +87,7 @@ It combines:
 | [`openplugin-dri`](crates/openplugin-dri) | GoodLookin DRI adapter (knob tiers, faceplates, meters), `SceneCanvas` (scene to pixels, cached plate layer), and the editor views for macOS, Windows and X11. Drawing lives in GoodLookin DRI |
 | [`openplugin-targets`](crates/openplugin-targets) | CLAP and LV2 entries with their editors, the LV2 `.ttl` writer, and `export_shell!` with `op_editor_*`. See [docs/SHELL.md](docs/SHELL.md) |
 | [`openplugin-host`](crates/openplugin-host) | Rust host session (`HostSession`): parameter plane, scratch render, presets, session state. Also holds the Rust side of the `op_shell_*` ABI |
-| [`openplugin-standalone`](crates/openplugin-standalone) | Standalone audio engine (`Player` around `HostSession`, MIDI input queue) and a headless device stand-in for tests. Opens no device yet |
+| [`openplugin-standalone`](crates/openplugin-standalone) | The standalone: `run` shows the editor in a window and plays the plugin on the default audio output with the first MIDI input. `Player` around `HostSession`, and a headless device stand-in for tests |
 | [`openplugin-device`](crates/openplugin-device) | The machine's audio devices and MIDI inputs for a standalone: CoreAudio, CoreMIDI, WASAPI, WinMM and ALSA, declared by hand, with no other crate in between |
 
 ---
@@ -235,7 +235,7 @@ An unsigned native adapter in `native/aax` links an external Avid SDK and calls 
 Built with an ARA SDK checkout (`--ara-sdk`), the VST3 (macOS, Windows, Linux), the Audio Unit and the CLAP on macOS are ARA 2 plug-ins: a host hands the plugin its clips' audio, and the plugin learns each playback region (where it sits in the song and in the source), which regions each instance plays or edits, and keeps its own data in the host's ARA archive (`Plugin::set_ara`, `openplugin::core::ara`). AAX has no ARA route. See [docs/ARA.md](docs/ARA.md).
 
 ### Standalone
-The plugin's own binary opens its editor in a window with `run_window` (`openplugin::dri::cocoa`, `win32` or `x11`), and `scripts/build_plugin.sh --standalone-bin` wraps it as an application. It opens no audio device: it is for working on the editor, not for performance.
+The plugin's own binary calls `openplugin_standalone::run(title, plugin, make_editor)`, and `scripts/build_plugin.sh --standalone-bin` wraps it as an application. It shows the editor in a window and plays the plugin on the machine's default audio output, at the device's sample rate and block size, with the first MIDI input as its keyboard. With no audio device the window opens and stays silent. It opens no audio input, so an effect gets silence, and it has no device chooser.
 
 ---
 

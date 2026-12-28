@@ -214,6 +214,7 @@ version = "1.0.0-beta.2"
 dependencies = [
  "openplugin",
  "openplugin-core",
+ "openplugin-standalone",
  "x11rb",
 ]
 
@@ -535,6 +536,8 @@ version = "1.0.0-beta.2"
 dependencies = [
  "example-gain",
  "openplugin-core",
+ "openplugin-device",
+ "openplugin-dri",
  "openplugin-host",
  "openplugin-testing",
 ]

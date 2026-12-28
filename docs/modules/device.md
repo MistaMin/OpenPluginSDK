@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Lists the machine's audio devices and runs one for a standalone plugin: CoreAudio on macOS, WASAPI on Windows, ALSA on Linux. MIDI inputs use CoreMIDI, winmm and the ALSA sequencer. The system calls are declared by hand in `src/sys/` and `src/midi_sys/`; the crate has no dependencies, and no other SDK crate depends on it.
+Lists the machine's audio devices and runs one for a standalone plugin: CoreAudio on macOS, WASAPI on Windows, ALSA on Linux. MIDI inputs use CoreMIDI, winmm and the ALSA sequencer. The system calls are declared by hand in `src/sys/` and `src/midi_sys/`; the crate has no dependencies. `openplugin-standalone` is the only SDK crate that uses it.
 
 ## Example
 
