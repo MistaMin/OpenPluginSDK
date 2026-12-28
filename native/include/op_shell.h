@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 enum {
-    OP_SHELL_ABI = 13,
+    OP_SHELL_ABI = 15,
     OP_PARAM_LOG = 1,
     OP_PARAM_DISCRETE = 2,
     OP_PARAM_AUTOMATABLE = 4,
@@ -595,6 +595,16 @@ void* op_shell_create_unprepared(double sample_rate, uint32_t max_block, uint32_
 // that panicked, or a state call on another thread that did not end within 2 seconds.
 uint32_t op_shell_prepare(void* instance);
 // ---- end of ABI 13 ----------------------------------------------------------
+
+// ---- ABI 15: an ARA source at another sample rate ---------------------------
+// (14 is the factory programs.) One channel of an ARA audio source, `frames` samples at
+// `from_rate`, resampled for playback at `to_rate` (docs/ARA.md): out[i] is the source at
+// position i * from_rate / to_rate, no delay. Returns the samples written, at most `capacity`;
+// with a NULL `out` the length of the whole result, ceil(frames * to_rate / from_rate). 0 for a
+// NULL input, a rate that is not finite and positive, or from_rate / to_rate outside 1/64..16.
+// Allocates on its first call: the ARA model thread, never the audio thread.
+uint64_t op_shell_ara_resample(const float* input, uint64_t frames, double from_rate, double to_rate, float* out, uint64_t capacity);
+// ---- end of ABI 15 ----------------------------------------------------------
 
 #if OP_HAS_TAIL
 // Optional, with -DOP_TAIL=ON: how long the output rings after the input

@@ -31,7 +31,7 @@ Each crate must be on the registry, and visible in the index, before the next on
 | 3 | `openplugin-host`     | core                                                   | blocked: `openplugin-core` is not on crates.io yet         |
 | 4 | `openplugin-standalone` | core, host                                           | blocked: `openplugin-core` is not on crates.io yet         |
 | 5 | `openplugin-dri`     | core, `goodlookindri`, `goodlookindri-shell`           | blocked: GoodLookin DRI and `openplugin-core` not published |
-| 6 | `openplugin-targets` | core, dri, host (dsp as a dev dependency)               | blocked: SDK crates above not published                    |
+| 6 | `openplugin-targets` | core, dsp, dri, host                                   | blocked: SDK crates above not published                    |
 | 7 | `openplugin`         | core, dsp, dri, targets, host                          | blocked: SDK crates above not published                    |
 
 `dsp` and `host` do not depend on each other and can swap places. `dsp` is also a dev dependency of `targets`, so it must be published before `targets`.

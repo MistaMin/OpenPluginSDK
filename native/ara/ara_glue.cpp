@@ -62,6 +62,7 @@ public:
     void read() {
         const auto channels = static_cast<size_t>(std::max<ARA::ARAChannelCount>(getChannelCount(), 0));
         const auto frames = static_cast<size_t>(std::max<ARA::ARASampleCount>(getSampleCount(), 0));
+        copies_.clear();
         cache_.assign(channels * frames, 0.0f);
         std::vector<void*> ptrs(channels);
         for (size_t c = 0; c < channels; ++c) ptrs[c] = cache_.data() + c * frames;
@@ -80,6 +81,7 @@ public:
         failed_ = false;
     }
     void drop() {
+        copies_.clear();
         cache_.clear();
         cache_.shrink_to_fit();
         frames_ = 0;
@@ -96,6 +98,59 @@ public:
     const float* channel(size_t c) const { return cache_.data() + c * frames_; }
     size_t frames() const { return frames_; }
     size_t channels() const { return channels_; }
+
+    // The source at a renderer's rate, for a renderer at another rate than the source's: every
+    // channel resampled by the plugin's library (op_shell_ara_resample). The copies change on the
+    // ARA model thread only and with the renderers' gate closed (Controller::prepare, read, drop),
+    // where they are freed too; a renderer only reads one.
+    struct Copy {
+        double from = 0.0, rate = 0.0;
+        size_t frames = 0;
+        std::vector<float> data;
+        const float* channel(size_t c) const { return data.data() + c * frames; }
+    };
+    const Copy* copy(double rate) const noexcept {
+        for (const Copy& c : copies_)
+            if (c.rate == rate && c.from == getSampleRate()) return &c;
+        return nullptr;
+    }
+    // A copy no renderer plays any more (or of a rate the source no longer has)?
+    bool hasStale(const std::vector<double>& wanted) const noexcept {
+        for (const Copy& c : copies_)
+            if (c.from != getSampleRate() || std::find(wanted.begin(), wanted.end(), c.rate) == wanted.end()) return true;
+        return false;
+    }
+    // Gate closed.
+    void dropStale(const std::vector<double>& wanted) noexcept {
+        copies_.erase(std::remove_if(copies_.begin(), copies_.end(), [&](const Copy& c) { return c.from != getSampleRate() || std::find(wanted.begin(), wanted.end(), c.rate) == wanted.end(); }), copies_.end());
+    }
+    // Gate open or closed: reads the source's own copy only. False when the library refuses the
+    // rates (or is from before ABI 15) or there is no memory: the source then plays as silence.
+    bool resample(double rate, Copy& out) const noexcept {
+        const double from = getSampleRate();
+        const uint64_t frames = frames_ ? op_shell_ara_resample(nullptr, frames_, from, rate, nullptr, 0) : 0;
+        if (!frames || frames > SIZE_MAX / sizeof(float) / channels_) return false;
+        try {
+            out.data.assign(static_cast<size_t>(frames) * channels_, 0.0f);
+        } catch (...) {
+            return false;
+        }
+        out.from = from;
+        out.rate = rate;
+        out.frames = static_cast<size_t>(frames);
+        for (size_t c = 0; c < channels_; ++c)
+            if (op_shell_ara_resample(channel(c), frames_, from, rate, out.data.data() + c * out.frames, frames) != frames) return false;
+        return true;
+    }
+    // Gate closed. False without memory for the list.
+    bool keep(Copy&& copy) noexcept {
+        try {
+            copies_.push_back(std::move(copy));
+        } catch (...) {
+            return false;
+        }
+        return true;
+    }
 
     uint64_t key() const noexcept { return key_; }
     // Told to the library (didAddAudioSourceToDocument): the property hooks that run while
@@ -117,6 +172,7 @@ public:
 
 private:
     std::vector<float> cache_;
+    std::vector<Copy> copies_;
     size_t frames_ = 0, channels_ = 0;
     bool failed_ = false;
     const uint64_t key_ = nextKey();
@@ -260,6 +316,46 @@ public:
     }
     void rendererLeave() noexcept { inside_.fetch_sub(1, std::memory_order_seq_cst); }
 
+    // Makes, for each source a playback renderer plays at another rate than the source's, the copy
+    // at that rate, and frees the copies nothing plays any more. On the ARA model thread only (a
+    // call from another thread does nothing: the next call here catches up); the renderers' gate
+    // is closed only to swap a copy in or out, not while one is computed, so what plays goes on.
+    void prepare() noexcept {
+        if (std::this_thread::get_id() != thread_ || !getDocument()) return;
+        const bool wasOpen = open_.load(std::memory_order_seq_cst);
+        std::vector<double> wanted;
+        try {
+            for (auto* source : getDocument()->getAudioSources<Source>()) {
+                wanted.clear();
+                for (const auto* renderer : getPlaybackRenderers<Renderer>()) {
+                    const double rate = renderer->rate();
+                    if (!(rate > 0.0) || rate == source->getSampleRate() || std::find(wanted.begin(), wanted.end(), rate) != wanted.end()) continue;
+                    for (const auto* region : renderer->getPlaybackRegions()) {
+                        if (region->getAudioModification()->getAudioSource() != source) continue;
+                        wanted.push_back(rate);
+                        break;
+                    }
+                }
+                if (source->hasStale(wanted)) {
+                    if (wasOpen) close();
+                    source->dropStale(wanted);
+                    if (wasOpen) open();
+                }
+                if (!source->isSampleAccessEnabled() || !source->frames()) continue;
+                for (double rate : wanted) {
+                    if (source->copy(rate)) continue;
+                    Source::Copy made;
+                    if (!source->resample(rate, made)) continue;
+                    if (wasOpen) close();
+                    source->keep(std::move(made));
+                    if (wasOpen) open();
+                }
+            }
+        } catch (...) {
+            // No memory for the list of rates: the copies stay as they are.
+        }
+    }
+
 protected:
     void close() noexcept {
         open_.store(false, std::memory_order_seq_cst);
@@ -272,6 +368,7 @@ protected:
         op_ara_document(key_, OP_ARA_EDIT_BEGIN, nullptr);
     }
     void didEndEditing() noexcept override {
+        prepare();
         open();
         // Before the edit's end is told: a listener that acts on it reads the views' regions as
         // they are now.
@@ -341,6 +438,7 @@ protected:
             source->drop();
         }
         if (!isHostEditingDocument()) open();
+        prepare();
         tell(source, OP_ARA_SAMPLES);
     }
     void doUpdateAudioSourceContent(ARA::PlugIn::AudioSource* audioSource, const ARA::ARAContentTimeRange*, ARA::ContentUpdateScopes scopes) noexcept override {
@@ -351,6 +449,7 @@ protected:
         source->read();
         source->analyze();
         if (!editing) open();
+        prepare();
         tell(source, OP_ARA_SAMPLES);
     }
 
@@ -462,7 +561,19 @@ void Renderer::setLink(uint64_t link) noexcept {
 }
 void Renderer::didAddPlaybackRegion(ARA::PlugIn::PlaybackRegion*) noexcept { tell(); }
 void Renderer::didRemovePlaybackRegion(ARA::PlugIn::PlaybackRegion*) noexcept { tell(); }
-void Renderer::tell() noexcept { assign(link_, OP_ARA_ROLE_PLAYBACK, getPlaybackRegions(), nullptr); }
+void Renderer::tell() noexcept {
+    getDocumentController<Controller>()->prepare();
+    assign(link_, OP_ARA_ROLE_PLAYBACK, getPlaybackRegions(), nullptr);
+}
+
+// The shells call this where they activate: the main thread in most hosts, and then the copies
+// for the new rate are made here. From another thread they are made at the host's next call on
+// the ARA model thread that reaches Controller::prepare, and until then those sources are silent.
+void Renderer::enable(double sampleRate, int channels) noexcept {
+    rate_.store(sampleRate, std::memory_order_relaxed);
+    channels_ = channels;
+    getDocumentController<Controller>()->prepare();
+}
 
 void Renderer::render(float* const* out, int64_t position, int64_t frames, bool playing) noexcept {
     for (int c = 0; c < channels_; ++c) std::memset(out[c], 0, sizeof(float) * static_cast<size_t>(frames));
@@ -470,15 +581,23 @@ void Renderer::render(float* const* out, int64_t position, int64_t frames, bool 
     auto* controller = getDocumentController<Controller>();
     if (!controller->rendererEnter()) return;
     const int64_t end = position + frames;
+    const double rate = rate_.load(std::memory_order_relaxed);
     for (const auto& region : getPlaybackRegions()) {
         const auto* source = region->getAudioModification()->getAudioSource<const Source>();
-        if (!source->isSampleAccessEnabled() || source->getSampleRate() != rate_ || !source->frames()) continue;
-        const int64_t regionStart = region->getStartInPlaybackSamples(rate_);
-        const int64_t regionEnd = region->getEndInPlaybackSamples(rate_);
+        if (!source->isSampleAccessEnabled() || !source->frames()) continue;
+        // A source at this rate plays from its own samples; any other from its copy at this rate
+        // (silence while there is none), the region's place in it worked out at this rate.
+        const Source::Copy* copy = source->getSampleRate() == rate ? nullptr : source->copy(rate);
+        if (!copy && source->getSampleRate() != rate) continue;
+        const int64_t regionStart = region->getStartInPlaybackSamples(rate);
+        const int64_t regionEnd = region->getEndInPlaybackSamples(rate);
         if (end <= regionStart || regionEnd <= position) continue;
-        const int64_t offset = region->getStartInAudioModificationSamples() - regionStart;
-        const int64_t sourceFirst = std::max<int64_t>(0, region->getStartInAudioModificationSamples());
-        const int64_t sourceLast = std::min<int64_t>(static_cast<int64_t>(source->frames()), region->getEndInAudioModificationSamples());
+        const int64_t sourceStart = copy ? ARA::samplePositionAtTime(region->getStartInAudioModificationTime(), rate) : region->getStartInAudioModificationSamples();
+        const int64_t sourceEnd = copy ? ARA::samplePositionAtTime(region->getEndInAudioModificationTime(), rate) : region->getEndInAudioModificationSamples();
+        const int64_t sourceFrames = static_cast<int64_t>(copy ? copy->frames : source->frames());
+        const int64_t offset = sourceStart - regionStart;
+        const int64_t sourceFirst = std::max<int64_t>(0, sourceStart);
+        const int64_t sourceLast = std::min<int64_t>(sourceFrames, sourceEnd);
         const int64_t from = std::max({regionStart, position, sourceFirst - offset});
         const int64_t to = std::min({regionEnd, end, sourceLast - offset});
         if (to <= from) continue;
@@ -487,10 +606,10 @@ void Renderer::render(float* const* out, int64_t position, int64_t frames, bool 
             const auto i = static_cast<size_t>(song - position);
             const auto s = static_cast<size_t>(song + offset);
             if (inChannels == static_cast<size_t>(channels_)) {
-                for (size_t c = 0; c < inChannels; ++c) out[c][i] += source->channel(c)[s];
+                for (size_t c = 0; c < inChannels; ++c) out[c][i] += (copy ? copy->channel(c) : source->channel(c))[s];
             } else {
                 float mono = 0.0f;
-                for (size_t c = 0; c < inChannels; ++c) mono += source->channel(c)[s];
+                for (size_t c = 0; c < inChannels; ++c) mono += (copy ? copy->channel(c) : source->channel(c))[s];
                 mono /= static_cast<float>(inChannels);
                 for (int c = 0; c < channels_; ++c) out[c][i] += mono;
             }

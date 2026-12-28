@@ -20,6 +20,8 @@ editor = ["dep:openplugin-dri"]
 [dependencies]
 openplugin-core = { workspace = true }
 openplugin-host = { workspace = true }
+# The ARA shells resample a source at another rate with its windowed-sinc kernel (shell ABI 15).
+openplugin-dsp = { workspace = true }
 
 # The Cocoa editor view is the only user of the DRI shell.
 [target.'cfg(target_os = "macos")'.dependencies]
