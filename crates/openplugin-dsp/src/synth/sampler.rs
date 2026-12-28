@@ -5,7 +5,7 @@
 //! fine tune in cents, linear gain and an optional forward loop `ls..le`. The
 //! sound data lives in an `Arc<Samples>` shared by every zone and voice that
 //! uses it: no buffer is copied per zone or per voice. Buffers come from
-//! [`crate::samples::decode`] (WAV, AIFF) or are built in code; this module does
+//! [`crate::samples::decode`] (WAV, AIFF, FLAC) or are built in code; this module does
 //! no file access.
 //!
 //! A [`ZoneMap`] checks and indexes zones off the audio thread

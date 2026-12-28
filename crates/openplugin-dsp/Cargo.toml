@@ -146,6 +146,10 @@ name = "fir_swap_no_alloc"
 required-features = ["convolution", "fir"]
 
 [[test]]
+name = "flac"
+required-features = ["samples"]
+
+[[test]]
 name = "limiter_bench"
 required-features = ["dynamics"]
 
