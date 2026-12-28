@@ -838,6 +838,8 @@ struct Instance {
     mpe: Option<MpeReceiver>,
     /// The SysEx the plugin sent in the block in flight, on its way to the output port.
     long_out: midi::LongQueue,
+    /// Three-byte MIDI output of the block being run, at the block's frame.
+    midi_out: Vec<(u32, [u8; 3])>,
     /// [`Plugin::flush_denormals`], read once at instantiation: `run` holds a
     /// [`DenormalGuard`] while it is inside the plugin.
     flush_denormals: bool,
@@ -970,6 +972,7 @@ fn new_instance(sample_rate: f64, features: *const *const Lv2Feature) -> Option<
         handle_key: 0,
         mpe,
         long_out: midi::LongQueue::new(),
+        midi_out: Vec::with_capacity(crate::clap::MIDI_OUT_MAX),
         flush_denormals,
         has_chunk,
         session_data,
@@ -1045,6 +1048,9 @@ fn render(instance: &mut Instance, offset: usize, frames: usize) {
     let side = Channels::new(&instance.side);
     let side = (!side.is_empty()).then_some(&*side);
     instance.inner.process_buses(&mut ChannelsMut::new(&mut instance.scratch), side, frames);
+    if instance.map.notes_out {
+        crate::clap::collect_midi(instance.inner.as_mut(), &mut instance.midi_out, &mut instance.long_out, offset, frames);
+    }
     for channel in 0..2 {
         let dst = instance.ports[channel + 2];
         if !dst.is_null() {
@@ -1117,8 +1123,8 @@ fn advance_transport(instance: &mut Instance, frames: usize) {
     }
 }
 
-/// Write the plugin's queued MIDI into the host's output sequence. Events
-/// that do not fit are dropped; the queue is always emptied.
+/// Write the MIDI the block's pieces collected into the host's output sequence.
+/// Events that do not fit are dropped; the lists are always emptied.
 fn drain_midi(instance: &mut Instance, frames: usize) {
     if !instance.map.notes_out {
         return;
@@ -1127,14 +1133,8 @@ fn drain_midi(instance: &mut Instance, frames: usize) {
     let mut out = unsafe { OutSequence::begin(&urids, instance.atom_out) };
     let last = frames.saturating_sub(1) as i64;
     let mut previous = 0i64;
-    let mut guard = 0u32;
-    // The plugin's long messages first, copied (bounded; a refused one is dropped whole),
-    // then written in time order: at one frame the three-byte messages first.
-    instance.long_out.clear();
-    for _ in 0..2 * midi::LONG_QUEUE_MESSAGES {
-        let Some((time, msg)) = instance.inner.pull_midi_long() else { break };
-        instance.long_out.push(time, msg);
-    }
+    // What the pieces of the block collected, written in time order: at one frame the
+    // three-byte messages first.
     let mut sent = 0;
     let mut write_long = |out: &mut Option<OutSequence>, previous: &mut i64, until: Option<i64>| {
         while let Some((time, msg)) = instance.long_out.get(sent).filter(|(time, _)| until.is_none_or(|until| i64::from(*time) < until)) {
@@ -1147,11 +1147,7 @@ fn drain_midi(instance: &mut Instance, frames: usize) {
             }
         }
     };
-    while let Some((time, data)) = instance.inner.pull_midi() {
-        guard += 1;
-        if guard > 65_536 {
-            break;
-        }
+    for &(time, data) in &instance.midi_out {
         write_long(&mut out, &mut previous, Some(i64::from(time)));
         if let Some(sequence) = out.as_mut() {
             let frame = i64::from(time).clamp(previous, last.max(previous));
@@ -1165,6 +1161,8 @@ fn drain_midi(instance: &mut Instance, frames: usize) {
     if let Some(sequence) = out.as_mut() {
         sequence.finish(&urids);
     }
+    instance.midi_out.clear();
+    instance.long_out.clear();
 }
 
 /// Runs one `extern "C"` entry so a panic never unwinds into the host. A panic returns `fail`,

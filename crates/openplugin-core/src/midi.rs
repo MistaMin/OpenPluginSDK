@@ -468,14 +468,20 @@ fn wire_len(message: Message<'_>) -> usize {
 }
 
 /// Send note-on and note-off through the trait. Every other message that fits
-/// in three bytes goes to [`Plugin::midi`]; a SysEx goes nowhere here, since
-/// it belongs to [`Plugin::midi_long`] with its `F0` and `F7`. Release velocity stays on the
+/// in three bytes goes to [`Plugin::midi`]. A SysEx with at most one data byte
+/// goes to [`Plugin::midi_long`] with its `F0` and `F7`; a longer one goes nowhere here. Release velocity stays on the
 /// [`Message::NoteOff`] value because `note_off` has no velocity argument.
 pub fn deliver(plugin: &mut dyn Plugin, sample: usize, message: Message<'_>) {
     match message {
         Message::NoteOn { note, velocity, .. } => plugin.note_on(sample, note, velocity),
         Message::NoteOff { note, .. } => plugin.note_off(sample, note),
-        Message::SysEx(_) => {}
+        // A SysEx that fits three bytes goes the long way like every other one.
+        Message::SysEx(payload) => {
+            let mut bytes = [0u8; 3];
+            if let Some(len) = message.write_bytes(&mut bytes).filter(|_| payload.len() <= 1) {
+                plugin.midi_long(sample, &bytes[..len]);
+            }
+        }
         other => {
             let mut bytes = [0u8; 3];
             if other.write_bytes(&mut bytes).is_some() {
@@ -535,9 +541,31 @@ mod tests {
     }
 
     #[test]
-    fn deliver_keeps_sysex_away_from_midi() {
+    fn deliver_sends_a_short_sysex_the_long_way() {
         #[derive(Default)]
-        struct Short(u32);
+        struct Short(Vec<[u8; 3]>);
+        #[derive(Default)]
+        struct Both(Short, Vec<Vec<u8>>);
+        impl Plugin for Both {
+            fn info(&self) -> &'static crate::PluginInfo {
+                unimplemented!()
+            }
+            fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+            fn reset(&mut self) {}
+            fn set_param(&mut self, _: &str, _: f32) -> bool {
+                false
+            }
+            fn param(&self, _: &str) -> Option<f32> {
+                None
+            }
+            fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
+            fn midi(&mut self, offset: usize, msg: [u8; 3]) {
+                self.0.midi(offset, msg);
+            }
+            fn midi_long(&mut self, _: usize, msg: &[u8]) {
+                self.1.push(msg.to_vec());
+            }
+        }
         impl Plugin for Short {
             fn info(&self) -> &'static crate::PluginInfo {
                 unimplemented!()
@@ -551,13 +579,23 @@ mod tests {
                 None
             }
             fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
-            fn midi(&mut self, _: usize, _: [u8; 3]) {
-                self.0 += 1;
+            fn midi(&mut self, _: usize, msg: [u8; 3]) {
+                self.0.push(msg);
             }
         }
+        // Only `midi`: the default `midi_long` passes on what fits three bytes, nothing longer.
         let mut plugin = Short::default();
         deliver(&mut plugin, 0, Message::SysEx(&[1]));
-        assert_eq!(plugin.0, 0);
+        deliver(&mut plugin, 0, Message::SysEx(&[]));
+        deliver(&mut plugin, 0, Message::SysEx(&[1, 2]));
+        plugin.midi_long(0, &[0xF0, 1, 2, 0xF7]);
+        assert_eq!(plugin.0, [[0xF0, 1, 0xF7], [0xF0, 0xF7, 0]]);
+        // With `midi_long`: every SysEx there, none in `midi`.
+        let mut plugin = Both::default();
+        deliver(&mut plugin, 0, Message::SysEx(&[1]));
+        deliver(&mut plugin, 0, Message::SysEx(&[]));
+        deliver(&mut plugin, 0, Message::SysEx(&[1, 2]));
+        assert_eq!((plugin.1, plugin.0.0.len()), (vec![vec![0xF0, 1, 0xF7], vec![0xF0, 0xF7]], 0));
     }
 
     #[test]

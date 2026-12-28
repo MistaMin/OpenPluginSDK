@@ -447,6 +447,8 @@ impl HostSession {
         let Some(_gate) = self.enter_block() else {
             unsafe {
                 self.carry_events(args);
+                // The long output still in the queue is the block before's: sent already.
+                self.long_stale.store(true, Ordering::Release);
                 Self::dry(args);
             }
             return true;
@@ -463,6 +465,7 @@ impl HostSession {
         audio.midi_out.clear();
         audio.midi_read = 0;
         audio.long_out.clear();
+        self.long_stale.store(false, Ordering::Release);
 
         // What skipped blocks left (offset 0), then this block's valid events,
         // stably sorted by offset, in the list made at creation.
@@ -517,12 +520,16 @@ impl HostSession {
     }
 
     /// Long MIDI message `index` of the last block: its offset, bytes and
-    /// length. The bytes stay until the next block. `None` past the last one
-    /// and while a state call holds the gate.
+    /// length. The bytes stay until the next block. `None` past the last one,
+    /// while a state call holds the gate, and after a block that a state call
+    /// skipped (the messages before it were read already).
     #[doc(hidden)] // `op_shell_midi_long_out` is the contract
     pub fn midi_long_out(&self, index: u32) -> Option<(u32, *const u8, u32)> {
         let _gate = self.enter_audio()?;
         let audio = unsafe { &*self.audio.get() };
+        if self.long_stale.load(Ordering::Acquire) {
+            return None;
+        }
         audio.long_out.get(index as usize).map(|(offset, msg)| (offset, msg.as_ptr(), msg.len() as u32))
     }
 

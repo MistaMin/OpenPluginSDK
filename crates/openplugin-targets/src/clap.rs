@@ -269,6 +269,8 @@ struct Instance {
     long_in: LongQueue,
     /// The SysEx the plugin sent in the last block: the host may read the bytes until the next one.
     long_out: LongQueue,
+    /// Three-byte MIDI output of the block being rendered, at the block's sample.
+    midi_out: Vec<(u32, [u8; 3])>,
     buffers: Vec<Vec<f32>>,
     sidechain: Vec<Vec<f32>>,
     sample_rate: f32,
@@ -690,6 +692,39 @@ fn collect_into(instance: &mut Events, events: *const clap_input_events) {
     }
 }
 
+/// A raw three-byte event that is a whole SysEx: `F0 xx F7`, or `F0 F7` and a zero.
+fn short_sysex(data: &[u8; 3]) -> Option<&[u8]> {
+    if midi::is_long(data) {
+        Some(data)
+    } else if data[2] == 0 && midi::is_long(&data[..2]) {
+        Some(&data[..2])
+    } else {
+        None
+    }
+}
+
+/// The most three-byte MIDI output messages one block carries, as in the shell library.
+pub(crate) const MIDI_OUT_MAX: usize = 1024;
+
+/// Move what the plugin queued in the span `[start, start + n)` to the block's lists, at
+/// the block's sample. Bounded, so a plugin that never stops cannot hang the block, and
+/// without allocation: `short` was made with room for [`MIDI_OUT_MAX`]. What does not fit
+/// is dropped.
+pub(crate) fn collect_midi(inner: &mut dyn Plugin, short: &mut Vec<(u32, [u8; 3])>, long: &mut LongQueue, start: usize, n: usize) {
+    let at = |time: u32| (start as u32).saturating_add(time.min(n.saturating_sub(1) as u32));
+    for _ in 0..2 * MIDI_OUT_MAX {
+        let Some((time, data)) = inner.pull_midi() else { break };
+        if short.len() < MIDI_OUT_MAX {
+            // rt-lint: allow(RT-1) created with room for MIDI_OUT_MAX.
+            short.push((at(time), data));
+        }
+    }
+    for _ in 0..2 * midi::LONG_QUEUE_MESSAGES {
+        let Some((time, msg)) = inner.pull_midi_long() else { break };
+        long.push(at(time), msg);
+    }
+}
+
 fn apply_event(plane: &ParamPlane, inner: &mut dyn Plugin, mpe: &mut Option<MpeReceiver>, long: &LongQueue, event: &Sched) {
     match event.kind {
         KIND_PARAM => {
@@ -697,9 +732,10 @@ fn apply_event(plane: &ParamPlane, inner: &mut dyn Plugin, mpe: &mut Option<MpeR
         }
         KIND_NOTE_ON => inner.note_on_ref(0, event.target, event.velocity),
         KIND_NOTE_OFF => inner.note_off_ref(0, event.target, event.velocity),
-        KIND_MIDI => match mpe.as_mut() {
-            Some(receiver) => mpe::receive_into(receiver, inner, 0, event.midi),
-            None => inner.midi(0, event.midi),
+        KIND_MIDI => match (short_sysex(&event.midi), mpe.as_mut()) {
+            (Some(msg), _) => inner.midi_long(0, msg),
+            (None, Some(receiver)) => mpe::receive_into(receiver, inner, 0, event.midi),
+            (None, None) => inner.midi(0, event.midi),
         },
         KIND_EXPRESSION => {
             if let Some(expression) = Expression::from_id(i64::from(event.expression)) {
@@ -800,10 +836,11 @@ fn process_span(instance: &mut Instance, input: &clap_audio_buffer, sidechain: O
             channel[..n].fill(0.0);
         }
     }
-    let Instance { inner, buffers, sidechain, .. } = instance;
+    let Instance { inner, buffers, sidechain, midi_out, long_out, .. } = instance;
     let sidechain_arg = Channels::new(sidechain);
     let sidechain_arg = (!sidechain_arg.is_empty()).then_some(&*sidechain_arg);
     inner.process_buses(&mut ChannelsMut::new(buffers), sidechain_arg, n);
+    collect_midi(inner.as_mut(), midi_out, long_out, start, n);
     let out_channels = (output.channel_count as usize).min(buffers.len());
     if output.data32.is_null() {
         return;
@@ -823,6 +860,8 @@ fn render_block(instance: &mut Instance, input: &clap_audio_buffer, sidechain: O
     let count = instance.sched_count;
     let mut done = 0;
     let mut event = 0;
+    instance.midi_out.clear();
+    instance.long_out.clear();
     while done < frames {
         let chunk_end = (done + max_block).min(frames);
         pull_params(instance);
@@ -1905,14 +1944,9 @@ fn drain_midi(instance: &mut Instance, out: *const clap_output_events) {
     }
     let out = unsafe { &*out };
     let Some(push) = out.try_push else { return };
-    // The plugin's long messages first, copied: the host may read the bytes until the next
-    // block. Bounded; one that is refused is dropped whole.
-    instance.long_out.clear();
-    for _ in 0..2 * midi::LONG_QUEUE_MESSAGES {
-        let Some((time, msg)) = instance.inner.pull_midi_long() else { break };
-        instance.long_out.push(time, msg);
-    }
-    // Sent in time order: at one time the three-byte messages first.
+    // What the spans of the block collected, in time order: at one time the three-byte
+    // messages first. The lists stay until the next block, so the host may read the bytes
+    // of a SysEx until then.
     let mut sent = 0;
     let mut send_long = |queue: &LongQueue, until: Option<u32>| {
         while let Some((time, msg)) = queue.get(sent).filter(|(time, _)| until.is_none_or(|until| *time < until)) {
@@ -1929,7 +1963,7 @@ fn drain_midi(instance: &mut Instance, out: *const clap_output_events) {
         }
         true
     };
-    while let Some((time, data)) = instance.inner.pull_midi() {
+    for &(time, data) in &instance.midi_out {
         let event = clap_event_midi {
             header: clap_event_header { size: std::mem::size_of::<clap_event_midi>() as u32, time, space_id: 0, type_: EVENT_MIDI, flags: 0 },
             port_index: 0,
@@ -2778,6 +2812,7 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
         mpe,
         long_in: LongQueue::new(),
         long_out: LongQueue::new(),
+        midi_out: Vec::with_capacity(MIDI_OUT_MAX),
         buffers: Vec::new(),
         sidechain: Vec::new(),
         sample_rate: 48_000.0,

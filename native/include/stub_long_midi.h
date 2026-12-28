@@ -3,7 +3,21 @@
 // only; never shipped.
 #pragma once
 #include "op_shell.h"
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+
+// A proof sets OP_STUB_ABI to make a stand-in report an older library. A shell that then
+// makes an ABI 15 call ends the proof.
+inline uint32_t stubAbi(uint32_t own) {
+    const char* set = std::getenv("OP_STUB_ABI");
+    return set ? static_cast<uint32_t>(std::atoi(set)) : own;
+}
+inline void stubLongCall(uint32_t own) {
+    if (stubAbi(own) >= 15) return;
+    std::fputs("an ABI 15 call reached a library that reports an older version\n", stderr);
+    std::abort();
+}
 
 // ABI 15, long MIDI, with the library's rules: a whole SysEx of at most OP_MIDI_LONG_MAX
 // bytes, a block's storage of OP_MIDI_LONG_BLOCK_BYTES and OP_MIDI_LONG_BLOCK_MESSAGES.

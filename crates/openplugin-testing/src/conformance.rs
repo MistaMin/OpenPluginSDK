@@ -756,6 +756,11 @@ impl<'s, P: Plugin> Session<'s, P> {
         if hostile_transport || self.rng.chance(0.4) {
             self.transport_step(frames, hostile_transport);
         }
+        // One fixed SysEx (an identity request) in the first block; no random draw, so the
+        // seeds give the runs they gave before.
+        if self.blocks == 0 && self.note_ports.input {
+            self.guarded("midi_long", |p| p.midi_long(0, &[0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7]));
+        }
         let mut param_events: Vec<(usize, usize, f32)> = Vec::new();
         for ev in events {
             match *ev {

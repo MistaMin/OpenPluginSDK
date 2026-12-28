@@ -9,6 +9,7 @@
 #include "OpenPluginAAX.h"
 #include "host_fakes.h"
 #include "proof_stub.h"
+#include <limits>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -120,7 +121,7 @@ static void longMidi() {
             if (open && p.mData[p.mLength - 1] == 0xF7) open = false;
         }
         require(!open, "every posted SysEx ends");
-        std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (size_t i = 1; i < out.size(); ++i) require(out[i - 1].first <= out[i].first, "MIDI is posted in time order");
         return out;
     };
     Bytes atCap(OP_MIDI_LONG_MAX, 0x11), over(OP_MIDI_LONG_MAX + 1, 0x11);
@@ -134,7 +135,6 @@ static void longMidi() {
     add(in, 100, small);
     in.push_back(midiPacket(120, 3, 0xB0, 7, 64));
     add(in, 300, atCap);
-    add(in, 400, over);
     add(in, 450, three);
     rig.midiIn.setInput(in);
     rig.process();
@@ -145,11 +145,20 @@ static void longMidi() {
         if (seen.log[i].kind == OP_EVENT_MIDI_LONG) at.push_back(seen.log[i].position);
         else if (seen.log[i].kind != OP_EVENT_PARAM_PLAIN) ++shortEvents;
     }
-    require(at == std::vector<uint64_t>({100, 300, 450}) && shortEvents == 1, "three SysEx at their offsets and the controller; the one over the cap dropped whole");
+    require(at == std::vector<uint64_t>({100, 300, 450}) && shortEvents == 1, "three SysEx at their offsets and the controller");
     auto out = posted();
     require(out.size() == 4 && out[0] == std::make_pair(100u, small) && out[1].first == 120 && out[1].second[0] == 0xB0 && out[2] == std::make_pair(300u, atCap) &&
                 out[3] == std::make_pair(450u, three),
             "SysEx out byte for byte at the same offsets, in packets of four");
+
+    // One byte over the cap, with all the room of an empty buffer: dropped whole, the next one passes.
+    in.clear();
+    add(in, 10, over);
+    add(in, 20, three);
+    rig.midiIn.setInput(in);
+    rig.process();
+    out = posted();
+    require(out.size() == 1 && out[0] == std::make_pair(20u, three), "a SysEx over the cap is dropped whole");
 
     // A SysEx that goes on in the next buffer, a real-time byte in between: delivered where it ends.
     in.clear();
@@ -159,7 +168,7 @@ static void longMidi() {
     require(posted().empty(), "half a SysEx is not delivered");
     in.clear();
     in.push_back(midiPacket(10, 1, 0xF8));
-    in.push_back(midiPacket(20, 2, 0x02, 0xF7));
+    in.push_back(midiPacket(20, 3, 0x02, 0xF8, 0xF7));  // a real-time byte inside a packet is skipped
     rig.midiIn.setInput(in);
     rig.process();
     out = posted();
@@ -187,7 +196,44 @@ static void longMidi() {
     rig.midiIn.setInput(in);
     rig.process();
     require(posted().empty(), "reset forgets the SysEx in flight");
-    std::printf("AAX events proof: SysEx (long MIDI) in packets of four, in and out byte for byte at its offset, at the cap of %d bytes, over two buffers; over the cap, broken off or cut by a reset dropped whole\n", OP_MIDI_LONG_MAX);
+
+    // Packets the shell does not read end the SysEx in flight: it is never joined over the gap.
+    const auto sysexOut = [&] {
+        size_t n = 0;
+        for (const auto& message : posted()) n += message.second[0] == 0xF0;
+        return n;
+    };
+    const auto tail = [&] {
+        in.clear();
+        in.push_back(midiPacket(5, 2, 0x04, 0xF7));
+        add(in, 9, three);
+        rig.midiIn.setInput(in);
+        rig.process();
+        out = posted();
+        return out.size() == 1 && out[0] == std::make_pair(9u, three);
+    };
+    // The event list is full before the packet with the middle of the message.
+    in.clear();
+    in.push_back(midiPacket(1, 3, 0xF0, 0x7E, 0x01));
+    for (int i = 0; i < OP_MAX_EVENTS; ++i) in.push_back(midiPacket(2, 1, 0xF8));
+    in.push_back(midiPacket(3, 2, 0x02, 0x03));
+    rig.midiIn.setInput(in);
+    rig.process();
+    require(sysexOut() == 0, "nothing whole yet");
+    require(tail(), "a SysEx with a packet lost to a full event list is dropped whole");
+    // A buffer the shell refuses (a value that is not finite) is not read at all.
+    in.clear();
+    in.push_back(midiPacket(1, 3, 0xF0, 0x7E, 0x01));
+    rig.midiIn.setInput(in);
+    rig.process();
+    in.clear();
+    in.push_back(midiPacket(3, 2, 0x02, 0x03));
+    rig.midiIn.setInput(in);
+    rig.packet.plain()[0] = std::numeric_limits<float>::quiet_NaN();
+    rig.process();
+    rig.packet.plain()[0] = 0.5f;
+    require(tail(), "a SysEx with a packet lost to a refused buffer is dropped whole");
+    std::printf("AAX events proof: SysEx (long MIDI) in packets of four, in and out byte for byte at its offset, at the cap of %d bytes, over two buffers, out in time order; over the cap, broken off, cut by a reset or by packets the shell did not read, dropped whole\n", OP_MIDI_LONG_MAX);
 }
 
 static void instrumentAndMidi() {

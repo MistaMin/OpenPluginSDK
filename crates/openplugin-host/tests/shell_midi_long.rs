@@ -289,7 +289,11 @@ fn long_midi_through_the_shell() {
     let probe = allocations(|| drop(std::hint::black_box(vec![0u8; 64])));
     assert!(probe >= 1, "the counting allocator sees an allocation");
 
-    // A block skipped by a state call copies nothing away: the message arrives with the next block.
+    // A block skipped by a state call copies nothing away: the message arrives with the next
+    // block. What the block before it sent is not handed out a second time.
+    let first = put(i, &three);
+    assert_eq!(run(i, 64, &[long(3, first)]), 1);
+    assert_eq!(out(i), [(3, three.to_vec())]);
     let handle = put(i, &small);
     HOLD.store(true, Ordering::SeqCst);
     INSIDE.store(false, Ordering::SeqCst);
@@ -306,6 +310,7 @@ fn long_midi_through_the_shell() {
     assert_eq!(take_log(), [] as [&str; 0], "the block was skipped");
     HOLD.store(false, Ordering::SeqCst);
     saver.join().unwrap();
+    assert_eq!(out(i), [], "the state call is over: the skipped block has no output, not the one before's again");
     let later = put(i, &three);
     assert_eq!(run(i, 64, &[long(5, later)]), 1);
     assert_eq!(take_log(), ["long 0 [240, 126, 1, 2, 247]", "block 5", "long 0 [240, 5, 247]", "block 59"]);
@@ -316,13 +321,15 @@ fn long_midi_through_the_shell() {
     assert_eq!(out(i).len(), LONG_QUEUE_MESSAGES);
     unsafe { destroy(i) };
 
-    // A plugin with only the three-byte calls: notes as before, nothing for a long message.
+    // A plugin with only the three-byte calls: notes as before, nothing for a long message;
+    // a SysEx of two or three bytes reaches `midi` through the default `midi_long`.
     let s = create::<Short>(48_000.0, 256, 1);
     let handle = put(s, &small);
+    let (fits, empty) = (put(s, &three), put(s, &[0xF0, 0xF7]));
     let on = OpEvent { offset: 7, kind: EVENT_NOTE_ON, note: 60, velocity: 100, ..OpEvent::default() };
     take_log();
-    assert_eq!(run(s, 64, &[long(7, handle), on, cc]), 1);
-    assert_eq!(take_log(), ["on 0 60 100", "midi [176, 1, 2]"]);
+    assert_eq!(run(s, 64, &[long(7, handle), on, cc, long(9, fits), long(9, empty)]), 1);
+    assert_eq!(take_log(), ["on 0 60 100", "midi [240, 5, 247]", "midi [240, 247, 0]", "midi [176, 1, 2]"]);
     assert_eq!(out(s), []);
     unsafe { destroy(s) };
 }

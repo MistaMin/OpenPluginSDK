@@ -1943,8 +1943,33 @@ private:
         if (!noteOut_) return;
         const uint32_t count = op_shell_midi_out(engine, midi_, OP_MAX_MIDI_OUT);
         if (!out) return;
+        // The chunk's SysEx, in time order with its three-byte messages; at one sample
+        // those come first. The host keeps the pointer, not the bytes, and the library's
+        // own copy ends with the next chunk: they are copied to longOut_, which lasts
+        // until the next process call. One process call sends at most
+        // OP_MIDI_LONG_BLOCK_BYTES; a message past that is dropped whole.
+        uint32_t next = 0;
+        const auto emitLong = [&](uint32_t until) {
+            for (; longMidi_; ++next) {
+                uint32_t offset = 0, size = 0;
+                const uint8_t* bytes = op_shell_midi_long_out(engine, next, &offset, &size);
+                if (!bytes || offset >= until) break;
+                if (size > longOut_.size() - longUsed_) continue;
+                std::memcpy(longOut_.data() + longUsed_, bytes, size);
+                Event e{};
+                e.busIndex = 0;
+                e.sampleOffset = chunkStart + static_cast<int32>(offset);
+                e.type = Event::kDataEvent;
+                e.data.type = DataEvent::kMidiSysEx;
+                e.data.size = size;
+                e.data.bytes = longOut_.data() + longUsed_;
+                longUsed_ += size;
+                out->addEvent(e);
+            }
+        };
         for (uint32_t i = 0; i < count; ++i) {
             const OpMidiEvent& m = midi_[i];
+            emitLong(m.offset);
             const uint8_t status = m.data[0];
             const uint8_t channel = status & 0x0F;
             Event e{};
@@ -1988,27 +2013,7 @@ private:
             }
             out->addEvent(e);
         }
-        // The chunk's SysEx after its three-byte messages. The host keeps the pointer, not
-        // the bytes, and the library's own copy ends with the next chunk: they are copied
-        // to longOut_, which lasts until the next process call. One process call sends at
-        // most OP_MIDI_LONG_BLOCK_BYTES; a message past that is dropped whole.
-        if (!longMidi_) return;
-        for (uint32_t i = 0;; ++i) {
-            uint32_t offset = 0, size = 0;
-            const uint8_t* bytes = op_shell_midi_long_out(engine, i, &offset, &size);
-            if (!bytes) break;
-            if (size > longOut_.size() - longUsed_) continue;
-            std::memcpy(longOut_.data() + longUsed_, bytes, size);
-            Event e{};
-            e.busIndex = 0;
-            e.sampleOffset = chunkStart + static_cast<int32>(offset);
-            e.type = Event::kDataEvent;
-            e.data.type = DataEvent::kMidiSysEx;
-            e.data.size = size;
-            e.data.bytes = longOut_.data() + longUsed_;
-            longUsed_ += size;
-            out->addEvent(e);
-        }
+        emitLong(UINT32_MAX);
     }
     static void legacy(Event& e, uint8_t number, uint8_t channel, uint8_t v1, uint8_t v2) {
         e.type = Event::kLegacyMIDICCOutEvent;

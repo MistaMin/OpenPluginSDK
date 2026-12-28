@@ -68,10 +68,38 @@ fn take_log() -> Vec<String> {
     std::mem::take(&mut *LOG.lock().unwrap())
 }
 
-/// Sends every message back out at the block sample it came in, and logs what it gets.
+/// Samples of the block processed so far: where in the block a call arrived.
+static POS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The next plugin made is `Short`.
+static SHORT_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// Only the three-byte calls.
+struct Short;
+
+impl Plugin for Short {
+    fn info(&self) -> &'static PluginInfo {
+        &SYNTH_INFO
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {}
+    fn set_param(&mut self, _: &str, _: f32) -> bool {
+        false
+    }
+    fn param(&self, _: &str) -> Option<f32> {
+        None
+    }
+    fn note_ports(&self) -> NotePorts {
+        NotePorts { input: true, output: true }
+    }
+    fn midi(&mut self, _: usize, msg: [u8; 3]) {
+        log(|| format!("midi {msg:?}"));
+    }
+    fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
+}
+
+/// Sends every message back out at the offset of the call it came in, and logs what it
+/// gets with the block sample.
 struct Echo {
-    /// Samples of the block processed so far.
-    pos: u32,
     long: LongQueue,
     read: usize,
     short: [(u32, [u8; 3]); 8],
@@ -84,7 +112,7 @@ struct Echo {
 
 impl Default for Echo {
     fn default() -> Self {
-        Self { pos: 0, long: LongQueue::new(), read: 0, short: [(0, [0; 3]); 8], shorts: 0, bad: Vec::new(), bad_sent: false, endless: false }
+        Self { long: LongQueue::new(), read: 0, short: [(0, [0; 3]); 8], shorts: 0, bad: Vec::new(), bad_sent: false, endless: false }
     }
 }
 
@@ -116,23 +144,23 @@ impl Plugin for Echo {
     fn load_state(&mut self, _: &[u8]) -> bool {
         true
     }
-    fn midi(&mut self, _: usize, msg: [u8; 3]) {
+    fn midi(&mut self, offset: usize, msg: [u8; 3]) {
         if msg[1] == 100 {
             self.endless = msg[2] == 2;
             self.bad = std::mem::take(&mut *BAD_OUT.lock().unwrap());
             return;
         }
-        let at = self.pos;
+        let at = POS.load(Ordering::SeqCst);
         log(|| format!("midi@{at} {msg:?}"));
         if self.shorts < self.short.len() {
-            self.short[self.shorts] = (at, msg);
+            self.short[self.shorts] = (offset as u32, msg);
             self.shorts += 1;
         }
     }
     fn midi_long(&mut self, offset: usize, msg: &[u8]) {
-        let at = self.pos;
+        let at = POS.load(Ordering::SeqCst);
         log(|| format!("long@{at}+{offset} {} {:?}", msg.len(), &msg[..msg.len().min(3)]));
-        self.long.push(at, msg);
+        self.long.push(offset as u32, msg);
     }
     fn pull_midi(&mut self) -> Option<(u32, [u8; 3])> {
         if self.shorts == 0 {
@@ -155,7 +183,6 @@ impl Plugin for Echo {
             // The block is over.
             self.long.clear();
             self.read = 0;
-            self.pos = 0;
             self.bad.clear();
             self.bad_sent = false;
             return None;
@@ -164,7 +191,7 @@ impl Plugin for Echo {
         self.long.get(self.read - 1)
     }
     fn process(&mut self, _: &mut [&mut [f32]], frames: usize) {
-        self.pos += frames as u32;
+        POS.fetch_add(frames as u32, Ordering::SeqCst);
     }
 }
 
@@ -245,6 +272,7 @@ unsafe extern "C" fn try_push(list: *const clap_output_events, event: *const cla
 /// One CLAP block; the output events as (time, bytes).
 fn clap_block(plugin: *const clap_plugin, slots: &Vec<Slot>, sink: &mut Sink) -> i32 {
     sink.seen.clear();
+    POS.store(0, Ordering::SeqCst);
     let events = clap_input_events { ctx: slots as *const Vec<Slot> as *mut c_void, size: Some(size), get: Some(get) };
     let out = clap_output_events { ctx: sink as *mut Sink as *mut c_void, try_push: Some(try_push) };
     let mut left = [0.0f32; FRAMES as usize];
@@ -386,6 +414,26 @@ fn clap_part() {
     assert_eq!(sink.seen.len(), LONG_QUEUE_MESSAGES);
     drop(adapter);
 
+    // A raw three-byte event that is a whole SysEx goes the long way too, never twice.
+    let adapter = ClapAdapter::new(Echo::default());
+    let plugin = adapter.as_plugin();
+    assert!(unsafe { (*plugin).activate.unwrap()(plugin, 48_000.0, 1, FRAMES) });
+    take_log();
+    assert_eq!(clap_block(plugin, &vec![clap_short(3, THREE), clap_short(4, [0xF0, 0xF7, 0])], &mut sink), PROCESS_CONTINUE);
+    assert_eq!(take_log(), ["long@3+0 3 [240, 5, 247]", "long@4+0 2 [240, 247]"]);
+    drop(adapter);
+
+    // A plugin with only `midi` gets a SysEx of two or three bytes there, however the host
+    // sent it, and nothing longer.
+    let adapter = ClapAdapter::new(Short);
+    let plugin = adapter.as_plugin();
+    assert!(unsafe { (*plugin).activate.unwrap()(plugin, 48_000.0, 1, FRAMES) });
+    take_log();
+    let slots = vec![clap_long(1, &THREE), clap_short(2, THREE), clap_long(3, &[0xF0, 0xF7]), clap_long(4, &SMALL), clap_short(5, CC)];
+    assert_eq!(clap_block(plugin, &slots, &mut sink), PROCESS_CONTINUE);
+    assert_eq!(take_log(), ["midi [240, 5, 247]", "midi [240, 5, 247]", "midi [240, 247, 0]", "midi [176, 1, 2]"]);
+    drop(adapter);
+
     // An MPE plugin still gets the long message.
     MPE.store(true, Ordering::SeqCst);
     let adapter = ClapAdapter::new(Echo::default());
@@ -409,7 +457,13 @@ struct Rig {
 
 impl Rig {
     fn new(host: &mut Host, out_bytes: usize) -> Self {
-        lv2::set_creator(|| Box::new(Echo::default()) as Box<dyn Plugin>);
+        lv2::set_creator(|| {
+            if SHORT_ONLY.load(Ordering::SeqCst) {
+                Box::new(Short)
+            } else {
+                Box::new(Echo::default()) as Box<dyn Plugin>
+            }
+        });
         let desc = unsafe { &*lv2::descriptor(0) };
         let instance = (desc.instantiate)(desc, 48_000.0, std::ptr::null(), host.features());
         assert!(!instance.is_null());
@@ -421,6 +475,7 @@ impl Rig {
 
     fn run(&mut self, input: &mut AtomBuf) {
         self.out.reset();
+        POS.store(0, Ordering::SeqCst);
         (self.desc.connect_port)(self.instance, 4, input.ptr());
         (self.desc.run)(self.instance, FRAMES);
         assert!(self.out.sentinel_intact(), "the output sequence was overrun");
@@ -495,6 +550,16 @@ fn lv2_part() {
     let got = rig.block(&mut host, &[(1, &at_cap), (2, &SMALL), (3, &CC)]);
     assert_eq!(got, [(2, SMALL.to_vec()), (3, CC.to_vec())]);
     drop(rig);
+
+    // A plugin with only `midi` gets a SysEx of two or three bytes there, as before long
+    // MIDI, and nothing longer.
+    SHORT_ONLY.store(true, Ordering::SeqCst);
+    let mut rig = Rig::new(&mut host, 4096);
+    take_log();
+    rig.block(&mut host, &[(1, &THREE), (3, &[0xF0, 0xF7]), (4, &SMALL), (5, &CC)]);
+    assert_eq!(take_log(), ["midi [240, 5, 247]", "midi [240, 247, 0]", "midi [176, 1, 2]"]);
+    drop(rig);
+    SHORT_ONLY.store(false, Ordering::SeqCst);
 
     // An MPE plugin still gets the long message.
     MPE.store(true, Ordering::SeqCst);

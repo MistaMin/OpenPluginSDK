@@ -1137,6 +1137,8 @@ public:
     // also a SysEx sent in pieces, is refused whole.
     OSStatus HandleSysEx(const UInt8* data, UInt32 length) {
         if (!longMidi_ || !data || length < 2 || length > OP_MIDI_LONG_MAX || data[0] != 0xF0 || data[length - 1] != 0xF7) return kAudio_ParamError;
+        for (UInt32 i = 1; i + 1 < length; ++i)
+            if (data[i] & 0x80) return kAudio_ParamError;
         return events_.pushLong(data, length) ? OSStatus(noErr) : OSStatus(kAudio_ParamError);
     }
 #pragma clang diagnostic pop

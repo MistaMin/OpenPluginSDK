@@ -141,7 +141,7 @@ assert_eq!(synth.pull_note_end(), None);
 
 ## SysEx
 
-`midi_long(offset, &[u8])` receives a whole SysEx and `pull_midi_long()` sends one; both default to doing nothing. The cap is 8192 bytes and a longer message is dropped whole ([../FORMATS.md](../FORMATS.md#long-midi)).
+`midi_long(offset, &[u8])` receives a whole SysEx and `pull_midi_long()` sends one. Without an override `pull_midi_long` sends nothing and `midi_long` passes a SysEx of two or three bytes on to `midi`. The cap is 8192 bytes and a longer message is dropped whole ([../FORMATS.md](../FORMATS.md#long-midi)).
 
 ## Standard MIDI files
 

@@ -308,6 +308,8 @@ pub struct HostSession {
     /// Long MIDI the shell handed in for the next block that runs, addressed
     /// by `EVENT_MIDI_LONG` events. Audio thread only; made at creation.
     long_in: UnsafeCell<openplugin_core::midi::LongQueue>,
+    /// Set by a block that a state call skipped: `Audio::long_out` is the block before's.
+    long_stale: std::sync::atomic::AtomicBool,
     /// Serialises state calls with each other (message thread only).
     state_lock: Mutex<()>,
     /// A `reset` that found the gate busy; the next block performs it.
@@ -418,6 +420,7 @@ impl HostSession {
             gate: PluginGate::new(),
             carry: UnsafeCell::new(Vec::with_capacity(block::MAX_EVENTS)),
             long_in: UnsafeCell::new(openplugin_core::midi::LongQueue::new()),
+            long_stale: std::sync::atomic::AtomicBool::new(false),
             state_lock: Mutex::new(()),
             reset_pending: AtomicBool::new(false),
             midi_dropped: AtomicU32::new(0),

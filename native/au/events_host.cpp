@@ -17,6 +17,7 @@
 #include "probe.h"
 #include "OpenPluginAUBridge.h"
 #include <CoreMIDI/CoreMIDI.h>
+#include <cstdlib>
 #include <map>
 
 namespace {
@@ -286,12 +287,13 @@ void instrument_proof(const Probe& p) {
         atCap.front() = over.front() = 0xF0;
         atCap.back() = over.back() = 0xF7;
         const std::vector<uint8_t> small = {0xF0, 0x7E, 0x01, 0x02, 0xF7};
-        const uint8_t piece[] = {0xF0, 0x01, 0x02};
+        const uint8_t piece[] = {0xF0, 0x01, 0x02}, status[] = {0xF0, 0x90, 0xF7};
         p.reset();
         CHECK(MusicDeviceSysEx(u, small.data(), static_cast<UInt32>(small.size())) == noErr);
         CHECK(MusicDeviceMIDIEvent(u, 0xB0, 7, 99, 0) == noErr);
         CHECK(MusicDeviceSysEx(u, over.data(), static_cast<UInt32>(over.size())) != noErr);
         CHECK(MusicDeviceSysEx(u, piece, sizeof(piece)) != noErr);
+        CHECK(MusicDeviceSysEx(u, status, sizeof(status)) != noErr);
         CHECK(MusicDeviceSysEx(u, atCap.data(), static_cast<UInt32>(atCap.size())) == noErr);
         CHECK(render(u, 2, 512, 1024, out) == noErr);
         const ProbeReport* seen = p.report();
@@ -717,6 +719,28 @@ void effect_proof(const Probe& p, bool musicFx) {
     }
 }
 
+// A library of ABI 13 or 14 has no long MIDI calls: the shell refuses a SysEx at the call
+// and never makes them (the stand-in ends the proof if it does); the rest still passes.
+void old_library_proof(const Probe& p) {
+    for (const char* abi : {"13", "14"}) {
+        setenv("OP_STUB_ABI", abi, 1);
+        p.reset();
+        AudioUnit u = make_unit(p, 0, 2);
+        MidiCapture midi;
+        set_midi_callback(u, &midi);
+        CHECK(AudioUnitInitialize(u) == noErr);
+        const uint8_t small[] = {0xF0, 0x7E, 0x01, 0xF7};
+        CHECK(MusicDeviceSysEx(u, small, sizeof(small)) != noErr);
+        CHECK(MusicDeviceMIDIEvent(u, 0xB0, 7, 99, 10) == noErr);
+        Matrix out;
+        CHECK(render(u, 2, 512, 0, out) == noErr);
+        CHECK(midi.calls == 1 && midi.packets.size() == 1);
+        finish(u);
+        unsetenv("OP_STUB_ABI");
+    }
+    std::puts("AU ABI check: a library of ABI 13 or 14 gets no long MIDI call; a SysEx is refused at the call and a controller still passes");
+}
+
 void abi_proof(const Probe& newer, const Probe& older) {
     newer.reset();
     AudioUnit u = make_unit(newer, 2, 2);
@@ -753,6 +777,7 @@ int main(int argc, char** argv) {
     effect_proof(fx, false);
     instrument_proof(inst);
     effect_proof(musicFx, true);
+    old_library_proof(inst);
     abi_proof(newer, older);
     std::puts("AU events proof: component types, MIDI in and out with sample offsets, parameter events, transport, sidechain, layouts and roles, offline, ABI check: PASS");
     return 0;

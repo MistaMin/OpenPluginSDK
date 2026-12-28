@@ -124,7 +124,7 @@ size_t op_shell_param_group(uint32_t, char* buf, size_t cap) {
     if (buf && cap > 0) buf[0] = '\0';
     return 0;
 }
-uint32_t op_shell_abi_version(void) { return OP_PROBE_ABI; }
+uint32_t op_shell_abi_version(void) { return stubAbi(OP_PROBE_ABI); }
 // ABI 6: the probes never change their latency or parameter info.
 uint32_t op_shell_take_changes(void*) { return 0; }
 // ABI 4: the probes keep no track.
@@ -142,7 +142,7 @@ uint32_t op_shell_note_ports(void) {
 uint32_t op_shell_info(OpShellInfo* out) {
     if (!out) return 0;
     std::memset(out, 0, sizeof(*out));
-    out->abi = OP_PROBE_ABI;
+    out->abi = stubAbi(OP_PROBE_ABI);
     out->param_count = 2;
     copy(out->name, sizeof(out->name), "Probe");
     copy(out->vendor, sizeof(out->vendor), "OpenPlugin");
@@ -306,9 +306,11 @@ uint32_t op_shell_midi_out(void* instance, OpMidiEvent* out, uint32_t capacity) 
 }
 uint32_t op_shell_midi_dropped(const void*) { return 0; }
 uint32_t op_shell_midi_long_in(void* instance, const uint8_t* bytes, uint32_t size) {
+    stubLongCall(OP_PROBE_ABI);
     return instance ? static_cast<Engine*>(instance)->long_in.push(0, bytes, size) : OP_MIDI_LONG_REFUSED;
 }
 const uint8_t* op_shell_midi_long_out(void* instance, uint32_t index, uint32_t* offset, uint32_t* size) {
+    stubLongCall(OP_PROBE_ABI);
     if (!instance || !offset || !size) return nullptr;
     const LongStore& out = static_cast<Engine*>(instance)->long_out;
     if (index >= out.count) return nullptr;
