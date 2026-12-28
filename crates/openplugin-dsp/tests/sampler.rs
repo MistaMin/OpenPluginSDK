@@ -1714,3 +1714,92 @@ fn one_note_off_for_all_keys_ends_every_voice() {
         }
     }
 }
+
+// ---- note-offs by id, resumes on a voice that is ending or has ended ----
+
+fn id_only(id: i32) -> NoteRef {
+    NoteRef { id, port: -1, channel: -1, key: -1 }
+}
+
+#[test]
+fn note_off_by_id_alone_keeps_the_older_key_in_mono_and_legato() {
+    for mode in [VoiceMode::Mono, VoiceMode::Legato] {
+        let map = ZoneMap::new(vec![key_tone_zone(100.0, 60, 0.5), key_tone_zone(1000.0, 62, 0.5)]).unwrap();
+        let (mut s, _loader): (Sampler<8>, _) = Sampler::with_loader(48_000.0, map, 4);
+        s.allocator_mut().set_mode(mode);
+        s.set_adsr(0.002, 0.01, 0.8, 0.02);
+        s.note_on_ref(0, NoteRef { id: 4, port: 0, channel: 0, key: 60 }, 100);
+        s.note_on_ref(0, NoteRef { id: 5, port: 0, channel: 0, key: 62 }, 100);
+        let _ = run_blocks(&mut s, 4_800, 64);
+        // The host names the note by its id alone; key 60 stays down.
+        s.note_off_ref(0, id_only(5));
+        let (l, _) = run_blocks(&mut s, 9_600, 64);
+        assert_eq!(s.active_voices(), 1, "{mode:?}: key 60 is still down but its voice ended");
+        let f = estimate_freq(&l[4_800..], SR);
+        assert!(cents(f, 100.0).abs() < 5.0, "{mode:?}: back on key 60 plays {f:.2} Hz");
+    }
+}
+
+#[test]
+fn legato_key_after_a_resume_without_a_zone_sounds() {
+    for mode in [VoiceMode::Mono, VoiceMode::Legato] {
+        let map0 = ZoneMap::new(vec![key_tone_zone(100.0, 60, 0.4), key_tone_zone(200.0, 62, 0.4)]).unwrap();
+        let map2 = ZoneMap::new(vec![key_tone_zone(700.0, 64, 0.2)]).unwrap();
+        let (mut s, mut loader): (Sampler<8>, _) = Sampler::with_loader(48_000.0, map0, 4);
+        s.allocator_mut().set_mode(mode);
+        s.set_adsr(0.002, 0.01, 0.8, 0.03);
+        s.note_on(0, 60, 120);
+        let _ = run_blocks(&mut s, 6_400, 64);
+        s.note_on(0, 62, 120);
+        let _ = run_blocks(&mut s, 6_400, 64);
+        loader.submit(move || map2).unwrap();
+        assert!(loader.wait_idle(Duration::from_secs(10)));
+        let _ = run_blocks(&mut s, 640, 64);
+        assert_eq!(s.map().zones()[0].gain.to_bits(), 0.2f32.to_bits(), "{mode:?}: new map did not become live");
+
+        // Back to key 60, which has no zone any more: the voice goes into its release.
+        s.note_off(0, 62);
+        let _ = run_blocks(&mut s, 64, 64);
+        // A new key during that release must sound for as long as it is held.
+        s.note_on(0, 64, 120);
+        let (l, _) = run_blocks(&mut s, 9_600, 64);
+        assert_eq!(s.active_voices(), 1, "{mode:?}: key 64 is down but its voice ended");
+        assert!(peak(&l[6_000..]) > 0.05, "{mode:?}: key 64 is down but silent");
+        let f = estimate_freq(&l[4_800..], SR);
+        assert!(cents(f, 700.0).abs() < 5.0, "{mode:?}: key 64 plays {f:.2} Hz");
+    }
+}
+
+#[test]
+fn legato_resume_on_an_ended_voice_starts_no_layer_that_pins_a_map() {
+    let long = samples(SR, vec![sine(SR, 100.0, 48_000)]);
+    let weak = Arc::downgrade(&long);
+    let short = samples(SR, vec![sine(SR, 1000.0, 2_400)]);
+    let map = ZoneMap::new(vec![
+        SampleZone::new(long, (60, 60), (1, 127), 60).with_range(0, 2_400),
+        SampleZone::new(short, (62, 62), (1, 127), 62).with_range(0, 2_400),
+    ])
+    .unwrap();
+    let other = ZoneMap::new(vec![key_tone_zone(700.0, 64, 0.2)]).unwrap();
+    let (mut s, mut loader): (Sampler<8>, _) = Sampler::with_loader(48_000.0, map, 4);
+    s.allocator_mut().set_mode(VoiceMode::Legato);
+    s.set_adsr(0.002, 0.01, 0.8, 0.03);
+    s.note_on(0, 60, 120);
+    let _ = run_blocks(&mut s, 640, 64);
+    s.note_on(0, 62, 120);
+    let _ = run_blocks(&mut s, 4_800, 64);
+    assert_eq!(s.active_voices(), 0, "the one-shot of key 62 should have ended");
+    // Key 62 goes up while key 60 is still down; the voice has ended.
+    s.note_off(0, 62);
+    let _ = run_blocks(&mut s, 640, 64);
+    assert_eq!(s.active_voices(), 0);
+
+    loader.submit(move || other).unwrap();
+    assert!(loader.wait_idle(Duration::from_secs(10)));
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while weak.upgrade().is_some() && std::time::Instant::now() < deadline {
+        let _ = run_blocks(&mut s, 64, 64);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(weak.upgrade().is_none(), "no voice sounds, but the old map is still held");
+}

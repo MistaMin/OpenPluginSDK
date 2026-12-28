@@ -120,7 +120,7 @@ use openplugin_core::{Expression, NoteRef};
 use crate::adsr::Adsr;
 use crate::resample::{Quality, SincKernel, MAX_RATIO, MIN_RATIO};
 use crate::samples::Samples;
-use crate::voice_alloc::{VoiceAllocator, VoiceMode};
+use crate::voice_alloc::{VoiceAllocator, VoiceMode, VoicePhase};
 
 /// Most overlapping zones one note plays at once (in map order). Polyphony in
 /// notes is the `VoiceAllocator` voice count `N`.
@@ -1618,7 +1618,8 @@ impl<const N: usize> Sampler<N> {
             }
         }
 
-        if start.retrigger {
+        // A held voice whose envelope was let go (no zone for a resumed key) starts it again.
+        if start.retrigger || !state.env.is_gated() {
             state.env.set_adsr(adsr[0], adsr[1], adsr[2], adsr[3]);
             state.env.kill();
             state.env.gate_on();
@@ -1633,6 +1634,11 @@ impl<const N: usize> Sampler<N> {
     fn resume_now(target: (&mut VoiceAllocator<SamplerVoiceState, N>, &mut [usize]), map: &ZoneMap, bend: &[f32; 16], adsr: &[f32; 4], host_rate: f64, voice: usize) {
         let (voices, held_refs) = target;
         let Some(v) = voices.voice(voice) else { return };
+        // In legato the allocator leaves an ended or released voice as it is:
+        // layers started there would never be rendered and would pin their map.
+        if v.phase() != VoicePhase::Held {
+            return;
+        }
         let note = v.note();
         let vel_u8 = (v.velocity() * 127.0).round().clamp(0.0, 127.0) as u8;
         let reference = v.note_ref();
@@ -1668,6 +1674,10 @@ impl<const N: usize> Sampler<N> {
             let r = voices.note_off_ref(reference);
             if r.resumed.is_some() {
                 resumed = r.resumed;
+                // A note id names one note: the older key that took over stays down.
+                if reference.id >= 0 {
+                    break;
+                }
                 continue;
             }
             passes += 1;
