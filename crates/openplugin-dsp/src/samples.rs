@@ -26,6 +26,9 @@
 use crate::finite_f32;
 use crate::pcm::{i16_to_f32, i24_to_f32, i32_to_f32};
 
+#[path = "samples/ogg.rs"]
+mod ogg;
+
 /// Why [`decode`] refused a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -87,6 +90,7 @@ pub fn decode(bytes: &[u8]) -> Result<Samples, SampleError> {
     match bytes.get(..4) {
         Some(b"RIFF") | Some(b"RF64") => decode_wav(bytes),
         Some(b"FORM") => decode_aiff(bytes),
+        Some(b"OggS") => ogg::decode(bytes),
         _ => Err(SampleError::UnknownFormat),
     }
 }
