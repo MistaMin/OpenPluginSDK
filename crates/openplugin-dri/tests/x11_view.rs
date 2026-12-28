@@ -17,7 +17,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    self, AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat, ImageOrder, KeyButMask, NotifyDetail, NotifyMode, WindowClass,
+    self, AtomEnum, ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat, ImageOrder, KeyButMask, NotifyDetail,
+    NotifyMode, WindowClass,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -624,16 +625,23 @@ fn click_takes_the_input_focus() {
     host.sync();
     assert_ne!(host.conn.get_input_focus().unwrap().reply().unwrap().focus, window);
 
+    // The host hears the focus arrive: another client (a window manager) may take it at once.
+    host.conn.change_window_attributes(window, &ChangeWindowAttributesAux::new().event_mask(EventMask::FOCUS_CHANGE)).unwrap();
     shared.borrow_mut().wants_keys = true;
     host.button(window, true, 1, 3.0, 3.0, KeyButMask::default(), 0);
     host.sync();
     view.pump();
     host.sync();
-    let focus = host.conn.get_input_focus().unwrap().reply().unwrap().focus;
     // Give the focus back before judging: this is somebody's desktop.
-    let _ = host.conn.set_input_focus(before.revert_to, before.focus, 0u32);
+    if host.conn.get_input_focus().unwrap().reply().unwrap().focus == window {
+        let _ = host.conn.set_input_focus(before.revert_to, before.focus, 0u32);
+    }
     host.sync();
-    assert_eq!(focus, window, "a click gives the view the input focus");
+    let mut focused = false;
+    while let Some(event) = host.conn.poll_for_event().unwrap() {
+        focused |= matches!(event, Event::FocusIn(e) if e.event == window && e.detail != NotifyDetail::POINTER);
+    }
+    assert!(focused, "a click gives the view the input focus");
     until(&mut view, "the focus events", |_| {
         let calls = &shared.borrow().calls;
         calls.contains(&Call::Focus(true)) && calls.last() == Some(&Call::Focus(false))
