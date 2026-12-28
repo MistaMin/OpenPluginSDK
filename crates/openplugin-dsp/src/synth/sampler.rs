@@ -120,7 +120,7 @@ use openplugin_core::{Expression, NoteRef};
 use crate::adsr::Adsr;
 use crate::resample::{Quality, SincKernel, MAX_RATIO, MIN_RATIO};
 use crate::samples::Samples;
-use crate::voice_alloc::VoiceAllocator;
+use crate::voice_alloc::{VoiceAllocator, VoiceMode};
 
 /// Most overlapping zones one note plays at once (in map order). Polyphony in
 /// notes is the `VoiceAllocator` voice count `N`.
@@ -997,6 +997,18 @@ struct QueuedEvent {
     kind: EventKind,
 }
 
+/// Inputs for `Sampler::start_voice_layers` (voice slot and matching zones).
+#[derive(Clone, Copy)]
+struct LayerStart {
+    voice: usize,
+    reference: NoteRef,
+    note: u8,
+    velocity: u8,
+    retrigger: bool,
+    zidx: [usize; MAX_ZONES_PER_NOTE],
+    count: usize,
+}
+
 impl QueuedEvent {
     const EMPTY: Self = Self { offset: 0, kind: EventKind::EMPTY };
 }
@@ -1503,7 +1515,7 @@ impl<const N: usize> Sampler<N> {
         let (voices, held_refs) = target;
         match kind {
             EventKind::On(reference, velocity) => Self::note_on_now((voices, held_refs), map, bend, adsr, host_rate, reference, velocity),
-            EventKind::Off(target) => Self::note_off_now(voices, target),
+            EventKind::Off(target) => Self::note_off_now((voices, held_refs), map, bend, adsr, host_rate, target),
             EventKind::Expression(target, expr, value) => {
                 voices.note_expression(target, expr, value);
             }
@@ -1527,7 +1539,7 @@ impl<const N: usize> Sampler<N> {
             return;
         }
         if velocity == 0 {
-            Self::note_off_now(voices, reference);
+            Self::note_off_now((voices, held_refs), map, bend, adsr, host_rate, reference);
             return;
         }
         let mut zidx = [0usize; MAX_ZONES_PER_NOTE];
@@ -1536,10 +1548,32 @@ impl<const N: usize> Sampler<N> {
             return;
         }
         let Some(a) = voices.note_on_ref(reference, velocity) else { return };
-        let Some(v) = voices.voice_mut(a.voice) else { return };
+        Self::start_voice_layers(
+            (voices, held_refs),
+            map,
+            bend,
+            adsr,
+            host_rate,
+            LayerStart { voice: a.voice, reference, note, velocity, retrigger: a.retrigger, zidx, count },
+        );
+    }
+
+    /// Layer and envelope start on a voice the allocator has already assigned
+    /// (`start.voice`). Shared by `note_on_now` and `resume_now` so both retire
+    /// old layers into tails and start matching zones the same way.
+    fn start_voice_layers(
+        target: (&mut VoiceAllocator<SamplerVoiceState, N>, &mut [usize]),
+        map: &ZoneMap,
+        bend: &[f32; 16],
+        adsr: &[f32; 4],
+        host_rate: f64,
+        start: LayerStart,
+    ) {
+        let (voices, held_refs) = target;
+        let Some(v) = voices.voice_mut(start.voice) else { return };
         let state = &mut v.state;
 
-        // Retire sounding layers of a stolen or retriggered voice into linear tail fades.
+        // Retire sounding layers of a stolen, retriggered or resumed voice into linear tail fades.
         let old_env = state.env.level();
         let old_vel = state.velocity;
         let old_layers = state.layer_count.min(MAX_ZONES_PER_NOTE);
@@ -1572,34 +1606,80 @@ impl<const N: usize> Sampler<N> {
             stop_head(held_refs, layer);
         }
 
-        state.layer_count = count;
-        state.velocity = f32::from(velocity.min(127)) / 127.0;
-        let ch = reference.channel;
+        state.layer_count = start.count;
+        state.velocity = f32::from(start.velocity.min(127)) / 127.0;
+        let ch = start.reference.channel;
         let b_semi = if ch >= 0 && (ch as usize) < 16 { bend[ch as usize] } else { bend[0] };
-        for (layer, &zi) in state.layers.iter_mut().zip(zidx.iter()).take(count) {
+        for (layer, &zi) in state.layers.iter_mut().zip(start.zidx.iter()).take(start.count) {
             if let Some(zone) = map.zones().get(zi) {
-                let semis = f64::from(note) - f64::from(zone.root) + f64::from(zone.fine_tune_cents) * 0.01 + f64::from(b_semi);
+                let semis = f64::from(start.note) - f64::from(zone.root) + f64::from(zone.fine_tune_cents) * 0.01 + f64::from(b_semi);
                 let ratio = (semis / 12.0).exp2() * (zone.sample.sample_rate / host_rate);
                 layer.start(zi, zone, ratio);
             }
         }
 
-        if a.retrigger {
+        if start.retrigger {
             state.env.set_adsr(adsr[0], adsr[1], adsr[2], adsr[3]);
             state.env.kill();
             state.env.gate_on();
         }
     }
 
-    fn note_off_now(voices: &mut VoiceAllocator<SamplerVoiceState, N>, target: NoteRef) {
-        // `N` passes also release sustained voices (pedal-held releases report no `released` index).
-        for _ in 0..N.max(1) {
-            let r = voices.note_off_ref(target);
+    /// Mono/legato return to an older held key after the allocator's `mono_off`
+    /// set voice `voice` back to that key: start the live map's zones for the
+    /// voice's note and velocity through `start_voice_layers` (retriggering the
+    /// envelope in `Mono`, leaving it running in `Legato`). If the live map has
+    /// no matching zone, let the voice end with its release.
+    fn resume_now(target: (&mut VoiceAllocator<SamplerVoiceState, N>, &mut [usize]), map: &ZoneMap, bend: &[f32; 16], adsr: &[f32; 4], host_rate: f64, voice: usize) {
+        let (voices, held_refs) = target;
+        let Some(v) = voices.voice(voice) else { return };
+        let note = v.note();
+        let vel_u8 = (v.velocity() * 127.0).round().clamp(0.0, 127.0) as u8;
+        let reference = v.note_ref();
+        let retrigger = matches!(voices.mode(), VoiceMode::Mono);
+
+        let mut zidx = [0usize; MAX_ZONES_PER_NOTE];
+        let count = map.matching(note, vel_u8, &mut zidx);
+        if count == 0 {
+            if let Some(v) = voices.voice_mut(voice) {
+                v.state.env.gate_off();
+            }
+            return;
+        }
+        Self::start_voice_layers((voices, held_refs), map, bend, adsr, host_rate, LayerStart { voice, reference, note, velocity: vel_u8, retrigger, zidx, count });
+    }
+
+    fn note_off_now(
+        target: (&mut VoiceAllocator<SamplerVoiceState, N>, &mut [usize]),
+        map: &ZoneMap,
+        bend: &[f32; 16],
+        adsr: &[f32; 4],
+        host_rate: f64,
+        reference: NoteRef,
+    ) {
+        let (voices, held_refs) = target;
+        // One call lets go of one voice, and a voice held by the pedal reports
+        // nothing, so ask `N` times: a target with wildcards can name them all.
+        // Going back to an older held key (mono, legato) does not count as a
+        // pass, since more keys than voices can be held.
+        let mut resumed = None;
+        let mut passes = 0;
+        while passes < N.max(1) {
+            let r = voices.note_off_ref(reference);
+            if r.resumed.is_some() {
+                resumed = r.resumed;
+                continue;
+            }
+            passes += 1;
             if let Some(i) = r.released {
+                resumed = None;
                 if let Some(v) = voices.voice_mut(i) {
                     v.state.env.gate_off();
                 }
             }
+        }
+        if let Some(i) = resumed {
+            Self::resume_now((voices, held_refs), map, bend, adsr, host_rate, i);
         }
     }
 
@@ -1650,10 +1730,10 @@ impl<const N: usize> Sampler<N> {
         let data1 = msg[1] & 0x7F;
         let data2 = msg[2] & 0x7F;
         match status {
-            0x80 => Self::note_off_now(voices, NoteRef::midi(channel, data1)),
+            0x80 => Self::note_off_now((voices, held_refs), map, bend, adsr, host_rate, NoteRef::midi(channel, data1)),
             0x90 => {
                 if data2 == 0 {
-                    Self::note_off_now(voices, NoteRef::midi(channel, data1));
+                    Self::note_off_now((voices, held_refs), map, bend, adsr, host_rate, NoteRef::midi(channel, data1));
                 } else {
                     Self::note_on_now((voices, held_refs), map, bend, adsr, host_rate, NoteRef::midi(channel, data1), data2);
                 }

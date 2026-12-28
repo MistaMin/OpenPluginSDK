@@ -1310,3 +1310,407 @@ fn steal_followed_at_once_by_note_off_keeps_tail_until_fade_finishes() {
         assert!(max_step < 0.09, "click from cut tail: max step {max_step} >= 0.09");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Mono and legato return-to-held-key (`NoteOff::resumed`), `note_off_now` loop
+// stopping when nothing is left to release, and sustained voices still ending.
+// ---------------------------------------------------------------------------
+
+use openplugin_dsp::voice_alloc::VoiceMode;
+use openplugin_dsp::Stage;
+
+fn key_tone_zone(freq: f64, key: u8, gain: f32) -> SampleZone {
+    let total = 48_000usize; // 1 s at 48 kHz: whole-Hz tone loops seamlessly
+    let sample = samples(SR, vec![sine(SR, freq, total)]);
+    SampleZone::new(sample, (key, key), (1, 127), key).with_range(0, total).with_loop(0, total).with_gain(gain)
+}
+
+#[test]
+fn mono_and_legato_resume_held_key_plays_right_zone_and_envelope_rule() {
+    for mode in [VoiceMode::Mono, VoiceMode::Legato] {
+        let map = ZoneMap::new(vec![key_tone_zone(100.0, 60, 0.5), key_tone_zone(1000.0, 62, 0.5)]).unwrap();
+        let (mut s, _loader): (Sampler<8>, _) = Sampler::with_loader(48_000.0, map, 4);
+        s.allocator_mut().set_mode(mode);
+        s.set_adsr(0.02, 0.02, 0.5, 0.03);
+
+        s.note_on(0, 60, 127);
+        let (l60, _) = run_blocks(&mut s, 16_000, 64);
+        let f60 = estimate_freq(&l60[6_400..], SR);
+        assert!(cents(f60, 100.0).abs() < 2.0, "{mode:?}: initial key 60 at {f60} Hz");
+
+        s.note_on(0, 62, 127);
+        let (l62, _) = run_blocks(&mut s, 16_000, 64);
+        let f62 = estimate_freq(&l62[6_400..], SR);
+        assert!(cents(f62, 1000.0).abs() < 2.0, "{mode:?}: key 62 at {f62} Hz");
+        assert_eq!(s.allocator().voice(0).unwrap().state.envelope().stage(), Stage::Sustain, "{mode:?}: envelope at sustain before release");
+
+        // Let key 62 go: key 60 is still held down and takes the voice back.
+        s.note_off(0, 62);
+        let mut l = vec![0.0f32; 28_800];
+        let mut r = vec![0.0f32; 28_800];
+        s.process(&mut [&mut l[..1], &mut r[..1]], 1);
+        let env_after_1 = (s.allocator().voice(0).unwrap().state.envelope().stage(), s.allocator().voice(0).unwrap().state.envelope().level());
+        let rest = l.len() - 1;
+        s.process(&mut [&mut l[1..], &mut r[1..]], rest);
+
+        let f_back = estimate_freq(&l[7_200..], SR);
+        let transition_step = l[..2_048].windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        let fade_step_bound = 0.5 / 64.0 + 0.5 / 32.0 + 0.5 * (TAU * 1000.0 / SR).sin() as f32;
+        let steady_step = l[7_200..].windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        println!(
+            "{mode:?} back on key 60: {f_back:.2} Hz, env after 1 sample ({:?}, {:.4}), transition max step {transition_step:.5} (bound {fade_step_bound:.5}), steady max step {steady_step:.5}",
+            env_after_1.0, env_after_1.1
+        );
+
+        assert!(cents(f_back, 100.0).abs() < 5.0, "{mode:?}: back on held key 60 plays {f_back:.2} Hz instead of 100 Hz");
+        assert!(transition_step <= fade_step_bound, "{mode:?}: step {transition_step} at resume exceeds fade bound {fade_step_bound}");
+        assert!(peak(&l[7_200..]) > 0.05, "{mode:?}: resumed key 60 is silent");
+        match mode {
+            VoiceMode::Mono => {
+                assert_eq!(env_after_1.0, Stage::Attack, "{mode:?}: envelope not retriggered on resume (stage {:?})", env_after_1.0);
+                assert!(env_after_1.1 < 0.05, "{mode:?}: retriggered envelope level after 1 sample is {} (expected < 0.05)", env_after_1.1);
+            }
+            _ => {
+                assert_eq!(env_after_1.0, Stage::Sustain, "{mode:?}: legato envelope should keep running at sustain, got {:?}", env_after_1.0);
+                assert!((env_after_1.1 - 0.5).abs() < 0.02, "{mode:?}: legato envelope level changed on resume: {}", env_after_1.1);
+            }
+        }
+    }
+}
+
+#[test]
+fn mono_and_legato_three_held_keys_released_in_any_order_play_expected_zones() {
+    // Expected frequency for each key when its zone plays at root.
+    let expected_hz = |key: u8| -> f64 {
+        match key {
+            60 => 100.0,
+            64 => 300.0,
+            67 => 600.0,
+            other => panic!("unexpected key {other}"),
+        }
+    };
+    let map = ZoneMap::new(vec![key_tone_zone(100.0, 60, 0.4), key_tone_zone(300.0, 64, 0.4), key_tone_zone(600.0, 67, 0.4)]).unwrap();
+
+    let press_orders: [[u8; 3]; 2] = [[60, 64, 67], [67, 60, 64]];
+    let release_orders: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+
+    for mode in [VoiceMode::Mono, VoiceMode::Legato] {
+        for press_order in press_orders {
+            for rel in release_orders {
+                let (mut s, _loader): (Sampler<8>, _) = Sampler::with_loader(48_000.0, map.clone(), 4);
+                s.allocator_mut().set_mode(mode);
+                s.set_adsr(0.004, 0.01, 0.8, 0.02); // release 20 ms = 960 samples
+                let mut stack: Vec<u8> = Vec::new();
+                for &k in &press_order {
+                    s.note_on(0, k, 110);
+                    stack.retain(|&x| x != k);
+                    stack.push(k);
+                }
+                // Let go in the chosen permutation: release perm[j] means releasing press_order[perm[j]].
+                for (step, &idx) in rel.iter().enumerate() {
+                    let key = press_order[idx];
+                    s.note_off(0, key);
+                    stack.retain(|&x| x != key);
+                    let (l, _) = run_blocks(&mut s, 10_000, 64);
+                    let label = format!("{mode:?} press {press_order:?} release step {step} (key {key})");
+                    match stack.last().copied() {
+                        Some(top) => {
+                            assert_eq!(s.active_voices(), 1, "{label}: expected 1 mono voice, got {}", s.active_voices());
+                            let hz = expected_hz(top);
+                            let f = estimate_freq(&l[4_800..], SR);
+                            assert!(cents(f, hz).abs() < 5.0, "{label}: expected held key {top} ({hz:.0} Hz), measured {f:.2} Hz");
+                            assert!(peak(&l[4_800..]) > 0.05, "{label}: expected key {top} sounding");
+                        }
+                        None => {
+                            assert_eq!(s.active_voices(), 0, "{label}: all keys released, {} voices still active", s.active_voices());
+                            assert!(peak(&l[6_000..]) < 1e-4, "{label}: audible output after all keys released");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn mono_and_legato_resume_after_map_swap_plays_live_map_or_releases() {
+    let map0 = ZoneMap::new(vec![key_tone_zone(100.0, 60, 0.4), key_tone_zone(200.0, 62, 0.4)]).unwrap();
+    // Live map after swap A: key 60 now maps to a 500 Hz sound (gain 0.3 marker); no key 62 zone needed.
+    let map1 = ZoneMap::new(vec![key_tone_zone(500.0, 60, 0.3)]).unwrap();
+    // Live map after swap B: only key 64 has a zone (gain 0.2 marker) -> key 60 matches nothing.
+    let map2 = ZoneMap::new(vec![key_tone_zone(700.0, 64, 0.2)]).unwrap();
+
+    for mode in [VoiceMode::Mono, VoiceMode::Legato] {
+        // With a zone for the older key: resumed layers come from the live (new) map.
+        {
+            let (mut s, mut loader): (Sampler<8>, _) = Sampler::with_loader(48_000.0, map0.clone(), 4);
+            s.allocator_mut().set_mode(mode);
+            s.set_adsr(0.002, 0.01, 0.8, 0.03);
+            s.note_on(0, 60, 120);
+            let _ = run_blocks(&mut s, 6_400, 64);
+            s.note_on(0, 62, 120);
+            let (l62, _) = run_blocks(&mut s, 6_400, 64);
+            let f62 = estimate_freq(&l62[2_400..], SR);
+            assert!(cents(f62, 200.0).abs() < 5.0, "{mode:?}: key 62 before swap plays {f62} Hz (expected 200 Hz)");
+
+            let m1 = map1.clone();
+            loader.submit(move || m1).unwrap();
+            assert!(loader.wait_idle(Duration::from_secs(10)));
+            for _ in 0..64 {
+                let mut l = [0.0f32; 64];
+                let mut r = [0.0f32; 64];
+                s.process(&mut [&mut l, &mut r], 64);
+                if s.map().zones()[0].gain.to_bits() == 0.3f32.to_bits() {
+                    break;
+                }
+            }
+            assert_eq!(s.map().zones()[0].gain.to_bits(), 0.3f32.to_bits(), "{mode:?}: new map did not become live");
+
+            s.note_off(0, 62);
+            let (l, _) = run_blocks(&mut s, 16_000, 64);
+            let f = estimate_freq(&l[4_800..], SR);
+            let max_step = l[..1_024].windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+            println!("{mode:?} resume on new map with zone for 60: {f:.2} Hz (want 500 Hz), max step {max_step:.5}");
+            assert!(cents(f, 500.0).abs() < 5.0, "{mode:?}: resumed key 60 after map swap plays {f:.2} Hz instead of new map's 500 Hz");
+            assert!(max_step < 0.12, "{mode:?}: step {max_step} at resume over map swap is too large");
+        }
+
+        // Without a zone for the older key: voice ends with its release instead of playing a wrong sample.
+        {
+            let (mut s, mut loader): (Sampler<8>, _) = Sampler::with_loader(48_000.0, map0.clone(), 4);
+            s.allocator_mut().set_mode(mode);
+            s.set_adsr(0.002, 0.01, 0.8, 0.03); // release 30 ms = 1440 samples
+            s.note_on(0, 60, 120);
+            let _ = run_blocks(&mut s, 6_400, 64);
+            s.note_on(0, 62, 120);
+            let _ = run_blocks(&mut s, 6_400, 64);
+
+            let m2 = map2.clone();
+            loader.submit(move || m2).unwrap();
+            assert!(loader.wait_idle(Duration::from_secs(10)));
+            for _ in 0..64 {
+                let mut l = [0.0f32; 64];
+                let mut r = [0.0f32; 64];
+                s.process(&mut [&mut l, &mut r], 64);
+                if s.map().zones()[0].gain.to_bits() == 0.2f32.to_bits() {
+                    break;
+                }
+            }
+            assert_eq!(s.map().zones()[0].gain.to_bits(), 0.2f32.to_bits(), "{mode:?}: second new map did not become live");
+
+            s.note_off(0, 62);
+            let (l, _) = run_blocks(&mut s, 9_600, 64);
+            let late_peak = peak(&l[6_000..]);
+            println!("{mode:?} resume on map without zone for 60: active after 9600 = {}, late peak {late_peak:.6}", s.active_voices());
+            assert_eq!(s.active_voices(), 0, "{mode:?}: voice with no zone for resumed key still active instead of ending with release");
+            assert!(late_peak < 1e-5, "{mode:?}: output not silent after release of unmapped resumed key ({late_peak})");
+        }
+    }
+}
+
+#[test]
+fn sustain_pedal_on_top_key_release_and_sustained_voices_still_end() {
+    // A. Mono/Legato: pedal down while top key 62 is let go still returns to physically held key 60;
+    // lifting pedal keeps held key 60 sounding; releasing 60 then ends it.
+    for mode in [VoiceMode::Mono, VoiceMode::Legato] {
+        let map = ZoneMap::new(vec![key_tone_zone(100.0, 60, 0.5), key_tone_zone(1000.0, 62, 0.5)]).unwrap();
+        let (mut s, _loader): (Sampler<8>, _) = Sampler::with_loader(48_000.0, map, 4);
+        s.allocator_mut().set_mode(mode);
+        s.set_adsr(0.005, 0.01, 0.8, 0.02);
+
+        s.midi(0, [0xB0, 64, 127]); // pedal down
+        s.note_on(0, 60, 120);
+        let _ = run_blocks(&mut s, 4_800, 64);
+        s.note_on(0, 62, 120);
+        let _ = run_blocks(&mut s, 4_800, 64);
+        s.note_off(0, 62); // top key let go while pedal is down
+        let (l, _) = run_blocks(&mut s, 9_600, 64);
+        let f = estimate_freq(&l[4_800..], SR);
+        println!("{mode:?} pedal down top key release -> {f:.2} Hz (want 100 Hz)");
+        assert!(cents(f, 100.0).abs() < 5.0, "{mode:?}: pedal down + release top key should return to held key 60 (100 Hz), got {f:.2} Hz");
+        assert_eq!(s.active_voices(), 1);
+
+        s.midi(0, [0xB0, 64, 0]); // pedal up: key 60 still physically held
+        let (l2, _) = run_blocks(&mut s, 4_800, 64);
+        assert_eq!(s.active_voices(), 1, "{mode:?}: lifting pedal ended a still-held key");
+        assert!(peak(&l2[1_000..]) > 0.05);
+        s.note_off(0, 60);
+        let _ = run_blocks(&mut s, 6_400, 64);
+        assert_eq!(s.active_voices(), 0, "{mode:?}: key 60 release after pedal lift did not end voice");
+    }
+
+    // B. Pedal-sustained notes (nothing left to release at note-off) must still sound under the pedal
+    // and must still end via gate_off when the pedal lifts.
+    for mode in [VoiceMode::Mono, VoiceMode::Poly] {
+        let map = ZoneMap::new(vec![key_tone_zone(100.0, 60, 0.5), key_tone_zone(300.0, 62, 0.5)]).unwrap();
+        let (mut s, _loader): (Sampler<8>, _) = Sampler::with_loader(48_000.0, map, 4);
+        s.allocator_mut().set_mode(mode);
+        s.set_adsr(0.002, 0.01, 0.8, 0.02);
+
+        s.midi(0, [0xB0, 64, 127]); // pedal down
+        s.note_on(0, 60, 120);
+        if mode == VoiceMode::Poly {
+            s.note_on(0, 62, 120);
+        }
+        let _ = run_blocks(&mut s, 2_400, 64);
+        s.note_off(0, 60);
+        s.note_off(0, 62);
+        let expected_under_pedal = if mode == VoiceMode::Poly { 2 } else { 1 };
+        let (l, _) = run_blocks(&mut s, 9_600, 64);
+        assert_eq!(s.active_voices(), expected_under_pedal, "{mode:?}: pedal-sustained voice(s) ended too early ({})", s.active_voices());
+        assert!(peak(&l[4_800..]) > 0.05, "{mode:?}: pedal-sustained notes went silent under pedal");
+
+        s.midi(0, [0xB0, 64, 0]); // pedal up -> sustained voices release
+        let (l2, _) = run_blocks(&mut s, 9_600, 64);
+        assert_eq!(s.active_voices(), 0, "{mode:?}: sustained voices did not end after pedal lift ({})", s.active_voices());
+        assert!(peak(&l2[6_000..]) < 1e-5, "{mode:?}: sustained voices still audible after pedal release");
+    }
+
+    // C. Poly with pedal UP and a wildcard note-off: loop must keep releasing while `released` is Some
+    // and stop once none remain, releasing all matching voices.
+    {
+        let map = ZoneMap::new(vec![key_tone_zone(100.0, 60, 0.3), key_tone_zone(300.0, 62, 0.3), key_tone_zone(500.0, 64, 0.3)]).unwrap();
+        let (mut s, _loader): (Sampler<16>, _) = Sampler::with_loader(48_000.0, map, 4);
+        s.set_adsr(0.002, 0.01, 0.8, 0.02);
+        s.note_on(0, 60, 100);
+        s.note_on(0, 62, 100);
+        s.note_on(0, 64, 100);
+        let _ = run_blocks(&mut s, 2_400, 64);
+        assert_eq!(s.active_voices(), 3);
+        s.note_off_ref(0, NoteRef::ALL);
+        let _ = run_blocks(&mut s, 6_400, 64);
+        assert_eq!(s.active_voices(), 0, "wildcard note-off in Poly did not release all matching voices");
+    }
+}
+
+#[test]
+fn mono_legato_resume_map_swap_and_note_off_paths_allocate_nothing_on_audio_thread() {
+    use openplugin_testing::alloc::{is_installed, measure};
+    assert!(is_installed());
+    let (_, probe) = measure(|| drop(vec![0u8; 64]));
+    assert!(probe.allocs > 0 && probe.frees > 0, "counting allocator probe not live");
+
+    let map0 = ZoneMap::new(vec![key_tone_zone(100.0, 60, 0.4), key_tone_zone(200.0, 62, 0.4), key_tone_zone(300.0, 64, 0.4)]).unwrap();
+    let map1 = ZoneMap::new(vec![key_tone_zone(100.0, 60, 0.4), key_tone_zone(700.0, 64, 0.4)]).unwrap();
+    let (mut s, mut loader): (Sampler<16>, _) = Sampler::with_loader(48_000.0, map0, 4);
+    s.set_adsr(0.005, 0.02, 0.7, 0.02);
+    loader.submit(move || map1).unwrap();
+    assert!(loader.wait_idle(Duration::from_secs(10)));
+
+    let mut l = [0.0f32; 64];
+    let mut r = [0.0f32; 64];
+    let (resumes_seen, counts) = measure(|| {
+        let mut resumes_seen = 0usize;
+        for mode in [VoiceMode::Mono, VoiceMode::Legato] {
+            s.allocator_mut().set_mode(mode);
+            s.note_on(0, 60, 100);
+            s.process(&mut [&mut l, &mut r], 64);
+            s.note_on(0, 62, 110);
+            s.note_on(0, 64, 120);
+            for b in 0..300usize {
+                match b % 30 {
+                    0 => s.note_off(0, 64),
+                    5 => s.note_off(0, 62),
+                    10 => s.note_on(0, 62, 105),
+                    15 => s.note_on(0, 64, 115),
+                    20 => s.midi(0, [0xB0, 64, 127]),
+                    22 => s.note_off(0, 64),
+                    25 => s.midi(0, [0xB0, 64, 0]),
+                    27 => s.note_off_ref(0, NoteRef::key(62)),
+                    _ => {}
+                }
+                s.process(&mut [&mut l, &mut r], 64);
+                if s.allocator().voice(0).is_some_and(|v| !v.is_free() && v.note() == 60) {
+                    resumes_seen += 1;
+                }
+            }
+            s.all_notes_off();
+            for _ in 0..20 {
+                s.process(&mut [&mut l, &mut r], 64);
+            }
+        }
+        // Poly wildcard and pedal releases in the same measured section.
+        s.allocator_mut().set_mode(VoiceMode::Poly);
+        for k in 60..75u8 {
+            s.note_on(0, k, 100);
+        }
+        s.note_off_ref(0, NoteRef::ALL);
+        s.midi(0, [0xB0, 64, 127]);
+        for k in 60..70u8 {
+            s.note_on(0, k, 100);
+        }
+        for k in 60..70u8 {
+            s.note_off(0, k);
+        }
+        for _ in 0..20 {
+            s.process(&mut [&mut l, &mut r], 64);
+        }
+        s.midi(0, [0xB0, 64, 0]);
+        for _ in 0..40 {
+            s.process(&mut [&mut l, &mut r], 64);
+        }
+        resumes_seen
+    });
+    assert_eq!((counts.allocs, counts.frees), (0, 0), "mono/legato resume or note-off loop allocated {} / freed {} on audio thread", counts.allocs, counts.frees);
+    assert!(resumes_seen > 0, "test never observed a resume to key 60: non-vacuous check failed");
+
+    // Functional check in the same test so it also fails when resume is broken,
+    // on a map known to contain both zones (outside the measured region).
+    let map2 = ZoneMap::new(vec![key_tone_zone(100.0, 60, 0.6), key_tone_zone(1000.0, 62, 0.6)]).unwrap();
+    loader.submit(move || map2).unwrap();
+    assert!(loader.wait_idle(Duration::from_secs(10)));
+    for _ in 0..64 {
+        s.process(&mut [&mut l, &mut r], 64);
+        if s.map().zones()[0].gain.to_bits() == 0.6f32.to_bits() {
+            break;
+        }
+    }
+    assert_eq!(s.map().zones()[0].gain.to_bits(), 0.6f32.to_bits(), "map2 did not become live");
+    s.reset();
+    s.allocator_mut().set_mode(VoiceMode::Mono);
+    s.set_adsr(0.002, 0.01, 0.8, 0.02);
+    s.note_on(0, 60, 127);
+    let (l60, _) = run_blocks(&mut s, 9_600, 64);
+    let f60 = estimate_freq(&l60[4_800..], SR);
+    assert!(cents(f60, 100.0).abs() < 2.0, "post-measure initial key 60 plays {f60:.2} Hz instead of 100 Hz");
+    s.note_on(0, 62, 127);
+    let (l62, _) = run_blocks(&mut s, 9_600, 64);
+    let f62 = estimate_freq(&l62[4_800..], SR);
+    assert!(cents(f62, 1000.0).abs() < 5.0, "post-measure key 62 plays {f62:.2} Hz instead of 1000 Hz");
+    s.note_off(0, 62);
+    let (l_after, _) = run_blocks(&mut s, 12_000, 64);
+    let f = estimate_freq(&l_after[4_800..], SR);
+    assert!(cents(f, 100.0).abs() < 5.0, "post-measure Mono resume plays {f:.2} Hz instead of 100 Hz");
+}
+
+/// One note-off with wildcards names every key: nothing may hang, with the
+/// pedal up or down, and with more keys held than there are voices.
+#[test]
+fn one_note_off_for_all_keys_ends_every_voice() {
+    fn check<const N: usize>(mode: VoiceMode, pedal: bool) {
+        let map = ZoneMap::new(vec![key_tone_zone(100.0, 60, 0.5), key_tone_zone(300.0, 64, 0.5), key_tone_zone(500.0, 67, 0.5)]).unwrap();
+        let (mut s, _loader): (Sampler<N>, _) = Sampler::with_loader(48_000.0, map, 4);
+        s.allocator_mut().set_mode(mode);
+        s.set_adsr(0.002, 0.01, 0.8, 0.02);
+        for key in [60, 64, 67] {
+            s.note_on(0, key, 120);
+        }
+        let _ = run_blocks(&mut s, 4_800, 64);
+        let sounding = s.active_voices();
+        if pedal {
+            s.midi(0, [0xB0, 64, 127]);
+        }
+        s.note_off_ref(0, NoteRef::ALL);
+        let _ = run_blocks(&mut s, 6_400, 64);
+        assert_eq!(s.active_voices(), if pedal { sounding } else { 0 }, "{mode:?}, {N} voices, pedal {pedal}: after the note-off");
+        s.midi(0, [0xB0, 64, 0]);
+        let _ = run_blocks(&mut s, 6_400, 64);
+        assert_eq!(s.active_voices(), 0, "{mode:?}, {N} voices, pedal {pedal}: a voice hangs");
+    }
+    for mode in [VoiceMode::Poly, VoiceMode::Mono, VoiceMode::Legato] {
+        for pedal in [false, true] {
+            check::<8>(mode, pedal);
+            check::<1>(mode, pedal);
+        }
+    }
+}
