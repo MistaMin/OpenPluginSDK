@@ -314,7 +314,7 @@ jobs:
       # builds of Pinned (examples/pinned/builds), found next to it.
       - name: Build the example, Role Tags, Expression Synth and Pinned as static libraries
         working-directory: OpenPluginSDK
-        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-pinned-a -p example-pinned-b -p example-pinned-plain-a -p example-pinned-plain-b
+        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-pinned-a -p example-pinned-b -p example-pinned-plain-a -p example-pinned-plain-b -p example-aux-outputs -p example-two-sidechains
       # Only the VST3 shell, no editor. The Rust library has the release C
       # runtime, so the shell is built as Release. Each -D is quoted: PowerShell
       # splits an unquoted -DOP_VERSION=0.3.1 at the first dot.
@@ -482,7 +482,7 @@ jobs:
       # the per-note expression proof Expression Synth, found next to it.
       - name: Build the example, Role Tags, Expression Synth and Session Data as static libraries
         working-directory: OpenPluginSDK
-        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-session-data
+        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-session-data -p example-aux-outputs -p example-two-sidechains
       - name: Configure the VST3 shell
         working-directory: OpenPluginSDK
         run: |

@@ -409,6 +409,10 @@ struct Session<'s, P: Plugin> {
     side: Vec<Vec<f32>>,
     scratch: Vec<Vec<f32>>,
     scratch_side: Vec<Vec<f32>>,
+    /// [`Plugin::bus_list`]: with one, `side` holds every further input, `aux_out` every
+    /// further output, and each block goes through `process_aux`.
+    list: Option<&'static openplugin_core::BusList>,
+    aux_out: Vec<Vec<f32>>,
     dead: bool,
     frames_done: u64,
     blocks: u64,
@@ -472,6 +476,8 @@ impl<'s, P: Plugin> Session<'s, P> {
             side: Vec::new(),
             scratch: Vec::new(),
             scratch_side: Vec::new(),
+            list: None,
+            aux_out: Vec::new(),
             dead: false,
             frames_done: 0,
             blocks: 0,
@@ -509,6 +515,11 @@ impl<'s, P: Plugin> Session<'s, P> {
         s.scratch = alloc_buf(main, max_block);
         s.side = alloc_buf(layout.sidechain_channels(), max_block);
         s.scratch_side = alloc_buf(layout.sidechain_channels(), max_block);
+        s.list = s.catching("bus_list", |p| p.bus_list())?;
+        if let Some(list) = s.list {
+            (s.side, s.aux_out) = list.scratch(max_block);
+            s.scratch_side = s.side.clone();
+        }
         s.note_ports = s.catching("note_ports", |p| p.note_ports())?;
         s.catching("set_offline", |p| p.set_offline(offline))?;
         s.catching("prepare_layout", |p| p.prepare_layout(rate, max_block, layout))?;
@@ -708,7 +719,11 @@ impl<'s, P: Plugin> Session<'s, P> {
         if direct {
             let mut io = std::mem::take(&mut self.io);
             let side = std::mem::take(&mut self.side);
-            if via_buses {
+            if let Some(list) = self.list {
+                let mut out = std::mem::take(&mut self.aux_out);
+                self.guarded("process_aux", |p| openplugin_core::AuxIo::run(p, list, &mut ChannelsMut::new(&mut io), &side, &mut out, n));
+                self.aux_out = out;
+            } else if via_buses {
                 let side = Channels::new(&side);
                 let sc = has_side.then_some(&*side);
                 self.guarded("process_buses", |p| p.process_buses(&mut ChannelsMut::new(&mut io), sc, n));
@@ -726,7 +741,11 @@ impl<'s, P: Plugin> Session<'s, P> {
             for (dst, src) in scratch_side.iter_mut().zip(&self.side) {
                 dst[..n].copy_from_slice(&src[a..b]);
             }
-            if via_buses {
+            if let Some(list) = self.list {
+                let mut out = std::mem::take(&mut self.aux_out);
+                self.guarded("process_aux", |p| openplugin_core::AuxIo::run(p, list, &mut ChannelsMut::new(&mut scratch), &scratch_side, &mut out, n));
+                self.aux_out = out;
+            } else if via_buses {
                 let side = Channels::new(&scratch_side);
                 let sc = has_side.then_some(&*side);
                 self.guarded("process_buses", |p| p.process_buses(&mut ChannelsMut::new(&mut scratch), sc, n));

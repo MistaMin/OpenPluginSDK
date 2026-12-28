@@ -269,6 +269,9 @@ struct Instance {
     bus_list: Option<&'static BusList>,
     aux_out: Vec<Vec<f32>>,
     aux_ports: AuxPorts,
+    /// Whether the selected layout has a main input and a main output: a skipped block
+    /// cannot ask the plugin. Written at creation and by a config select.
+    main_ports: (bool, bool),
     sample_rate: f32,
     max_block: usize,
     host: *const clap_host,
@@ -798,13 +801,13 @@ fn write_bus(buffers: &[Vec<f32>], output: &mut clap_audio_buffer, start: usize,
     }
 }
 
-/// Silence on every output port after the first: the further outputs of a block that was
+/// Silence on every output port from `first` on: the further outputs of a block that was
 /// not rendered.
-fn silence_aux_outputs(process: &clap_process) {
+fn silence_aux_outputs(process: &clap_process, first: usize) {
     if process.audio_outputs.is_null() {
         return;
     }
-    for port in 1..process.audio_outputs_count as usize {
+    for port in first..process.audio_outputs_count as usize {
         let buffer = unsafe { &mut *process.audio_outputs.add(port) };
         write_bus(&[], buffer, 0, process.frames_count as usize);
     }
@@ -1136,12 +1139,18 @@ unsafe fn skipped_block(raw: *mut Instance, process: &clap_process) -> i32 {
     if process.frames_count == 0 || process.audio_outputs_count == 0 || process.audio_outputs.is_null() {
         return PROCESS_CONTINUE;
     }
+    // With a bus list, port 0 is a further bus when the layout has no main one: nothing
+    // passes through from or to it.
+    let (main_in, main_out) = unsafe { main_ports_of(raw) };
+    if !main_out {
+        return PROCESS_CONTINUE;
+    }
     let output = unsafe { &*process.audio_outputs };
     if output.data32.is_null() {
         return PROCESS_ERROR;
     }
     let frames = process.frames_count as usize;
-    let input = if process.audio_inputs_count == 0 || process.audio_inputs.is_null() {
+    let input = if !main_in || process.audio_inputs_count == 0 || process.audio_inputs.is_null() {
         None
     } else {
         Some(unsafe { &*process.audio_inputs })
@@ -1164,6 +1173,17 @@ unsafe fn skipped_block(raw: *mut Instance, process: &clap_process) -> i32 {
     PROCESS_CONTINUE
 }
 
+/// Whether port 0 is the main port, per side. Without a bus list it always is.
+///
+/// # Safety
+/// `raw` is the live instance. Reads no field a state call writes.
+unsafe fn main_ports_of(raw: *const Instance) -> (bool, bool) {
+    match unsafe { *std::ptr::addr_of!((*raw).bus_list) } {
+        Some(_) => unsafe { *std::ptr::addr_of!((*raw).main_ports) },
+        None => (true, true),
+    }
+}
+
 unsafe extern "C" fn plugin_process(plugin: *const clap_plugin, process: *const clap_process) -> i32 {
     if plugin.is_null() || process.is_null() {
         return PROCESS_ERROR;
@@ -1182,7 +1202,7 @@ unsafe extern "C" fn plugin_process(plugin: *const clap_plugin, process: *const 
     let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
     let Some(_held) = gate.enter_block() else {
         let result = unsafe { skipped_block(raw, &*process) };
-        silence_aux_outputs(unsafe { &*process });
+        silence_aux_outputs(unsafe { &*process }, usize::from(unsafe { main_ports_of(raw) }.1));
         return result;
     };
     // Flush-to-zero for the plugin, the host's mode back when this drops: after the block,
@@ -1215,12 +1235,15 @@ fn process_block(instance: &mut Instance, process: *const clap_process) -> i32 {
     if process.audio_outputs.is_null() {
         return PROCESS_ERROR;
     }
-    let output = unsafe { &mut *process.audio_outputs };
-    if output.data32.is_null() {
+    let layout = selected_layout(instance);
+    // A layout without a main output: every host port is a further output of the list.
+    let main_out = usize::from(instance.bus_list.is_none() || layout.output != SpeakerLayout::Absent);
+    let mut no_main = clap_audio_buffer { data32: std::ptr::null_mut(), data64: std::ptr::null_mut(), channel_count: 0, latency: 0, constant_mask: 0 };
+    let output = if main_out == 1 { unsafe { &mut *process.audio_outputs } } else { &mut no_main };
+    if main_out == 1 && output.data32.is_null() {
         return PROCESS_ERROR;
     }
     let frames = process.frames_count as usize;
-    let layout = selected_layout(instance);
     let (input, sidechain) = if process.audio_inputs_count == 0 || process.audio_inputs.is_null() {
         (None, None)
     } else {
@@ -1243,7 +1266,7 @@ fn process_block(instance: &mut Instance, process: *const clap_process) -> i32 {
         AraBlock::Host => input,
         AraBlock::Through => {
             ara_pass_through(instance, output, frames);
-            silence_aux_outputs(process);
+            silence_aux_outputs(process, main_out);
             drain_note_ends(instance, process.out_events, process.frames_count.saturating_sub(1));
             return PROCESS_CONTINUE;
         }
@@ -1264,8 +1287,8 @@ fn process_block(instance: &mut Instance, process: *const clap_process) -> i32 {
         instance.aux_ports = AuxPorts {
             inputs: if host_in > main_in { unsafe { process.audio_inputs.add(main_in) } } else { std::ptr::null() },
             input_count: host_in.saturating_sub(main_in),
-            outputs: unsafe { process.audio_outputs.add(1) },
-            output_count: (process.audio_outputs_count as usize).saturating_sub(1),
+            outputs: unsafe { process.audio_outputs.add(main_out) },
+            output_count: (process.audio_outputs_count as usize).saturating_sub(main_out),
         };
     }
     // An instrument's first input port is its first further input, not a main input.
@@ -2132,6 +2155,7 @@ unsafe extern "C" fn config_select(plugin: *const clap_plugin, config_id: u32) -
             return false;
         }
         instance.layout_index = config_id;
+        instance.main_ports = (layout.input != SpeakerLayout::Absent, layout.output != SpeakerLayout::Absent);
         true
     })
 }
@@ -2728,14 +2752,16 @@ unsafe impl Send for HostPtr {}
 fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plugin {
     let bus_list = inner.bus_list();
     // A list is the same for every layout, so a bus CLAP cannot describe (a surround bed with
-    // channels that have no CLAP id) or more than 64 channels on one side leaves nothing to
-    // offer: no instance, where a layout alone would only be left out of the configs.
+    // channels that have no CLAP id) leaves nothing to offer: no instance, where a layout
+    // alone would only be left out of the configs. (`BusList::new` holds a side to 64 channels.)
     if let Some(list) = bus_list {
         let ok = |bus: &openplugin_core::BusInfo| bus.channels() > 0 && (bus.layout.kind() != PortKind::Surround || bus.layout.clap_expressible());
-        if !list.inputs().iter().chain(list.outputs()).all(ok) || list.input_channels() > MAX_AUDIO_CHANNELS || list.output_channels() > MAX_AUDIO_CHANNELS {
+        if !list.inputs().iter().chain(list.outputs()).all(ok) {
             return std::ptr::null();
         }
     }
+    let first = inner.supported_layouts().first().copied().unwrap_or(IoConfig::STEREO);
+    let main_ports = (first.input != SpeakerLayout::Absent, first.output != SpeakerLayout::Absent);
     let notifier = HostNotifier::new();
     inner.set_host_notifier(notifier.clone());
     let info = inner.info();
@@ -2849,6 +2875,7 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
         bus_list,
         aux_out: Vec::new(),
         aux_ports: AuxPorts::NONE,
+        main_ports,
         sample_rate: 48_000.0,
         max_block: 0,
         host,

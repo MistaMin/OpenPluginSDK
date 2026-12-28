@@ -561,7 +561,7 @@ if(OP_BUILD_VST3)
       add_dependencies(VST3BusesProof OpenPluginVST3Drums OpenPluginVST3Keys OpenPluginVST3)
       add_test(NAME vst3_buses_proof COMMAND VST3BusesProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Drums>" "$<TARGET_BUNDLE_DIR:OpenPluginVST3Keys>" "$<TARGET_BUNDLE_DIR:OpenPluginVST3>")
     endif()
-    # Session data (ABI 12): the shell over examples/session_data. Every engine has the data before    # Session data (ABI 12): the shell over examples/session_data. Every engine has the data before
+    # Session data (ABI 12): the shell over examples/session_data. Every engine has the data before
     # its first block, setDirty on the main thread, no block lost to a save or load.
     if(OP_SESSION_PROOFS)
       set(OP_PRODUCT_SAVED "${OP_PRODUCT}")

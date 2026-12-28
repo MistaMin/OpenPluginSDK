@@ -603,6 +603,25 @@ void test_abi_mix(const char* presetAbiBundlePath) {
         CHECK(AudioComponentInstanceDispose(u) == noErr);
     }
 
+    // A library of ABI 13 or 14 that would report a bus list is never asked for it (ABI 15):
+    // the unit initializes where an ABI 15 library with this list is refused.
+    auto setAux = reinterpret_cast<void (*)(uint32_t)>(proof_bundle_symbol("op_stub_set_aux_buses"));
+    auto auxCalls = reinterpret_cast<uint32_t (*)()>(proof_bundle_symbol("op_stub_aux_calls"));
+    CHECK(setAux && auxCalls);
+    setAux(1);
+    for (uint32_t abi : {13u, 14u}) {
+        setAbi(abi);
+        const uint32_t before = auxCalls();
+        AudioUnit u = proof_make_unit(comp, 2);
+        CHECK(AudioUnitInitialize(u) == noErr);
+        set_param(u, 0, 0.5f);
+        check_stub_audio(u, 0.5, 0.5, 0.0);
+        CHECK(auxCalls() == before);
+        CHECK(AudioUnitUninitialize(u) == noErr);
+        CHECK(AudioComponentInstanceDispose(u) == noErr);
+    }
+    setAux(0);
+
     // Library below floor (ABI 12): refused at Initialize and never calls ABI 14 functions.
     setAbi(12);
     resetCalls();

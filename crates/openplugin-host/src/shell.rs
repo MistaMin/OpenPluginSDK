@@ -482,14 +482,7 @@ pub struct OpAuxBus {
 
 fn aux_buses<P: Plugin + Default>(input: u32) -> &'static [openplugin_core::BusInfo] {
     let list = std::panic::catch_unwind(|| P::default().bus_list()).ok().flatten();
-    // Buses past 64 channels in total are not offered: the engine has no scratch for them.
-    let buses = list.map_or(&[][..], |list| if input != 0 { list.inputs() } else { list.outputs() });
-    let mut total = 0;
-    let fit = buses.iter().take_while(|bus| {
-        total += bus.channels();
-        total <= openplugin_core::MAX_AUDIO_CHANNELS
-    });
-    &buses[..fit.count()]
+    list.map_or(&[][..], |list| if input != 0 { list.inputs() } else { list.outputs() })
 }
 
 /// 1 when the plugin has a bus list (ABI 15), also an empty one: the shell

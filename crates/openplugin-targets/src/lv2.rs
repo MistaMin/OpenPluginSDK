@@ -120,12 +120,10 @@ pub fn aux_outputs(plugin: &dyn Plugin) -> u32 {
 }
 
 /// Whether the LV2 entry can run the plugin's bus list: every bus has
-/// channels, and neither side has more than 64 in total. A plugin whose list
+/// channels ([`BusList::new`] holds a side to 64 in total). A plugin whose list
 /// does not fit gets no instance; no bus is cut or left out.
 fn list_fits(list: &BusList) -> bool {
     list.inputs().iter().chain(list.outputs()).all(|bus| bus.channels() > 0)
-        && list.input_channels() <= openplugin_core::MAX_AUDIO_CHANNELS
-        && list.output_channels() <= openplugin_core::MAX_AUDIO_CHANNELS
 }
 
 /// Where each port is. Computed from the plugin alone, so the instance, the

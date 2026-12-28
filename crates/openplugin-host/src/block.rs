@@ -150,7 +150,6 @@ pub struct OpProcess {
     pub transport: *const OpTransport,
 }
 
-/// The engine channel an output channel reads from.
 /// The further buses of one block, for `op_shell_process_aux` (ABI 15): the
 /// channels of every bus of `Plugin::bus_list`, one after the other in list
 /// order. A null channel pointer is a bus the host switched off: an input
@@ -166,6 +165,7 @@ pub struct OpAux {
     pub outputs: *const *mut f32,
 }
 
+/// The engine channel an output channel reads from.
 fn engine_channel(index: usize, channels: usize) -> usize {
     index.min(channels.saturating_sub(1))
 }
@@ -445,18 +445,18 @@ impl HostSession {
         if (args.struct_size as usize) < std::mem::size_of::<OpProcess>() {
             return false;
         }
+        let max = MAX_AUDIO_CHANNELS as u32;
+        // Only what the caller gave is checked here; the list's widths are read inside the gate.
         if let Some(aux) = aux {
-            let (inputs, outputs) = unsafe { self.aux_widths() };
             if (aux.struct_size as usize) < std::mem::size_of::<OpAux>()
-                || aux.input_channels as usize != inputs
-                || aux.output_channels as usize != outputs
-                || (inputs > 0 && aux.inputs.is_null())
-                || (outputs > 0 && aux.outputs.is_null())
+                || aux.input_channels > max
+                || aux.output_channels > max
+                || (aux.input_channels > 0 && aux.inputs.is_null())
+                || (aux.output_channels > 0 && aux.outputs.is_null())
             {
                 return false;
             }
         }
-        let max = MAX_AUDIO_CHANNELS as u32;
         if args.input_channels > max || args.output_channels > max || args.sidechain_channels > max {
             return false;
         }
@@ -489,6 +489,9 @@ impl HostSession {
         };
         let audio = unsafe { &mut *self.audio.get() };
         if frames > audio.max_block || audio.channels == 0 || !audio.prepared {
+            return false;
+        }
+        if aux.is_some_and(|aux| (aux.input_channels as usize, aux.output_channels as usize) != Self::aux_widths(audio)) {
             return false;
         }
         if !args.transport.is_null() {
@@ -537,11 +540,8 @@ impl HostSession {
 
     /// Channels of all further inputs and of all further outputs, as the scratch holds them;
     /// `(usize::MAX, usize::MAX)` without a bus list, which no caller's counts match.
-    ///
-    /// # Safety
-    /// Reads fields only a layout or prepare call writes; not beside those.
-    unsafe fn aux_widths(&self) -> (usize, usize) {
-        let audio = unsafe { &*self.audio.get() };
+    /// Under the gate: a layout or prepare call writes these fields.
+    fn aux_widths(audio: &Audio) -> (usize, usize) {
         match audio.bus_list {
             Some(_) => (audio.sidechain.len(), audio.aux_out.len()),
             None => (usize::MAX, usize::MAX),

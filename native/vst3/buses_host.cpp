@@ -134,7 +134,7 @@ struct Plug {
     // One block. Each bus is its channels; an empty bus is one the host switched off
     // (no channels, no buffers). Output buffers start with old data (7), and every
     // output bus is flagged silent, which a written bus must clear.
-    Audio process(const std::vector<Audio>& in, std::vector<Audio>& out, Notes* notes = nullptr, ParameterChanges* params = nullptr) {
+    Audio process(const std::vector<Audio>& in, std::vector<Audio>& out, Notes* notes = nullptr, ParameterChanges* params = nullptr, tresult expected = kResultOk) {
         std::vector<std::vector<float*>> inPtrs(in.size()), outPtrs(out.size());
         std::vector<AudioBusBuffers> inputs(in.size()), outputs(out.size());
         std::vector<Audio> inCopy = in;
@@ -162,9 +162,9 @@ struct Plug {
         data.outputs = outputs.data();
         data.inputEvents = notes;
         data.inputParameterChanges = params;
-        CHECK(processor->process(data) == kResultOk);
+        CHECK(processor->process(data) == expected);
         for (size_t b = 0; b < out.size(); ++b)
-            if (!out[b].empty()) CHECK(outputs[b].silenceFlags == 0);
+            if (!out[b].empty()) CHECK((outputs[b].silenceFlags == 0) == (expected == kResultOk));
         return out.empty() ? Audio{} : out[0];
     }
 };
@@ -243,8 +243,13 @@ static void drumOuts(const char* path) {
     CHECK(queue && queue->addPoint(0, 1.0, index) == kResultOk);
     p.process({}, out, &both, &bypass);
     CHECK(all(out[1][0], 0.0f) && all(out[2][0], 0.0f));
+    // The main output switched off (no channels) with the further outputs on: the block is
+    // refused, and the further outputs are silent and flagged so, not the old data.
+    out = {Audio{}, bus(1), bus(1)};
+    p.process({}, out, &both, nullptr, kResultFalse);
+    CHECK(all(out[1][0], 0.0f) && all(out[2][0], 0.0f));
     p.stop();
-    std::puts("VST3 buses: a switched-off Kick is skipped and Snare keeps its place; unwritten buses come back silent; bypass silences the further outputs");
+    std::puts("VST3 buses: a switched-off Kick is skipped and Snare keeps its place; unwritten buses come back silent; bypass silences the further outputs; a refused block leaves them silent");
 }
 
 static void twoKeys(const char* path) {

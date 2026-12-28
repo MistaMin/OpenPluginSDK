@@ -1354,12 +1354,13 @@ public:
         AudioBusBuffers* hostSide = nullptr;
         if (inCh_ > 0 && data.numInputs >= 1 && data.inputs && data.inputs[0].numChannels > 0) {
             hostIn = &data.inputs[0];
-            if (hostIn->numChannels < static_cast<int32>(inCh_) || !hostIn->channelBuffers32) return kResultFalse;
+            if (hostIn->numChannels < static_cast<int32>(inCh_) || !hostIn->channelBuffers32) return refuseBlock(data);
         }
         if (outCh_ > 0) {
             if (data.numOutputs < 1 || !data.outputs) return kResultFalse;
             hostOut = &data.outputs[0];
-            if (hostOut->numChannels < static_cast<int32>(outCh_) || !hostOut->channelBuffers32) return kResultFalse;
+            // Also a main output the host switched off (0 channels) while further outputs are on.
+            if (hostOut->numChannels < static_cast<int32>(outCh_) || !hostOut->channelBuffers32) return refuseBlock(data);
         }
         const int32 sideBus = hasIn_ ? 1 : 0;
         if (sideCh_ > 0 && hasSide_ && data.numInputs > sideBus && data.inputs && data.inputs[sideBus].numChannels >= static_cast<int32>(sideCh_) &&
@@ -1506,7 +1507,7 @@ public:
                 aux.inputs = auxInPtr_.data();
                 aux.output_channels = static_cast<uint32_t>(auxOutPtr_.size());
                 aux.outputs = auxOutPtr_.data();
-                if (!op_shell_process_aux(engine, &args, &aux)) return kResultFalse;
+                if (!op_shell_process_aux(engine, &args, &aux)) return refuseBlock(data);
                 // Bypassed (or an ARA pass-through): the main output fades to the dry
                 // signal; the further outputs have no dry signal and are silent at once.
                 if (target != 0.0f)
@@ -1733,6 +1734,19 @@ private:
     static const TChar* nameOf(const AuxBus& bus, String128 name) {
         utf8_to_utf16(bus.info.name, strnlen(bus.info.name, sizeof(bus.info.name)), name, 128);
         return name;
+    }
+    // A block the shell does not render never leaves old data on a further output: every
+    // one the host gave is silent, and says so.
+    tresult refuseBlock(ProcessData& data) const {
+        for (size_t b = 0; b < auxOut_.size(); ++b) {
+            const int32 index = (hasOut_ ? 1 : 0) + static_cast<int32>(b);
+            AudioBusBuffers* bus = hostBus(data.outputs, data.numOutputs, index, auxOut_[b]);
+            if (!bus) continue;
+            for (int32 c = 0; c < bus->numChannels; ++c)
+                if (bus->channelBuffers32[c]) std::memset(bus->channelBuffers32[c], 0, static_cast<size_t>(data.numSamples) * sizeof(float));
+            bus->silenceFlags = bus->numChannels >= 64 ? ~0ull : (1ull << bus->numChannels) - 1;
+        }
+        return kResultFalse;
     }
     // Host bus `index` when the host gave it with every channel of `bus`; else nullptr.
     static AudioBusBuffers* hostBus(AudioBusBuffers* buses, int32 count, int32 index, const AuxBus& bus) {

@@ -571,8 +571,8 @@ impl BusInfo {
 /// are the list's and [`IoConfig::sidechain`] is not read.
 ///
 /// All further inputs together, and all further outputs together, may have at
-/// most [`MAX_AUDIO_CHANNELS`] channels; CLAP and LV2 refuse a longer list and
-/// the shell ABI lists only the buses that fit.
+/// most [`MAX_AUDIO_CHANNELS`] channels: [`BusList::new`] refuses a longer
+/// list, at compile time for a `static`.
 ///
 /// ```
 /// use openplugin_core::{BusInfo, BusList, SpeakerLayout};
@@ -592,7 +592,25 @@ pub struct BusList {
 impl BusList {
     /// Further inputs (sidechains, aux inputs) and further outputs, each in
     /// the order the host shows them after the main bus.
+    ///
+    /// # Panics
+    /// When one side has more than [`MAX_AUDIO_CHANNELS`] channels in total.
+    /// In a `static` or `const` that is a compile error, so no format ever
+    /// sees such a list.
+    ///
+    /// ```compile_fail
+    /// use openplugin_core::{BusInfo, BusList, SpeakerLayout};
+    /// // One mono and 32 stereo outputs: 65 channels.
+    /// static OUTS: [BusInfo; 33] = {
+    ///     let mut outs = [BusInfo::aux("s", SpeakerLayout::Stereo); 33];
+    ///     outs[0] = BusInfo::aux("m", SpeakerLayout::Mono);
+    ///     outs
+    /// };
+    /// static BUSES: BusList = BusList::new(&[], &OUTS);
+    /// ```
     pub const fn new(inputs: &'static [BusInfo], outputs: &'static [BusInfo]) -> Self {
+        assert!(total(inputs) <= MAX_AUDIO_CHANNELS, "BusList: the further inputs have more than 64 channels");
+        assert!(total(outputs) <= MAX_AUDIO_CHANNELS, "BusList: the further outputs have more than 64 channels");
         Self { inputs, outputs }
     }
 
@@ -608,19 +626,19 @@ impl BusList {
 
     /// Channels of all further inputs together.
     pub fn input_channels(&self) -> usize {
-        self.inputs.iter().map(BusInfo::channels).sum()
+        total(self.inputs)
     }
 
     /// Channels of all further outputs together.
     pub fn output_channels(&self) -> usize {
-        self.outputs.iter().map(BusInfo::channels).sum()
+        total(self.outputs)
     }
 
     /// Scratch for [`AuxIo::run`]: one buffer of `max_block` samples per
-    /// channel, inputs then outputs, each cut at [`MAX_AUDIO_CHANNELS`].
+    /// channel, inputs then outputs.
     /// Allocates: not for the audio thread.
     pub fn scratch(&self, max_block: usize) -> (Vec<Vec<f32>>, Vec<Vec<f32>>) {
-        let make = |channels: usize| vec![vec![0.0; max_block]; channels.min(MAX_AUDIO_CHANNELS)];
+        let make = |channels: usize| vec![vec![0.0; max_block]; channels];
         (make(self.input_channels()), make(self.output_channels()))
     }
 }
@@ -669,6 +687,16 @@ impl<'a, 'b> AuxIo<'a, 'b> {
         let (start, len) = span(self.list.outputs, bus);
         self.outputs.get_mut(start..start + len).unwrap_or(&mut [])
     }
+}
+
+/// Channels of all `buses` together.
+const fn total(buses: &[BusInfo]) -> usize {
+    let (mut sum, mut i) = (0, 0);
+    while i < buses.len() {
+        sum += buses[i].channels();
+        i += 1;
+    }
+    sum
 }
 
 /// First channel and width of bus `bus` in the flat channel list.
