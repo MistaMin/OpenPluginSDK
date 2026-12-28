@@ -83,7 +83,7 @@ The shell resamples such a source once, whole, on the ARA model thread, and the 
 - **While it is made** everything else goes on playing: the renderers are held off only for the moment a copy is put in or taken out. A source whose samples the host is still reading or changing is silent until its copy is in; a renderer never hears half of one, nor the old samples.
 - **Memory.** One more 32-bit float copy per source and playback rate, `rate / source.sample_rate` times the source's own, only for sources a renderer plays at another rate. A copy stays until the next of the calls above after its last renderer has gone or was activated at another rate: nothing frees it at that moment, and an instance that is only switched off keeps its copies. Without memory for it the source is silent.
 - **Time.** In a release build on an M1 Max, 10 seconds of mono from 44.1 to 48 kHz take 60 ms: about 7 seconds for 10 minutes of stereo, during which the host waits in its call. Going down costs `source.sample_rate / rate` times that.
-- **Limits.** `source.sample_rate / rate` from 1/64 to 16 (the kernel's range); outside it, and with a CLAP entry or ARA library from before ABI 15, the source is silent, as before.
+- **Limits.** `source.sample_rate / rate` from 1/64 to 16 (the kernel's range) and at most 2^40 samples; outside that, and with a CLAP entry or ARA library from before ABI 15, the source is silent, as before.
 
 ## What is called when
 

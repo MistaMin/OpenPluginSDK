@@ -104,11 +104,18 @@ pub use openplugin_host::ara;
 /// How many samples [`ara_resample`] makes of `frames` samples at `from` Hz
 /// for playback at `to` Hz: every `i` with `i * from / to < frames`, which is
 /// `ceil(frames * to / from)` but for rounding, or 0 when it refuses
-/// (a rate that is not finite and positive, or `from / to` outside
-/// [`openplugin_dsp::resample::MIN_RATIO`]..=[`openplugin_dsp::resample::MAX_RATIO`]).
+/// (a rate that is not finite and positive, `from / to` outside
+/// [`openplugin_dsp::resample::MIN_RATIO`]..=[`openplugin_dsp::resample::MAX_RATIO`],
+/// or more than 2^40 samples, a bound far above any source that fits in
+/// memory, below which the count is exact in an `f64`).
 pub fn ara_resampled_len(frames: u64, from: f64, to: f64) -> u64 {
+    // At most 64 times as many come out: 2^46, where one more is still another f64.
+    const MAX_FRAMES: u64 = 1 << 40;
     let ratio = from / to;
-    if !(from.is_finite() && to.is_finite() && from > 0.0 && to > 0.0) || !(openplugin_dsp::resample::MIN_RATIO..=openplugin_dsp::resample::MAX_RATIO).contains(&ratio) {
+    if frames > MAX_FRAMES
+        || !(from.is_finite() && to.is_finite() && from > 0.0 && to > 0.0)
+        || !(openplugin_dsp::resample::MIN_RATIO..=openplugin_dsp::resample::MAX_RATIO).contains(&ratio)
+    {
         return 0;
     }
     let mut len = (frames as f64 / ratio).ceil();

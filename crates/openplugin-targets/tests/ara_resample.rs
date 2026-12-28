@@ -122,3 +122,19 @@ fn the_length_is_what_the_kernel_writes() {
         }
     }
 }
+
+/// Above 2^40 samples the count would not be exact in an `f64` (and from 2^51 on
+/// the correction would never end): refused, at once.
+#[test]
+fn refuses_a_length_no_memory_holds() {
+    const BOUND: u64 = 1 << 40;
+    assert_eq!(ara_resampled_len(BOUND, 48_000.0, 48_000.0), BOUND);
+    assert_eq!(ara_resampled_len(BOUND, 1.0, 64.0), BOUND * 64);
+    assert_eq!(ara_resampled_len(BOUND, 44_100.0, 48_000.0), 1_196_747_349_961);
+    for frames in [BOUND + 1, 1 << 48, 2_251_799_813_701_086, u64::MAX] {
+        for (from, to) in [(44_100.0, 48_000.0), (48_000.0, 44_100.0), (1.0, 64.0), (16.0, 1.0)] {
+            assert_eq!(ara_resampled_len(frames, from, to), 0, "{frames} {from} {to}");
+            assert_eq!(unsafe { ara_resample_raw(std::ptr::null(), frames, from, to, std::ptr::null_mut(), 0) }, 0);
+        }
+    }
+}

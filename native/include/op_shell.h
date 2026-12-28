@@ -601,7 +601,8 @@ uint32_t op_shell_prepare(void* instance);
 // `from_rate`, resampled for playback at `to_rate` (docs/ARA.md): out[i] is the source at
 // position i * from_rate / to_rate, no delay. Returns the samples written, at most `capacity`;
 // with a NULL `out` the length of the whole result, ceil(frames * to_rate / from_rate). 0 for a
-// NULL input, a rate that is not finite and positive, or from_rate / to_rate outside 1/64..16.
+// NULL input, a rate that is not finite and positive, from_rate / to_rate outside 1/64..16, or
+// more than 2^40 frames.
 // Allocates on its first call: the ARA model thread, never the audio thread.
 uint64_t op_shell_ara_resample(const float* input, uint64_t frames, double from_rate, double to_rate, float* out, uint64_t capacity);
 // ---- end of ABI 15 ----------------------------------------------------------
