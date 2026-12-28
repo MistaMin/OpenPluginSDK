@@ -104,7 +104,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | Iterating the `MidiBuffer` by sample position | `note_on(offset, note, velocity)`, `note_off(offset, note)`, `midi(offset, [u8; 3])` | The entries split the block at each event, so there is nothing to iterate. A note-on with velocity 0 arrives as a note-on |
 | Adding events to the `MidiBuffer` | `pull_midi() -> Option<(u32, [u8; 3])>` | The entry drains it after each block |
 | `Synthesiser`, `MPESynthesiser` | `openplugin::dsp::voice_alloc`, `Plugin::mpe_input` | See [EXPRESSION.md](../EXPRESSION.md) |
-| SysEx messages | Not available | See the list at the end |
+| SysEx messages | `midi_long(offset, &[u8])` in, `pull_midi_long()` out | A whole SysEx, `F0` to `F7`, of at most 8192 bytes; a longer one is dropped whole ([FORMATS.md](../FORMATS.md#long-midi)) |
 | `MidiFile::readFrom`, `writeTo` | `openplugin_core::midi_file::{read, write}` | Ticks stay as in the file, notes are not paired, format 2 is refused |
 
 ### Threading
@@ -416,5 +416,4 @@ Keep the captured blobs in the port's repository and load each one in a test, co
 
 - **64-bit audio buffers.** `process` is `f32`.
 - **More than one output bus, or more than one sidechain.** An `IoConfig` is one main input, one main output and one optional sidechain.
-- **SysEx.** MIDI reaches the plugin as messages of up to three bytes.
 - **OpenGL and web view editors.** The editor contract is a frame of pixels.

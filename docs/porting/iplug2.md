@@ -92,7 +92,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `SendMidiMsg` | `pull_midi() -> Option<(u32, [u8; 3])>` | The entry drains it after each block |
 | `PLUG_DOES_MPE` | `mpe_input() -> Option<MpeZones>` | See [EXPRESSION.md](../EXPRESSION.md) |
 | `MidiSynth`, `VoiceAllocator` | `openplugin::dsp::voice_alloc` | |
-| `ProcessSysEx`, `SendSysEx` | Not available | See the list at the end |
+| `ProcessSysEx`, `SendSysEx` | `midi_long(offset, &[u8])` in, `pull_midi_long()` out | A whole SysEx, `F0` to `F7`, of at most 8192 bytes; a longer one is dropped whole ([FORMATS.md](../FORMATS.md#long-midi)) |
 
 ### Threading
 
@@ -429,7 +429,6 @@ The differences that matter in a port:
 - **Power-curve and custom parameter shapes.** `Taper` is linear or logarithmic. A parameter shaped with `ShapePowCurve` keeps its range and plain values, but a host knob travels differently from the old plugin's.
 - **Custom display text.** A parameter prints by its `Unit` and its choice names. A `SetDisplayFunc` that prints something else (note names, a ratio table) has no equivalent.
 - **More than one output bus, or more than one sidechain.** An `IoConfig` is one main input, one main output and one optional sidechain.
-- **SysEx.** MIDI reaches the plugin as messages of up to three bytes.
 - **64-bit audio buffers.** `process` is `f32`.
 - **Web view editors.** The editor contract is a frame of pixels.
 - **Keeping the old plugin's saved state outside CLAP.** The identity itself carries over: the VST3 class ids, the Audio Unit codes and the parameter ids are pinned in the plugin (see [Identity pinning](../PORTING.md#identity-pinning); `openplugin-port scan` writes them). The VST3, Audio Unit and AAX shells still accept only state they wrote themselves, so a chunk saved by the old plugin reaches `load_state` only through CLAP; that part is open.

@@ -40,6 +40,7 @@ if slot.poll() {
 - **`DenormalGuard` scope:** Format entries already hold a `DenormalGuard` around audio callbacks (unless `Plugin::flush_denormals` opts out). It is `!Send` and restores the previous FP register on drop (including during unwind).
 - **`note_on_ref` vs `note_on_channel`:** Bridges call `Plugin::note_on_ref` / `note_off_ref`. By default, `note_on_ref` delegates to `note_on_channel` (clamped channel `0..=15`) which delegates to `note_on`; `note_off_ref` delegates directly to `note_off` (ignoring release velocity; wildcard key `-1` becomes `255`).
 - **`MpeReceiver` running status & velocity 0:** `MpeReceiver::receive` expects a complete `[u8; 3]` message and silently drops bytes with status `< 0x80` (no running status—parse raw byte streams with `midi::Parser` first). On zone channels, note-on velocity `0` becomes `MpeEvent::NoteOff { velocity: 64 }`; on non-zone channels (and in `midi::Parser`), it stays `NoteOn` with `velocity: 0`.
+- **Long MIDI (`midi_long`, `pull_midi_long`):** a whole SysEx (`F0`, data bytes below `0x80`, `F7`) of at most `midi::LONG_MAX` = 8192 bytes, both ends counted; a longer or malformed one is dropped whole, never cut. Every SysEx goes this way, also one of two or three bytes, and `midi::deliver` sends none to `midi`. The slice `midi_long` gets is only valid during the call. `pull_midi_long` returns bytes the plugin already holds; `midi::LongQueue` keeps them without allocating after `new`. See [../FORMATS.md](../FORMATS.md#long-midi).
 - **ARA 2 (`ara`):** `Plugin::set_ara` receives the host's document link for random-access audio sources, playback regions, and archive data; see [../ARA.md](../ARA.md).
 - **MIDI files (`midi_file`):** `read` and `write` handle format 0 and 1 files off the audio thread and keep the file's own format, division, and absolute ticks; they allocate, so never call them from `process`. After the declared number of tracks, fewer than 8 trailing bytes are ignored; 8 or more are read as another chunk. Format 2, truncated files, a header track count that does not match the tracks present, tracks without End of Track, and other malformed input are refused; writing refuses a tick step over `0x0FFFFFFF`, format 0 with more than one track, and events the format cannot hold. Tempo and time signature with their specification lengths of 3 and 4 bytes get their own variants; a wrong-length tempo or time signature, and every other meta event including key signature, is kept as `EventKind::Meta` with its type and bytes, never dropped.
 
@@ -105,11 +106,12 @@ MIDI 1.0 byte parser
 
 - `U7` (struct) — 7-bit data value
 - `Channel` (struct) — Channel index 0..15
+- `LongQueue` (struct) — Long messages with their block offsets, in a buffer made once: `push`, `get` and `clear` never…
 - `Message` (enum) — One decoded message
 - `MidiError` (enum) — Why `Parser::pull` rejected a buffer
 - `Parser` (struct) — Running-status cursor
-- Functions: `deliver`
-- Constants: `PITCH_BEND_CENTER`
+- Functions: `is_long`, `deliver`
+- Constants: `PITCH_BEND_CENTER`, `LONG_MAX`, `LONG_QUEUE_BYTES`, `LONG_QUEUE_MESSAGES`
 
 ### `midi_file`
 Standard MIDI Files (SMF formats 0 and 1), read and written off the audio thread

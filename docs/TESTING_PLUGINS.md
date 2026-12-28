@@ -47,7 +47,7 @@ rest runs.
 - `reset` in the middle of a tail; state round-trips; every layout in `supported_layouts` (with a
   sidechain where the layout has one, through `process_buses`; `process` and `process_buses` alternate
   otherwise); offline on and off; transport changes, including malformed ones; notes, MIDI and
-  `all_notes_off` when `note_ports().input` is set, and `pull_midi` when it has an output.
+  `all_notes_off` when `note_ports().input` is set, and `pull_midi` and `pull_midi_long` when it has an output.
 
 ### The checks
 

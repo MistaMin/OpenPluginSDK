@@ -31,6 +31,26 @@ OpenPluginSDK's target crates line up with the five formats:
 
 Picking a preset never takes the plugin gate on the audio thread and never locks or allocates there. In the shell library `op_shell_apply_preset` writes the parameter plane inside a versioned window (`plane_epoch`) serialised with other preset writers (`preset_lock`); `HostSession`'s audio pull copies a consistent snapshot and only applies it when no preset write overlapped, so audio pulls either the preset before it or the whole preset, never half of one. VST3 caches each preset's clamped normalized values once per loaded library (`load_shell_presets`: one function-local `static` table computed over one scratch engine and shared by every processor and controller, with the ABI 14 version check outside the static); Audio Unit applies presets through `op_shell_apply_preset` and reads values back; see [SHELL.md](SHELL.md#factory-presets-abi-14).
 
+## Long MIDI
+
+`Plugin::midi_long(offset, &[u8])` receives a whole SysEx and `Plugin::pull_midi_long() -> Option<(u32, &[u8])>` sends one. Both default to doing nothing, and `midi` and `pull_midi` are unchanged, so a plugin that implements only the three-byte calls gets what it got before.
+
+- **A long message** is `F0`, data bytes below `0x80`, `F7`. Every SysEx goes this way, also one of two or three bytes; `midi` never gets one. Nothing else is long in MIDI 1.0. MIDI 2.0 is not carried.
+- **The cap** is `midi::LONG_MAX`, 8192 bytes with `F0` and `F7` counted. A message of 8192 bytes passes; a longer one, or one that is not a whole SysEx, is refused whole in both directions and never cut. The next message is not affected.
+- **One block** carries at most 16384 bytes in at most 64 long messages in each direction (`midi::LONG_QUEUE_BYTES`, `LONG_QUEUE_MESSAGES`). What does not fit is dropped whole; notes and three-byte MIDI are not affected. The storage is made with the instance: nothing is allocated on the audio thread.
+- **In**, a message arrives at its sample offset, in the host's order among the events of that offset, also for a plugin that asked for MPE. The bytes are only valid during the call.
+- **Out**, the bytes the plugin returns are copied before the plugin is called again. A plugin can keep its output in a `midi::LongQueue`, which does not allocate after `new`. At one offset the host gets the three-byte messages first.
+
+| Format | In | Out |
+|---|---|---|
+| CLAP | `CLAP_EVENT_MIDI_SYSEX`, copied when the block starts. With the 256-entry event schedule full, a long message is dropped | `CLAP_EVENT_MIDI_SYSEX`; the bytes stay valid until the next block |
+| LV2 | a `midi:MidiEvent` that starts with `F0` | a `midi:MidiEvent` in `events_out`; one that does not fit the port is dropped. Both atom ports ask for 32768 bytes (`rsz:minimumSize`) |
+| VST3 | `kDataEvent` with `kMidiSysEx` | the same; the bytes stay valid until the next `process`, and one `process` call sends at most 16384 bytes |
+| Audio Unit | `MusicDeviceSysEx` with one whole message (`aumu`, `aumf`). The call has no sample offset: the message arrives at sample 0 of the next render, in its place among the other events. A message in pieces is refused with an error | a `MIDIPacket` to `kAudioUnitProperty_MIDIOutputCallback`, in a packet list after the one with the three-byte messages |
+| AAX | packets of up to four bytes, joined, also over two buffers; delivered at the offset of the packet that ends it. A real-time byte in between is passed on; another status byte, or a reset, drops the message in flight | packets of four bytes with one timestamp. Pro Tools decides what it passes on from a plug-in |
+
+The shells need a library of shell ABI 15 ([SHELL.md](SHELL.md#long-midi-abi-15)); with an older one VST3 and Audio Unit pass no SysEx. Proofs: `crates/openplugin-targets/tests/midi_long.rs` (CLAP and LV2), `crates/openplugin-host/tests/shell_midi_long.rs` (the shell library), and the SysEx parts of `vst3_events_proof`, `au_events_proof` and `aax_events_proof` (each shell over a stand-in library).
+
 ## Telling the host about changes
 
 A plugin's latency or parameter info (names, units, value text) can change at run time. The plugin keeps the `HostNotifier` it is given (`Plugin::set_host_notifier`, once, on the main thread) and calls `latency_changed` or `param_info_changed` from any thread, `process` included (one atomic `fetch_or`, no allocation, no lock). Every entry also compares `Plugin::latency` after each block, so a latency that moves inside `process` reaches the host without a call. Each change is told once, on the thread the format asks for:
@@ -177,13 +197,13 @@ Port order, computed from the plugin by `lv2::PortMap::of` so the instance, the 
 | from `first_param` | one control input per parameter (4 for an effect, 2 for an instrument) |
 | next | `freewheel`, `lv2:designation lv2:freeWheeling`; above 0.5 calls `Plugin::set_offline(true)` |
 | next, if `note_ports().input` | `events_in`, `atom:Sequence` supporting `midi:MidiEvent` and `time:Position` |
-| next, if `note_ports().output` | `events_out`, `atom:Sequence` with `midi:MidiEvent` from `Plugin::pull_midi` |
+| next, if `note_ports().output` | `events_out`, `atom:Sequence` with `midi:MidiEvent` from `Plugin::pull_midi` and `pull_midi_long` |
 | next | one `lv2:isSideChain` audio input per sidechain channel of the chosen layout (`lv2::layout_of`) |
 | last | `latency`, a control output with `lv2:designation lv2:latency` and `lv2:reportsLatency` (`PortMap::latency`), written with `Plugin::latency` after every `run` |
 
 The three atom/sidechain kinds, `freewheel` and `latency` are `lv2:connectionOptional`. A plugin with atom ports lists `urid:map` as a required feature; if a host passes none anyway, atoms are ignored and audio still runs.
 
-- **Notes.** Events are delivered at their frame offsets by rendering in segments, as CLAP does: note-on through `note_on_channel`, note-off through `note_off`, every other message through `midi::deliver`. Events must be ordered by time; one that goes back in time is delivered at the current position, one outside the block is dropped.
+- **Notes.** Events are delivered at their frame offsets by rendering in segments, as CLAP does: note-on through `note_on_channel`, note-off through `note_off`, a SysEx through `midi_long` ([Long MIDI](#long-midi)), every other message through `midi::deliver`. Events must be ordered by time; one that goes back in time is delivered at the current position, one outside the block is dropped.
 - **Transport.** A `time:Position` object (Object or Blank) maps to `Transport`: `speed` to `playing`, `beatsPerMinute` to `tempo`, `beatsPerBar` and `beatUnit` to `numerator` and `denominator`, `bar` to `bar_number`, `barBeat` to `quarter_notes` (converted from the signature's beat unit), `frame` to `sample_pos` and `seconds`. Hosts send a position only when it changes, so between positions the SDK advances `sample_pos`, `seconds` and `quarter_notes` itself while `playing`. A plugin that returns `note_ports().input == false` has no atom port and gets no transport.
 - **MIDI out.** `pull_midi` is drained after every block into the host's sequence, without allocating, up to the capacity the host gave in the atom's `size`. What does not fit is dropped; the plugin's queue is always emptied.
 - **Layout.** The LV2 entry is stereo. It runs the first supported layout with a stereo output and a stereo or absent input, preferring one with a sidechain.

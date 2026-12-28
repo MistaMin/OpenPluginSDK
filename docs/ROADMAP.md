@@ -33,7 +33,7 @@ CLAP stays. JUCE does not ship it. Nothing in this plan removes a format the SDK
 |---|---|
 | Formats | CLAP, LV2, VST3, Audio Unit, AAX. Standalone opens the editor and does not run audio. |
 | Parameters and state | `ParamInfo`, groups, tapers, OPST/OPCH, identity pins, foreign-state readers. Factory presets work in `openplugin-host`, the plugin's own editor, CLAP (`preset-load` and discovery), VST3 (program list), Audio Unit (`FactoryPresets`) and LV2 (`manifest.ttl`). AAX SDK 2.8.1 has no call to publish a factory preset list. |
-| MIDI | MIDI 1.0 messages of three bytes, MPE, per-note expression. SysEx is parsed in `openplugin-core` and dropped before the plugin. LV2 skips `Message::SysEx`. |
+| MIDI | MIDI 1.0 messages of three bytes, MPE, per-note expression, and SysEx of up to 8192 bytes in and out on all five formats ([FORMATS.md](FORMATS.md#long-midi)). No MIDI 2.0. |
 | Buses | One main bus and one optional sidechain. Layouts run from mono through 9.1.6, ambisonics through 7th order, and discrete channels. |
 | 64-bit audio | `Plugin::process_f64` exists. The default converts to `f32` in place. The VST3 shell returns failure for `kSample64`. CLAP, LV2, the Audio Unit, and AAX never call the `f64` path. |
 | Transport | Tempo, time signature, play, record, samples, seconds, quarter notes, bar. No loop range and no timecode frame rate. |
@@ -69,9 +69,9 @@ LV2 is included. Where a format cannot express an extra bus, the shell refuses t
 
 ## 1.4 MIDI longer than three bytes
 
-`midi` and `pull_midi` carry `[u8; 3]`. SysEx, universal system exclusive, and any other long message never reach the plugin. MIDI 2.0 and MIDI-CI are not this milestone.
+`midi` and `pull_midi` carry `[u8; 3]`. Before task 1, SysEx, universal system exclusive, and any other long message never reached the plugin. MIDI 2.0 and MIDI-CI are not this milestone.
 
-1. **Long MIDI in and out.** Add `midi_long` and `pull_midi_long` with defaults that do nothing, and keep the three-byte calls. The core parser already understands SysEx; the format entries stop dropping it. A message that does not fit the documented cap is refused, and the cap is written down. Owns `crates/openplugin-core` MIDI, `crates/openplugin-targets` (`lv2.rs` is the entry that skips SysEx today), `native/vst3`, `native/au`, `native/aax`. Proof: a SysEx of more than three bytes round-trips on CLAP, LV2, and VST3, is delivered at its sample offset, and a plugin that implements only `midi()` still receives note-ons. Audio Unit and AAX are in the proof where those formats carry SysEx.
+1. **Long MIDI in and out.** Add `midi_long` and `pull_midi_long` with defaults that do nothing, and keep the three-byte calls. The core parser already understands SysEx; the format entries stop dropping it. A message that does not fit the documented cap is refused, and the cap is written down. Owns `crates/openplugin-core` MIDI, `crates/openplugin-targets` (`lv2.rs` is the entry that skips SysEx today), `native/vst3`, `native/au`, `native/aax`. Proof: a SysEx of more than three bytes round-trips on CLAP, LV2, and VST3, is delivered at its sample offset, and a plugin that implements only `midi()` still receives note-ons. Audio Unit and AAX are in the proof where those formats carry SysEx. **Done:** [FORMATS.md](FORMATS.md#long-midi) has the cap, the rules and the proofs.
 
 2. **Standard MIDI files.** Read and write type 0 and type 1 files off the audio thread, with their tempo and time-signature events. A truncated file is rejected. Owns `crates/openplugin-core` MIDI. Proof: a known type 0 and a known type 1 file decode to the events that were written, a SysEx included, and writing them again gives the same events.
 

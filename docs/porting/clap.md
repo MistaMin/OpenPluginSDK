@@ -102,7 +102,8 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `CLAP_EVENT_NOTE_EXPRESSION` | `note_expressions()`, `note_expression(offset, note, expression, value)` | |
 | `CLAP_NOTE_DIALECT_MIDI_MPE` | `mpe_input() -> Option<MpeZones>` | |
 | Events pushed to `out_events` | `pull_midi() -> Option<(u32, [u8; 3])>` | The entry drains it after each block |
-| `CLAP_EVENT_MIDI_SYSEX`, `CLAP_EVENT_MIDI2` | Not available | See the list at the end |
+| `CLAP_EVENT_MIDI_SYSEX` | `midi_long(offset, &[u8])` in, `pull_midi_long()` out | A whole SysEx, `F0` to `F7`, of at most 8192 bytes; a longer one is dropped whole ([FORMATS.md](../FORMATS.md#long-midi)) |
+| `CLAP_EVENT_MIDI2` | Not available | See the list at the end |
 
 ### Threading
 
@@ -343,6 +344,6 @@ When `preset_count() > 0`, the CLAP entry publishes `clap.preset-load/2` (plus d
 - **`mark_dirty`.** A change to state that is not a parameter cannot be reported to the host.
 - **64-bit audio buffers** (`data64`).
 - **More than one output port, or more than one sidechain.** An `IoConfig` is one main input, one main output and one optional sidechain.
-- **SysEx and MIDI 2.** MIDI reaches the plugin as messages of up to three bytes.
+- **MIDI 2.** MIDI reaches the plugin as MIDI 1.0: messages of up to three bytes, and SysEx through `midi_long`.
 - **The host's thread pool** (`clap_plugin_thread_pool`).
 - **Other extensions** such as `remote-controls`, `param-indication`, `state-context` and `voice-info`.
