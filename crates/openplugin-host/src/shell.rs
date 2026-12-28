@@ -16,11 +16,11 @@ use openplugin_core::{
 use crate::{HostSession, Plugin};
 
 /// Version of the whole `op_shell_*` ABI. Additions raise it; see docs/SHELL.md.
-pub const ABI: u32 = 14;
+pub const ABI: u32 = 15;
 pub use crate::block::{
-    OpEvent, OpMidiEvent, OpProcess, OpTransport, EVENT_MIDI, EVENT_NOTE_OFF, EVENT_NOTE_ON, EVENT_NOTE_EXPRESSION, EVENT_NOTE_OFF_ID, EVENT_NOTE_ON_ID, NOTE_ANY,
-    EVENT_PARAM_NORMALIZED, EVENT_PARAM_PLAIN, MAX_EVENTS, MAX_MIDI_OUT, TRANSPORT_HAS_BEATS, TRANSPORT_HAS_SECONDS, TRANSPORT_HAS_SIGNATURE, TRANSPORT_HAS_TEMPO,
-    TRANSPORT_PLAYING, TRANSPORT_RECORDING,
+    OpEvent, OpMidiEvent, OpProcess, OpProcess64, OpTransport, EVENT_MIDI, EVENT_NOTE_OFF, EVENT_NOTE_ON, EVENT_NOTE_EXPRESSION, EVENT_NOTE_OFF_ID, EVENT_NOTE_ON_ID,
+    NOTE_ANY, EVENT_PARAM_NORMALIZED, EVENT_PARAM_PLAIN, MAX_EVENTS, MAX_MIDI_OUT, TRANSPORT_HAS_BEATS, TRANSPORT_HAS_SECONDS, TRANSPORT_HAS_SIGNATURE,
+    TRANSPORT_HAS_TEMPO, TRANSPORT_PLAYING, TRANSPORT_RECORDING,
 };
 
 /// [`track_info_from_abi`] flags: the track is a return, a bus, the master.
@@ -636,6 +636,35 @@ pub unsafe fn process_events(ptr: *mut ShellInstance, args: *const OpProcess) ->
     let ran = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe { (*ptr).ffi.process_block(&*args) }));
     if ran.is_err() {
         unsafe { silence_outputs(&*args) };
+    }
+    u32::from(matches!(ran, Ok(true)))
+}
+
+/// 1 when the plugin processes 64-bit samples itself (`Plugin::supports_f64`), else 0 (ABI 15).
+/// A shell offers its host 64-bit buffers only then.
+pub fn supports_f64<P: Plugin + Default>() -> u32 {
+    u32::from(P::default().supports_f64())
+}
+
+/// [`process_events`] on 64-bit samples (ABI 15).
+///
+/// # Safety
+/// `ptr` is null or a live [`ShellInstance`]; `args` is null or a valid [`OpProcess64`].
+pub unsafe fn process_events_f64(ptr: *mut ShellInstance, args: *const OpProcess64) -> u32 {
+    if ptr.is_null() || args.is_null() {
+        return 0;
+    }
+    let ran = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe { (*ptr).ffi.process_block_f64(&*args) }));
+    if ran.is_err() {
+        let args = unsafe { &*args };
+        if !args.outputs.is_null() && args.output_channels as usize <= 64 {
+            for channel in 0..args.output_channels as usize {
+                let dst = unsafe { *args.outputs.add(channel) };
+                if !dst.is_null() {
+                    unsafe { std::ptr::write_bytes(dst, 0, args.frames as usize) };
+                }
+            }
+        }
     }
     u32::from(matches!(ran, Ok(true)))
 }

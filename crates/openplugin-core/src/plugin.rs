@@ -156,7 +156,8 @@ pub trait Plugin: Send + 'static {
     /// calls [`Self::process`] or [`Self::process_buses`], and converts the
     /// result back, so an existing plug-in works unchanged. A plug-in that
     /// overrides [`Self::process_f64`] returns true so a caller knows the
-    /// f64 block reaches it without conversion.
+    /// f64 block reaches it without conversion. The VST3, Audio Unit and
+    /// CLAP entries offer their host 64-bit buffers only when this is true.
     fn supports_f64(&self) -> bool {
         false
     }

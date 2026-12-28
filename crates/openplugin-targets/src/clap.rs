@@ -264,6 +264,11 @@ struct Instance {
     mpe: Option<MpeReceiver>,
     buffers: Vec<Vec<f32>>,
     sidechain: Vec<Vec<f32>>,
+    /// [`Plugin::supports_f64`], read once at creation: the ports then carry the 64-bit flag
+    /// and `activate` makes the two scratch buses below, which a `data64` block uses.
+    wide: bool,
+    buffers64: Vec<Vec<f64>>,
+    sidechain64: Vec<Vec<f64>>,
     sample_rate: f32,
     max_block: usize,
     host: *const clap_host,
@@ -756,6 +761,9 @@ fn process_span(instance: &mut Instance, input: &clap_audio_buffer, sidechain: O
     if n == 0 || instance.buffers.is_empty() || instance.buffers[0].len() < n {
         return;
     }
+    if output.data32.is_null() {
+        return process_span_f64(instance, input, sidechain, output, start, n);
+    }
     copy_bus(&mut instance.buffers, input, start, n);
     if let Some(side) = sidechain {
         if !instance.sidechain.is_empty() && instance.sidechain[0].len() >= n {
@@ -781,6 +789,67 @@ fn process_span(instance: &mut Instance, input: &clap_audio_buffer, sidechain: O
         }
         let out = unsafe { std::slice::from_raw_parts_mut(dst.add(start), n) };
         out.copy_from_slice(&buffer[..n]);
+    }
+}
+
+/// A bus of a 64-bit block into the scratch: `data64`, or `data32` widened for a host that mixes
+/// the two. Missing channels are silent; a sample that is not finite reads as 0.
+fn copy_bus_f64(buffers: &mut [Vec<f64>], input: &clap_audio_buffer, start: usize, frames: usize) {
+    let host_channels = input.channel_count as usize;
+    for (channel, dst_buf) in buffers.iter_mut().enumerate() {
+        let dst = &mut dst_buf[..frames];
+        dst.fill(0.0);
+        if channel >= host_channels {
+            continue;
+        }
+        if !input.data64.is_null() {
+            let src = unsafe { *input.data64.add(channel) };
+            if !src.is_null() {
+                let samples = unsafe { std::slice::from_raw_parts(src.add(start), frames) };
+                for (out, sample) in dst.iter_mut().zip(samples) {
+                    *out = if sample.is_finite() { *sample } else { 0.0 };
+                }
+            }
+        } else if !input.data32.is_null() {
+            let src = unsafe { *input.data32.add(channel) };
+            if !src.is_null() {
+                let samples = unsafe { std::slice::from_raw_parts(src.add(start), frames) };
+                for (out, sample) in dst.iter_mut().zip(samples) {
+                    *out = if sample.is_finite() { f64::from(*sample) } else { 0.0 };
+                }
+            }
+        }
+    }
+}
+
+/// [`process_span`] for a block whose output is `data64`: the samples go to
+/// [`Plugin::process_buses_f64`] and back without passing through `f32`.
+fn process_span_f64(instance: &mut Instance, input: &clap_audio_buffer, sidechain: Option<&clap_audio_buffer>, output: &mut clap_audio_buffer, start: usize, n: usize) {
+    if output.data64.is_null() || instance.buffers64.is_empty() || instance.buffers64[0].len() < n {
+        return;
+    }
+    copy_bus_f64(&mut instance.buffers64, input, start, n);
+    match sidechain {
+        Some(side) => copy_bus_f64(&mut instance.sidechain64, side, start, n),
+        None => instance.sidechain64.iter_mut().for_each(|channel| channel[..n].fill(0.0)),
+    }
+    let Instance { inner, buffers64, sidechain64, .. } = instance;
+    let mut main: [&mut [f64]; MAX_AUDIO_CHANNELS] = std::array::from_fn(|_| Default::default());
+    let channels = buffers64.len().min(MAX_AUDIO_CHANNELS);
+    for (slot, buffer) in main.iter_mut().zip(buffers64.iter_mut()) {
+        *slot = &mut buffer[..n];
+    }
+    let mut side: [&[f64]; MAX_AUDIO_CHANNELS] = [&[]; MAX_AUDIO_CHANNELS];
+    let side_len = sidechain64.len().min(MAX_AUDIO_CHANNELS);
+    for (slot, buffer) in side.iter_mut().zip(sidechain64.iter()) {
+        *slot = &buffer[..n];
+    }
+    inner.process_buses_f64(&mut main[..channels], (side_len > 0).then_some(&side[..side_len]), n);
+    for (channel, buffer) in buffers64.iter().enumerate().take(output.channel_count as usize) {
+        let dst = unsafe { *output.data64.add(channel) };
+        if !dst.is_null() {
+            unsafe { std::slice::from_raw_parts_mut(dst.add(start), n) }.copy_from_slice(&buffer[..n]);
+        }
     }
 }
 
@@ -887,6 +956,10 @@ unsafe extern "C" fn plugin_activate(plugin: *const clap_plugin, sample_rate: f6
             instance.max_block = max_block;
             instance.buffers = vec![vec![0.0; max_block]; main];
             instance.sidechain = vec![vec![0.0; max_block]; side];
+            if instance.wide {
+                instance.buffers64 = vec![vec![0.0; max_block]; main];
+                instance.sidechain64 = vec![vec![0.0; max_block]; side];
+            }
             // Stays `None` when `prepare_layout` panics.
             instance.prepared = None;
             instance.inner.prepare_layout(rate, max_block, layout);
@@ -1048,15 +1121,34 @@ unsafe fn skipped_block(raw: *mut Instance, process: &clap_process) -> i32 {
         return PROCESS_CONTINUE;
     }
     let output = unsafe { &*process.audio_outputs };
-    if output.data32.is_null() {
-        return PROCESS_ERROR;
-    }
     let frames = process.frames_count as usize;
     let input = if process.audio_inputs_count == 0 || process.audio_inputs.is_null() {
         None
     } else {
         Some(unsafe { &*process.audio_inputs })
     };
+    if output.data32.is_null() {
+        if output.data64.is_null() {
+            return PROCESS_ERROR;
+        }
+        // A 64-bit block: the same dry copy on doubles (an input in `data32` only reads as silence).
+        for channel in 0..output.channel_count as usize {
+            let dst = unsafe { *output.data64.add(channel) };
+            if dst.is_null() {
+                continue;
+            }
+            let src = match input {
+                Some(input) if channel < input.channel_count as usize && !input.data64.is_null() => unsafe { *input.data64.add(channel) },
+                _ => std::ptr::null_mut(),
+            };
+            if src.is_null() {
+                unsafe { std::ptr::write_bytes(dst, 0, frames) };
+            } else if src != dst {
+                unsafe { std::ptr::copy(src, dst, frames) };
+            }
+        }
+        return PROCESS_CONTINUE;
+    }
     for channel in 0..output.channel_count as usize {
         let dst = unsafe { *output.data32.add(channel) };
         if dst.is_null() {
@@ -1125,7 +1217,7 @@ fn process_block(instance: &mut Instance, process: *const clap_process) -> i32 {
         return PROCESS_ERROR;
     }
     let output = unsafe { &mut *process.audio_outputs };
-    if output.data32.is_null() {
+    if output.data32.is_null() && !takes_data64(instance, output) {
         return PROCESS_ERROR;
     }
     let frames = process.frames_count as usize;
@@ -1167,7 +1259,8 @@ fn process_block(instance: &mut Instance, process: *const clap_process) -> i32 {
         }
     };
     if let Some(input) = input {
-        if input.data32.is_null() && layout.input_channels() > 0 {
+        // A 64-bit block (output `data64` only) reads either width of an input.
+        if input.data32.is_null() && layout.input_channels() > 0 && (!output.data32.is_null() || input.data64.is_null()) {
             return PROCESS_ERROR;
         }
         render_block(instance, input, sidechain, output, frames);
@@ -1195,6 +1288,23 @@ fn port_type_ptr(layout: SpeakerLayout) -> *const c_char {
         _ => return std::ptr::null(),
     };
     bytes.as_ptr() as *const c_char
+}
+
+/// The 64-bit flags of every audio port: set for a plugin with [`Plugin::supports_f64`], all
+/// ports at one sample size. Not in a bundle that carries the ARA library, whose renderer is
+/// `f32`.
+fn wide_port_flags(instance: &Instance) -> u32 {
+    #[cfg(target_os = "macos")]
+    if ara::loaded().is_some() {
+        return 0;
+    }
+    if instance.wide { AUDIO_PORT_SUPPORTS_64BITS | AUDIO_PORT_REQUIRES_COMMON_SAMPLE_SIZE } else { 0 }
+}
+
+/// Whether a block whose output has only `data64` can run: the plugin opted in, `activate`
+/// made the scratch, and the instance is not bound to ARA.
+fn takes_data64(instance: &Instance, output: &clap_audio_buffer) -> bool {
+    !output.data64.is_null() && !instance.buffers64.is_empty() && instance.ara.ext.is_null()
 }
 
 /// `paired`: the main port on the other side exists, so the main ports are an in-place
@@ -1267,6 +1377,7 @@ unsafe extern "C" fn audio_ports_get(plugin: *const clap_plugin, index: u32, is_
         unsafe {
             std::ptr::write_bytes(info, 0, 1);
             write_audio_port(&mut *info, id, name, layout, main, main_pair_exists(selected, is_input));
+            (*info).flags |= wide_port_flags(instance);
         }
         true
     })
@@ -2041,6 +2152,7 @@ unsafe extern "C" fn config_info_get(plugin: *const clap_plugin, config_id: u32,
         unsafe {
             std::ptr::write_bytes(info, 0, 1);
             write_audio_port(&mut *info, id, name, speakers, main, main_pair_exists(layout, is_input));
+            (*info).flags |= wide_port_flags(instance);
         }
         true
     })
@@ -2660,6 +2772,7 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
     let expressions = inner.note_expressions();
     let mpe = MpeReceiver::for_plugin(inner.as_ref());
     let flush_denormals = inner.flush_denormals();
+    let wide = inner.supports_f64();
     let instance = Box::new(Instance {
         plugin: clap_plugin {
             desc: std::ptr::null(),
@@ -2719,6 +2832,9 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
         mpe,
         buffers: Vec::new(),
         sidechain: Vec::new(),
+        wide,
+        buffers64: Vec::new(),
+        sidechain64: Vec::new(),
         sample_rate: 48_000.0,
         max_block: 0,
         host,

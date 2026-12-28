@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 enum {
-    OP_SHELL_ABI = 14,
+    OP_SHELL_ABI = 15,
     OP_PARAM_LOG = 1,
     OP_PARAM_DISCRETE = 2,
     OP_PARAM_AUTOMATABLE = 4,
@@ -108,7 +108,8 @@ uint32_t op_shell_foreign_kinds(void);
 // may also accept libraries below N down to the oldest ABI whose functions it
 // calls unconditionally (its floor), calling each newer function only after
 // checking op_shell_abi_version() >= the ABI that added it; the VST3 and Audio
-// Unit shells have floor 13 and gate ABI 14's preset calls on >= 14. A shell must
+// Unit shells have floor 13 and gate ABI 14's preset calls on >= 14 and ABI 15's
+// 64-bit calls on >= 15. A shell must
 // refuse a library below its floor. A change that cannot be additive gets new
 // symbol names instead. Channel order on every bus is the SDK's canonical order
 // (the CLAP surround ids); the shell reorders from the host's order.
@@ -629,6 +630,32 @@ uint32_t op_shell_apply_preset(void* instance, uint32_t index);
 // does not clear it. Any thread; never blocks, never allocates.
 int32_t op_shell_preset_index(const void* instance);
 // ---- end of ABI 14 ----------------------------------------------------------
+
+// ---- ABI 15: 64-bit audio ---------------------------------------------------
+// 1 when the plugin processes doubles itself (Plugin::supports_f64), else 0. A
+// shell offers its host 64-bit buffers only for 1. No instance; message thread
+// (it builds a plugin to ask it).
+uint32_t op_shell_supports_f64(void);
+// OpProcess with doubles: the same fields in the same places.
+typedef struct OpProcess64 {
+    uint32_t struct_size;            // sizeof(OpProcess64)
+    uint32_t frames;
+    const double* const* inputs;
+    uint32_t input_channels;
+    uint32_t output_channels;
+    double* const* outputs;
+    const double* const* sidechain;
+    uint32_t sidechain_channels;
+    uint32_t event_count;
+    const OpEvent* events;
+    const OpTransport* transport;
+} OpProcess64;
+// op_shell_process_events on doubles, with every rule of that call. A plugin
+// with op_shell_supports_f64() == 1 gets the samples in process_buses_f64 and
+// they never pass through float; for any other plugin they are converted to
+// float and back. Audio thread. No allocation.
+uint32_t op_shell_process_events_f64(void* instance, const OpProcess64* args);
+// ---- end of ABI 15 ----------------------------------------------------------
 
 #if OP_HAS_TAIL
 // Optional, with -DOP_TAIL=ON: how long the output rings after the input

@@ -14,6 +14,8 @@ pub const PROCESS_ERROR: i32 = 0;
 pub const PROCESS_CONTINUE: i32 = 1;
 
 pub const AUDIO_PORT_IS_MAIN: u32 = 1 << 0;
+pub const AUDIO_PORT_SUPPORTS_64BITS: u32 = 1 << 1;
+pub const AUDIO_PORT_REQUIRES_COMMON_SAMPLE_SIZE: u32 = 1 << 3;
 pub const PARAM_IS_STEPPED: u32 = 1 << 0;
 pub const PARAM_IS_HIDDEN: u32 = 1 << 2;
 pub const PARAM_IS_READONLY: u32 = 1 << 3;

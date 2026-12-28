@@ -150,6 +150,24 @@ pub struct OpProcess {
     pub transport: *const OpTransport,
 }
 
+/// [`OpProcess`] with 64-bit samples (ABI 15, `op_shell_process_events_f64`): the same fields
+/// in the same places, the three audio arrays pointing at doubles.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct OpProcess64 {
+    pub struct_size: u32,
+    pub frames: u32,
+    pub inputs: *const *const f64,
+    pub input_channels: u32,
+    pub output_channels: u32,
+    pub outputs: *const *mut f64,
+    pub sidechain: *const *const f64,
+    pub sidechain_channels: u32,
+    pub event_count: u32,
+    pub events: *const OpEvent,
+    pub transport: *const OpTransport,
+}
+
 /// The engine channel an output channel reads from.
 fn engine_channel(index: usize, channels: usize) -> usize {
     index.min(channels.saturating_sub(1))
@@ -160,7 +178,7 @@ fn engine_channel(index: usize, channels: usize) -> usize {
 ///
 /// # Safety
 /// `inputs` addresses `count` pointers.
-unsafe fn input_for(inputs: *const *const f32, count: usize, index: usize) -> *const f32 {
+unsafe fn input_for<T>(inputs: *const *const T, count: usize, index: usize) -> *const T {
     if inputs.is_null() || count == 0 {
         return std::ptr::null();
     }
@@ -176,6 +194,21 @@ unsafe fn input_for(inputs: *const *const f32, count: usize, index: usize) -> *c
 /// # Safety
 /// `src` is null or addresses `start + dst.len()` floats.
 unsafe fn read_span(src: *const f32, start: usize, dst: &mut [f32]) {
+    if src.is_null() {
+        dst.fill(0.0);
+        return;
+    }
+    for (i, out) in dst.iter_mut().enumerate() {
+        let sample = unsafe { *src.add(start + i) };
+        *out = if sample.is_finite() { sample } else { 0.0 };
+    }
+}
+
+/// [`read_span`] for doubles.
+///
+/// # Safety
+/// `src` is null or addresses `start + dst.len()` doubles.
+unsafe fn read_span_f64(src: *const f64, start: usize, dst: &mut [f64]) {
     if src.is_null() {
         dst.fill(0.0);
         return;
@@ -317,10 +350,13 @@ impl HostSession {
     ///
     /// # Safety
     /// Pointers in `args` are valid for `frames` floats per channel.
-    unsafe fn run_span(&self, audio: &mut Audio, args: &OpProcess, start: usize, end: usize, side: bool) {
+    unsafe fn run_span(&self, audio: &mut Audio, args: &OpProcess, start: usize, end: usize, side: bool, wide: bool) {
         let n = end - start;
         if n == 0 {
             return;
+        }
+        if wide {
+            return unsafe { self.run_span_f64(audio, &*(args as *const OpProcess as *const OpProcess64), start, n, side) };
         }
         let channels = audio.channels;
         for (c, buffer) in audio.buffers.iter_mut().enumerate().take(channels) {
@@ -342,18 +378,7 @@ impl HostSession {
             let side_arg = (side && !side_arg.is_empty()).then_some(&*side_arg);
             inner.process_buses(&mut openplugin_core::ChannelsMut::new(&mut buffers[..channels]), side_arg, n);
         }
-        // Drain the plugin's MIDI output; bounded so a plugin that never stops cannot hang the block.
-        let mut budget = MAX_MIDI_OUT * 2;
-        while budget > 0 {
-            budget -= 1;
-            let Some((time, data)) = audio.inner.pull_midi() else { break };
-            if audio.midi_out.len() < MAX_MIDI_OUT {
-                let offset = (start as u32).saturating_add(time.min(n.saturating_sub(1) as u32));
-                audio.midi_out.push(OpMidiEvent { offset, data: [data[0], data[1], data[2], 0] });
-            } else {
-                self.midi_dropped.fetch_add(1, Ordering::Relaxed);
-            }
-        }
+        self.drain_midi(audio, start, n);
         for c in 0..args.output_channels as usize {
             let dst = unsafe { *args.outputs.add(c) };
             if dst.is_null() {
@@ -366,12 +391,77 @@ impl HostSession {
         }
     }
 
+    /// The plugin's MIDI output of the span `[start, start + n)`, into the block's list.
+    fn drain_midi(&self, audio: &mut Audio, start: usize, n: usize) {
+        // Drain the plugin's MIDI output; bounded so a plugin that never stops cannot hang the block.
+        let mut budget = MAX_MIDI_OUT * 2;
+        while budget > 0 {
+            budget -= 1;
+            let Some((time, data)) = audio.inner.pull_midi() else { break };
+            if audio.midi_out.len() < MAX_MIDI_OUT {
+                let offset = (start as u32).saturating_add(time.min(n.saturating_sub(1) as u32));
+                audio.midi_out.push(OpMidiEvent { offset, data: [data[0], data[1], data[2], 0] });
+            } else {
+                self.midi_dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// [`Self::run_span`] on doubles: the samples never pass through `f32` for a plugin with
+    /// `supports_f64`; any other plugin is converted as in `HostSession::render_f64`.
+    ///
+    /// # Safety
+    /// Pointers in `args` are valid for `frames` doubles per channel.
+    unsafe fn run_span_f64(&self, audio: &mut Audio, args: &OpProcess64, start: usize, n: usize, side: bool) {
+        let channels = audio.channels;
+        for (c, buffer) in audio.buffers64.iter_mut().enumerate().take(channels) {
+            let src = unsafe { input_for(args.inputs, args.input_channels as usize, c) };
+            unsafe { read_span_f64(src, start, &mut buffer[..n]) };
+        }
+        for (c, channel) in audio.sidechain64.iter_mut().enumerate() {
+            let src = if side && c < args.sidechain_channels as usize {
+                unsafe { *args.sidechain.add(c) }
+            } else {
+                std::ptr::null()
+            };
+            unsafe { read_span_f64(src, start, &mut channel[..n]) };
+        }
+        self.pull_plane(audio);
+        Self::run_f64(audio, channels, n, side);
+        self.drain_midi(audio, start, n);
+        for c in 0..args.output_channels as usize {
+            let dst = unsafe { *args.outputs.add(c) };
+            if dst.is_null() {
+                continue;
+            }
+            let src = &audio.buffers64[engine_channel(c, channels)][..n];
+            for (i, sample) in src.iter().enumerate() {
+                unsafe { *dst.add(start + i) = *sample };
+            }
+        }
+    }
+
     /// Dry block: the input (or silence) goes to the output.
     ///
     /// # Safety
-    /// Pointers in `args` are valid for `frames` floats per channel.
-    unsafe fn dry(args: &OpProcess) {
+    /// Pointers in `args` are valid for `frames` floats per channel (doubles when `wide`).
+    unsafe fn dry(args: &OpProcess, wide: bool) {
         let frames = args.frames as usize;
+        if wide {
+            let args = unsafe { &*(args as *const OpProcess as *const OpProcess64) };
+            for c in 0..args.output_channels as usize {
+                let dst = unsafe { *args.outputs.add(c) };
+                if dst.is_null() {
+                    continue;
+                }
+                let src = unsafe { input_for(args.inputs, args.input_channels as usize, c) };
+                for i in 0..frames {
+                    let sample = if src.is_null() { 0.0 } else { unsafe { *src.add(i) } };
+                    unsafe { *dst.add(i) = if sample.is_finite() { sample } else { 0.0 } };
+                }
+            }
+            return;
+        }
         for c in 0..args.output_channels as usize {
             let dst = unsafe { *args.outputs.add(c) };
             if dst.is_null() {
@@ -402,6 +492,23 @@ impl HostSession {
     /// and `frames` it states; an input may alias an output.
     #[doc(hidden)] // takes the C ABI's own struct; `op_shell_*` is the contract
     pub unsafe fn process_block(&self, args: &OpProcess) -> bool {
+        unsafe { self.block(args, false) }
+    }
+
+    /// [`Self::process_block`] on 64-bit samples. A plugin with `supports_f64` gets them in
+    /// `process_buses_f64`; any other plugin is converted to `f32` and back.
+    ///
+    /// # Safety
+    /// As [`Self::process_block`], with `frames` doubles per channel.
+    #[doc(hidden)]
+    pub unsafe fn process_block_f64(&self, args: &OpProcess64) -> bool {
+        // Same layout: only the sample type behind the three audio arrays differs.
+        unsafe { self.block(&*(args as *const OpProcess64 as *const OpProcess), true) }
+    }
+
+    /// # Safety
+    /// As [`Self::process_block`]; `wide` says `args` is an [`OpProcess64`].
+    unsafe fn block(&self, args: &OpProcess, wide: bool) -> bool {
         if (args.struct_size as usize) < std::mem::size_of::<OpProcess>() {
             return false;
         }
@@ -424,7 +531,7 @@ impl HostSession {
         let Some(_gate) = self.enter_block() else {
             unsafe {
                 self.carry_events(args);
-                Self::dry(args);
+                Self::dry(args, wide);
             }
             return true;
         };
@@ -465,13 +572,13 @@ impl HostSession {
                 group_end += 1;
             }
             if at > cursor {
-                unsafe { self.run_span(audio, args, cursor, at, side) };
+                unsafe { self.run_span(audio, args, cursor, at, side, wide) };
                 cursor = at;
             }
             self.apply_events(audio, next, group_end);
             next = group_end;
         }
-        unsafe { self.run_span(audio, args, cursor, frames, side) };
+        unsafe { self.run_span(audio, args, cursor, frames, side, wide) };
         self.publish(audio);
         true
     }

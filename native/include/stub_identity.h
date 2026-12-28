@@ -67,3 +67,11 @@ uint32_t op_shell_apply_preset(void*, uint32_t) { return 0; }
 int32_t op_shell_preset_index(const void*) { return -1; }
 }
 #endif
+
+// ABI 15: a stand-in is 32-bit only. One that takes doubles defines OP_STUB_OWN_F64 and these two.
+#ifndef OP_STUB_OWN_F64
+extern "C" {
+uint32_t op_shell_supports_f64(void) { return 0; }
+uint32_t op_shell_process_events_f64(void*, const OpProcess64*) { return 0; }
+}
+#endif

@@ -163,7 +163,7 @@ impl Plugin for NoPresets {
 
 #[test]
 fn names_match_host_session_and_cut_on_utf8_boundaries() {
-    assert_eq!(shell::ABI, 14);
+    assert_eq!(shell::ABI, 15);
     let hs = HostSession::new(Box::new(ShellBank::with_defaults()), 48_000.0, 64, 2).unwrap();
     assert_eq!(shell::preset_count::<ShellBank>() as usize, hs.preset_count());
     assert_eq!(hs.preset_count(), 4, "None values skipped, wrong-length listed like HostSession");

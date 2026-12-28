@@ -311,6 +311,27 @@ fn events_do_not_allocate() {
     });
     assert_eq!(ran, 4);
     assert!(pulled > 0, "no MIDI came out");
+    // The same block on doubles (ABI 15).
+    let input64 = [0.5f64; 512];
+    let mut out64 = [[0.0f64; 512]; 2];
+    let ins64 = [input64.as_ptr(), input64.as_ptr()];
+    let outs64 = out64.each_mut().map(|c| c.as_mut_ptr());
+    let sides64 = [input64.as_ptr()];
+    let wide = shell::OpProcess64 {
+        struct_size: std::mem::size_of::<shell::OpProcess64>() as u32,
+        frames: 512,
+        inputs: ins64.as_ptr(),
+        input_channels: 2,
+        output_channels: 2,
+        outputs: outs64.as_ptr(),
+        sidechain: sides64.as_ptr(),
+        sidechain_channels: 1,
+        event_count: events.len() as u32,
+        events: events.as_ptr(),
+        transport: &transport,
+    };
+    let ran = measured("events on doubles", || unsafe { (0..4).map(|_| shell::process_events_f64(instance, &wide)).sum::<u32>() });
+    assert_eq!(ran, 4);
     unsafe { shell::destroy(instance) };
 }
 
