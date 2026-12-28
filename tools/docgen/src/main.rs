@@ -229,7 +229,7 @@ const PAGES: &[PageSpec] = &[
     PageSpec {
         page: "standalone",
         crate_dir: "openplugin-standalone",
-        summary: "Standalone Player, MIDI queue, stand-in",
+        summary: "Standalone run, Player, MIDI queue, stand-in",
         include_root: true,
         modules: &[],
         include_all_pub_mods: false,

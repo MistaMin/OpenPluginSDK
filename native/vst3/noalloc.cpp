@@ -176,8 +176,13 @@ static void change(ParameterChanges& changes, ParamID id, double value) {
 }
 
 // One process() call. All buffers and parameter queues exist before arming.
+// True while the instance is activated for kSample64 (a plugin that opted in): the same blocks on doubles.
+static bool gWide = false;
 static long process_counted(IAudioProcessor* processor, int channels, bool in_place, ParameterChanges* changes, int blocks, int kFrames = 512) {
     std::vector<float> inL(kFrames), inR(kFrames), outL(kFrames), outR(kFrames);
+    std::vector<double> in64L(kFrames, 0.25), in64R(kFrames, 0.25), out64L(kFrames), out64R(kFrames);
+    double* in64Ptrs[] = {in64L.data(), in64R.data()};
+    double* out64Ptrs[] = {in_place ? in64L.data() : out64L.data(), in_place ? in64R.data() : out64R.data()};
     long total = 0;
     for (int block = 0; block < blocks; ++block) {
         fill_sine(inL.data(), kFrames, 48000.0, 1000.0, 0.25, block * kFrames);
@@ -198,6 +203,11 @@ static long process_counted(IAudioProcessor* processor, int channels, bool in_pl
         data.inputs = &input;
         data.outputs = &output;
         data.inputParameterChanges = changes;
+        if (gWide) {
+            input.channelBuffers64 = in64Ptrs;
+            output.channelBuffers64 = out64Ptrs;
+            data.symbolicSampleSize = kSample64;
+        }
         arm();
         const tresult result = processor->process(data);
         const Counts c = disarm();
@@ -210,7 +220,10 @@ static long process_counted(IAudioProcessor* processor, int channels, bool in_pl
 }
 
 int main(int argc, char** argv) {
-    CHECK(argc == 2);
+    // A second argument "f64": the bundle is the 64-bit stand-in, whose one layout (stereo with a
+    // sidechain) has no mono form, and which must take kSample64.
+    CHECK(argc == 2 || argc == 3);
+    const bool wideBundle = argc == 3;
     malloc_logger = malloc_hook;
     self_check();
 
@@ -265,6 +278,7 @@ int main(int argc, char** argv) {
     long grand_total = 0;
     int cases = 0;
     for (int channels : {1, 2}) {
+        if (wideBundle && channels == 1) continue;
         IComponent* component = nullptr;
         CHECK(factory->createInstance(processorId, IComponent::iid, reinterpret_cast<void**>(&component)) == kResultOk && component);
         CHECK(component->initialize(nullptr) == kResultOk);
@@ -364,6 +378,26 @@ int main(int argc, char** argv) {
             grand_total += allocations;
             ++cases;
         }
+        // A plugin that opted in to 64-bit audio: the same steps activated for kSample64.
+        CHECK(!wideBundle || processor->canProcessSampleSize(kSample64) == kResultTrue);
+        if (processor->canProcessSampleSize(kSample64) == kResultTrue) {
+            CHECK(processor->setProcessing(false) == kResultOk);
+            CHECK(component->setActive(false) == kResultOk);
+            setup.symbolicSampleSize = kSample64;
+            CHECK(processor->setupProcessing(setup) == kResultOk);
+            CHECK(component->setActive(true) == kResultOk);
+            CHECK(processor->setProcessing(true) == kResultOk);
+            gWide = true;
+            process_counted(processor, channels, false, &bypassOn, 2);  // warm up, as the 32-bit steps were by the activation
+            process_counted(processor, channels, false, &bypassOff, 2);
+            for (const Step& step : steps) {
+                const long allocations = process_counted(processor, channels, step.in_place, step.changes, 6, step.frames);
+                std::printf("VST3 no-alloc 64-bit %s, %s: %ld allocations in process\n", channels == 1 ? "mono" : "stereo", step.name, allocations);
+                grand_total += allocations;
+                ++cases;
+            }
+            gWide = false;
+        }
         CHECK(processor->setProcessing(false) == kResultOk);
         CHECK(component->setActive(false) == kResultOk);
         processor->release();
@@ -376,6 +410,6 @@ int main(int argc, char** argv) {
     CHECK(exitFn());
     CFRelease(bundle);
     CHECK(grand_total == 0);
-    std::printf("VST3 no-alloc proof (%s): %d cases (mono and stereo, separate and in-place buffers, parameter changes, dense per-sample ramps, blocks with more points than the scratch holds, bypass on and off), 0 allocations in process: PASS\n", argv[1], cases);
+    std::printf("VST3 no-alloc proof (%s): %d cases (mono and stereo where the plugin has both, separate and in-place buffers, parameter changes, dense per-sample ramps, blocks with more points than the scratch holds, bypass on and off), 0 allocations in process: PASS\n", argv[1], cases);
     return 0;
 }

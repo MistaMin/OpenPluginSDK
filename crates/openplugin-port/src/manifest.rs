@@ -13,6 +13,11 @@ pub const SAMPLE_POINTS: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 /// Discrete parameters with at most this many positions have every position's text read.
 pub const MAX_STEP_TEXTS: u32 = 64;
 
+/// The base `ParamID` (`kProgramParamBase`, `0x5052474D`) of the program parameter the SDK's VST3 shell
+/// adds when a plugin has factory presets. On a collision with a plugin parameter id the shell counts
+/// up from here, so a port only leaves out a program parameter whose id the shell can give.
+pub(crate) const VST3_PROGRAM_PARAM_BASE: u32 = 0x5052_474D;
+
 /// What a scan found out about one plugin: the JSON document `openplugin-port scan` writes.
 /// Serialise and parse it with `serde_json`; `docs/PORTING.md` describes every field.
 ///

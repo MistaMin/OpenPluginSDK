@@ -26,7 +26,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `deactivate`, `start_processing`, `stop_processing` | Nothing to write | |
 | `reset` | `reset()` | Must not allocate |
 | `process(const clap_process*)`: `audio_inputs[0].data32`, `audio_outputs[0].data32`, `frames_count` | `process(io: &mut [&mut [f32]], frames)` | In place, planar: `io[channel][..frames]` |
-| `data64` | Not available | `process` is `f32`; see the list at the end |
+| `data64` | `supports_f64() -> true`, `process_f64`, `process_buses_f64` | The ports then carry `CLAP_AUDIO_PORT_SUPPORTS_64BITS`; `process` stays for 32-bit hosts |
 | The return value: `CLAP_PROCESS_CONTINUE`, `CLAP_PROCESS_TAIL`, `CLAP_PROCESS_SLEEP` | Nothing to return | The entry answers from `Plugin::tail` |
 | `clap_plugin_latency::get`, `clap_host_latency::changed` | `Plugin::latency` | The entry asks for the restart CLAP requires when the value changes. `HostNotifier::latency_changed` reports a change made outside `process` |
 | `clap_plugin_tail::get` | `Plugin::tail` returning `Tail::Finite(n)` or `Tail::Infinite` (`Tail::from_samples(n)` for a count) | |
@@ -89,7 +89,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `clap_plugin_audio_ports_config`: `count`, `get`, `select` | The list itself, and `set_layout` | A config's id is the layout's index in the list |
 | `clap_plugin_surround::get_channel_map` | `SpeakerLayout::Surround51` and the others; `SpeakerLayout::index_of(role)` | The SDK's order is the CLAP order. See [SURROUND.md](../SURROUND.md) |
 | `clap_plugin_ambisonic` | `SpeakerLayout::Ambisonic(order)` | ACN, SN3D |
-| More than one output port | Not available | See the list at the end |
+| More than one output port, more than one sidechain | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | CLAP, LV2, VST3 and Audio Unit; AAX carries mono and stereo outputs and one sidechain |
 
 ### Notes and MIDI
 
@@ -102,7 +102,8 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `CLAP_EVENT_NOTE_EXPRESSION` | `note_expressions()`, `note_expression(offset, note, expression, value)` | |
 | `CLAP_NOTE_DIALECT_MIDI_MPE` | `mpe_input() -> Option<MpeZones>` | |
 | Events pushed to `out_events` | `pull_midi() -> Option<(u32, [u8; 3])>` | The entry drains it after each block |
-| `CLAP_EVENT_MIDI_SYSEX`, `CLAP_EVENT_MIDI2` | Not available | See the list at the end |
+| `CLAP_EVENT_MIDI_SYSEX` | `midi_long(offset, &[u8])` in, `pull_midi_long()` out | A whole SysEx, `F0` to `F7`, of at most 8192 bytes; a longer one is dropped whole ([FORMATS.md](../FORMATS.md#long-midi)) |
+| `CLAP_EVENT_MIDI2` | Not available | See the list at the end |
 
 ### Threading
 
@@ -332,14 +333,16 @@ What moved where:
 - `state.save` and `state.load` are gone, because the three parameters are the whole state. The parameter ids `0`, `1`, `2` are the table positions, so automation saved for the old plugin still points at the right parameters.
 - The test drives the notes the way the entry does, then runs the conformance kit, which sends notes, MIDI and `all_notes_off` at random offsets.
 
+## Factory presets
+
+When `preset_count() > 0`, the CLAP entry publishes `clap.preset-load/2` (plus draft `clap.preset-load.draft/2`) and the preset-discovery factory `clap.preset-discovery-factory/2` (plus draft): one provider with one `CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN` location (`location` NULL, factory flag) and one entry per listed preset (`rdfs`-free names, decimal index `load_key`, `add_plugin_id` for the plugin's CLAP id). Loading through `from_location` sets every parameter on the parameter plane, clamps NaN and out-of-range values like `openplugin-host`, tells the host (`params.rescan(CLAP_PARAM_RESCAN_VALUES)`, `loaded`, `state.mark_dirty` on main thread) and is safe while audio runs. Invalid keys, negative keys, wrong `location_kind`/location and wrong value counts return `false` and call host `on_error` with nothing changed. With `preset_count() == 0` neither extension nor factory is exported. See [FORMATS.md](../FORMATS.md#factory-presets).
+
 ## What has no counterpart yet
 
 - **Nothing for parameter ids.** A plugin that used ids other than `0..n` in table order (hashes, sparse numbers) keeps them with `ParamInfo::with_clap_id`, and its automation links with them (see [Identity pinning](../PORTING.md#identity-pinning)).
 - **Custom value text.** A parameter prints and parses by its `Unit` and its choice names.
 - **`mark_dirty`.** A change to state that is not a parameter cannot be reported to the host.
-- **Presets in the host.** `preset_count`, `preset_name` and `preset_values` reach a Rust host through `openplugin-host`; the CLAP entry has no `preset-load` and no preset discovery.
-- **64-bit audio buffers** (`data64`).
-- **More than one output port, or more than one sidechain.** An `IoConfig` is one main input, one main output and one optional sidechain.
-- **SysEx and MIDI 2.** MIDI reaches the plugin as messages of up to three bytes.
+- **More than one sidechain, an aux input, or a further output wider than stereo in AAX.** AAX has none of these, so the shell refuses such a list. It carries mono and stereo further outputs and one sidechain, as mono.
+- **MIDI 2.** MIDI reaches the plugin as MIDI 1.0: messages of up to three bytes, and SysEx through `midi_long`.
 - **The host's thread pool** (`clap_plugin_thread_pool`).
 - **Other extensions** such as `remote-controls`, `param-indication`, `state-context` and `voice-info`.

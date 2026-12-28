@@ -96,7 +96,7 @@
 
 use std::cell::UnsafeCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -121,9 +121,9 @@ pub mod shell;
 #[doc(hidden)]
 pub mod ara;
 
-struct PresetEntry {
-    name: &'static str,
-    values: &'static [f32],
+pub(crate) struct PresetEntry {
+    pub(crate) name: &'static str,
+    pub(crate) values: &'static [f32],
 }
 
 /// [`HostSession::new`] was given a sample rate outside
@@ -147,7 +147,7 @@ impl std::fmt::Display for UnsupportedRate {
 
 impl std::error::Error for UnsupportedRate {}
 
-fn collect_presets(plugin: &dyn Plugin) -> Vec<PresetEntry> {
+pub(crate) fn collect_presets(plugin: &dyn Plugin) -> Vec<PresetEntry> {
     (0..plugin.preset_count())
         .filter_map(|index| plugin.preset_values(index).map(|values| PresetEntry { name: plugin.preset_name(index), values }))
         .collect()
@@ -157,6 +157,9 @@ struct Audio {
     inner: Box<dyn Plugin>,
     buffers: Vec<Vec<f32>>,
     sidechain: Vec<Vec<f32>>,
+    /// With a `Plugin::bus_list`: `sidechain` holds every further input and this every further output.
+    aux_out: Vec<Vec<f32>>,
+    bus_list: Option<&'static openplugin_core::BusList>,
     /// f64 scratch for the 64-bit calls, allocated in `new`/`prepare` so the
     /// f64 path never allocates on the audio thread.
     buffers64: Vec<Vec<f64>>,
@@ -178,6 +181,8 @@ struct Audio {
     midi_out: Vec<block::OpMidiEvent>,
     /// Entries of `midi_out` already handed to the host.
     midi_read: usize,
+    /// Long MIDI the plugin produced in the last block. Made at creation.
+    long_out: openplugin_core::midi::LongQueue,
     /// Index into `supported_layouts` last selected.
     layout_index: u32,
     /// The layout selected before the session was prepared ([`HostSession::prepare_held`]).
@@ -257,6 +262,10 @@ struct AudioGuard<'a> {
 pub struct HostSession {
     audio: UnsafeCell<Audio>,
     plane: ParamPlane,
+    /// The audio thread's consistent copy of `plane` while `plane_epoch` is even.
+    plane_snapshot: ParamPlane,
+    /// Odd while a whole-set store (a preset) writes `plane`, even after.
+    plane_epoch: AtomicU32,
     meters: Seqlock<MeterFrame>,
     /// The same frames on their way to the open editor.
     levels: Arc<MeterRelay>,
@@ -281,6 +290,7 @@ pub struct HostSession {
     /// `current_info` has been read after the change.
     info_pending: AtomicBool,
     offline: AtomicU32,
+    extras: block::PendingExtras,
     preset: AtomicI32,
     info: &'static PluginInfo,
     presets: Vec<PresetEntry>,
@@ -299,6 +309,11 @@ pub struct HostSession {
     /// Notes and MIDI of blocks a state call made the audio thread skip, for
     /// the next block. Audio thread only; capacity fixed at creation.
     carry: UnsafeCell<Vec<block::OpEvent>>,
+    /// Long MIDI the shell handed in for the next block that runs, addressed
+    /// by `EVENT_MIDI_LONG` events. Audio thread only; made at creation.
+    long_in: UnsafeCell<openplugin_core::midi::LongQueue>,
+    /// Set by a block that a state call skipped: `Audio::long_out` is the block before's.
+    long_stale: std::sync::atomic::AtomicBool,
     /// Serialises state calls with each other (message thread only).
     state_lock: Mutex<()>,
     /// A `reset` that found the gate busy; the next block performs it.
@@ -344,9 +359,12 @@ impl HostSession {
         let flush_denormals = plugin.flush_denormals();
         let plane = ParamPlane::new(info);
         plane.seed_from(plugin.as_ref());
+        let plane_snapshot = ParamPlane::new(info);
         let max_block = max_block.clamp(1, 65_536);
         let channels = channels.clamp(1, MAX_AUDIO_CHANNELS);
-        let side_channels = plugin.supported_layouts().iter().map(|layout| layout.sidechain_channels()).max().unwrap_or(0).min(MAX_AUDIO_CHANNELS);
+        let side_channels = side_width(plugin.as_ref());
+        let bus_list = plugin.bus_list();
+        let aux_out_channels = bus_list.map_or(0, |list| list.output_channels().min(MAX_AUDIO_CHANNELS));
         let rate = sample_rate as f32;
         let mut cursor = ParamCursor::new(plane.len());
         if prepare {
@@ -363,6 +381,8 @@ impl HostSession {
                 inner: plugin,
                 buffers: (0..channels).map(|_| vec![0.0; max_block]).collect(),
                 sidechain: (0..side_channels).map(|_| vec![0.0; max_block]).collect(),
+                aux_out: (0..aux_out_channels).map(|_| vec![0.0; max_block]).collect(),
+                bus_list,
                 buffers64: (0..channels).map(|_| vec![0.0; max_block]).collect(),
                 sidechain64: (0..side_channels).map(|_| vec![0.0; max_block]).collect(),
                 cursor,
@@ -377,6 +397,7 @@ impl HostSession {
                 events: Vec::with_capacity(2 * block::MAX_EVENTS),
                 midi_out: Vec::with_capacity(block::MAX_MIDI_OUT),
                 midi_read: 0,
+                long_out: openplugin_core::midi::LongQueue::new(),
                 layout_index: 0,
                 layout: None,
                 chunk: Vec::new(),
@@ -384,6 +405,8 @@ impl HostSession {
                 mpe,
             }),
             plane,
+            plane_snapshot,
+            plane_epoch: AtomicU32::new(0),
             meters: Seqlock::new(MeterFrame::SILENT),
             levels: Arc::new(MeterRelay::new()),
             bus_meters: Seqlock::new(BusMeters::SILENT),
@@ -395,6 +418,7 @@ impl HostSession {
             current_info: AtomicPtr::new(info as *const PluginInfo as *mut PluginInfo),
             info_pending: AtomicBool::new(false),
             offline: AtomicU32::new(0),
+            extras: block::PendingExtras::default(),
             preset: AtomicI32::new(-1),
             info,
             presets,
@@ -404,6 +428,8 @@ impl HostSession {
             tail: AtomicU64::new(tail.to_bits()),
             gate: PluginGate::new(),
             carry: UnsafeCell::new(Vec::with_capacity(block::MAX_EVENTS)),
+            long_in: UnsafeCell::new(openplugin_core::midi::LongQueue::new()),
+            long_stale: std::sync::atomic::AtomicBool::new(false),
             state_lock: Mutex::new(()),
             reset_pending: AtomicBool::new(false),
             midi_dropped: AtomicU32::new(0),
@@ -695,22 +721,74 @@ impl HostSession {
         self.preset.load(Ordering::Acquire)
     }
 
-    /// Publish a factory preset onto the plane. The audio thread applies it on the next block.
+    /// Publish a factory preset onto the plane. The audio thread applies the whole set on
+    /// its next pull after the write ends (at most one span per writer overlaps).
     /// Returns false, and changes nothing, for an index at or past [`HostSession::preset_count`]
     /// or a preset whose value count differs from the parameter count. Any thread; never
-    /// blocks, never allocates.
+    /// blocks, never allocates. The slots are written inside one versioned window, so the
+    /// audio thread pulls either the set before it or this whole set, never half of one.
     pub fn apply_preset(&self, index: usize) -> bool {
         let Some(entry) = self.presets.get(index) else {
             return false;
         };
-        if entry.values.len() != self.plane.len() {
+        if !self.store_plane_values(entry.values) {
             return false;
-        }
-        for (slot, value) in entry.values.iter().enumerate() {
-            self.plane.store(slot, *value);
         }
         self.preset.store(index as i32, Ordering::Release);
         true
+    }
+
+    /// Stores `values` (plain descriptor-order values) into `plane` inside an odd/even
+    /// `plane_epoch` window (`ParamPlane::store` clamps each value: NaN to the default,
+    /// out of range to the bounds and steps). Concurrent writers take turns on the odd
+    /// epoch by compare-and-swap, so they never interleave their slots. Refuses a wrong
+    /// value count before touching a slot or the epoch. Never locks or allocates.
+    fn store_plane_values(&self, values: &[f32]) -> bool {
+        if values.len() != self.plane.len() {
+            return false;
+        }
+        let mut epoch = self.plane_epoch.load(Ordering::Acquire);
+        loop {
+            if epoch & 1 != 0 {
+                std::hint::spin_loop();
+                epoch = self.plane_epoch.load(Ordering::Acquire);
+                continue;
+            }
+            match self.plane_epoch.compare_exchange_weak(epoch, epoch.wrapping_add(1), Ordering::Acquire, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(seen) => epoch = seen,
+            }
+        }
+        fence(Ordering::Release);
+        for (index, value) in values.iter().enumerate() {
+            self.plane.store(index, *value);
+        }
+        self.plane_epoch.store(epoch.wrapping_add(2), Ordering::Release);
+        true
+    }
+
+    /// Pulls a consistent copy of `plane` through `audio.cursor` (audio pull paths and
+    /// pre-block prepare/state paths). While a whole-set write is in progress, or when one starts during
+    /// the copy, pulls nothing this span and leaves the cursor's bits alone, so the next
+    /// span applies the set whole. Never locks, never allocates.
+    fn pull_plane(&self, audio: &mut Audio) {
+        let before = self.plane_epoch.load(Ordering::Acquire);
+        if before & 1 != 0 {
+            return;
+        }
+        let revision = self.plane.revision();
+        if audio.cursor.pulled(revision) {
+            return;
+        }
+        for index in 0..self.plane.len() {
+            self.plane_snapshot.store(index, self.plane.load(index).unwrap_or(0.0));
+        }
+        fence(Ordering::Acquire);
+        if self.plane_epoch.load(Ordering::Relaxed) != before {
+            return;
+        }
+        audio.cursor.pull(&self.plane_snapshot, audio.inner.as_mut());
+        audio.cursor.mark_pulled(revision);
     }
 
     /// Tell the plugin about the host's track ([`Plugin::track_info_changed`]).
@@ -796,10 +874,11 @@ impl HostSession {
         if !audio.inner.accepts_sample_rate(rate) {
             return false;
         }
-        let side_channels = audio.inner.supported_layouts().iter().map(|layout| layout.sidechain_channels()).max().unwrap_or(0).min(MAX_AUDIO_CHANNELS);
+        let side_channels = side_width(audio.inner.as_ref());
         audio.inner.prepare(rate, max_block, channels);
         audio.buffers = (0..channels).map(|_| vec![0.0; max_block]).collect();
         audio.sidechain = (0..side_channels).map(|_| vec![0.0; max_block]).collect();
+        audio.aux_out = (0..audio.aux_out.len()).map(|_| vec![0.0; max_block]).collect();
         audio.buffers64 = (0..channels).map(|_| vec![0.0; max_block]).collect();
         audio.sidechain64 = (0..side_channels).map(|_| vec![0.0; max_block]).collect();
         audio.channels = channels;
@@ -807,7 +886,7 @@ impl HostSession {
         audio.max_block = max_block;
         audio.rate = rate;
         audio.cursor.invalidate();
-        audio.cursor.pull(&self.plane, audio.inner.as_mut());
+        self.pull_plane(audio);
         self.latency.store(audio.inner.latency() as u32, Ordering::Release);
         self.declared_max_latency.store(declared_max(audio.inner.as_ref()), Ordering::Release);
         self.tail.store(tail_seconds_of(audio.inner.tail(), rate).to_bits(), Ordering::Release);
@@ -831,7 +910,7 @@ impl HostSession {
                 return;
             }
             self.tell_offline(audio);
-            audio.cursor.pull(&self.plane, audio.inner.as_mut());
+            self.pull_plane(audio);
             match audio.layout {
                 Some(layout) => audio.inner.prepare_layout(audio.rate, audio.max_block, layout),
                 None => audio.inner.prepare(audio.rate, audio.max_block, audio.channels),
@@ -843,7 +922,7 @@ impl HostSession {
             }
             // As after every `prepare`: it may have rebuilt the DSP from other values.
             audio.cursor.invalidate();
-            audio.cursor.pull(&self.plane, audio.inner.as_mut());
+            self.pull_plane(audio);
             self.note_latency(audio.inner.latency());
             self.note_info(audio.inner.info());
             self.declared_max_latency.store(declared_max(audio.inner.as_ref()), Ordering::Release);
@@ -861,7 +940,7 @@ impl HostSession {
                 let audio = unsafe { &mut *self.audio.get() };
                 // The values stored so far apply first, so the latency read
                 // after a reset is the one the next block will have.
-                audio.cursor.pull(&self.plane, audio.inner.as_mut());
+                self.pull_plane(audio);
                 audio.inner.reset();
                 for buffer in &mut audio.buffers {
                     buffer.fill(0.0);
@@ -899,7 +978,7 @@ impl HostSession {
         self.with_exclusive(|audio| {
             catch_unwind(AssertUnwindSafe(|| {
                 // The chunk should describe the values the plane holds now.
-                audio.cursor.pull(&self.plane, audio.inner.as_mut());
+                self.pull_plane(audio);
                 let chunk = audio.inner.save_state().unwrap_or_default();
                 let values: Vec<f32> = (0..self.plane.len()).map(|index| self.load_param(index)).collect();
                 encode_session(self.info, &values, &chunk)
@@ -1249,19 +1328,27 @@ impl HostSession {
     /// (the sidechain width is the widest of [`Plugin::supported_layouts`]), or more frames
     /// than the prepared `max_block`. Audio thread; never blocks, never allocates.
     pub fn process_with_sidechain(&self, main: &mut [&mut [f32]], sidechain: &[&[f32]]) -> bool {
+        self.process_listed(main, sidechain, &mut [])
+    }
+
+    fn process_listed(&self, main: &mut [&mut [f32]], sidechain: &[&[f32]], aux_out: &mut [&mut [f32]]) -> bool {
         if main.is_empty() || main.iter().any(|channel| channel.len() != main[0].len()) {
             return false;
         }
-        if sidechain.iter().any(|channel| channel.len() != main[0].len()) {
+        if sidechain.iter().any(|channel| channel.len() != main[0].len()) || aux_out.iter().any(|channel| channel.len() != main[0].len()) {
             return false;
         }
         let frames = main[0].len();
         let count = main.len();
         let Some(_gate) = self.enter_block() else {
+            // A dry block: nothing was rendered for the further outputs.
+            for channel in aux_out.iter_mut() {
+                channel.fill(0.0);
+            }
             return true;
         };
         let audio = unsafe { &mut *self.audio.get() };
-        if count > audio.channels || sidechain.len() > audio.side_channels || frames > audio.max_block {
+        if count > audio.channels || sidechain.len() > audio.side_channels || aux_out.len() > audio.aux_out.len() || frames > audio.max_block {
             return false;
         }
         if frames == 0 {
@@ -1281,7 +1368,19 @@ impl HostSession {
         for (index, channel) in main.iter_mut().enumerate() {
             channel.copy_from_slice(&audio.buffers[index][..frames]);
         }
+        for (dst, src) in aux_out.iter_mut().zip(&audio.aux_out) {
+            dst.copy_from_slice(&src[..frames]);
+        }
         true
+    }
+
+    /// Main bus plus the further buses of [`Plugin::bus_list`]: `aux_in` and `aux_out` hold the
+    /// channels of all further inputs and outputs one after the other, in list order. Input
+    /// channels the caller does not pass are silent; output channels it does not pass are
+    /// thrown away. Refuses what [`HostSession::process_with_sidechain`] refuses, and an
+    /// `aux_out` channel of another length or past the list. Audio thread; never allocates.
+    pub fn process_with_aux(&self, main: &mut [&mut [f32]], aux_in: &[&[f32]], aux_out: &mut [&mut [f32]]) -> bool {
+        self.process_listed(main, aux_in, aux_out)
     }
 
     fn apply_offline(&self, audio: &mut Audio) {
@@ -1327,12 +1426,9 @@ impl HostSession {
 
     fn render(&self, audio: &mut Audio, channels: usize, frames: usize, with_sidechain: bool) {
         self.apply_offline(audio);
-        audio.cursor.pull(&self.plane, audio.inner.as_mut());
+        self.pull_plane(audio);
         {
-            let Audio { inner, buffers, sidechain, .. } = audio;
-            let side = Channels::new(sidechain);
-            let side = (with_sidechain && !side.is_empty()).then_some(&*side);
-            inner.process_buses(&mut ChannelsMut::new(&mut buffers[..channels]), side, frames);
+            run_buses(audio, channels, frames, with_sidechain);
         }
         self.publish(audio);
     }
@@ -1344,8 +1440,15 @@ impl HostSession {
     /// as [`HostSession::render`].
     fn render_f64(&self, audio: &mut Audio, channels: usize, frames: usize, with_sidechain: bool) {
         self.apply_offline(audio);
-        audio.cursor.pull(&self.plane, audio.inner.as_mut());
-        if audio.inner.supports_f64() {
+        self.pull_plane(audio);
+        Self::run_f64(audio, channels, frames, with_sidechain);
+        self.publish(audio);
+    }
+
+    /// The plugin's part of [`HostSession::render_f64`], on the f64 scratch.
+    pub(crate) fn run_f64(audio: &mut Audio, channels: usize, frames: usize, with_sidechain: bool) {
+        // shortcut: a plugin with a bus list runs in f32, an f64 aux call when 64-bit aux audio is asked for.
+        if audio.inner.supports_f64() && audio.bus_list.is_none() {
             let Audio { inner, buffers64, sidechain64, .. } = audio;
             let mut main: [&mut [f64]; MAX_AUDIO_CHANNELS] = std::array::from_fn(|_| Default::default());
             for (slot, buffer) in main.iter_mut().zip(buffers64.iter_mut()).take(channels) {
@@ -1359,24 +1462,52 @@ impl HostSession {
             let side = (side_len > 0).then_some(&side[..side_len]);
             inner.process_buses_f64(&mut main[..channels], side, frames);
         } else {
-            let Audio { inner, buffers, sidechain, buffers64, sidechain64, .. } = audio;
+            let Audio { buffers, sidechain, buffers64, sidechain64, .. } = audio;
             for (dst, src) in buffers.iter_mut().zip(buffers64.iter()).take(channels) {
                 f64_to_f32(&src[..frames], &mut dst[..frames]);
             }
-            if with_sidechain {
-                for (dst, src) in sidechain.iter_mut().zip(sidechain64.iter()) {
+            for (dst, src) in sidechain.iter_mut().zip(sidechain64.iter()) {
+                if with_sidechain {
                     f64_to_f32(&src[..frames], &mut dst[..frames]);
+                } else {
+                    dst[..frames].fill(0.0);
                 }
             }
-            let side = Channels::new(sidechain);
-            let side = (with_sidechain && !side.is_empty()).then_some(&*side);
-            inner.process_buses(&mut ChannelsMut::new(&mut buffers[..channels]), side, frames);
+            run_buses(audio, channels, frames, with_sidechain);
+            let Audio { buffers, buffers64, .. } = audio;
             for (dst, src) in buffers64.iter_mut().zip(buffers.iter()).take(channels) {
                 f32_to_f64(&src[..frames], &mut dst[..frames]);
             }
         }
-        self.publish(audio);
     }
+}
+
+/// Sidechain scratch width: every further input of the bus list, else the widest sidechain.
+fn side_width(plugin: &dyn Plugin) -> usize {
+    let side = match plugin.bus_list() {
+        Some(list) => list.input_channels(),
+        None => plugin.supported_layouts().iter().map(|layout| layout.sidechain_channels()).max().unwrap_or(0),
+    };
+    side.min(MAX_AUDIO_CHANNELS)
+}
+
+/// The plugin's block from the scratch: `process_aux` with a bus list (further outputs land in
+/// `aux_out`), else `process_buses`.
+fn run_buses(audio: &mut Audio, channels: usize, frames: usize, with_sidechain: bool) {
+    let Audio { inner, buffers, sidechain, aux_out, bus_list, .. } = audio;
+    let mut main = ChannelsMut::new(&mut buffers[..channels]);
+    if let Some(list) = *bus_list {
+        if !with_sidechain {
+            for channel in sidechain.iter_mut() {
+                channel[..frames].fill(0.0);
+            }
+        }
+        openplugin_core::AuxIo::run(inner.as_mut(), list, &mut main, sidechain, aux_out, frames);
+        return;
+    }
+    let side = Channels::new(sidechain);
+    let side = (with_sidechain && !side.is_empty()).then_some(&*side);
+    inner.process_buses(&mut main, side, frames);
 }
 
 fn copy_in(src: &[f32], dst: &mut [f32]) {

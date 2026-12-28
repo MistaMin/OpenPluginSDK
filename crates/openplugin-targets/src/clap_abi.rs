@@ -14,6 +14,8 @@ pub const PROCESS_ERROR: i32 = 0;
 pub const PROCESS_CONTINUE: i32 = 1;
 
 pub const AUDIO_PORT_IS_MAIN: u32 = 1 << 0;
+pub const AUDIO_PORT_SUPPORTS_64BITS: u32 = 1 << 1;
+pub const AUDIO_PORT_REQUIRES_COMMON_SAMPLE_SIZE: u32 = 1 << 3;
 pub const PARAM_IS_STEPPED: u32 = 1 << 0;
 pub const PARAM_IS_HIDDEN: u32 = 1 << 2;
 pub const PARAM_IS_READONLY: u32 = 1 << 3;
@@ -35,6 +37,7 @@ pub const TRANSPORT_HAS_SECONDS: u32 = 1 << 2;
 pub const TRANSPORT_HAS_SIGNATURE: u32 = 1 << 3;
 pub const TRANSPORT_IS_PLAYING: u32 = 1 << 4;
 pub const TRANSPORT_IS_RECORDING: u32 = 1 << 5;
+pub const TRANSPORT_IS_LOOP_ACTIVE: u32 = 1 << 6;
 pub const AMBISONIC_ORDERING_ACN: u32 = 1;
 pub const AMBISONIC_NORMALIZATION_SN3D: u32 = 1;
 
@@ -49,6 +52,7 @@ pub const EVENT_PARAM_MOD: u16 = 6;
 pub const EVENT_PARAM_GESTURE_BEGIN: u16 = 7;
 pub const EVENT_PARAM_GESTURE_END: u16 = 8;
 pub const EVENT_MIDI: u16 = 10;
+pub const EVENT_MIDI_SYSEX: u16 = 11;
 
 pub const EXT_AUDIO_PORTS: &[u8] = b"clap.audio-ports\0";
 pub const EXT_AUDIO_PORTS_CONFIG: &[u8] = b"clap.audio-ports-config\0";
@@ -193,6 +197,14 @@ pub struct clap_event_midi {
     pub header: clap_event_header,
     pub port_index: u16,
     pub data: [u8; 3],
+}
+
+#[repr(C)]
+pub struct clap_event_midi_sysex {
+    pub header: clap_event_header,
+    pub port_index: u16,
+    pub buffer: *const u8,
+    pub size: u32,
 }
 
 #[repr(C)]
@@ -568,6 +580,120 @@ pub struct clap_plugin_track_info {
 #[repr(C)]
 pub struct clap_host_track_info {
     pub get: Option<unsafe extern "C" fn(host: *const clap_host, info: *mut clap_track_info) -> bool>,
+}
+
+// ---- Factory presets: clap.preset-load and preset discovery ------------------
+// From `clap/ext/preset-load.h` and `clap/factory/preset-discovery.h` (CLAP 1.2,
+// MIT); field order matches the headers.
+
+pub const EXT_PRESET_LOAD: &[u8] = b"clap.preset-load/2\0";
+pub const EXT_PRESET_LOAD_COMPAT: &[u8] = b"clap.preset-load.draft/2\0";
+pub const FACTORY_PRESET_DISCOVERY: &[u8] = b"clap.preset-discovery-factory/2\0";
+pub const FACTORY_PRESET_DISCOVERY_COMPAT: &[u8] = b"clap.preset-discovery-factory/draft-2\0";
+pub const PRESET_DISCOVERY_LOCATION_FILE: u32 = 0;
+pub const PRESET_DISCOVERY_LOCATION_PLUGIN: u32 = 1;
+pub const PRESET_DISCOVERY_IS_FACTORY_CONTENT: u32 = 1;
+
+/// `clap_plugin_preset_load`: the plugin's preset-load extension.
+#[repr(C)]
+pub struct clap_plugin_preset_load {
+    pub from_location: Option<unsafe extern "C" fn(plugin: *const clap_plugin, location_kind: u32, location: *const c_char, load_key: *const c_char) -> bool>,
+}
+
+/// `clap_host_preset_load`: the host's side of `clap.preset-load/2` (same id as the plugin's).
+#[repr(C)]
+pub struct clap_host_preset_load {
+    pub on_error:
+        Option<unsafe extern "C" fn(host: *const clap_host, location_kind: u32, location: *const c_char, load_key: *const c_char, os_error: i32, msg: *const c_char)>,
+    pub loaded: Option<unsafe extern "C" fn(host: *const clap_host, location_kind: u32, location: *const c_char, load_key: *const c_char)>,
+}
+
+#[repr(C)]
+pub struct clap_preset_discovery_provider_descriptor {
+    pub clap_version: clap_version,
+    pub id: *const c_char,
+    pub name: *const c_char,
+    pub vendor: *const c_char,
+}
+
+#[repr(C)]
+pub struct clap_preset_discovery_filetype {
+    pub name: *const c_char,
+    pub description: *const c_char,
+    pub file_extension: *const c_char,
+}
+
+#[repr(C)]
+pub struct clap_preset_discovery_location {
+    pub flags: u32,
+    pub name: *const c_char,
+    pub kind: u32,
+    pub location: *const c_char,
+}
+
+#[repr(C)]
+pub struct clap_universal_plugin_id {
+    pub abi: *const c_char,
+    pub id: *const c_char,
+}
+
+#[repr(C)]
+pub struct clap_preset_discovery_metadata_receiver {
+    pub receiver_data: *mut c_void,
+    pub on_error: Option<unsafe extern "C" fn(receiver: *const clap_preset_discovery_metadata_receiver, os_error: i32, error_message: *const c_char)>,
+    pub begin_preset: Option<unsafe extern "C" fn(receiver: *const clap_preset_discovery_metadata_receiver, name: *const c_char, load_key: *const c_char) -> bool>,
+    pub add_plugin_id: Option<unsafe extern "C" fn(receiver: *const clap_preset_discovery_metadata_receiver, plugin_id: *const clap_universal_plugin_id)>,
+    pub set_soundpack_id: Option<unsafe extern "C" fn(receiver: *const clap_preset_discovery_metadata_receiver, soundpack_id: *const c_char)>,
+    pub set_flags: Option<unsafe extern "C" fn(receiver: *const clap_preset_discovery_metadata_receiver, flags: u32)>,
+    pub add_creator: Option<unsafe extern "C" fn(receiver: *const clap_preset_discovery_metadata_receiver, creator: *const c_char)>,
+    pub set_description: Option<unsafe extern "C" fn(receiver: *const clap_preset_discovery_metadata_receiver, description: *const c_char)>,
+    pub set_timestamps: Option<unsafe extern "C" fn(receiver: *const clap_preset_discovery_metadata_receiver, creation_time: u64, modification_time: u64)>,
+    pub add_feature: Option<unsafe extern "C" fn(receiver: *const clap_preset_discovery_metadata_receiver, feature: *const c_char)>,
+    pub add_extra_info: Option<unsafe extern "C" fn(receiver: *const clap_preset_discovery_metadata_receiver, key: *const c_char, value: *const c_char)>,
+}
+
+#[repr(C)]
+pub struct clap_preset_discovery_indexer {
+    pub clap_version: clap_version,
+    pub name: *const c_char,
+    pub vendor: *const c_char,
+    pub url: *const c_char,
+    pub version: *const c_char,
+    pub indexer_data: *mut c_void,
+    pub declare_filetype: Option<unsafe extern "C" fn(indexer: *const clap_preset_discovery_indexer, filetype: *const clap_preset_discovery_filetype) -> bool>,
+    pub declare_location: Option<unsafe extern "C" fn(indexer: *const clap_preset_discovery_indexer, location: *const clap_preset_discovery_location) -> bool>,
+    pub declare_soundpack: Option<unsafe extern "C" fn(indexer: *const clap_preset_discovery_indexer, soundpack: *const c_void) -> bool>,
+    pub get_extension: Option<unsafe extern "C" fn(indexer: *const clap_preset_discovery_indexer, extension_id: *const c_char) -> *const c_void>,
+}
+
+#[repr(C)]
+pub struct clap_preset_discovery_provider {
+    pub desc: *const clap_preset_discovery_provider_descriptor,
+    pub provider_data: *mut c_void,
+    pub init: Option<unsafe extern "C" fn(provider: *const clap_preset_discovery_provider) -> bool>,
+    pub destroy: Option<unsafe extern "C" fn(provider: *const clap_preset_discovery_provider)>,
+    pub get_metadata: Option<
+        unsafe extern "C" fn(
+            provider: *const clap_preset_discovery_provider,
+            location_kind: u32,
+            location: *const c_char,
+            receiver: *const clap_preset_discovery_metadata_receiver,
+        ) -> bool,
+    >,
+    pub get_extension: Option<unsafe extern "C" fn(provider: *const clap_preset_discovery_provider, extension_id: *const c_char) -> *const c_void>,
+}
+
+#[repr(C)]
+pub struct clap_preset_discovery_factory {
+    pub count: Option<unsafe extern "C" fn(factory: *const clap_preset_discovery_factory) -> u32>,
+    pub get_descriptor: Option<unsafe extern "C" fn(factory: *const clap_preset_discovery_factory, index: u32) -> *const clap_preset_discovery_provider_descriptor>,
+    pub create: Option<
+        unsafe extern "C" fn(
+            factory: *const clap_preset_discovery_factory,
+            indexer: *const clap_preset_discovery_indexer,
+            provider_id: *const c_char,
+        ) -> *const clap_preset_discovery_provider,
+    >,
 }
 
 // ---- Linux: the X11 window API, timers and file descriptors (`clap/ext/gui.h`,

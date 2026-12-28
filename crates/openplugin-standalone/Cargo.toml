@@ -1,6 +1,6 @@
 [package]
 name = "openplugin-standalone"
-description = "Audio engine for the standalone OpenPluginSDK target: a Player around HostSession and a headless device stand-in"
+description = "The standalone OpenPluginSDK target: the editor in a window, the plugin on the machine's audio output and MIDI input"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +16,8 @@ categories.workspace = true
 [dependencies]
 openplugin-core = { workspace = true }
 openplugin-host = { workspace = true }
+openplugin-device = { path = "../openplugin-device", version = "1.0.0-beta.2" }
+openplugin-dri = { workspace = true }
 
 [dev-dependencies]
 example-gain = { path = "../../examples/gain" }

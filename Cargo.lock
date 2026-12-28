@@ -177,6 +177,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-aux-outputs"
+version = "1.0.0-beta.2"
+dependencies = [
+ "openplugin",
+]
+
+[[package]]
 name = "example-compressor"
 version = "1.0.0-beta.2"
 dependencies = [
@@ -214,11 +221,20 @@ version = "1.0.0-beta.2"
 dependencies = [
  "openplugin",
  "openplugin-core",
+ "openplugin-standalone",
  "x11rb",
 ]
 
 [[package]]
 name = "example-expression-synth"
+version = "1.0.0-beta.2"
+dependencies = [
+ "openplugin",
+ "openplugin-testing",
+]
+
+[[package]]
+name = "example-foreign-state"
 version = "1.0.0-beta.2"
 dependencies = [
  "openplugin",
@@ -314,6 +330,13 @@ dependencies = [
 
 [[package]]
 name = "example-session-data"
+version = "1.0.0-beta.2"
+dependencies = [
+ "openplugin",
+]
+
+[[package]]
+name = "example-two-sidechains"
 version = "1.0.0-beta.2"
 dependencies = [
  "openplugin",
@@ -543,6 +566,8 @@ version = "1.0.0-beta.2"
 dependencies = [
  "example-gain",
  "openplugin-core",
+ "openplugin-device",
+ "openplugin-dri",
  "openplugin-host",
  "openplugin-testing",
 ]

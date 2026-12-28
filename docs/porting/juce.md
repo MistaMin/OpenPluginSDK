@@ -28,14 +28,15 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `releaseResources()` | Nothing; `Drop` | |
 | `reset()` | `reset()` | Must not allocate |
 | `processBlock(AudioBuffer<float>&, MidiBuffer&)` | `process(io: &mut [&mut [f32]], frames)` | In place, planar: `io[channel][..frames]`. MIDI arrives separately |
-| `supportsDoublePrecisionProcessing`, the `double` overload | Not available | See the list at the end |
+| `supportsDoublePrecisionProcessing`, the `double` overload | `supports_f64() -> true`, `process_f64`, `process_buses_f64` | VST3, Audio Unit and CLAP hosts; AAX and LV2 are `f32` |
 | `processBlockBypassed`, `getBypassParameter` | `Plugin::set_host_bypass`, `ParamFlags::BYPASS`, `openplugin::dsp::SoftBypass` | The shells already delay and crossfade the dry signal by the reported latency |
 | `setLatencySamples` | `Plugin::latency` | The entries read it after every block. `HostNotifier::latency_changed` reports a change made outside `process` |
 | `getTailLengthSeconds` | `Plugin::tail` | `Tail::from_samples(n)`. `Tail::Infinite` exists |
 | `isNonRealtime` | `Plugin::set_offline` | |
-| `getPlayHead()`, `AudioPlayHead::PositionInfo` | `Plugin::set_transport(&Transport)` | Called before each block; keep the fields you use |
+| `getPlayHead()`, `AudioPlayHead::PositionInfo` | `Plugin::set_transport(&Transport)` | Called before each block; keep the fields you use. `getLoopPoints` with `getIsLooping` is `loop_range`, `getFrameRate` is `timecode`, `getHostTimeNs` is `host_time_ns`, `getEditOriginTime` is `edit_origin`; each is `None` where the host or the format has none ([FORMATS.md](../FORMATS.md#loop-timecode-host-time-and-edit-origin)) |
 | `ScopedNoDenormals` | Nothing to write | Every entry flushes denormals around the audio calls (`Plugin::flush_denormals`) |
 | `dsp::ProcessSpec`, `dsp::IIR`, `dsp::DelayLine`, `dsp::Oversampling`, `dsp::DryWetMixer`, `dsp::LookupTable`, `SmoothedValue` | `openplugin::dsp`: `Biquad`, `Svf`, `ModDelay`, `MinPhaseHalfband`, `LinearPhaseOversampler`, `DryWet`, `LookupTable`; `OnePole`, `SampleRamp` | Not drop-in equivalents: responses differ in detail. See [DSP_COOKBOOK.md](../DSP_COOKBOOK.md) and check with the null test |
+| `StandaloneFilterWindow`, `AudioDeviceManager` in a standalone | `openplugin_standalone::run(title, plugin, make_editor)` | Default output and first MIDI input. No audio input and no device chooser |
 | `AudioFormatManager`, `AudioFormatReader` for WAV, AIFF and FLAC | `openplugin_dsp::samples::decode` (feature `dsp-samples`) | The caller reads the file; `decode` does no file access. Ogg and MP3 have no counterpart |
 
 ### Parameters
@@ -65,7 +66,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `getStateInformation(MemoryBlock&)`, `setStateInformation(data, size)` | `save_state() -> Option<Vec<u8>>`, `load_state(&[u8]) -> bool` | For a plugin with more state than its parameters, or one that must read the old plugin's state. Put the parameter values in the bytes too: the CLAP entry stores this chunk alone when there is one. Start with a magic and a version, and change nothing when you return `false` |
 | State written as XML (`createXml`, `copyXmlToBinary`) | `openplugin::core::foreign_state::xml` | Capture a state with `openplugin-port capture` and look at it; the worked port below reads one |
 | State written as a binary stream | `openplugin::core::foreign_state::bytes::Reader` | Read field by field, from what the capture shows |
-| `getNumPrograms`, `getProgramName`, `setCurrentProgram` | `preset_count`, `preset_name`, `preset_values`, served by a `PresetBank` | A preset is a plain value per parameter. Not published to the host's preset menu yet; see the list at the end |
+| `getNumPrograms`, `getProgramName`, `setCurrentProgram` | `preset_count`, `preset_name`, `preset_values`, served by a `PresetBank` | A preset is a plain value per parameter. Shown in CLAP (preset discovery + `clap.preset-load/2`), VST3 (`IUnitInfo` program list and program-change parameter), Audio Unit (`FactoryPresets`/`PresentPreset`) and LV2 (`manifest.ttl` `pset:Preset`). AAX has no factory list in the host menu because AAX SDK 2.8.1 exposes no API to publish one |
 
 ### Editor
 
@@ -94,7 +95,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `isBusesLayoutSupported` | The list itself, and `set_layout` | A list of accepted layouts, not a predicate. The first is the default |
 | A second input bus used as a sidechain, `getBusBuffer` | `IoConfig { sidechain: Some(layout), .. }` and `process_buses(io, sidechain, frames)` | One optional sidechain |
 | `AudioChannelSet::mono()`, `stereo()`, `create5point1()`, `create7point1point4()` | `SpeakerLayout::Mono`, `Stereo`, `Surround51`, `Surround714` | The plugin always sees one channel order; find a channel with `SpeakerLayout::index_of`. See [SURROUND.md](../SURROUND.md) |
-| More than one output bus | Not available | See the list at the end |
+| More than one output bus, more than one sidechain | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | CLAP, LV2, VST3 and Audio Unit; AAX carries mono and stereo outputs and one sidechain |
 
 ### MIDI
 
@@ -105,7 +106,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | Adding events to the `MidiBuffer` | `pull_midi() -> Option<(u32, [u8; 3])>` | The entry drains it after each block |
 | `Synthesiser`, `MPESynthesiser` | `openplugin::dsp::voice_alloc`, `Plugin::mpe_input` | See [EXPRESSION.md](../EXPRESSION.md) |
 | `SamplerVoice`, `SamplerSound` | `openplugin_dsp::sampler` (`dsp-sampler` feature) with `samples::decode` | Key and velocity zones on `VoiceAllocator`, forward loops, band-limited pitch and ADSR. `examples/sampler` is a complete instrument. No SFZ, disk streaming, round robin, zone filter or zone editor |
-| SysEx messages | Not available | See the list at the end |
+| SysEx messages | `midi_long(offset, &[u8])` in, `pull_midi_long()` out | A whole SysEx, `F0` to `F7`, of at most 8192 bytes; a longer one is dropped whole ([FORMATS.md](../FORMATS.md#long-midi)) |
 | `MidiFile::readFrom`, `writeTo` | `openplugin_core::midi_file::{read, write}` | Ticks stay as in the file, notes are not paired, format 2 is refused |
 
 ### Threading
@@ -122,13 +123,15 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 
 The original is a stereo echo. Its parameter layout has `delayTime` in seconds (0.01 to 1, default 0.3), `feedback` in percent (0 to 90, default 35) and `mix` in percent (0 to 100, default 30). `prepareToPlay` sizes two delay lines, `processBlock` reads the three values, and `getTailLengthSeconds` reports the decay. `getStateInformation` writes the parameter tree as XML.
 
-A capture of the old plugin's state (`openplugin-port capture`, see [PORTING.md](../PORTING.md#foreign-state-import)) shows what the port must read: a short binary header, then an XML document whose root has one `PARAM` element per parameter with `id` and `value` attributes holding the plain value, then a zero byte. Your plugin's capture will differ; read your own.
+A capture of the old plugin's state (`openplugin-port capture`, see [PORTING.md](../PORTING.md#foreign-state-import)) shows what the port must read: the four bytes `VC2!`, the length of an XML document in four bytes (little-endian, 153 here), then the XML document whose root has one `PARAM` element per parameter with `id` and `value` attributes holding the plain value, then a zero byte. Your plugin's capture will differ; read your own.
 
 The port names the first parameter `time` and declares it in milliseconds, which reads better in a host. That is a deliberate change, so the import converts it.
 
 ```rust
+use openplugin::core::foreign_state::bytes::Reader;
+use openplugin::core::foreign_state::chunk::has_magic;
 use openplugin::core::foreign_state::import::{import, ImportedState, ParamMap, StateFormat};
-use openplugin::core::foreign_state::{xml, ErrorKind, ForeignError};
+use openplugin::core::foreign_state::{plist, xml, ErrorKind, ForeignError, ForeignStateKind};
 use openplugin::dsp::{Glide, Interpolation, ModDelay};
 use openplugin::prelude::*;
 use openplugin_testing::{conformance, Options};
@@ -151,16 +154,23 @@ static INFO: PluginInfo = PluginInfo::new(
 
 // ---- The old plugin's state -------------------------------------------------
 
-/// The XML document inside an old state: from the first `<` (which must be
-/// near the front) to the last `>`.
+/// The four bytes every old state starts with.
+const OLD_MAGIC: &[u8; 4] = b"VC2!";
+
+/// The XML document inside an old state: after the magic number comes the
+/// document's length in bytes, little-endian, then the document. What follows
+/// it (a zero byte; in a VST3 state more bytes of the old wrapper) is not read.
 fn xml_part(data: &[u8]) -> Option<&[u8]> {
-    let start = data.iter().position(|b| *b == b'<')?;
-    let end = data.iter().rposition(|b| *b == b'>')?;
-    (start <= 16 && end > start).then(|| &data[start..=end])
+    let mut reader = Reader::little(data);
+    if !reader.eat(OLD_MAGIC) {
+        return None;
+    }
+    let length = reader.u32().ok()?;
+    reader.bytes(length as usize).ok()
 }
 
 fn old_detect(data: &[u8]) -> Option<u32> {
-    xml_part(data).map(|_| 1)
+    has_magic(data, OLD_MAGIC).then_some(1)
 }
 
 fn old_decode(data: &[u8], version: u32) -> Result<ImportedState, ForeignError> {
@@ -184,6 +194,25 @@ fn old_params() -> ParamMap {
     map.map("feedback", "feedback");
     map.map("mix", "mix");
     map
+}
+
+/// The values of an old state, all three or none: `None` when the bytes are not an old state,
+/// `Some(None)` when they are one that is damaged. Nothing is changed here.
+fn old_values(data: &[u8]) -> Option<Option<[f32; 3]>> {
+    let state = match import(&OLD_FORMATS, data)? {
+        Ok(state) => state,
+        // Recognised but damaged: refuse it, do not guess.
+        Err(_) => return Some(None),
+    };
+    let applied = old_params().apply(&PARAMS, &state);
+    let mut values = [None; 3];
+    for (index, value) in applied.values {
+        values[index] = Some(value);
+    }
+    Some(match values {
+        [Some(time), Some(feedback), Some(mix)] if applied.unmapped.is_empty() => Some([time, feedback, mix]),
+        _ => None,
+    })
 }
 
 // ---- The port's own state ---------------------------------------------------
@@ -253,9 +282,12 @@ impl PortedEcho {
         self.tail = (self.delay_samples() * repeats).ceil() as usize;
     }
 
-    fn apply(&mut self, values: [f32; 3]) {
-        self.values = values;
-        self.update();
+    fn apply(&mut self, values: Option<[f32; 3]>) -> bool {
+        if let Some(values) = values {
+            self.values = values;
+            self.update();
+        }
+        values.is_some()
     }
 }
 
@@ -330,27 +362,30 @@ impl Plugin for PortedEcho {
     // `setStateInformation`: the old format if it is one, else the port's own.
     // Everything is decoded and checked before anything changes.
     fn load_state(&mut self, data: &[u8]) -> bool {
-        let values = match import(&OLD_FORMATS, data) {
-            Some(Ok(state)) => {
-                let applied = old_params().apply(&PARAMS, &state);
-                if !applied.unmapped.is_empty() || applied.values.len() != PARAMS.len() {
-                    return false;
-                }
-                let mut values = self.values;
-                for (index, value) in applied.values {
-                    values[index] = value;
-                }
-                values
+        let values = old_values(data).unwrap_or_else(|| decode_own(data));
+        self.apply(values)
+    }
+
+    // The VST3, Audio Unit and AAX shells keep state formats of their own and
+    // offer a state they did not write only for a kind listed here.
+    fn foreign_state_kinds(&self) -> &'static [ForeignStateKind] {
+        &[ForeignStateKind::Vst3Component, ForeignStateKind::Vst3Controller, ForeignStateKind::AuClassInfo, ForeignStateKind::AaxChunk]
+    }
+
+    // The old bytes out of the shell's container, then the same reader. The
+    // Audio Unit key is what a capture showed; the AAX chunk id is not
+    // captured (`capture` loads no AAX), so check it in your own session.
+    fn load_foreign_state(&mut self, kind: ForeignStateKind, data: &[u8]) -> bool {
+        let dictionary;
+        let old = match kind {
+            ForeignStateKind::Vst3Component | ForeignStateKind::Vst3Controller => Some(data),
+            ForeignStateKind::AaxChunk => data.strip_prefix(b"juce"),
+            ForeignStateKind::AuClassInfo => {
+                dictionary = plist::parse(data).ok();
+                dictionary.as_ref().and_then(|d| d.get("jucePluginState")).and_then(|v| v.as_data())
             }
-            // Recognised but damaged: refuse it, do not guess.
-            Some(Err(_)) => return false,
-            None => match decode_own(data) {
-                Some(values) => values,
-                None => return false,
-            },
         };
-        self.apply(values);
-        true
+        self.apply(old.and_then(old_values).flatten())
     }
 }
 
@@ -376,14 +411,21 @@ fn main() {
     assert!(io[0][1..470].iter().all(|s| *s == 0.0));
     assert!((io[0][480] - 0.5).abs() < 1e-3, "{}", io[0][480]);
 
-    // A state as the old plugin saved it: a header, XML, a zero byte.
-    let mut old = vec![0x10, 0x32, 0x54, 0x76, 0x60, 0, 0, 0];
+    // A state as the old plugin saved it: the magic number, the length of
+    // the XML, the XML, a zero byte.
+    let mut old = b"VC2!".to_vec();
+    old.extend_from_slice(&153u32.to_le_bytes());
     old.extend_from_slice(
         br#"<?xml version="1.0" encoding="UTF-8"?> <Echo><PARAM id="delayTime" value="0.25"/><PARAM id="feedback" value="60.0"/><PARAM id="mix" value="45.0"/></Echo>"#,
     );
     old.push(0);
     let mut plugin = PortedEcho::default();
     assert!(plugin.load_state(&old));
+    assert_eq!(plugin.values, [250.0, 60.0, 45.0]);
+
+    // The same state as the AAX shell offers it: the old chunk's id in front.
+    let mut plugin = PortedEcho::default();
+    assert!(plugin.load_foreign_state(ForeignStateKind::AaxChunk, &[b"juce".as_slice(), &old].concat()));
     assert_eq!(plugin.values, [250.0, 60.0, 45.0]);
 
     // The port's own format round-trips.
@@ -410,13 +452,11 @@ What moved where:
 - `getTailLengthSeconds` became `tail`, computed when a parameter changes, because the entries read it once per block on the audio thread.
 - `setStateInformation` became `load_state` with the import pattern: detect by looking at the front of the bytes, decode into the old ids and values, map them to the port's ids and units, and only then change the plugin. A state that is recognised but damaged is refused.
 - The port saves a chunk of its own, with the parameter values in it. A plugin that saves no chunk has its parameters stored by the SDK and is never handed foreign bytes.
+- A CLAP host hands `load_state` the old bytes. The VST3, Audio Unit and AAX shells store formats of their own, so the port lists the containers it reads in `foreign_state_kinds` and takes the old bytes out of each in `load_foreign_state` ([PORTING.md](../PORTING.md#foreign-state-through-the-shells)). This echo is the crate `examples/foreign_state`; the proofs in `native/` load its old state through the built VST3, Audio Unit and AAX shells.
 
 Keep the captured blobs in the port's repository and load each one in a test, comparing every parameter with the values the capture recorded. `crates/openplugin-port/tests/state_import.rs` is that test for the SDK's own example.
 
 ## What has no counterpart yet
 
-- **64-bit audio buffers.** `process` is `f32`.
-- **More than one output bus, or more than one sidechain.** An `IoConfig` is one main input, one main output and one optional sidechain.
-- **SysEx.** MIDI reaches the plugin as messages of up to three bytes.
+- **More than one sidechain, an aux input, or a further output wider than stereo in AAX.** AAX has none of these, so the shell refuses such a list. It carries mono and stereo further outputs and one sidechain, as mono.
 - **OpenGL and web view editors.** The editor contract is a frame of pixels.
-- **Factory presets in the host's menu.** `preset_count`, `preset_name` and `preset_values` reach a Rust host through `openplugin-host`, and the plugin's own editor can offer them, but no format entry publishes a program list to the host yet.

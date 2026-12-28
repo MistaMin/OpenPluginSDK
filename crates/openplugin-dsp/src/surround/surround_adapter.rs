@@ -622,8 +622,25 @@ impl<P: Plugin, F: Fn() -> P + Send + 'static> Plugin for SurroundAdapter<P, F> 
         }
     }
 
+    fn bus_list(&self) -> Option<&'static openplugin_core::BusList> {
+        self.engines[0].plugin.bus_list()
+    }
+
+    /// In native mode the inner plugin gets its further buses. A layout the
+    /// adapter folds or runs per channel has the main bus only: the further
+    /// inputs are not read and the further outputs stay silent.
+    fn process_aux(&mut self, io: &mut [&mut [f32]], aux: &mut openplugin_core::AuxIo<'_, '_>, frames: usize) {
+        match self.mode {
+            Mode::Native => self.engines[0].plugin.process_aux(io, aux, frames),
+            _ => self.process(io, frames),
+        }
+    }
+
+    /// True only when the inner plugin says so and the adapter offers no surround and no fold
+    /// layout (`surround_layouts(&[])`, no `fold_layouts`): those two modes run the inner
+    /// plugin on `f32` scratch, and a host asks before it picks a layout.
     fn supports_f64(&self) -> bool {
-        self.engines[0].plugin.supports_f64()
+        self.surround.is_empty() && self.fold.is_empty() && self.engines[0].plugin.supports_f64()
     }
 
     fn process_f64(&mut self, io: &mut [&mut [f64]], frames: usize) {
@@ -655,6 +672,10 @@ impl<P: Plugin, F: Fn() -> P + Send + 'static> Plugin for SurroundAdapter<P, F> 
 
     fn pull_midi(&mut self) -> Option<(u32, [u8; 3])> {
         self.engines[0].plugin.pull_midi()
+    }
+
+    fn pull_midi_long(&mut self) -> Option<(u32, &[u8])> {
+        self.engines[0].plugin.pull_midi_long()
     }
 
     fn set_host_bypass(&mut self, bypassed: bool) {
@@ -692,6 +713,12 @@ impl<P: Plugin, F: Fn() -> P + Send + 'static> Plugin for SurroundAdapter<P, F> 
     fn midi(&mut self, offset: usize, msg: [u8; 3]) {
         for e in &mut self.engines {
             e.plugin.midi(offset, msg);
+        }
+    }
+
+    fn midi_long(&mut self, offset: usize, msg: &[u8]) {
+        for e in &mut self.engines {
+            e.plugin.midi_long(offset, msg);
         }
     }
 

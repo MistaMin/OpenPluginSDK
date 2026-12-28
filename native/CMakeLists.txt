@@ -112,6 +112,28 @@ else()
   message(STATUS "Role proofs not built: no libexample_role_tags.a (cargo build --release --lib -p example-role-tags)")
 endif()
 
+# The several-buses proof (road map 1.2, ABI 15) links Drum Outs (examples/aux_outputs) and Two
+# Keys (examples/two_sidechains): build them with `cargo build --release --lib -p
+# example-aux-outputs -p example-two-sidechains`. As for the role proofs, the two archives next
+# to OP_RUST_LIB are used when OP_AUX_LIB and OP_KEYS_LIB are not given; without them the proof
+# is not built (and says so).
+set(OP_AUX_LIB "" CACHE FILEPATH "Rust static library of examples/aux_outputs, for the buses proof")
+set(OP_KEYS_LIB "" CACHE FILEPATH "Rust static library of examples/two_sidechains, for the buses proof")
+get_filename_component(OP_RUST_LIB_DIR "${OP_RUST_LIB}" DIRECTORY)
+if(NOT OP_AUX_LIB AND EXISTS "${OP_RUST_LIB_DIR}/libexample_aux_outputs.a")
+  set(OP_AUX_LIB "${OP_RUST_LIB_DIR}/libexample_aux_outputs.a")
+endif()
+if(NOT OP_KEYS_LIB AND EXISTS "${OP_RUST_LIB_DIR}/libexample_two_sidechains.a")
+  set(OP_KEYS_LIB "${OP_RUST_LIB_DIR}/libexample_two_sidechains.a")
+endif()
+if(OP_AUX_LIB AND EXISTS "${OP_AUX_LIB}" AND OP_KEYS_LIB AND EXISTS "${OP_KEYS_LIB}")
+  set(OP_BUSES_PROOFS ON)
+  message(STATUS "Buses proof over ${OP_AUX_LIB} and ${OP_KEYS_LIB}")
+else()
+  set(OP_BUSES_PROOFS OFF)
+  message(STATUS "Buses proof not built: no libexample_aux_outputs.a and libexample_two_sidechains.a (cargo build --release --lib -p example-aux-outputs -p example-two-sidechains)")
+endif()
+
 # The session data proofs (ABI 12) link examples/session_data: build it with `cargo build --release
 # --lib -p example-session-data`. As for the role proofs, libexample_session_data.a next to
 # OP_RUST_LIB is used when OP_SESSION_LIB is not given; without it the proofs are not built (and
@@ -129,6 +151,25 @@ if(OP_SESSION_LIB AND EXISTS "${OP_SESSION_LIB}")
 else()
   set(OP_SESSION_PROOFS OFF)
   message(STATUS "Session data proofs not built: no libexample_session_data.a (cargo build --release --lib -p example-session-data)")
+endif()
+
+# The foreign state proofs (ABI 10, road map 1.1 task 2) link examples/foreign_state: build it with
+# `cargo build --release --lib -p example-foreign-state`. As for the role proofs,
+# libexample_foreign_state.a next to OP_RUST_LIB is used when OP_FOREIGN_LIB is not given; without
+# it the proofs are not built.
+set(OP_FOREIGN_LIB "" CACHE FILEPATH "Rust static library of examples/foreign_state, for the foreign state proofs")
+if(NOT OP_FOREIGN_LIB)
+  get_filename_component(OP_RUST_LIB_DIR "${OP_RUST_LIB}" DIRECTORY)
+  if(EXISTS "${OP_RUST_LIB_DIR}/libexample_foreign_state.a")
+    set(OP_FOREIGN_LIB "${OP_RUST_LIB_DIR}/libexample_foreign_state.a")
+  endif()
+endif()
+if(OP_FOREIGN_LIB AND EXISTS "${OP_FOREIGN_LIB}")
+  set(OP_FOREIGN_PROOFS ON)
+  message(STATUS "Foreign state proofs over ${OP_FOREIGN_LIB}")
+else()
+  set(OP_FOREIGN_PROOFS OFF)
+  message(STATUS "Foreign state proofs not built: no libexample_foreign_state.a (cargo build --release --lib -p example-foreign-state)")
 endif()
 
 # The per-note expression proof (0.7 task 4) links Expression Synth
@@ -363,6 +404,33 @@ if(OP_BUILD_VST3)
     # What a flush could not bury after its notice goes on the next tick.
     add_test(NAME vst3_lifecycle_strand_proof COMMAND VST3LifeProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Latency>" strand)
     add_test(NAME vst3_bypass_latency_proof COMMAND VST3BypassLatencyProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Latency>")
+    # 64-bit audio (ABI 15): the same stub built to take doubles, so kSample64 is offered, and
+    # a sample that float cannot hold comes back bit-equal, also through the bypass delay.
+    set(OP_PRODUCT "F64 Stub")
+    configure_file(vst3/Info.plist.in "${CMAKE_BINARY_DIR}/vst3-f64-Info.plist" @ONLY)
+    set(OP_PRODUCT "${OP_PRODUCT_SAVED}")
+    add_library(OpenPluginVST3F64 MODULE
+      vst3/OpenPluginVST3.cpp
+      vst3/latency_stub.cpp
+      "${OP_VST3_SDK}/public.sdk/source/main/macmain.cpp")
+    target_compile_definitions(OpenPluginVST3F64 PRIVATE OP_STUB_F64=1)
+    target_include_directories(OpenPluginVST3F64 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    set_target_properties(OpenPluginVST3F64 PROPERTIES
+      OUTPUT_NAME "F64 Stub"
+      BUNDLE TRUE
+      BUNDLE_EXTENSION vst3
+      PREFIX ""
+      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/vst3-f64-Info.plist")
+    target_link_libraries(OpenPluginVST3F64 PRIVATE sdk "-framework CoreFoundation")
+    add_executable(VST3F64Proof vst3/f64_host.cpp
+      "${OP_VST3_SDK}/public.sdk/source/vst/hosting/parameterchanges.cpp")
+    target_include_directories(VST3F64Proof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(VST3F64Proof PRIVATE sdk "-framework CoreFoundation")
+    add_dependencies(VST3F64Proof OpenPluginVST3F64)
+    add_test(NAME vst3_f64_proof COMMAND VST3F64Proof "$<TARGET_BUNDLE_DIR:OpenPluginVST3F64>")
+    # No allocation in process on doubles either (the proof runs its steps again for kSample64).
+    add_dependencies(VST3NoAllocProof OpenPluginVST3F64)
+    add_test(NAME vst3_noalloc_f64_proof COMMAND VST3NoAllocProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3F64>" f64)
     add_executable(VST3BlockSizeProof vst3/block_size.cpp)
     target_include_directories(VST3BlockSizeProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_link_libraries(VST3BlockSizeProof PRIVATE sdk "-framework CoreFoundation")
@@ -508,6 +576,37 @@ if(OP_BUILD_VST3)
       add_dependencies(VST3RolesProof OpenPluginVST3Roles)
       add_test(NAME vst3_roles_proof COMMAND VST3RolesProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Roles>")
     endif()
+    # Several buses (ABI 15): the shell over Drum Outs and Two Keys, and over the example,
+    # which has no bus list.
+    if(OP_BUSES_PROOFS)
+      set(OP_PRODUCT_SAVED "${OP_PRODUCT}")
+      foreach(buses_case "Drums|Drum Outs|${OP_AUX_LIB}" "Keys|Two Keys|${OP_KEYS_LIB}")
+        string(REPLACE "|" ";" buses_case "${buses_case}")
+        list(GET buses_case 0 buses_tag)
+        list(GET buses_case 1 OP_PRODUCT)
+        list(GET buses_case 2 buses_lib)
+        configure_file(vst3/Info.plist.in "${CMAKE_BINARY_DIR}/vst3-buses-${buses_tag}-Info.plist" @ONLY)
+        add_library(OpenPluginVST3${buses_tag} MODULE
+          vst3/OpenPluginVST3.cpp
+          "${OP_VST3_SDK}/public.sdk/source/main/macmain.cpp")
+        target_include_directories(OpenPluginVST3${buses_tag} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        set_target_properties(OpenPluginVST3${buses_tag} PROPERTIES
+          OUTPUT_NAME "${OP_PRODUCT}"
+          BUNDLE TRUE
+          BUNDLE_EXTENSION vst3
+          PREFIX ""
+          MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/vst3-buses-${buses_tag}-Info.plist")
+        target_link_libraries(OpenPluginVST3${buses_tag} PRIVATE sdk)
+        op_link_rust(OpenPluginVST3${buses_tag} "${buses_lib}")
+      endforeach()
+      set(OP_PRODUCT "${OP_PRODUCT_SAVED}")
+      add_executable(VST3BusesProof vst3/buses_host.cpp
+        "${OP_VST3_SDK}/public.sdk/source/vst/hosting/parameterchanges.cpp")
+      target_include_directories(VST3BusesProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+      target_link_libraries(VST3BusesProof PRIVATE sdk "-framework CoreFoundation")
+      add_dependencies(VST3BusesProof OpenPluginVST3Drums OpenPluginVST3Keys OpenPluginVST3)
+      add_test(NAME vst3_buses_proof COMMAND VST3BusesProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Drums>" "$<TARGET_BUNDLE_DIR:OpenPluginVST3Keys>" "$<TARGET_BUNDLE_DIR:OpenPluginVST3>")
+    endif()
     # Session data (ABI 12): the shell over examples/session_data. Every engine has the data before
     # its first block, setDirty on the main thread, no block lost to a save or load.
     if(OP_SESSION_PROOFS)
@@ -535,6 +634,33 @@ if(OP_BUILD_VST3)
       target_link_libraries(VST3SessionProof PRIVATE sdk "-framework CoreFoundation")
       add_dependencies(VST3SessionProof OpenPluginVST3Session)
       add_test(NAME vst3_session_data_proof COMMAND VST3SessionProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Session>")
+    endif()
+    # A previous plugin's state (ABI 10, road map 1.1 task 2): the shell over examples/foreign_state.
+    if(OP_FOREIGN_PROOFS)
+      set(OP_PRODUCT_SAVED "${OP_PRODUCT}")
+      set(OP_PRODUCT "Ported Echo")
+      configure_file(vst3/Info.plist.in "${CMAKE_BINARY_DIR}/vst3-foreign-Info.plist" @ONLY)
+      set(OP_PRODUCT "${OP_PRODUCT_SAVED}")
+      add_library(OpenPluginVST3Foreign MODULE
+        vst3/OpenPluginVST3.cpp
+        "${OP_VST3_SDK}/public.sdk/source/main/macmain.cpp")
+      target_include_directories(OpenPluginVST3Foreign PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+      set_target_properties(OpenPluginVST3Foreign PROPERTIES
+        OUTPUT_NAME "Ported Echo"
+        BUNDLE TRUE
+        BUNDLE_EXTENSION vst3
+        PREFIX ""
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/vst3-foreign-Info.plist")
+      target_link_libraries(OpenPluginVST3Foreign PRIVATE sdk)
+      op_link_rust(OpenPluginVST3Foreign "${OP_FOREIGN_LIB}")
+      add_executable(VST3ForeignProof vst3/foreign_host.cpp
+        "${OP_VST3_SDK}/public.sdk/source/common/memorystream.cpp"
+        "${OP_VST3_SDK}/public.sdk/source/vst/hosting/hostclasses.cpp"
+        "${OP_VST3_SDK}/public.sdk/source/vst/hosting/pluginterfacesupport.cpp")
+      target_include_directories(VST3ForeignProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+      target_link_libraries(VST3ForeignProof PRIVATE sdk "-framework CoreFoundation")
+      add_dependencies(VST3ForeignProof OpenPluginVST3Foreign)
+      add_test(NAME vst3_foreign_state_proof COMMAND VST3ForeignProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Foreign>")
     endif()
     # Identity pinning proof (ABI 8): the shell over the four builds of Pinned. A project
     # saved with one pinned build reopens in the reordered one; the builds without pins
@@ -596,6 +722,40 @@ if(OP_BUILD_VST3)
       add_dependencies(VST3ExpressionProof OpenPluginVST3Expression)
       add_test(NAME vst3_expression_proof COMMAND VST3ExpressionProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Expression>")
     endif()
+    # Factory presets (ABI 14): IUnitInfo program list and program-change parameter over the
+    # example (Push, Quiet), pre-change state fixtures, sample-accurate program queue points,
+    # rapid apply with no audio-thread allocation, invalid choices refused, and library ABI
+    # mixing (ABI 14, 15, 13 accepted; 12 refused; 13 never calls preset functions) over preset_abi_stub.cpp.
+    set(OP_PRODUCT_SAVED "${OP_PRODUCT}")
+    set(OP_PRODUCT "PresetAbi")
+    configure_file(vst3/Info.plist.in "${CMAKE_BINARY_DIR}/vst3-presets-abi-Info.plist" @ONLY)
+    set(OP_PRODUCT "${OP_PRODUCT_SAVED}")
+    add_library(OpenPluginVST3PresetAbi MODULE
+      vst3/OpenPluginVST3.cpp
+      preset_abi_stub.cpp
+      "${OP_VST3_SDK}/public.sdk/source/main/macmain.cpp")
+    target_include_directories(OpenPluginVST3PresetAbi PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/vst3")
+    set_target_properties(OpenPluginVST3PresetAbi PROPERTIES
+      OUTPUT_NAME "PresetAbi"
+      BUNDLE TRUE
+      BUNDLE_EXTENSION vst3
+      PREFIX ""
+      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/vst3-presets-abi-Info.plist")
+    target_link_libraries(OpenPluginVST3PresetAbi PRIVATE sdk "-framework CoreFoundation")
+    op_macos_exports(OpenPluginVST3PresetAbi GetPluginFactory bundleEntry bundleExit "op_stub_*")
+    add_executable(VST3PresetsProof vst3/presets_host.cpp
+      "${OP_VST3_SDK}/public.sdk/source/common/memorystream.cpp"
+      "${OP_VST3_SDK}/public.sdk/source/vst/hosting/hostclasses.cpp"
+      "${OP_VST3_SDK}/public.sdk/source/vst/hosting/pluginterfacesupport.cpp"
+      "${OP_VST3_SDK}/public.sdk/source/vst/hosting/parameterchanges.cpp")
+    target_include_directories(VST3PresetsProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(VST3PresetsProof PRIVATE sdk "-framework CoreFoundation")
+    op_link_rust(VST3PresetsProof)
+    add_dependencies(VST3PresetsProof OpenPluginVST3 OpenPluginVST3PresetAbi OpenPluginVST3Track)
+    add_test(NAME vst3_presets_proof COMMAND VST3PresetsProof
+      "$<TARGET_BUNDLE_DIR:OpenPluginVST3>" "$<TARGET_BUNDLE_DIR:OpenPluginVST3PresetAbi>" "$<TARGET_BUNDLE_DIR:OpenPluginVST3Track>"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../examples/editor/tests/fixtures/pre_presets")
+    set_tests_properties(vst3_presets_proof PROPERTIES TIMEOUT 60)
   endif()
   if(OP_EDITOR)
     # The editor in the VST3 shell. OP_EDITOR_PROOF_CLICK is "x;y;param":
@@ -817,6 +977,40 @@ if(OP_BUILD_AU)
     target_link_libraries(AUBypassProof PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
     add_dependencies(AUBypassProof OpenPluginAULatency)
     add_test(NAME au_bypass_proof COMMAND AUBypassProof "$<TARGET_BUNDLE_DIR:OpenPluginAULatency>")
+    # 64-bit audio (ABI 15): the same stand-in built to take doubles. Float64 streams are accepted,
+    # and a sample that float cannot hold comes back bit-equal, also through the bypass delay;
+    # the example (no opt-in) refuses Float64.
+    function(op_au_f64_plist)
+      set(OP_PRODUCT "F64Test")
+      set(OP_BUNDLE_ID "com.opengrid.test.f64")
+      set(OP_VERSION "1")
+      set(OP_MANUFACTURER "OpenPlugin")
+      set(OP_AU_SUBTYPE "F6Ts")
+      set(OP_AU_MANUFACTURER "OpTs")
+      set(OP_AU_TYPE "aufx")
+      configure_file(au/Info.plist.in "${CMAKE_BINARY_DIR}/au-f64-Info.plist" @ONLY)
+    endfunction()
+    op_au_f64_plist()
+    add_library(OpenPluginAUF64 MODULE au/OpenPluginAU.cpp au/latency_shell.cpp)
+    op_au_set_type(OpenPluginAUF64 aufx)
+    target_compile_definitions(OpenPluginAUF64 PRIVATE OP_STUB_F64=1)
+    target_compile_features(OpenPluginAUF64 PRIVATE cxx_std_23)
+    target_include_directories(OpenPluginAUF64 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${OP_AU_SDK}/include")
+    set_target_properties(OpenPluginAUF64 PROPERTIES
+      OUTPUT_NAME "F64Test"
+      BUNDLE TRUE
+      BUNDLE_EXTENSION component
+      PREFIX ""
+      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/au-f64-Info.plist")
+    target_link_libraries(OpenPluginAUF64 PRIVATE openplugin_au_sdk)
+    add_executable(AUF64Proof au/f64_host.cpp)
+    target_include_directories(AUF64Proof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(AUF64Proof PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
+    add_dependencies(AUF64Proof OpenPluginAUF64 OpenPluginAU)
+    add_test(NAME au_f64_proof COMMAND AUF64Proof "$<TARGET_BUNDLE_DIR:OpenPluginAUF64>" "$<TARGET_BUNDLE_DIR:OpenPluginAU>")
+    # No allocation in a render on doubles either.
+    add_dependencies(AUAllocProof OpenPluginAUF64)
+    add_test(NAME au_alloc_f64_proof COMMAND AUAllocProof "$<TARGET_BUNDLE_DIR:OpenPluginAUF64>" f64)
     # Allocation with a non-zero latency: the delay line runs.
     add_test(NAME au_alloc_latency_proof COMMAND AUAllocProof "$<TARGET_BUNDLE_DIR:OpenPluginAULatency>")
     set_tests_properties(au_alloc_latency_proof PROPERTIES DEPENDS au_bypass_proof)
@@ -1034,6 +1228,48 @@ if(OP_BUILD_AU)
       add_dependencies(AURolesProof OpenPluginAURoles)
       add_test(NAME au_roles_proof COMMAND AURolesProof "$<TARGET_BUNDLE_DIR:OpenPluginAURoles>")
     endif()
+    # Several buses (ABI 15): the shell over Drum Outs and Two Keys, over examples/gain or the
+    # example (no bus list), and over the probe with a 5.1 input and output of its own.
+    if(OP_BUSES_PROOFS)
+      function(op_au_buses_bundle target product subtype type lib)
+        set(OP_PRODUCT "${product}")
+        set(OP_BUNDLE_ID "com.opengrid.test.${subtype}")
+        set(OP_VERSION "1")
+        set(OP_MANUFACTURER "OpenPlugin")
+        set(OP_AU_SUBTYPE "${subtype}")
+        set(OP_AU_MANUFACTURER "OpTs")
+        set(OP_AU_TYPE "${type}")
+        configure_file(au/Info.plist.in "${CMAKE_BINARY_DIR}/${target}-Info.plist" @ONLY)
+        add_library(${target} MODULE au/OpenPluginAU.cpp)
+        op_au_set_type(${target} ${type})
+        target_compile_features(${target} PRIVATE cxx_std_23)
+        target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${OP_AU_SDK}/include")
+        set_target_properties(${target} PROPERTIES
+          OUTPUT_NAME "${product}"
+          BUNDLE TRUE
+          BUNDLE_EXTENSION component
+          PREFIX ""
+          MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/${target}-Info.plist")
+        target_link_libraries(${target} PRIVATE openplugin_au_sdk)
+        op_link_rust(${target} "${lib}")
+      endfunction()
+      op_au_buses_bundle(OpenPluginAUDrums "Drum Outs" "DrOu" aumu "${OP_AUX_LIB}")
+      op_au_buses_bundle(OpenPluginAUKeys "Two Keys" "TwKe" aufx "${OP_KEYS_LIB}")
+      # The plugin without a list: examples/gain when its archive is there, else the example.
+      set(OP_AU_PLAIN OpenPluginAU)
+      if(EXISTS "${OP_RUST_LIB_DIR}/libexample_gain.a")
+        op_au_buses_bundle(OpenPluginAUGain "Gain" "Gain" aufx "${OP_RUST_LIB_DIR}/libexample_gain.a")
+        set(OP_AU_PLAIN OpenPluginAUGain)
+      endif()
+      op_au_probe_bundle(OpenPluginAUProbeBuses "ProbeBuses" "PrBu" aumf 2 OP_SHELL_ABI)
+      target_compile_definitions(OpenPluginAUProbeBuses PRIVATE OP_PROBE_BUSES=1)
+      add_executable(AUBusesProof au/buses_host.cpp)
+      target_compile_features(AUBusesProof PRIVATE cxx_std_23)
+      target_include_directories(AUBusesProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/au")
+      target_link_libraries(AUBusesProof PRIVATE OpenPluginAllocHook "-framework AudioToolbox" "-framework CoreFoundation" "-framework CoreMIDI")
+      add_dependencies(AUBusesProof OpenPluginAUDrums OpenPluginAUKeys OpenPluginAUProbeBuses ${OP_AU_PLAIN})
+      add_test(NAME au_buses_proof COMMAND AUBusesProof "$<TARGET_BUNDLE_DIR:OpenPluginAUDrums>" "$<TARGET_BUNDLE_DIR:OpenPluginAUKeys>" "$<TARGET_BUNDLE_DIR:OpenPluginAUProbeBuses>" "$<TARGET_BUNDLE_DIR:${OP_AU_PLAIN}>")
+    endif()
     # Session data (ABI 12): the shell over examples/session_data. Every engine has the data before
     # its first render, the ClassInfo notice, no render lost to a save or restore, refusals.
     if(OP_SESSION_PROOFS)
@@ -1066,6 +1302,38 @@ if(OP_BUILD_AU)
       target_link_libraries(AUSessionProof PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
       add_dependencies(AUSessionProof OpenPluginAUSession)
       add_test(NAME au_session_data_proof COMMAND AUSessionProof "$<TARGET_BUNDLE_DIR:OpenPluginAUSession>")
+    endif()
+    # A previous plugin's state (ABI 10, road map 1.1 task 2): the shell over examples/foreign_state.
+    if(OP_FOREIGN_PROOFS)
+      function(op_au_foreign_plist)
+        set(OP_PRODUCT "PortedEcho")
+        set(OP_BUNDLE_ID "com.opengrid.test.portedecho")
+        set(OP_VERSION "1")
+        set(OP_MANUFACTURER "OpenPlugin")
+        set(OP_AU_SUBTYPE "PtEc")
+        set(OP_AU_MANUFACTURER "OpTs")
+        set(OP_AU_TYPE "aufx")
+        configure_file(au/Info.plist.in "${CMAKE_BINARY_DIR}/au-foreign-Info.plist" @ONLY)
+      endfunction()
+      op_au_foreign_plist()
+      add_library(OpenPluginAUForeign MODULE au/OpenPluginAU.cpp)
+      op_au_set_type(OpenPluginAUForeign aufx)
+      target_compile_features(OpenPluginAUForeign PRIVATE cxx_std_23)
+      target_include_directories(OpenPluginAUForeign PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${OP_AU_SDK}/include")
+      set_target_properties(OpenPluginAUForeign PROPERTIES
+        OUTPUT_NAME "PortedEcho"
+        BUNDLE TRUE
+        BUNDLE_EXTENSION component
+        PREFIX ""
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/au-foreign-Info.plist")
+      target_link_libraries(OpenPluginAUForeign PRIVATE openplugin_au_sdk)
+      op_link_rust(OpenPluginAUForeign "${OP_FOREIGN_LIB}")
+      add_executable(AUForeignProof au/foreign_host.cpp)
+      target_compile_features(AUForeignProof PRIVATE cxx_std_23)
+      target_include_directories(AUForeignProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/au")
+      target_link_libraries(AUForeignProof PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
+      add_dependencies(AUForeignProof OpenPluginAUForeign)
+      add_test(NAME au_foreign_state_proof COMMAND AUForeignProof "$<TARGET_BUNDLE_DIR:OpenPluginAUForeign>")
     endif()
     # kAudioUnitProperty_SupportsMPE (0.7 task 4): 1 from the shell over Expression Synth,
     # which asks for MPE; 0 from the shell over the example, which does not.
@@ -1102,6 +1370,43 @@ if(OP_BUILD_AU)
       add_dependencies(AUMpeProof OpenPluginAUExpression)
       add_test(NAME au_mpe_proof COMMAND AUMpeProof "$<TARGET_BUNDLE_DIR:OpenPluginAUExpression>" 1)
     endif()
+    # Factory presets (ABI 14): kAudioUnitProperty_FactoryPresets and PresentPreset over the example
+    # (Push, Quiet), parameter listeners and ClassInfo/PresentPreset notices, pre-change ClassInfo
+    # fixtures, invalid choices refused, rapid apply with no render-thread allocation, and library
+    # ABI mixing over preset_abi_stub.cpp.
+    function(op_au_presets_abi_plist)
+      set(OP_PRODUCT "PresetAbi")
+      set(OP_BUNDLE_ID "com.opengrid.test.presetsabi")
+      set(OP_VERSION "1")
+      set(OP_MANUFACTURER "OpenPlugin")
+      set(OP_AU_SUBTYPE "PrAb")
+      set(OP_AU_MANUFACTURER "OpTs")
+      set(OP_AU_TYPE "aufx")
+      configure_file(au/Info.plist.in "${CMAKE_BINARY_DIR}/au-presets-abi-Info.plist" @ONLY)
+    endfunction()
+    op_au_presets_abi_plist()
+    add_library(OpenPluginAUPresetAbi MODULE au/OpenPluginAU.cpp preset_abi_stub.cpp)
+    op_au_set_type(OpenPluginAUPresetAbi aufx)
+    target_compile_features(OpenPluginAUPresetAbi PRIVATE cxx_std_23)
+    target_include_directories(OpenPluginAUPresetAbi PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${OP_AU_SDK}/include")
+    set_target_properties(OpenPluginAUPresetAbi PROPERTIES
+      OUTPUT_NAME "PresetAbi"
+      BUNDLE TRUE
+      BUNDLE_EXTENSION component
+      PREFIX ""
+      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/au-presets-abi-Info.plist")
+    target_link_libraries(OpenPluginAUPresetAbi PRIVATE openplugin_au_sdk)
+    op_macos_exports(OpenPluginAUPresetAbi OpenPluginAUFactory "op_stub_*")
+    add_executable(AUPresetsProof au/presets_host.cpp)
+    target_compile_features(AUPresetsProof PRIVATE cxx_std_23)
+    target_include_directories(AUPresetsProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/au")
+    target_link_libraries(AUPresetsProof PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
+    op_link_rust(AUPresetsProof)
+    add_dependencies(AUPresetsProof OpenPluginAU OpenPluginAUPresetAbi)
+    add_test(NAME au_presets_proof COMMAND AUPresetsProof
+      "$<TARGET_BUNDLE_DIR:OpenPluginAU>" "$<TARGET_BUNDLE_DIR:OpenPluginAUPresetAbi>"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../examples/editor/tests/fixtures/pre_presets")
+    set_tests_properties(au_presets_proof PROPERTIES TIMEOUT 60)
   endif()
   # The host's track (kAudioUnitProperty_ContextName): the shell over the stand-in that records
   # op_shell_set_track_info (vst3/track_stub.cpp, shared with the VST3 proof), because the example
@@ -1388,6 +1693,25 @@ if(OP_BUILD_AAX)
     op_link_rust(AAXRolesProof "${OP_ROLE_LIB}")
     add_test(NAME aax_roles_proof COMMAND AAXRolesProof)
   endif()
+  # Several buses (ABI 15): description and process callback (aax/host_buses.cpp), one executable per
+  # library: Drum Outs, Two Keys (refused), the example without a list, and the stand-in.
+  add_executable(AAXBusesStubProof aax/host_buses.cpp aax/OpenPluginAAXDescribe.cpp aax/OpenPluginAAXParameters.cpp aax/OpenPluginAAXState.cpp aax/OpenPluginAAXProcess.cpp aax/proof_stub.cpp)
+  target_include_directories(AAXBusesStubProof PRIVATE ${OP_AAX_PROOF_INCLUDES})
+  target_compile_definitions(AAXBusesStubProof PRIVATE OP_STUB_PARAMS=1 OP_STUB_LATENCY=0)
+  target_link_libraries(AAXBusesStubProof PRIVATE openplugin_aax_sdk)
+  add_test(NAME aax_buses_stub_proof COMMAND AAXBusesStubProof stub)
+  if(OP_BUSES_PROOFS)
+    foreach(buses_case "drums|${OP_AUX_LIB}" "keys|${OP_KEYS_LIB}" "plain|${OP_RUST_LIB}")
+      string(REPLACE "|" ";" buses_case "${buses_case}")
+      list(GET buses_case 0 buses_tag)
+      list(GET buses_case 1 buses_lib)
+      add_executable(AAXBusesProof_${buses_tag} aax/host_buses.cpp aax/OpenPluginAAXDescribe.cpp aax/OpenPluginAAXParameters.cpp aax/OpenPluginAAXState.cpp aax/OpenPluginAAXProcess.cpp)
+      target_include_directories(AAXBusesProof_${buses_tag} PRIVATE ${OP_AAX_PROOF_INCLUDES})
+      target_link_libraries(AAXBusesProof_${buses_tag} PRIVATE openplugin_aax_sdk)
+      op_link_rust(AAXBusesProof_${buses_tag} "${buses_lib}")
+      add_test(NAME aax_buses_${buses_tag}_proof COMMAND AAXBusesProof_${buses_tag} ${buses_tag})
+    endforeach()
+  endif()
   # Session data (ABI 12): the data model and the process callback over examples/session_data.
   if(OP_SESSION_PROOFS)
     add_executable(AAXSessionProof aax/host_session.cpp aax/OpenPluginAAXParameters.cpp aax/OpenPluginAAXState.cpp aax/OpenPluginAAXProcess.cpp)
@@ -1395,6 +1719,15 @@ if(OP_BUILD_AAX)
     target_link_libraries(AAXSessionProof PRIVATE openplugin_aax_sdk)
     op_link_rust(AAXSessionProof "${OP_SESSION_LIB}")
     add_test(NAME aax_session_data_proof COMMAND AAXSessionProof)
+  endif()
+  # A previous plug-in's chunk (ABI 10, road map 1.1 task 2): the data model and the process
+  # callback over examples/foreign_state.
+  if(OP_FOREIGN_PROOFS)
+    add_executable(AAXForeignProof aax/host_foreign.cpp aax/OpenPluginAAXParameters.cpp aax/OpenPluginAAXState.cpp aax/OpenPluginAAXProcess.cpp)
+    target_include_directories(AAXForeignProof PRIVATE ${OP_AAX_PROOF_INCLUDES})
+    target_link_libraries(AAXForeignProof PRIVATE openplugin_aax_sdk)
+    op_link_rust(AAXForeignProof "${OP_FOREIGN_LIB}")
+    add_test(NAME aax_foreign_state_proof COMMAND AAXForeignProof)
   endif()
   # AAXChangesProof: telling the host about changes (shell ABI 6) through the real data model's
   # TimerWakeup, with a fake AAX_IController recording SetSignalLatency and ParameterNameChanged.

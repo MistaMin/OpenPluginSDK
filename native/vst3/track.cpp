@@ -245,17 +245,25 @@ int main(int argc, char** argv) {
             const Call c = callAt(0);
             CHECK(!c.hasName && c.rgba == 0xAABBCCFFu && c.flags == OP_TRACK_HAS_COLOUR);
         }
-        // 8. The stand-in has no parameter groups (ABI 5): the controller offers no IUnitInfo and
-        // every parameter stays in the root unit, as before groups existed.
+        // 8. The stand-in has no parameter groups (ABI 5) and no factory presets (ABI 14):
+        // the controller offers no IUnitInfo, every parameter stays in the root unit, and
+        // no program-change parameter is added (only plugin parameters and bypass).
         {
             Instance e(factory, effectId, host);
             void* units = nullptr;
             CHECK(e.controller->queryInterface(IUnitInfo::iid, &units) != kResultOk && !units);
+            int plainParams = 0, bypassParams = 0, programParams = 0;
             for (int32 i = 0; i < e.controller->getParameterCount(); ++i) {
                 ParameterInfo info{};
                 CHECK(e.controller->getParameterInfo(i, info) == kResultOk && info.unitId == kRootUnitId);
+                CHECK((info.flags & ParameterInfo::kIsProgramChange) == 0);
+                if (info.flags & ParameterInfo::kIsBypass) ++bypassParams;
+                else if (!(info.flags & ParameterInfo::kIsHidden)) ++plainParams;
+                if (info.flags & ParameterInfo::kIsProgramChange) ++programParams;
             }
-            std::printf("VST3 track: no groups, no IUnitInfo, every parameter in the root unit\n");
+            CHECK(plainParams > 0 && bypassParams == 1 && programParams == 0);
+            CHECK(e.controller->getParameterCount() == plainParams + bypassParams);
+            std::printf("VST3 track: no groups, no presets, no IUnitInfo, no program parameter, every parameter in the root unit\n");
         }
     }
     CHECK(exitFn());

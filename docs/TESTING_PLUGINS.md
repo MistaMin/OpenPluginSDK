@@ -46,14 +46,15 @@ rest runs.
   extreme values. An id that is not a parameter must be refused.
 - `reset` in the middle of a tail; state round-trips; every layout in `supported_layouts` (with a
   sidechain where the layout has one, through `process_buses`; `process` and `process_buses` alternate
-  otherwise); offline on and off; transport changes, including malformed ones; notes, MIDI and
-  `all_notes_off` when `note_ports().input` is set, and `pull_midi` when it has an output.
+  otherwise; a plugin with a bus list runs every block through `process_aux`, with noise on each
+  further input, and its further outputs are not inspected); offline on and off; transport changes, including malformed ones; notes, MIDI, one SysEx to `midi_long` in the first block and
+  `all_notes_off` when `note_ports().input` is set, and `pull_midi` and `pull_midi_long` when it has an output.
 
 ### The checks
 
 | Check | Passes when |
 | --- | --- |
-| `no_alloc` | `process`, `process_buses`, `set_param`, `set_transport`, note and MIDI calls, `pull_midi` and `reset` make no allocation and no free. Not covered: `latency`, `tail`, `meters`, `bus_meters`, `set_param_index`, `set_host_bypass`, the `_ref` note calls, expressions, modulation, `pull_note_end` and the 64-bit calls. `check_audio_calls` covers those ([below](#more-checks)). |
+| `no_alloc` | `process`, `process_buses`, `process_aux`, `set_param`, `set_transport`, note and MIDI calls, `pull_midi` and `reset` make no allocation and no free. Not covered: `latency`, `tail`, `meters`, `bus_meters`, `set_param_index`, `set_host_bypass`, the `_ref` note calls, expressions, modulation, `pull_note_end` and the 64-bit calls. `check_audio_calls` covers those ([below](#more-checks)). |
 | `no_panic` | No call panics, with hostile parameters, transport, MIDI and state bytes (panics are caught). |
 | `finite_output` | Finite input gives finite output. |
 | `no_denormals` | No subnormal number appears in the output, including while a tail decays. |

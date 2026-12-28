@@ -24,7 +24,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `initialize`, `terminate` | `Default::default`, `Drop` | |
 | `setupProcessing(ProcessSetup&)`: `sampleRate`, `maxSamplesPerBlock` | `prepare(sample_rate, max_block, channels)` | Allocate here |
 | `ProcessSetup::processMode`, `kOffline` | `Plugin::set_offline` | |
-| `canProcessSampleSize(kSample64)` | Not available | `process` is `f32`; see the list at the end |
+| `canProcessSampleSize(kSample64)` | `supports_f64() -> true`, `process_f64`, `process_buses_f64` | The shell then accepts `kSample64`; `process` stays for 32-bit hosts |
 | `setActive`, `setProcessing` | `prepare` before the first block; `reset` to clear history | `reset` must not allocate |
 | `process(ProcessData&)`: `inputs[0].channelBuffers32`, `outputs[0].channelBuffers32`, `numSamples` | `process(io: &mut [&mut [f32]], frames)` | In place, planar: `io[channel][..frames]` |
 | A `process` call with `numSamples == 0` to flush parameters | Nothing to write | The shell applies the changes |
@@ -60,7 +60,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `getState`, `setState` with more than parameters | `save_state() -> Option<Vec<u8>>`, `load_state(&[u8]) -> bool` | Put the parameter values in the bytes too: the CLAP entry stores this chunk alone when there is one. Start with a magic and a version, and change nothing when you return `false` |
 | `IEditController::getState`, `setState` (controller-only state) | The same chunk | There is one state |
 | `IBStreamer` reads of an old state | `openplugin::core::foreign_state::bytes::Reader` | Mind the byte order the old code chose. See [Foreign state import](../PORTING.md#foreign-state-import) |
-| Program lists (`IUnitInfo::getProgramListInfo`, `IProgramListData`) | `preset_count`, `preset_name`, `preset_values`, served by a `PresetBank` | Not published to the host yet: the VST3 shell has no program lists; see the list at the end |
+| Program lists (`IUnitInfo::getProgramListInfo`, `IProgramListData`) | `preset_count`, `preset_name`, `preset_values`, served by a `PresetBank` | One program list on the root unit in `IUnitInfo` and one program-change parameter appended last in the controller; `IProgramListData` is not implemented (values come from parameter queues and `restartComponent(kParamValuesChanged)`). Repeating the current program is a no-op; current program above 0 is saved only in the controller state record ([FORMATS.md](../FORMATS.md#factory-presets)). Only when `preset_count() > 0` |
 
 ### Editor
 
@@ -86,7 +86,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `addAudioInput(..., kAux)`, `data.inputs[1]` | `IoConfig { sidechain: Some(layout), .. }` and `process_buses(io, sidechain, frames)` | One optional sidechain |
 | `SpeakerArr::kMono`, `kStereo`, `k51`, `k71Music`, `k71_4` | `SpeakerLayout::Mono`, `Stereo`, `Surround51`, `Surround71`, `Surround714` | The plugin always sees the SDK's channel order; the shell reorders. Find a channel with `SpeakerLayout::index_of`. See [SURROUND.md](../SURROUND.md) |
 | `addEventInput`, `addEventOutput` | `note_ports() -> NotePorts { input, output }` | |
-| More than one output bus | Not available | See the list at the end |
+| More than one output bus, more than one aux input | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | CLAP, LV2, VST3 and Audio Unit; AAX carries mono and stereo outputs and one sidechain |
 
 ### MIDI
 
@@ -98,7 +98,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `IMidiMapping::getMidiControllerAssignment` and the parameters behind it | `midi(offset, [u8; 3])` | The shell implements the mapping with hidden parameters and hands you CC, channel pressure and pitch bend as MIDI bytes |
 | `data.outputEvents` | `pull_midi() -> Option<(u32, [u8; 3])>` | Drained after each piece of the block |
 | `INoteExpressionController`, `kNoteExpressionValueEvent` | `note_expressions()`, `note_expression(offset, note, expression, value)` | See [EXPRESSION.md](../EXPRESSION.md) |
-| `kDataEvent` with SysEx | Not available | See the list at the end |
+| `kDataEvent` with `kMidiSysEx` | `midi_long(offset, &[u8])` in, `pull_midi_long()` out | A whole SysEx, `F0` to `F7`, of at most 8192 bytes; a longer one is dropped whole ([FORMATS.md](../FORMATS.md#long-midi)) |
 
 ### Threading
 
@@ -303,8 +303,6 @@ What moved where:
 - **Reading the old component state in VST3.** The shell accepts only state it wrote itself, so the old plugin's bytes reach `load_state` only through CLAP. Same task.
 - **Custom curves between normalised and plain values.** `Taper` is linear or logarithmic.
 - **Custom value text.** A parameter prints and parses by its `Unit` and its choice names.
-- **64-bit processing** (`kSample64`).
-- **Program lists.** `preset_count`, `preset_name` and `preset_values` reach a Rust host through `openplugin-host`, and the plugin's own editor can offer them, but no format entry publishes a program list to the host yet.
-- **More than one output bus, or more than one aux input.**
-- **SysEx and other data events.** MIDI reaches the plugin as messages of up to three bytes.
+- **More than one sidechain, an aux input, or a further output wider than stereo in AAX.** AAX has none of these, so the shell refuses such a list. It carries mono and stereo further outputs and one sidechain, as mono.
+- **Data events other than SysEx.** A `kDataEvent` that is not `kMidiSysEx` is not passed on.
 - **Messages between controller and processor.** Use the shared editor state.

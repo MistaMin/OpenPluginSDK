@@ -91,7 +91,9 @@ pub use control_grid::ControlGrid;
 pub use denormal::DenormalGuard;
 #[cfg(feature = "automation")]
 pub use automation::{AutomationInterpolation, AutomationLane, AutomationMode};
-pub use layout::{BusMeters, IoConfig, NotePorts, ParamFlags, PortKind, SpeakerLayout, Tail, STEREO_LAYOUTS, BUS_METER_CHANNELS, MAX_AUDIO_CHANNELS};
+pub use layout::{
+    AuxIo, BusInfo, BusList, BusMeters, BusRole, IoConfig, NotePorts, ParamFlags, PortKind, SpeakerLayout, Tail, STEREO_LAYOUTS, BUS_METER_CHANNELS, MAX_AUDIO_CHANNELS,
+};
 pub use editor::{Editor, EditorFactory, EditorHost, EditorState, Frame, Gesture, ParamMenu, ParamMenuAction};
 #[doc(hidden)]
 pub use editor::{GestureQueue, ValueMirror};
@@ -118,4 +120,4 @@ pub use state::{
     decode_params, decode_session, encode_params, encode_session, join_session, restore_params, split_session, AbCompare, Session, SESSION_MAGIC, SESSION_VERSION,
     SNAPSHOT_MAGIC, SNAPSHOT_VERSION, SNAPSHOT_VERSION_KEYED,
 };
-pub use transport::{TrackInfo, Transport};
+pub use transport::{FrameRate, TrackInfo, Transport};

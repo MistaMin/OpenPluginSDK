@@ -10,7 +10,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 - `DistrhoPluginInfo.h` goes away. Its macros become fields of a `static PluginInfo`, a `static` parameter table and a few `Plugin` methods.
 - `run` has separate input and output buffers. `process` works in place: the buffer you read is the buffer you write.
 - DPF state is strings by key. Here state is one byte blob, and a plugin whose whole state is its parameters writes no state code at all.
-- Programs become factory presets: lists of plain values, not code that runs. The format entries do not show them in the host's preset menu yet.
+- Programs become factory presets: lists of plain values, not code that runs. CLAP, VST3, Audio Unit and LV2 entries show them to the host when `preset_count() > 0`; AAX has no API for a factory preset list in AAX SDK 2.8.1.
 
 ## Concept map
 
@@ -62,7 +62,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `DISTRHO_PLUGIN_WANT_FULL_STATE`, `getState(key)` | `save_state() -> Option<Vec<u8>>` | Put the parameter values in the bytes too: the CLAP entry stores this chunk alone when there is one. Start with a magic and a version |
 | No state keys | `state_is_parameters_only()` returns `true` | Then a save or load never touches the engine |
 | Key and value strings in an old session | `openplugin::core::foreign_state::kv`, `bytes::Reader` | See [Foreign state import](../PORTING.md#foreign-state-import) |
-| `DISTRHO_PLUGIN_WANT_PROGRAMS`, `initProgramName`, `loadProgram` | `preset_count`, `preset_name`, `preset_values`, served by a `PresetBank` | A preset is a plain value per parameter, applied as parameter changes. Not published to the host's preset menu yet; see the list at the end |
+| `DISTRHO_PLUGIN_WANT_PROGRAMS`, `initProgramName`, `loadProgram` | `preset_count`, `preset_name`, `preset_values`, served by a `PresetBank` | A preset is a plain value per parameter, applied as parameter changes. Published to the host in CLAP (`clap.preset-load/2` + preset discovery), VST3 (program list and program-change parameter), Audio Unit (`FactoryPresets`) and LV2 (`pset:Preset` in `manifest.ttl`); AAX SDK 2.8.1 has no call to publish one |
 
 ### Editor
 
@@ -96,6 +96,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `DISTRHO_PLUGIN_WANT_MIDI_INPUT`, `DISTRHO_PLUGIN_WANT_MIDI_OUTPUT` | `note_ports() -> NotePorts { input, output }` | An effect that reads no MIDI returns both `false` |
 | The `MidiEvent` array passed to `run`, each with a `frame` | `note_on(offset, note, velocity)`, `note_off(offset, note)`, `midi(offset, [u8; 3])` | The entries split the block at each event, so there is no array to walk. A note-on with velocity 0 arrives as a note-on |
 | `writeMidiEvent` | `pull_midi() -> Option<(u32, [u8; 3])>` | The entry drains it after each block |
+| A `MidiEvent` with `dataExt` (more than four bytes) | `midi_long(offset, &[u8])` in, `pull_midi_long()` out | A whole SysEx, `F0` to `F7`, of at most 8192 bytes; a longer one is dropped whole ([FORMATS.md](../FORMATS.md#long-midi)) |
 | `MidiEvent::dataExt` for long messages | Not available | Messages of up to three bytes |
 
 ### Threading
@@ -313,12 +314,10 @@ What moved where:
 
 ## What has no counterpart yet
 
-- **Programs in the host's menu.** `preset_count`, `preset_name` and `preset_values` reach a Rust host through `openplugin-host`, and the plugin's own editor can offer them, but no format entry publishes a program list to the host yet.
 - **CV ports.** Audio buses only.
 - **A parameter bound to a MIDI CC in the descriptor** (`midiCC`). Read the CC in `Plugin::midi` and map it yourself.
 - **A parameter change requested by the plugin** (`requestParameterValueChange`). Only the host and the editor change parameters.
 - **Notes sent from the UI** (`sendNote`).
-- **Long MIDI messages.** MIDI reaches the plugin as messages of up to three bytes.
 - **OpenGL, Cairo or NanoVG drawing.** The editor contract is a frame of pixels; drawing code is rewritten against `openplugin::dri` or your own rasteriser.
-- **More than one output bus, or more than one sidechain.**
+- **More than one sidechain, an aux input, or a further output wider than stereo in AAX.** AAX has none of these, so the shell refuses such a list. It carries mono and stereo further outputs and one sidechain, as mono.
 - **Keeping the old plugin's saved state outside CLAP and LV2.** The identity itself carries over: the CLAP id, the LV2 URI, the VST3 class ids and the parameter ids are pinned in the plugin (see [Identity pinning](../PORTING.md#identity-pinning)). The VST3, Audio Unit and AAX shells still accept only state they wrote themselves, so state saved by the old plugin reaches `load_state` only through CLAP; that part is open.

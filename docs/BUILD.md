@@ -210,7 +210,7 @@ The library is a release build of the host architecture, with the same `--remap-
 - The LV2 bundle lacks `manifest.ttl` or `<Stem>.ttl`, or `manifest.ttl` does not name `<Stem>.so` as `lv2:binary`.
 - The standalone file is not an ELF executable (it gets the same path, library and run path checks, and no export check), its desktop entry is missing, or `desktop-file-validate` (when installed) rejects the entry.
 
-A standalone bin is the plugin's own: a `main` that builds the editor and calls `openplugin::dri::x11::run_window(title, editor, None)`, which on macOS is `openplugin::dri::cocoa::run_window`. It opens no audio device on either platform. The window is an X11 one, so in a Wayland session it runs through Xwayland.
+A standalone bin is the plugin's own: a `main` that calls `openplugin_standalone::run(title, Box::new(MyPlugin::default()), make_editor)` (crate `openplugin-standalone`, the same call on macOS, Windows and Linux; `examples/editor/src/bin/window.rs`). It shows the editor and plays the plugin on the default audio output, with the first MIDI input; with no device the window opens silent ([modules/standalone.md](modules/standalone.md)). The window is an X11 one, so in a Wayland session it runs through Xwayland.
 
 ### Checks run on Linux
 
@@ -227,7 +227,7 @@ CI runs the same commands in the `linux-package` job on `ubuntu-latest`. Its `ap
 VST3 is the one format on Linux that needs the native shell: CLAP and LV2 are Rust alone, and there is no Audio Unit or AAX. `native/CMakeLists.txt` hands a Linux build machine to `native/cmake/linux.cmake`, which holds the options, the Rust library and its system libraries, and includes `native/vst3/linux/vst3.cmake`. The compiler is GCC or Clang. `scripts/build_plugin_linux.sh --formats vst3` drives this build for a plugin crate; what follows is the build underneath it, which is also how the SDK's own proofs are built. From the repository root, with the VST3 SDK outside the tree:
 
 ```bash
-cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth
+cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-foreign-state
 cmake -S native -B build-shell -DCMAKE_BUILD_TYPE=Release \
   -DOP_RUST_LIB="$PWD/target/release/libexample_editor.a" \
   -DOP_VST3_SDK=/path/to/vst3sdk \

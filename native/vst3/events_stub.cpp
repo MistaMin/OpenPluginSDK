@@ -13,8 +13,11 @@
 // Variants (STUB_VARIANT): 0 effect with a sidechain and surround layouts,
 // 1 instrument, 2 note effect (no audio at all).
 #include "events_probe.h"
+#define OP_STUB_OWN_EXTRAS 1
 #include "stub_text.h"
 #include "stub_session.h"
+#include "stub_long_midi.h"
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <new>
@@ -31,9 +34,11 @@ struct Stub {
     int note = -1;
     uint32_t selected = 0;
     bool pending_offline = false;
+    OpTransportExtras pending_extras{};
     EventsProbe probe{};
     OpMidiEvent midi[OP_MAX_MIDI_OUT];
     uint32_t midi_count = 0;
+    LongStore long_in, long_out;  // every SysEx is echoed at its offset
 };
 
 void put(char* dst, size_t size, const char* src) {
@@ -111,7 +116,10 @@ void echo(Stub& s, uint32_t offset, uint8_t a, uint8_t b, uint8_t c) {
 }  // namespace
 
 extern "C" {
-uint32_t op_shell_abi_version(void) { return OP_SHELL_ABI; }
+// The version this stand-in reports: the proof sets an older one and puts this one back.
+static std::atomic<uint32_t> gAbi{OP_SHELL_ABI};
+__attribute__((visibility("default"))) void op_stub_set_abi(uint32_t abi) { gAbi.store(abi, std::memory_order_relaxed); }
+uint32_t op_shell_abi_version(void) { return gAbi.load(std::memory_order_relaxed); }
 uint32_t op_shell_kind(void) { return kKind; }
 uint32_t op_shell_note_ports(void) { return kPorts; }
 uint32_t op_shell_layout_count(void) {
@@ -133,7 +141,7 @@ uint32_t op_shell_layout(uint32_t index, OpLayout* out) {
 uint32_t op_shell_info(OpShellInfo* out) {
     if (!out) return 0;
     std::memset(out, 0, sizeof(*out));
-    out->abi = OP_SHELL_ABI;
+    out->abi = gAbi.load(std::memory_order_relaxed);
     out->param_count = 1;
     for (int i = 0; i < 16; ++i) {
         out->processor_cid[i] = static_cast<uint8_t>(0x30 + STUB_VARIANT * 0x10 + i);
@@ -203,6 +211,27 @@ uint32_t op_shell_midi_out(void* instance, OpMidiEvent* out, uint32_t capacity) 
     return n;
 }
 uint32_t op_shell_midi_dropped(const void*) { return 0; }
+uint32_t op_shell_midi_long_in(void* instance, const uint8_t* bytes, uint32_t size) {
+    stubLongCall(gAbi.load(std::memory_order_relaxed));
+    return instance ? static_cast<Stub*>(instance)->long_in.push(0, bytes, size) : OP_MIDI_LONG_REFUSED;
+}
+const uint8_t* op_shell_midi_long_out(void* instance, uint32_t index, uint32_t* offset, uint32_t* size) {
+    stubLongCall(gAbi.load(std::memory_order_relaxed));
+    if (!instance || !offset || !size) return nullptr;
+    const LongStore& out = static_cast<Stub*>(instance)->long_out;
+    if (index >= out.count) return nullptr;
+    *offset = out.offset[index];
+    *size = out.size[index];
+    return out.bytes + out.start[index];
+}
+
+uint32_t op_shell_set_transport_extras(void* instance, const OpTransportExtras* extras) {
+    if (!instance || !extras || extras->struct_size < sizeof(OpTransportExtras)) return 0;
+    Stub& s = *static_cast<Stub*>(instance);
+    s.pending_extras = *extras;
+    ++s.probe.extras_calls;
+    return 1;
+}
 
 uint32_t op_shell_process_events(void* instance, const OpProcess* a) {
     if (!instance || !a || a->struct_size < sizeof(OpProcess)) return 0;
@@ -211,13 +240,16 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* a) {
     const Spec* table = specs(n);
     const Spec& spec = table[s.selected];
     s.midi_count = 0;
+    s.long_out.clear();
     EventsProbe& p = s.probe;
     p.magic = kEventsProbeMagic;
     p.offline = s.pending_offline ? 1 : 0;
     if (a->transport) {
         p.have_transport = 1;
         p.transport = *a->transport;
+        p.extras = s.pending_extras;
     }
+    s.pending_extras = OpTransportExtras{};
     p.sidechain_channels = a->sidechain ? a->sidechain_channels : 0;
     p.input_channels = a->inputs ? a->input_channels : 0;
     p.output_channels = a->outputs ? a->output_channels : 0;
@@ -236,7 +268,11 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* a) {
                 if (s.note == e.note) s.note = -1;
                 echo(s, e.offset, static_cast<uint8_t>(0x80 | e.channel), static_cast<uint8_t>(e.note + 12), e.velocity);
             } else if (e.kind == OP_EVENT_MIDI) {
-                echo(s, e.offset, e.midi[0], e.midi[1], e.midi[2]);
+                // Controller 2 answers with the count of SysEx the block brought before it: the order of arrival.
+                const bool order = (e.midi[0] & 0xF0) == 0xB0 && e.midi[1] == 2;
+                echo(s, e.offset, e.midi[0], e.midi[1], order ? static_cast<uint8_t>(s.long_out.count) : e.midi[2]);
+            } else if (e.kind == OP_EVENT_MIDI_LONG) {
+                if (e.index < s.long_in.count) s.long_out.push(e.offset, s.long_in.bytes + s.long_in.start[e.index], s.long_in.size[e.index]);
             } else if (e.kind == OP_EVENT_PARAM_NORMALIZED || e.kind == OP_EVENT_PARAM_PLAIN) {
                 if (e.index == 0) s.mode = e.value;
             }
@@ -254,6 +290,7 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* a) {
             a->outputs[c][i] = v;
         }
     }
+    s.long_in.clear();
     return 1;
 }
 

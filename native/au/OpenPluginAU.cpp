@@ -9,7 +9,8 @@
 //     SDK's canonical order (au_layout.h);
 //   - MIDI and scheduled parameters: sample-offset events;
 //   - transport: from HostCallbackInfo;
-//   - sidechain: the input element after the main one.
+//   - sidechain: the input element after the main one;
+//   - a bus list (ABI 15): an input or output element per further bus, after the main one.
 // and the plugin's MIDI output goes to kAudioUnitProperty_MIDIOutputCallback.
 // The host's name for the track (kAudioUnitProperty_ContextName) goes to
 // op_shell_set_track_info on the main thread, and to the view.
@@ -24,12 +25,14 @@
 #include <AudioUnitSDK/AUPlugInDispatch.h>
 #include <AudioUnitSDK/MusicDeviceBase.h>
 #include <CoreMIDI/CoreMIDI.h>
+#include <AudioToolbox/AudioToolbox.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <mach/mach_time.h>
 #include <pthread.h>
 #include <string>
 #include <type_traits>
@@ -182,6 +185,25 @@ public:
         events_[count_++] = event;
         return true;
     }
+    // A SysEx with its bytes (ABI 15), which wait here as the events do: the event's `index`
+    // is the message's place in this store until drain() gives it the library's handle.
+    // False, with nothing kept and the loss counted, when the queue or the store is full.
+    bool pushLong(const uint8_t* bytes, uint32_t size) {
+        Hold hold(flag_);
+        if (count_ >= OP_MAX_EVENTS || longCount_ >= OP_MIDI_LONG_BLOCK_MESSAGES || size > OP_MIDI_LONG_BLOCK_BYTES - longUsed_) {
+            ++dropped_;
+            return false;
+        }
+        std::memcpy(long_ + longUsed_, bytes, size);
+        longStart_[longCount_] = longUsed_;
+        longSize_[longCount_] = size;
+        longUsed_ += size;
+        OpEvent event{};
+        event.kind = OP_EVENT_MIDI_LONG;
+        event.index = longCount_++;
+        events_[count_++] = event;
+        return true;
+    }
     // Events lost to a full queue since the last call.
     uint32_t takeDropped() {
         Hold hold(flag_);
@@ -189,16 +211,23 @@ public:
         dropped_ = 0;
         return dropped;
     }
-    uint32_t drain(OpEvent* out) {
+    // The waiting SysEx go to `engine` for its next block; a refused one leaves its event
+    // with the refused handle, which names no message there.
+    uint32_t drain(OpEvent* out, void* engine) {
         Hold hold(flag_);
         const uint32_t count = count_;
         std::memcpy(out, events_, count * sizeof(OpEvent));
-        count_ = 0;
+        if (longCount_ > 0) {
+            for (uint32_t i = 0; i < longCount_; ++i) longStart_[i] = op_shell_midi_long_in(engine, long_ + longStart_[i], longSize_[i]);
+            for (uint32_t i = 0; i < count; ++i)
+                if (out[i].kind == OP_EVENT_MIDI_LONG) out[i].index = longStart_[out[i].index];
+        }
+        count_ = longCount_ = longUsed_ = 0;
         return count;
     }
     void clear() {
         Hold hold(flag_);
-        count_ = 0;
+        count_ = longCount_ = longUsed_ = 0;
     }
 
 private:
@@ -214,6 +243,11 @@ private:
     uint32_t count_ = 0;
     uint32_t dropped_ = 0;
     OpEvent events_[OP_MAX_EVENTS];
+    uint32_t longCount_ = 0;
+    uint32_t longUsed_ = 0;
+    uint32_t longStart_[OP_MIDI_LONG_BLOCK_MESSAGES];
+    uint32_t longSize_[OP_MIDI_LONG_BLOCK_MESSAGES];
+    uint8_t long_[OP_MIDI_LONG_BLOCK_BYTES];
 };
 
 struct MidiOutTarget {
@@ -236,6 +270,13 @@ struct Plan {
     uint8_t scPerm[OP_MAX_CHANNELS] = {};
 };
 
+// One further bus of the plugin's bus list (ABI 15): an element after the main one of its scope.
+struct AuxBus {
+    OpAuxBus info{};
+    // perm[j]: the canonical index of the host's channel j, decided at Initialize.
+    uint8_t perm[OP_MAX_CHANNELS] = {};
+};
+
 // Ramps are cut into steps this long (frames). A step is a parameter event at its offset.
 constexpr uint32_t kRampStep = 16;
 
@@ -245,8 +286,19 @@ public:
     explicit OpenPluginAUImpl(AudioComponentInstance instance) : Base(instance) {
         this->CreateElements();
         OpShellInfo info{};
-        // The library must be at least the ABI this shell was written for; a newer one only adds.
-        abiOk_ = op_shell_abi_version() >= OP_SHELL_ABI && op_shell_info(&info) && info.abi >= OP_SHELL_ABI;
+        // Floor is ABI 13 (the library ABI this shell's baseline calls need); ABI 14
+        // preset calls below are made only when op_shell_abi_version() >= 14, so a
+        // library of ABI 13 still runs with no preset list (docs/SHELL.md, Versioning).
+        // ABI 15's long MIDI calls are made only when op_shell_abi_version() >= 15.
+        abiOk_ = op_shell_abi_version() >= 13 && op_shell_info(&info) && info.abi >= 13;
+        // A bus list with a bus an Audio Unit cannot express is refused at Initialize: running
+        // the plugin without that bus would drop it silently (docs/SHELL.md, Several further buses).
+        if (abiOk_ && op_shell_abi_version() >= 15 && !loadAux()) abiOk_ = false;
+#if !OP_HAS_ARA
+        // ABI 15: Float64 streams only for a plugin that processes doubles itself. Not in an ARA
+        // build: the ARA renderer reads float. Nor with a bus list: op_shell_process_aux is float.
+        wideOk_ = abiOk_ && !hasList_ && op_shell_abi_version() >= 15 && op_shell_supports_f64() != 0;
+#endif
         if (abiOk_) {
             params_.resize(info.param_count);
             loadParameterIds(info.param_count);
@@ -266,12 +318,41 @@ public:
                 if (known == clumps_.end()) known = clumps_.insert(clumps_.end(), group);
                 params_[i].clump = static_cast<UInt32>(known - clumps_.begin()) + 1;
             }
+            // Factory presets (ABI 14): one AUPreset per listed preset, its name a
+            // CFString kept by this unit. Built only when the plugin has presets;
+            // otherwise FactoryPresets stays unsupported and nothing changes.
+            if (op_shell_abi_version() >= 14) {
+                const uint32_t presetCount = op_shell_preset_count();
+                if (presetCount > 0) {
+                    factoryPresets_.reserve(presetCount);
+                    bool namesOk = true;
+                    for (uint32_t p = 0; p < presetCount; ++p) {
+                        std::string name = op_shell_calls::text([p](char* buf, size_t cap) { return op_shell_preset_name(p, buf, cap); });
+                        if (name.empty()) name = "Preset " + std::to_string(p + 1);
+                        CFStringRef cfName = CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8*>(name.data()), static_cast<CFIndex>(name.size()), kCFStringEncodingUTF8, false);
+                        if (!cfName) { namesOk = false; break; }
+                        factoryPresets_.push_back(AUPreset{static_cast<SInt32>(p), cfName});
+                    }
+                    if (namesOk && !factoryPresets_.empty()) {
+                        std::vector<const void*> pointers(factoryPresets_.size(), nullptr);
+                        for (size_t i = 0; i < factoryPresets_.size(); ++i) pointers[i] = &factoryPresets_[i];
+                        // NULL callbacks: the array holds AUPreset pointers, and the unit owns the structs and strings.
+                        factoryPresetArray_ = CFArrayCreate(nullptr, pointers.data(), static_cast<CFIndex>(pointers.size()), nullptr);
+                    }
+                    if (!factoryPresetArray_) {
+                        for (AUPreset& preset : factoryPresets_) CFRelease(preset.presetName);
+                        factoryPresets_.clear();
+                    }
+                }
+            }
             const uint32_t kind = op_shell_kind();
             // aumu is the instrument; aufx and aumf are both audio effects (an aumf also takes MIDI).
             kindOk_ = (kType == 1) == (kind == OP_KIND_INSTRUMENT);
             hasMainIn_ = kind != OP_KIND_INSTRUMENT;
             const uint32_t notePorts = op_shell_note_ports();
             hasMidiOut_ = (notePorts & OP_NOTE_PORT_OUTPUT) != 0;
+            // Long MIDI (ABI 15) only with a library that has it; an older one gets no SysEx.
+            longMidi_ = op_shell_abi_version() >= 15;
             supportsMpe_ = (notePorts & OP_NOTE_PORT_MPE) != 0;
             const uint32_t count = op_shell_layout_count();
             for (uint32_t i = 0; i < count; ++i) {
@@ -304,6 +385,7 @@ public:
         const bool scElement = hasMainIn_ && hasSidechain_;
         this->Inputs().SetNumberOfElements(hasMainIn_ ? (scElement ? 2 : 1) : 0);
         if (scElement) this->Input(scIndex_).SetName(CFSTR("Sidechain"));
+        if (abiOk_ && hasList_) makeAuxElements();
         if (abiOk_) startPolling();
 #if OP_HAS_EDITOR
         std::lock_guard<std::mutex> lock(gLiveLock);
@@ -311,6 +393,15 @@ public:
 #endif
     }
     ~OpenPluginAUImpl() override {
+        // AUBase releases mCurrentPreset.presetName in its own destructor, and holds
+        // its own reference to it (SetAFactoryPresetAsCurrent retained it), so the
+        // strings here can go now.
+        if (factoryPresetArray_) { CFRelease(factoryPresetArray_); factoryPresetArray_ = nullptr; }
+        for (AUPreset& preset : factoryPresets_) {
+            if (preset.presetName) CFRelease(preset.presetName);
+            preset.presetName = nullptr;
+        }
+        factoryPresets_.clear();
         stopPolling();
 #if OP_HAS_EDITOR
         {
@@ -531,6 +622,37 @@ public:
     // ---- buses and channels ------------------------------------------------------------
     // Formats change only while uninitialized (AUEffectBase says the same; MusicDeviceBase leaves it to us).
     bool StreamFormatWritable(AudioUnitScope, AudioUnitElement) override { return !this->IsInitialized(); }
+    // The SDK takes native Float32 only. A plugin that opted in (wideOk_) also takes native
+    // packed Float64, non-interleaved (or one channel); the default format stays Float32.
+    // An element of the bus list has the listed width and no other.
+    bool ValidFormat(AudioUnitScope scope, AudioUnitElement element, const AudioStreamBasicDescription& format) override {
+        if (const AuxBus* aux = auxAt(scope, element); aux && format.mChannelsPerFrame != aux->info.bus.channels) return false;
+        const UInt32 planar = static_cast<UInt32>(kAudioFormatFlagIsNonInterleaved);
+        if (wideOk_ && format.mFormatID == kAudioFormatLinearPCM && format.mBitsPerChannel == 64 && format.mFramesPerPacket == 1 &&
+            (format.mFormatFlags & ~planar) == static_cast<UInt32>(kAudioFormatFlagsNativeFloatPacked) &&
+            ((format.mFormatFlags & planar) != 0 || format.mChannelsPerFrame == 1) && format.mBytesPerFrame == sizeof(double) &&
+            format.mBytesPerPacket == sizeof(double))
+            return true;
+        return Base::ValidFormat(scope, element, format);
+    }
+    // The elements of a bus list follow the main output's sample rate, so a host that uses the
+    // main buses alone need not know of them. One the host sets apart afterwards is refused at
+    // Initialize, as for the main buses.
+    OSStatus ChangeStreamFormat(AudioUnitScope scope, AudioUnitElement element, const AudioStreamBasicDescription& before, const AudioStreamBasicDescription& now) override {
+        const OSStatus status = Base::ChangeStreamFormat(scope, element, before, now);
+        if (status != noErr || !hasList_ || scope == kAudioUnitScope_Input || element != 0) return status;
+        for (AudioUnitScope side : {kAudioUnitScope_Input, kAudioUnitScope_Output}) {
+            const UInt32 count = this->GetScope(side).GetNumberOfElements();
+            for (AudioUnitElement e = 0; e < count; ++e) {
+                if (!auxAt(side, e) || (side == kAudioUnitScope_Input && this->Input(e).HasConnection())) continue;
+                const AudioStreamBasicDescription old = this->IOElement(side, e).GetStreamFormat();
+                AudioStreamBasicDescription format = old;
+                format.mSampleRate = now.mSampleRate;
+                Base::ChangeStreamFormat(side, e, old, format);
+            }
+        }
+        return noErr;
+    }
     // A sidechain is one more input element: element 1 of an effect, element 0 of an instrument.
     bool BusCountWritable(AudioUnitScope scope) override { return scope == kAudioUnitScope_Input && hasSidechain_; }
     OSStatus SetBusCount(AudioUnitScope scope, UInt32 count) override {
@@ -545,6 +667,7 @@ public:
     // The plugin buses an element can be: those of its layouts with as many channels as the element has.
     std::vector<const OpBus*> busesFor(AudioUnitScope scope, AudioUnitElement element) {
         std::vector<const OpBus*> buses;
+        if (const AuxBus* aux = auxAt(scope, element)) return {&aux->info.bus};
         uint32_t channels = 0;
         enum { kIn, kOut, kSc } which;
         if (scope == kAudioUnitScope_Output && element == 0) {
@@ -612,7 +735,7 @@ public:
             return status;
         }
         Plan plan;
-        if (!makePlan(plan)) {
+        if (!makePlan(plan) || !planAux()) {
             lastError_.store(kAudioUnitErr_FormatNotSupported, std::memory_order_relaxed);
             return kAudioUnitErr_FormatNotSupported;
         }
@@ -661,12 +784,23 @@ public:
         delayPos_ = 0;
         delay_.clear();
         dry_.clear();
-        if (hasMainIn_) {
+        delay64_.clear();
+        dry64_.clear();
+        // The width of this initialization: Float64 streams render through the double buffers.
+        wide_ = wideOk_ && this->Output(0).GetStreamFormat().mBitsPerChannel == 64;
+        if (hasMainIn_ && wide_) {
+            if (delayCap_ > 0) delay64_.assign(static_cast<size_t>(plan.outChannels) * (delayCap_ + 1), 0.0);
+            dry64_.assign(static_cast<size_t>(plan.outChannels) * frames, 0.0);
+        } else if (hasMainIn_) {
             if (delayCap_ > 0) delay_.assign(static_cast<size_t>(plan.outChannels) * (delayCap_ + 1), 0.0f);
             dry_.assign(static_cast<size_t>(plan.outChannels) * frames, 0.0f);
         }
         mix_ = bypass_.load(std::memory_order_relaxed) ? 0.0f : 1.0f;
         mixStep_ = static_cast<float>(1.0 / std::max(1.0, kCrossfadeSeconds * rate));
+        // One cycle's result for every output element, main first (see RenderBus).
+        cycleStride_ = this->GetMaxFramesPerSlice();
+        cycleFrames_ = 0;
+        if (hasList_) cycle_.assign((plan.outChannels + auxOutPtr_.size()) * cycleStride_, 0.0f);
         rate_ = rate;
         touched_.assign(params_.size(), 0);
         lastOffset_.assign(params_.size(), 0);
@@ -840,7 +974,9 @@ public:
             scratch_ = std::move(scratch);
             scratchSetup_ = setup;
         }
-        return status;
+        // The plugin took the state, so the host is told so, whatever the base class made of the
+        // dictionary's own keys.
+        return noErr;
     }
     const uint32_t foreignKinds_ = op_shell_foreign_kinds();
     // The base restore, then every parameter value it left that SetParameter would refuse
@@ -959,6 +1095,25 @@ public:
         *strings = array;  // the host releases it
         return noErr;
     }
+    // ---- factory presets (kAudioUnitProperty_FactoryPresets / PresentPreset) ----------
+    // kAudioUnitProperty_FactoryPresets: AUBase asks GetPresets(nullptr) in
+    // GetPropertyInfo and calls GetPresets(&array) in GetProperty, returning the
+    // CFArray (+1) of AUPreset pointers. With no presets the base class's error
+    // stands, so the property is not supported and there is no list.
+    OSStatus GetPresets(CFArrayRef* outData) const override {
+        if (!factoryPresetArray_ || factoryPresets_.empty()) return Base::GetPresets(outData);
+        if (outData) *outData = static_cast<CFArrayRef>(CFRetain(factoryPresetArray_));
+        return noErr;
+    }
+    // A factory preset is chosen by presetNumber (0 .. count-1). An invalid
+    // number is refused before touching parameters, preset name or engine, and
+    // AUBase then sends no PresentPreset notice. On success AUBase sends the
+    // PresentPreset notice once.
+    OSStatus NewFactoryPresetSet(const AUPreset& inPreset) override {
+        const int64_t number = static_cast<int64_t>(inPreset.presetNumber);
+        if (number < 0 || number >= static_cast<int64_t>(factoryPresets_.size())) return kAudioUnitErr_InvalidPropertyValue;
+        return applyFactoryPreset(static_cast<uint32_t>(number));
+    }
     bool validValue(AudioUnitParameterID id, AudioUnitParameterValue value) const {
         const int index = indexOf(id);
         if (index < 0 || !std::isfinite(value)) return false;
@@ -1039,9 +1194,44 @@ public:
         }
         return events_.push(event) ? OSStatus(noErr) : OSStatus(kAudio_ParamError);
     }
+    // MusicDeviceSysEx reaches here, from any thread and with no sample offset: a whole
+    // SysEx (0xF0 ... 0xF7, at most OP_MIDI_LONG_MAX bytes) is copied and delivered at
+    // sample 0 of the next render, in its place among the other events. Anything else,
+    // also a SysEx sent in pieces, is refused whole.
+    OSStatus HandleSysEx(const UInt8* data, UInt32 length) {
+        if (!longMidi_ || !data || length < 2 || length > OP_MIDI_LONG_MAX || data[0] != 0xF0 || data[length - 1] != 0xF7) return kAudio_ParamError;
+        for (UInt32 i = 1; i + 1 < length; ++i)
+            if (data[i] & 0x80) return kAudio_ParamError;
+        return events_.pushLong(data, length) ? OSStatus(noErr) : OSStatus(kAudio_ParamError);
+    }
 #pragma clang diagnostic pop
 
     // ---- render ------------------------------------------------------------------------
+    // The host pulls each output element with a call of its own, in any order, and may leave some
+    // out. With a bus list the first call of a time stamp runs the plugin once, into cycle_, and
+    // every call copies its element from there; a second call for an element gets the same audio.
+    // Reset and Uninitialize forget the time stamp, as for any Audio Unit.
+    OSStatus RenderBus(AudioUnitRenderActionFlags& flags, const AudioTimeStamp& time, UInt32 element, UInt32 frames) AUSDK_RTSAFE override {
+        if (!hasList_) return Base::RenderBus(flags, time, element, frames);
+        if (this->NeedsToRender(time)) {
+            cycleFrames_ = frames;
+            cycleStatus_ = Render(flags, time, frames);
+        }
+        if (cycleStatus_ != noErr) return cycleStatus_;
+        // More frames than the cycle was rendered with: they do not exist.
+        if (frames > cycleFrames_) return kAudioUnitErr_TooManyFramesToProcess;
+        size_t from = element == 0 ? 0 : plan_.outChannels;
+        for (UInt32 b = 1; b < element; ++b) from += auxOut_[b - 1].info.bus.channels;
+        const uint32_t channels = element == 0 ? plan_.outChannels : auxOut_[element - 1].info.bus.channels;
+        const AudioBufferList& out = this->Output(element).GetBufferList();
+        if (out.mNumberBuffers != channels) return kAudioUnitErr_FormatNotSupported;
+        for (uint32_t j = 0; j < channels; ++j) {
+            if (!out.mBuffers[j].mData) return kAudio_ParamError;
+            std::memcpy(out.mBuffers[j].mData, cycle_.data() + (from + j) * cycleStride_, frames * sizeof(float));
+        }
+        flags &= ~kAudioUnitRenderAction_OutputIsSilence;
+        return noErr;
+    }
     OSStatus Render(AudioUnitRenderActionFlags& flags, const AudioTimeStamp& time, UInt32 frames) AUSDK_RTSAFE override {
         const OSStatus status = render(flags, time, frames);
         // A host renders silence for a failed block and says nothing. Keep the
@@ -1063,6 +1253,97 @@ public:
 private:
     static constexpr size_t kMidiPacketBytes = 32768;
 
+    // ---- the bus list (ABI 15) ------------------------------------------------------------
+    // Reads the list. False when an Audio Unit cannot carry it: a bus the library does not
+    // describe, or a speaker set that no channel layout tag names (au_layout.h). The list is the
+    // same for every layout, so such a bus cannot be left out.
+    bool loadAux() {
+        hasList_ = op_shell_has_bus_list() != 0;
+        if (!hasList_) return true;
+        for (uint32_t input = 0; input < 2; ++input) {
+            std::vector<AuxBus>& buses = input ? auxIn_ : auxOut_;
+            const uint32_t count = op_shell_aux_bus_count(input);
+            size_t channels = 0;
+            for (uint32_t i = 0; i < count; ++i) {
+                AuxBus bus;
+                if (!op_shell_aux_bus(input, i, &bus.info) || bus.info.bus.channels == 0 || !opau::planBus(bus.info.bus, nullptr, bus.info.bus.channels, bus.perm)) {
+                    auxIn_.clear();
+                    auxOut_.clear();
+                    return false;
+                }
+                channels += bus.info.bus.channels;
+                buses.push_back(bus);
+            }
+            if (input) auxInPtr_.assign(channels, nullptr);
+            else auxOutPtr_.assign(channels, nullptr);
+        }
+        return true;
+    }
+    // The further bus an element carries, or null for a main bus or an element that is not listed.
+    AuxBus* auxAt(AudioUnitScope scope, AudioUnitElement element) {
+        if (scope != kAudioUnitScope_Input && scope != kAudioUnitScope_Output) return nullptr;
+        std::vector<AuxBus>& buses = scope == kAudioUnitScope_Input ? auxIn_ : auxOut_;
+        const UInt32 first = scope == kAudioUnitScope_Input && !hasMainIn_ ? 0 : 1;
+        return element >= first && element - first < buses.size() ? &buses[element - first] : nullptr;
+    }
+    // An element per bus from the start, with the bus's name and width. Their number is fixed.
+    void makeAuxElements() {
+        this->Inputs().SetNumberOfElements((hasMainIn_ ? 1 : 0) + static_cast<UInt32>(auxIn_.size()));
+        this->Outputs().SetNumberOfElements(1 + static_cast<UInt32>(auxOut_.size()));
+        for (AudioUnitScope scope : {kAudioUnitScope_Input, kAudioUnitScope_Output}) {
+            const UInt32 count = this->GetScope(scope).GetNumberOfElements();
+            for (AudioUnitElement e = 0; e < count; ++e) {
+                const AuxBus* bus = auxAt(scope, e);
+                if (!bus) continue;
+                ausdk::AUIOElement& element = this->IOElement(scope, e);
+                AudioStreamBasicDescription format = element.GetStreamFormat();
+                format.mChannelsPerFrame = bus->info.bus.channels;
+                element.SetStreamFormat(format);
+                const char* text = bus->info.name;
+                CFStringRef name = CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8*>(text), static_cast<CFIndex>(strnlen(text, sizeof(bus->info.name))), kCFStringEncodingUTF8, false);
+                if (!name) continue;
+                element.SetName(name);
+                CFRelease(name);
+            }
+        }
+    }
+    // Each further bus at the unit's rate, with the channel order the host set. The widths are
+    // the listed ones already (ValidFormat).
+    bool planAux() {
+        const double rate = this->Output(0).GetStreamFormat().mSampleRate;
+        for (AudioUnitScope scope : {kAudioUnitScope_Input, kAudioUnitScope_Output}) {
+            const UInt32 count = this->GetScope(scope).GetNumberOfElements();
+            for (AudioUnitElement e = 0; e < count; ++e) {
+                AuxBus* bus = auxAt(scope, e);
+                if (!bus) continue;
+                if (this->IOElement(scope, e).GetStreamFormat().mSampleRate != rate) return false;
+                std::vector<uint8_t> host;
+                const bool have = readLayout(scope, e, host);
+                if (!opau::planBus(bus->info.bus, have ? reinterpret_cast<const AudioChannelLayout*>(host.data()) : nullptr, bus->info.bus.channels, bus->perm)) return false;
+            }
+        }
+        return true;
+    }
+    // The channels of a cycle, in the SDK's order: every further input pulled (null, which reads
+    // as silence, for one without a source or whose source fails), every further output in cycle_.
+    void pullAux(AudioUnitRenderActionFlags& flags, const AudioTimeStamp& time, UInt32 frames) {
+        size_t at = 0;
+        for (size_t b = 0; b < auxIn_.size(); ++b) {
+            const uint32_t channels = auxIn_[b].info.bus.channels;
+            const auto element = static_cast<AudioUnitElement>(b + (hasMainIn_ ? 1 : 0));
+            auto& input = this->Input(element);
+            const AudioBufferList* list = input.IsActive() && input.PullInput(flags, time, element, frames) == noErr ? &input.GetBufferList() : nullptr;
+            if (list && list->mNumberBuffers != channels) list = nullptr;
+            for (uint32_t j = 0; j < channels; ++j) auxInPtr_[at + auxIn_[b].perm[j]] = list ? static_cast<const float*>(list->mBuffers[j].mData) : nullptr;
+            at += channels;
+        }
+        at = 0;
+        for (const AuxBus& bus : auxOut_) {
+            for (uint32_t j = 0; j < bus.info.bus.channels; ++j) auxOutPtr_[at + bus.perm[j]] = cycle_.data() + (plan_.outChannels + at + j) * cycleStride_;
+            at += bus.info.bus.channels;
+        }
+    }
+
     // Picks the plugin layout for the stream formats and layouts the host set, and the
     // channel permutations that go with it. The first layout whose buses fit wins.
     bool makePlan(Plan& plan) {
@@ -1072,12 +1353,13 @@ private:
         if (hasMainIn_) {
             const AudioStreamBasicDescription in = this->Input(0).GetStreamFormat();
             plan.inChannels = in.mChannelsPerFrame;
-            if (in.mSampleRate != out.mSampleRate) return false;
+            // One sample width for every bus: a unit with Float32 on one and Float64 on another does not initialize.
+            if (in.mSampleRate != out.mSampleRate || in.mBitsPerChannel != out.mBitsPerChannel) return false;
         }
         plan.scChannels = 0;
         if (hasSidechain_ && this->Inputs().GetNumberOfElements() > scIndex_ && this->Input(scIndex_).IsActive()) {
             const AudioStreamBasicDescription sc = this->Input(scIndex_).GetStreamFormat();
-            if (sc.mSampleRate != out.mSampleRate) return false;
+            if (sc.mSampleRate != out.mSampleRate || sc.mBitsPerChannel != out.mBitsPerChannel) return false;
             plan.scChannels = sc.mChannelsPerFrame;
         }
         if (plan.outChannels == 0 || plan.outChannels > OP_MAX_CHANNELS || plan.inChannels > OP_MAX_CHANNELS || plan.scChannels > OP_MAX_CHANNELS) return false;
@@ -1146,10 +1428,40 @@ private:
         return events_.push(event);
     }
 
+    // An Audio Unit host's timecode type as base rate and OP_TIMECODE_* flags; false for a type not known here.
+    static bool smpteRate(UInt32 type, uint32_t& base, uint32_t& flags) {
+        switch (type) {
+            case kSMPTETimeType24: base = 24; flags = 0; return true;
+            case kSMPTETimeType2398: base = 24; flags = OP_TIMECODE_PULL_DOWN; return true;
+            case kSMPTETimeType25: base = 25; flags = 0; return true;
+            case kSMPTETimeType30: base = 30; flags = 0; return true;
+            case kSMPTETimeType30Drop: base = 30; flags = OP_TIMECODE_DROP; return true;
+            case kSMPTETimeType2997: base = 30; flags = OP_TIMECODE_PULL_DOWN; return true;
+            case kSMPTETimeType2997Drop: base = 30; flags = OP_TIMECODE_DROP | OP_TIMECODE_PULL_DOWN; return true;
+            case kSMPTETimeType50: base = 50; flags = 0; return true;
+            case kSMPTETimeType60: base = 60; flags = 0; return true;
+            case kSMPTETimeType60Drop: base = 60; flags = OP_TIMECODE_DROP; return true;
+            case kSMPTETimeType5994: base = 60; flags = OP_TIMECODE_PULL_DOWN; return true;
+            case kSMPTETimeType5994Drop: base = 60; flags = OP_TIMECODE_DROP | OP_TIMECODE_PULL_DOWN; return true;
+            default: return false;
+        }
+    }
     // The transport the host reports at the start of this render, or nothing if it reports none.
-    bool fillTransport(const AudioTimeStamp& time, OpTransport& t) {
+    // `x`, when given, takes what OpTransport has no room for (ABI 15): the loop while the host
+    // cycles, the time stamp's SMPTE type and its host time. An Audio Unit host has no edit origin.
+    bool fillTransport(const AudioTimeStamp& time, OpTransport& t, OpTransportExtras* x = nullptr) {
         const HostCallbackInfo& host = this->GetHostCallbackInfo();
         std::memset(&t, 0, sizeof(t));
+        if (x) {
+            *x = OpTransportExtras{};
+            x->struct_size = sizeof(OpTransportExtras);
+            if ((time.mFlags & kAudioTimeStampSMPTETimeValid) && smpteRate(time.mSMPTETime.mType, x->timecode_base, x->timecode_flags)) x->flags |= OP_EXTRA_TIMECODE;
+            if ((time.mFlags & kAudioTimeStampHostTimeValid) && timebase_.denom != 0) {
+                // mHostTime is in mach ticks, which are not nanoseconds on Apple silicon.
+                x->host_time_ns = static_cast<uint64_t>(static_cast<__uint128_t>(time.mHostTime) * timebase_.numer / timebase_.denom);
+                x->flags |= OP_EXTRA_HOST_TIME;
+            }
+        }
         bool any = false;
         double samplePos = 0.0;
         bool havePos = false;
@@ -1166,6 +1478,11 @@ private:
             }
             if (status == noErr) {
                 any = true;
+                if (x && cycling) {
+                    x->loop_start = cycleStart;
+                    x->loop_end = cycleEnd;
+                    x->flags |= OP_EXTRA_LOOP;
+                }
                 if (playing) t.flags |= OP_TRANSPORT_PLAYING;
                 samplePos = pos;
                 havePos = true;
@@ -1255,6 +1572,23 @@ private:
             if (count < kMidiBatch) break;
         }
         if (list->numPackets > 0) target->proc(target->userData, &time, 0, list);
+        // The piece's SysEx after its three-byte messages, in a list of their own so that
+        // each list is in time order.
+        if (!longMidi_) return;
+        packet = MIDIPacketListInit(list);
+        for (uint32_t i = 0;; ++i) {
+            uint32_t offset = 0, size = 0;
+            const uint8_t* bytes = op_shell_midi_long_out(engine_, i, &offset, &size);
+            if (!bytes) break;
+            MIDIPacket* next = MIDIPacketListAdd(list, kMidiPacketBytes, packet, base + offset, size, bytes);
+            if (!next) {
+                target->proc(target->userData, &time, 0, list);
+                packet = MIDIPacketListInit(list);
+                next = MIDIPacketListAdd(list, kMidiPacketBytes, packet, base + offset, size, bytes);
+            }
+            if (next) packet = next;
+        }
+        if (list->numPackets > 0) target->proc(target->userData, &time, 0, list);
     }
     static constexpr uint32_t kMidiBatch = 128;
 
@@ -1290,16 +1624,23 @@ private:
             auto& sidechain = this->Input(scIndex_);
             if (sidechain.IsActive() && sidechain.PullInput(flags, time, scIndex_, frames) == noErr) scList = &sidechain.GetBufferList();
         }
-        AudioBufferList& outList = this->Output(0).GetBufferList();
+        // With a bus list the outputs are cycle_: the host may be asking for another element, and
+        // then the main output has no buffer.
+        AudioBufferList* outList = hasList_ ? nullptr : &this->Output(0).GetBufferList();
         const uint32_t nIn = plan_.inChannels, nOut = plan_.outChannels, nSc = scList ? plan_.scChannels : 0;
-        if (outList.mNumberBuffers != nOut || (inList && inList->mNumberBuffers != nIn) || (scList && scList->mNumberBuffers != nSc)) return kAudioUnitErr_FormatNotSupported;
-        for (uint32_t j = 0; j < nOut; ++j) if (!outList.mBuffers[j].mData) return kAudio_ParamError;
+        if ((outList && outList->mNumberBuffers != nOut) || (inList && inList->mNumberBuffers != nIn) || (scList && scList->mNumberBuffers != nSc)) return kAudioUnitErr_FormatNotSupported;
+        void* outData[OP_MAX_CHANNELS];
+        for (uint32_t j = 0; j < nOut; ++j) {
+            outData[j] = outList ? outList->mBuffers[j].mData : cycle_.data() + j * cycleStride_;
+            if (!outData[j]) return kAudio_ParamError;
+        }
         for (uint32_t j = 0; j < nIn; ++j) if (!inList->mBuffers[j].mData) return kAudio_ParamError;
         for (uint32_t j = 0; j < nSc; ++j) if (!scList->mBuffers[j].mData) return kAudio_ParamError;
+        if (hasList_) pullAux(flags, time, frames);
 
         // Events: what waited since the last render. Every parameter takes the unit's value now; a
         // parameter with an event changes again at the event, and ends the render on its last one.
-        const uint32_t eventCount = events_.drain(pendingEvents_.data());
+        const uint32_t eventCount = events_.drain(pendingEvents_.data(), engine_);
         std::fill(touched_.begin(), touched_.end(), uint8_t(0));
         for (uint32_t i = 0; i < eventCount; ++i) {
             const OpEvent& event = pendingEvents_[i];
@@ -1325,10 +1666,12 @@ private:
         if (resetPending_.exchange(false, std::memory_order_acquire)) {
             op_shell_reset(engine_);
             std::fill(delay_.begin(), delay_.end(), 0.0f);
+            std::fill(delay64_.begin(), delay64_.end(), 0.0);
             delayPos_ = 0;
         }
         OpTransport transport;
-        const bool haveTransport = fillTransport(time, transport);
+        OpTransportExtras extras;
+        const bool haveTransport = fillTransport(time, transport, &extras);
 
         const bool bypassable = hasMainIn_;
         const UInt32 limit = maxFrames_ > 0 ? maxFrames_ : frames;
@@ -1340,14 +1683,25 @@ private:
             float* canOut[OP_MAX_CHANNELS];
             const float* canSc[OP_MAX_CHANNELS];
             for (uint32_t j = 0; j < nIn; ++j) {
-                hostIn[j] = static_cast<const float*>(inList->mBuffers[j].mData) + base;
+                hostIn[j] = wide_ ? nullptr : static_cast<const float*>(inList->mBuffers[j].mData) + base;
                 canIn[plan_.inPerm[j]] = hostIn[j];
             }
             for (uint32_t j = 0; j < nOut; ++j) {
-                hostOut[j] = static_cast<float*>(outList.mBuffers[j].mData) + base;
+                hostOut[j] = wide_ ? nullptr : static_cast<float*>(outData[j]) + base;
                 canOut[plan_.outPerm[j]] = hostOut[j];
             }
-            for (uint32_t j = 0; j < nSc; ++j) canSc[plan_.scPerm[j]] = static_cast<const float*>(scList->mBuffers[j].mData) + base;
+            for (uint32_t j = 0; j < nSc; ++j) canSc[plan_.scPerm[j]] = wide_ ? nullptr : static_cast<const float*>(scList->mBuffers[j].mData) + base;
+            // The same pointers for Float64 streams (wide_), in arrays of their own.
+            const double* hostIn64[OP_MAX_CHANNELS];
+            double* hostOut64[OP_MAX_CHANNELS];
+            const double* canIn64[OP_MAX_CHANNELS];
+            double* canOut64[OP_MAX_CHANNELS];
+            const double* canSc64[OP_MAX_CHANNELS];
+            if (wide_) {
+                for (uint32_t j = 0; j < nIn; ++j) canIn64[plan_.inPerm[j]] = hostIn64[j] = static_cast<const double*>(inList->mBuffers[j].mData) + base;
+                for (uint32_t j = 0; j < nOut; ++j) canOut64[plan_.outPerm[j]] = hostOut64[j] = static_cast<double*>(outData[j]) + base;
+                for (uint32_t j = 0; j < nSc; ++j) canSc64[plan_.scPerm[j]] = static_cast<const double*>(scList->mBuffers[j].mData) + base;
+            }
 
 #if OP_HAS_ARA
             const bool araThrough = openplugin_ara::renderer_only(ara_);
@@ -1360,7 +1714,8 @@ private:
             // delay sized at Initialize.
             latency_ = std::min(op_shell_latency_now(engine_), delayCap_);
             // The dry copy is taken before the plugin runs: the host may pass the same buffer for both.
-            if (!settledWet) delayDry(nIn, nOut, hostIn, count);
+            if (!settledWet && wide_) delayDry(nIn, nOut, hostIn64, count);
+            else if (!settledWet) delayDry(nIn, nOut, hostIn, count);
 
             // Events in this piece, offsets counted from its start.
             const OpEvent* pieceEvents = pendingEvents_.data();
@@ -1390,8 +1745,41 @@ private:
             args.event_count = pieceCount;
             args.events = pieceCount ? pieceEvents : nullptr;
             args.transport = haveTransport ? &pieceTransport : nullptr;
-            if (!op_shell_process_events(engine_, &args)) return kAudioUnitErr_FailedInitialization;
-            if (!settledWet) crossfade(nOut, target, hostOut, count);
+            if (haveTransport && extrasAbi_) {
+                // A later piece of a cut render: the same loop and rate, the clock at the piece's first sample.
+                OpTransportExtras pieceExtras = extras;
+                if (base > 0 && rate_ > 0.0) pieceExtras.host_time_ns += static_cast<uint64_t>(base * 1e9 / rate_);
+                op_shell_set_transport_extras(engine_, &pieceExtras);
+            }
+            OpProcess64 wide{};
+            wide.struct_size = sizeof(OpProcess64);
+            wide.frames = count;
+            wide.inputs = nIn ? canIn64 : nullptr;
+            wide.input_channels = nIn;
+            wide.output_channels = nOut;
+            wide.outputs = canOut64;
+            wide.sidechain = nSc ? canSc64 : nullptr;
+            wide.sidechain_channels = nSc;
+            wide.event_count = args.event_count;
+            wide.events = args.events;
+            wide.transport = args.transport;
+            if (hasList_) {
+                OpAux aux{};
+                aux.struct_size = sizeof(OpAux);
+                aux.input_channels = static_cast<uint32_t>(auxInPtr_.size());
+                aux.inputs = auxInPtr_.data();
+                aux.output_channels = static_cast<uint32_t>(auxOutPtr_.size());
+                aux.outputs = auxOutPtr_.data();
+                if (!op_shell_process_aux(engine_, &args, &aux)) return kAudioUnitErr_FailedInitialization;
+                // Bypassed: the main output fades to the dry signal; the further outputs have
+                // none and are silent at once, as in the VST3 shell.
+                if (target == 0.0f) for (float* out : auxOutPtr_) std::memset(out, 0, count * sizeof(float));
+                // On to the next piece.
+                for (const float*& in : auxInPtr_) if (in) in += count;
+                for (float*& out : auxOutPtr_) out += count;
+            } else if (wide_ ? !op_shell_process_events_f64(engine_, &wide) : !op_shell_process_events(engine_, &args)) return kAudioUnitErr_FailedInitialization;
+            if (!settledWet && wide_) crossfade(nOut, target, hostOut64, count);
+            else if (!settledWet) crossfade(nOut, target, hostOut, count);
             if (hasMidiOut_) sendMidi(time, base);
             base += count;
         }
@@ -1411,21 +1799,30 @@ private:
     // Initialize) and is written on every block, bypassed or not, so it is already full when
     // bypass starts or the latency moves: a new latency only moves the read point. An output
     // channel without an input is dry silence.
-    void delayDry(uint32_t nIn, uint32_t nOut, const float* const* in, uint32_t count) {
+    // The dry buffer and the delay ring of sample type T (float, or double for Float64 streams).
+    template <typename T> std::vector<T>& dryOf() {
+        if constexpr (std::is_same_v<T, double>) return dry64_;
+        else return dry_;
+    }
+    template <typename T> std::vector<T>& ringOf() {
+        if constexpr (std::is_same_v<T, double>) return delay64_;
+        else return delay_;
+    }
+    template <typename T> void delayDry(uint32_t nIn, uint32_t nOut, const T* const* in, uint32_t count) {
         const size_t size = static_cast<size_t>(delayCap_) + 1;
         for (uint32_t ch = 0; ch < nOut; ++ch) {
-            const float* src = ch < nIn ? in[ch] : nullptr;
-            float* dry = dry_.data() + static_cast<size_t>(ch) * maxFrames_;
+            const T* src = ch < nIn ? in[ch] : nullptr;
+            T* dry = dryOf<T>().data() + static_cast<size_t>(ch) * maxFrames_;
             if (delayCap_ == 0) {
-                if (src) std::memcpy(dry, src, count * sizeof(float));
-                else std::memset(dry, 0, count * sizeof(float));
+                if (src) std::memcpy(dry, src, count * sizeof(T));
+                else std::memset(dry, 0, count * sizeof(T));
                 continue;
             }
-            float* ring = delay_.data() + static_cast<size_t>(ch) * size;
+            T* ring = ringOf<T>().data() + static_cast<size_t>(ch) * size;
             size_t pos = delayPos_;
             size_t read = pos >= latency_ ? pos - latency_ : pos + size - latency_;
             for (uint32_t i = 0; i < count; ++i) {
-                ring[pos] = src ? src[i] : 0.0f;
+                ring[pos] = src ? src[i] : T(0);
                 dry[i] = ring[read];
                 if (++pos == size) pos = 0;
                 if (++read == size) read = 0;
@@ -1435,10 +1832,11 @@ private:
     }
     // Moves mix_ (0 dry, 1 plugin) toward the target over about 10 ms and writes the blend.
     // Settled bypass is the delayed input exactly; settled processing leaves the output alone.
-    void crossfade(uint32_t nOut, float target, float* const* out, uint32_t count) {
+    template <typename T> void crossfade(uint32_t nOut, float target, T* const* out, uint32_t count) {
         if (mix_ == target && target == 1.0f) return;
+        const std::vector<T>& dry_ = dryOf<T>();
         if (mix_ == target) {
-            for (uint32_t ch = 0; ch < nOut; ++ch) std::memcpy(out[ch], dry_.data() + static_cast<size_t>(ch) * maxFrames_, count * sizeof(float));
+            for (uint32_t ch = 0; ch < nOut; ++ch) std::memcpy(out[ch], dry_.data() + static_cast<size_t>(ch) * maxFrames_, count * sizeof(T));
             return;
         }
         float mix = mix_;
@@ -1446,7 +1844,7 @@ private:
             if (mix < target) mix = std::min(target, mix + mixStep_);
             else mix = std::max(target, mix - mixStep_);
             for (uint32_t ch = 0; ch < nOut; ++ch) {
-                const float dry = dry_[static_cast<size_t>(ch) * maxFrames_ + i];
+                const T dry = dry_[static_cast<size_t>(ch) * maxFrames_ + i];
                 out[ch][i] = mix == 0.0f ? dry : out[ch][i] * mix + dry * (1.0f - mix);
             }
         }
@@ -1468,6 +1866,57 @@ private:
     // values into the engine every block, so after a restore they must agree.
     void syncParameters(void* engine) {
         for (uint32_t i = 0; i < params_.size(); ++i) this->Globals()->SetParameter(ids_[i], op_shell_get_plain(engine, i));
+    }
+    // Applies factory preset `index` to the engine (or a scratch engine before
+    // Initialize) and to the unit's parameters, marks it present, and tells the
+    // host: AUParameterListenerNotify for each parameter and a ClassInfo property
+    // notice (the session changed). AUBase sends PresentPreset's own notice once
+    // after NewFactoryPresetSet returns noErr. Main thread.
+    OSStatus applyFactoryPreset(uint32_t index) {
+        if (index >= factoryPresets_.size() || !factoryPresets_[index].presetName) return kAudioUnitErr_InvalidPropertyValue;
+        if (engine_) {
+            if (!op_shell_apply_preset(engine_, index)) return kAudioUnitErr_InvalidPropertyValue;
+            syncParameters(engine_);
+            pushAll_.store(true, std::memory_order_release);
+        } else {
+            Plan plan;
+            if (!makePlan(plan)) {
+                plan = Plan{};
+                plan.select = false;
+                plan.outChannels = 2;
+            }
+            EngineSetup setup = engineSetup(plan);
+            if (!(setup.rate > 0.0)) setup.rate = 44100.0;
+            std::unique_ptr<void, EngineDeleter> scratch;
+            void* target = nullptr;
+            if (scratch_ && scratchSetup_ == setup) {
+                target = scratch_.get();
+            } else {
+                scratch.reset(makeEngine(setup));
+                target = scratch.get();
+            }
+            // op_shell_apply_preset refuses a wrong value count before writing any slot.
+            if (!target || !op_shell_apply_preset(target, index)) return kAudioUnitErr_InvalidPropertyValue;
+            syncParameters(target);
+            std::vector<uint8_t> blob;
+            if (saveBlob(target, blob)) pending_ = std::move(blob);
+            pushAll_.store(true, std::memory_order_release);
+            if (scratch) {
+                scratch_ = std::move(scratch);
+                scratchSetup_ = setup;
+            }
+        }
+        if (!this->SetAFactoryPresetAsCurrent(factoryPresets_[index])) return kAudioUnitErr_InvalidPropertyValue;
+        for (uint32_t i = 0; i < params_.size(); ++i) {
+            AudioUnitParameter parameter{};
+            parameter.mAudioUnit = this->GetComponentInstance();
+            parameter.mParameterID = ids_[i];
+            parameter.mScope = kAudioUnitScope_Global;
+            parameter.mElement = 0;
+            AUParameterListenerNotify(nullptr, nullptr, &parameter);
+        }
+        this->PropertyChanged(kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0);
+        return noErr;
     }
     void destroy() {
         if (engine_) {
@@ -1598,12 +2047,27 @@ private:
     std::atomic<bool> trackPending_{false};
     void* engine_ = nullptr;
     bool abiOk_ = false;
+    // ABI 15's op_shell_set_transport_extras is called only on a library that has it.
+    const bool extrasAbi_ = op_shell_abi_version() >= 15;
+    const mach_timebase_info_data_t timebase_ = [] { mach_timebase_info_data_t info{}; mach_timebase_info(&info); return info; }();
     bool kindOk_ = false;
     bool hasMainIn_ = true;
     bool hasMidiOut_ = false;
+    bool longMidi_ = false;  // the library has the ABI 15 long MIDI calls
     bool supportsMpe_ = false;
     bool hasSidechain_ = false;
     UInt32 scIndex_ = 1;
+    // The bus list (ABI 15). hasList_: it has a list, also an empty one. The channel pointers of one cycle, and
+    // the cycle's outputs: channel c of the main output, then of each further one, in the host's
+    // order, from c * cycleStride_ on. Sized at Initialize.
+    bool hasList_ = false;
+    std::vector<AuxBus> auxIn_, auxOut_;
+    std::vector<const float*> auxInPtr_;
+    std::vector<float*> auxOutPtr_;
+    std::vector<float> cycle_;
+    size_t cycleStride_ = 0;
+    UInt32 cycleFrames_ = 0;
+    OSStatus cycleStatus_ = noErr;
     std::vector<OpLayout> layouts_;
     std::vector<AUChannelInfo> channelInfo_;
     Plan plan_;
@@ -1646,7 +2110,16 @@ private:
     float mixStep_ = 1.0f;
     std::vector<float> delay_;
     std::vector<float> dry_;
+    // The same for Float64 streams (ABI 15). wideOk_: the plugin opted in; wide_: this initialization is Float64.
+    bool wideOk_ = false;
+    bool wide_ = false;
+    std::vector<double> delay64_;
+    std::vector<double> dry64_;
     std::vector<CachedParam> params_;
+    // Factory presets: the AUPreset structs and their strings are owned here and
+    // never move after construction; factoryPresetArray_ points at them.
+    std::vector<AUPreset> factoryPresets_;
+    CFArrayRef factoryPresetArray_ = nullptr;
     // ---- parameter IDs (ABI 8) ---------------------------------------------------------
     // The AudioUnitParameterID the host stores for each parameter (op_shell_param_host_id):
     // the parameter's index for a plugin without pins, as always, or its pinned ID, which
