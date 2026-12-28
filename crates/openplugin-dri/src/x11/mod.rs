@@ -119,7 +119,8 @@
 //!   [`Editor::take_folder_dialog`], `dialog_helper.rs`): a helper program the
 //!   view starts and does not wait on, `zenity`, else `kdialog`; the answer
 //!   reaches the editor on a later tick. With neither there, the request is
-//!   answered as cancelled.
+//!   answered as cancelled, and a notice at the bottom of the view (`notice.rs`)
+//!   says what to install; the log says it once.
 //!
 //! Not served here (the view never calls these [`Editor`] hooks):
 //! `wants_drops`/`files_dropped` (no XDND), and the accessibility nodes (no
@@ -491,6 +492,8 @@ pub struct EditorView {
     menu_hook: Option<MenuHook>,
     clip: clipboard::Clipboard,
     tips: tooltip::Tips,
+    /// What the user is being told, if anything.
+    notice: Option<notice::Notice>,
     /// File and folder dialogs whose helper has not answered yet.
     dialogs: Vec<Running>,
     /// Answers to give the editor at the next tick (a request no helper could show).
@@ -510,6 +513,7 @@ macro_rules! x {
 
 mod clipboard;
 mod menu;
+mod notice;
 mod popup;
 mod text_field;
 mod tooltip;
@@ -629,6 +633,7 @@ impl EditorView {
             menu_hook: None,
             clip,
             tips: tooltip::Tips::default(),
+            notice: None,
             dialogs: Vec::new(),
             dialog_answers: Vec::new(),
             dialog_helpers: dialog_helper::HELPERS.iter().map(|h| h.to_string()).collect(),
@@ -1248,7 +1253,10 @@ impl EditorView {
             let helpers: Vec<&str> = self.dialog_helpers.iter().map(String::as_str).collect();
             match Running::start(request.clone(), &helpers) {
                 Some(running) => self.dialogs.push(running),
-                None => self.dialog_answers.push(request.answer(None)),
+                None => {
+                    self.dialog_answers.push(request.answer(None));
+                    self.no_dialog_helper();
+                }
             }
         }
     }
@@ -1261,13 +1269,14 @@ impl EditorView {
     }
 
     /// What waits on time, not on events: an unanswered clipboard request, a
-    /// pointer at rest, a menu whose view is no longer on screen.
+    /// pointer at rest, a menu whose view is no longer on screen, a notice that has been up long enough.
     fn service_timers(&mut self) {
         self.clipboard_timeout();
         if self.menu.is_some() && !self.shown() {
             self.close_menu();
         }
         self.tip_check();
+        self.notice_check();
     }
 
     /// The view goes off screen (hidden, unmapped, moved, destroyed): the
@@ -1292,12 +1301,15 @@ impl EditorView {
                         self.paint_menu();
                     } else if is(tip, e.window) {
                         self.paint_tip();
+                    } else if is(self.notice.as_ref().map(|n| n.window), e.window) {
+                        self.paint_notice();
                     }
                 }
                 true
             }
             Event::ButtonPress(e) => {
                 self.hide_tip();
+                self.hide_notice();
                 if is(field, e.event) {
                     self.field_click(e);
                     true
