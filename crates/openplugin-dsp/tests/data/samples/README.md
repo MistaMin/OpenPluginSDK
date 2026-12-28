@@ -63,8 +63,9 @@ angle that is not zero. The specification (4.3.5) and libvorbis treat these as
 libvorbis.
 
 `vorbis_random.py` writes valid files with random setups and random audio bits:
-floor 0, residue 0 and 1, lookup type 2, submaps and ordered codebooks, which no
-encoder of today writes. ffmpeg's decoder refuses lookup type 2.
+floor 0, residue 0, lookup type 2 and cumulative vectors, which neither encoder
+above writes, next to the parts they do write. ffmpeg's decoder refuses lookup
+type 2.
 Other seeds can differ from libvorbis in two places, where this decoder follows
 the specification (8.6.2). When a packet ends inside a partition of residue 0,
 libvorbis drops the partition; the specification keeps what was read. And when no
