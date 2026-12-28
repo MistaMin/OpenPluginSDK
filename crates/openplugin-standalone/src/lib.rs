@@ -125,8 +125,26 @@ impl Player {
         let channels = plugin.supported_layouts().first().map(|layout| layout.main_channels()).unwrap_or(2).clamp(1, MAX_AUDIO_CHANNELS);
         let max_block = max_block.clamp(1, 65_536);
         let session = Arc::new(HostSession::new(plugin, sample_rate, max_block, channels)?);
+        Ok(Self::around(session, channels, max_block))
+    }
+
+    /// A new player for the session of an earlier one, prepared again for
+    /// another `sample_rate` and `max_block`: for a device that was opened
+    /// again. Parameter values stay. Allocates; call off the audio thread,
+    /// and only when the earlier player no longer runs. The MIDI queue and
+    /// [`Player::notes_off`] are new.
+    pub fn with_session(session: Arc<HostSession>, sample_rate: f64, max_block: usize) -> Result<Self, UnsupportedRate> {
+        let channels = session.layout().map(|layout| layout.main_channels()).unwrap_or(2).clamp(1, MAX_AUDIO_CHANNELS);
+        let max_block = max_block.clamp(1, 65_536);
+        if !session.prepare(sample_rate, max_block, channels) {
+            return Err(UnsupportedRate(sample_rate));
+        }
+        Ok(Self::around(session, channels, max_block))
+    }
+
+    fn around(session: Arc<HostSession>, channels: usize, max_block: usize) -> Self {
         let (tx, rx) = spsc::channel(MIDI_QUEUE);
-        Ok(Self {
+        Self {
             session,
             notes_off: Arc::new(AtomicBool::new(false)),
             channels,
@@ -135,9 +153,9 @@ impl Player {
             scratch_out: (0..channels).map(|_| vec![0.0; max_block]).collect(),
             midi: rx,
             midi_tx: Some(tx),
-            midi_events: Vec::with_capacity(MIDI_QUEUE + 16),
+            midi_events: Vec::with_capacity(MIDI_QUEUE + 32),
             transport: OpTransport::default(),
-        })
+        }
     }
 
     /// The sending end of the MIDI queue, for another thread. `None` once it
@@ -153,9 +171,10 @@ impl Player {
         Arc::clone(&self.session)
     }
 
-    /// Set it to `true` from any thread, and the next block gets All Notes
-    /// Off (controller 123) on all 16 channels: for a MIDI input that went
-    /// away with a key held.
+    /// Set it to `true` from any thread, and the next block gets sustain
+    /// pedal up (controller 64, value 0) and All Notes Off (controller 123)
+    /// on all 16 channels: for a MIDI input that went away with a key or the
+    /// pedal held.
     pub fn notes_off(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.notes_off)
     }
@@ -223,9 +242,11 @@ impl Player {
             let midi = &mut self.midi;
             drain_midi(midi_events, || midi.pop());
             if self.notes_off.swap(false, Ordering::AcqRel) {
-                // Room for these 16 is kept beyond MIDI_QUEUE.
+                // Room for these 32 is kept beyond MIDI_QUEUE.
                 for channel in 0..16u8 {
-                    midi_events.push(OpEvent { offset: 0, kind: EVENT_MIDI, midi: [0xB0 | channel, 123, 0, 0], ..OpEvent::default() });
+                    for controller in [64, 123] {
+                        midi_events.push(OpEvent { offset: 0, kind: EVENT_MIDI, midi: [0xB0 | channel, controller, 0, 0], ..OpEvent::default() });
+                    }
                 }
             }
 

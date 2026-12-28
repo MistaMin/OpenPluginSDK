@@ -76,10 +76,9 @@ pub fn engine<S>(plugin: Box<dyn Plugin>, open: impl FnOnce(&mut dyn FnMut(f64, 
     let stream = open(&mut |sample_rate, channels, max_frames| match plugin.take().and_then(|plugin| Player::new(plugin, sample_rate, max_frames as usize).ok()) {
         Some(mut player) => {
             made = Some(shared(&mut player));
-            let channels = usize::from(channels);
-            Box::new(move |output: &mut [f32]| player.process(output, channels, None))
+            callback_for(Some(player), channels)
         }
-        None => Box::new(|output: &mut [f32]| output.fill(0.0)),
+        None => callback_for(None, channels),
     });
     if let Some(plugin) = plugin {
         // No device asked for a callback: the editor still gets an engine to show.
@@ -90,6 +89,15 @@ pub fn engine<S>(plugin: Box<dyn Plugin>, open: impl FnOnce(&mut dyn FnMut(f64, 
         None => (None, None, None),
     };
     Engine { session, midi, notes_off, stream }
+}
+
+/// The callback of `player` on a device with `channels` channels; silence with no player.
+fn callback_for(player: Option<Player>, channels: u16) -> Callback {
+    let channels = usize::from(channels);
+    match player {
+        Some(mut player) => Box::new(move |output: &mut [f32]| player.process(output, channels, None)),
+        None => Box::new(|output: &mut [f32]| output.fill(0.0)),
+    }
 }
 
 /// Makes the editor of the plugin in `session` and what the window runs
@@ -129,68 +137,74 @@ pub fn editor_for(session: Option<&Arc<HostSession>>, make: EditorFactory) -> Op
     Some((editor, poll))
 }
 
-/// Runs `plugin` as a standalone application: its editor in a window titled
-/// `title`, its audio on the machine's default output, and the first MIDI
-/// input as its keyboard. Returns the exit code when the window closes; on
-/// macOS the process ends inside the call. Main thread.
-///
-/// The sample rate, the channel count and the block size come from the
-/// device. No audio input is opened: an effect gets silence. With no output
-/// device, or a rate the plugin refuses, the window opens and the audio is
-/// silent. An output or a MIDI input that goes away stays away until the
-/// next start. Returns 1 when `make` makes no editor or no window opens.
-///
-/// ```no_run
-/// # use openplugin_core::{Editor, EditorHost, Plugin};
-/// # fn my_plugin() -> Box<dyn Plugin> { unimplemented!() }
-/// # fn make_editor(_: EditorHost) -> Option<Box<dyn Editor>> { None }
-/// std::process::exit(openplugin_standalone::run("My Plugin", my_plugin(), make_editor));
-/// ```
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-pub fn run(title: &str, plugin: Box<dyn Plugin>, make: EditorFactory) -> i32 {
-    use openplugin_device::{midi_inputs, open_midi_input, open_output, StreamRequest};
+/// An open stream or MIDI input, as the window watches it.
+trait Device {
+    /// False for good once the device is gone or has stopped.
+    fn alive(&self) -> bool;
+}
+
+/// Which of the MIDI ports with these names is the keyboard: the first one,
+/// but not the "Midi Through" port that Linux lists before every keyboard.
+fn keyboard<'a>(mut names: impl Iterator<Item = &'a str>) -> Option<usize> {
+    names.position(|name| !name.contains("Midi Through"))
+}
+
+/// [`run`] with the devices and the window as arguments: `open` opens the
+/// output as for [`engine`], `open_midi` the MIDI input that feeds the queue
+/// it gets, and `window` shows the editor until it closes and then runs the
+/// closing step it was given.
+fn play<S: Device + 'static, M: Device + 'static>(
+    plugin: Box<dyn Plugin>,
+    make: EditorFactory,
+    mut open: impl FnMut(&mut dyn FnMut(f64, u16, u32) -> Callback) -> Option<S> + 'static,
+    mut open_midi: impl FnMut(MidiHandle) -> Option<M> + 'static,
+    window: impl FnOnce(Box<dyn Editor>, Poll, Box<dyn FnOnce()>) -> i32,
+) -> i32 {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::atomic::Ordering;
 
-    let mut engine = engine(plugin, |build| {
-        open_output(&StreamRequest::default(), |format| build(format.sample_rate, format.channels, format.max_frames))
-            .map_err(|error| eprintln!("openplugin: no audio output, the window stays silent: {error}"))
-            .ok()
-    });
-    let midi_input = engine.midi.take().and_then(|mut queue| {
-        let port = midi_inputs().ok()?.into_iter().next()?;
-        open_midi_input(&port.id, move |message| {
-            // One to three bytes; the queue takes three.
-            let mut three = [0u8; 3];
-            let length = message.len().min(3);
-            three[..length].copy_from_slice(&message[..length]);
-            if length > 0 {
-                queue.send(three);
-            }
-        })
-        .ok()
-    });
+    let mut engine = engine(plugin, &mut open);
+    if engine.stream.is_none() {
+        eprintln!("openplugin: no audio output; the window is silent until there is one");
+    }
+    let midi = engine.midi.take().and_then(&mut open_midi);
     let Some((editor, mut poll)) = editor_for(engine.session.as_ref(), make) else { return 1 };
 
-    // The MIDI input first: its callback feeds the stream's player.
-    let devices = Rc::new(RefCell::new((midi_input, engine.stream)));
+    let devices = Rc::new(RefCell::new((midi, engine.stream)));
     let watched = Rc::clone(&devices);
-    let notes_off = engine.notes_off;
+    let (session, mut notes_off) = (engine.session, engine.notes_off);
     let mut ticks = 0u32;
     let poll: Poll = Box::new(move |editor| {
         ticks += 1;
         // About once a second: asking a system for its devices is not free.
         if ticks % 30 == 0 {
             if let Ok(mut devices) = watched.try_borrow_mut() {
-                if devices.0.as_ref().is_some_and(|input| !input.is_connected()) {
-                    devices.0 = None;
+                let (midi, stream) = &mut *devices;
+                if midi.as_ref().is_some_and(|input| !input.alive()) {
+                    *midi = None;
                     if let Some(notes_off) = &notes_off {
                         notes_off.store(true, Ordering::Release);
                     }
                 }
-                if devices.1.as_ref().is_some_and(|stream| !stream.is_running()) {
-                    devices.1 = None;
+                if stream.as_ref().is_some_and(|stream| !stream.alive()) {
+                    // The MIDI input first: its callback feeds the stream's player.
+                    *midi = None;
+                    *stream = None;
+                }
+                if let (None, Some(session)) = (&stream, &session) {
+                    // No stream runs, so the session may be prepared for the device as it is now.
+                    let mut made = None;
+                    *stream = open(&mut |sample_rate, channels, max_frames| {
+                        let mut player = Player::with_session(Arc::clone(session), sample_rate, max_frames as usize).ok();
+                        made = player.as_mut().map(|player| (player.midi_handle(), player.notes_off()));
+                        callback_for(player, channels)
+                    });
+                    if let (Some(_), Some((queue, flag))) = (&stream, made) {
+                        *midi = None;
+                        *midi = queue.and_then(&mut open_midi);
+                        notes_off = Some(flag);
+                    }
                 }
             }
         }
@@ -204,5 +218,275 @@ pub fn run(title: &str, plugin: Box<dyn Plugin>, make: EditorFactory) -> i32 {
             devices.1 = None;
         }
     });
-    crate::sys::run_window(title, editor, poll, at_close)
+    window(editor, poll, at_close)
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+impl Device for openplugin_device::Stream {
+    fn alive(&self) -> bool {
+        self.is_running()
+    }
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+impl Device for openplugin_device::MidiInput {
+    fn alive(&self) -> bool {
+        self.is_connected()
+    }
+}
+
+/// Runs `plugin` as a standalone application: its editor in a window titled
+/// `title`, its audio on the machine's default output, and the first MIDI
+/// input as its keyboard. Returns the exit code when the window closes; on
+/// macOS the process ends inside the call. Main thread.
+///
+/// The sample rate, the channel count and the block size come from the
+/// device. No audio input is opened: an effect gets silence. With no output
+/// device, or a rate the plugin refuses, the window opens and the audio is
+/// silent. An output that stops, because it was unplugged or its rate or the
+/// default device changed, is opened again within about a second and tried
+/// each second until it opens; the plugin is prepared for the new rate and
+/// keeps its parameter values. A MIDI input that goes away alone stays away
+/// until the next start. Returns 1 when `make` makes no editor or no window
+/// opens.
+///
+/// ```no_run
+/// # use openplugin_core::{Editor, EditorHost, Plugin};
+/// # fn my_plugin() -> Box<dyn Plugin> { unimplemented!() }
+/// # fn make_editor(_: EditorHost) -> Option<Box<dyn Editor>> { None }
+/// std::process::exit(openplugin_standalone::run("My Plugin", my_plugin(), make_editor));
+/// ```
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub fn run(title: &str, plugin: Box<dyn Plugin>, make: EditorFactory) -> i32 {
+    use openplugin_device::{midi_inputs, open_midi_input, open_output, StreamRequest};
+
+    let open = |build: &mut dyn FnMut(f64, u16, u32) -> Callback| {
+        open_output(&StreamRequest::default(), |format| build(format.sample_rate, format.channels, format.max_frames)).ok()
+    };
+    let open_midi = |mut queue: MidiHandle| {
+        let ports = midi_inputs().ok()?;
+        let port = &ports[keyboard(ports.iter().map(|port| port.name.as_str()))?];
+        open_midi_input(&port.id, move |message| {
+            // One to three bytes; the queue takes three.
+            let mut three = [0u8; 3];
+            let length = message.len().min(3);
+            three[..length].copy_from_slice(&message[..length]);
+            if length > 0 {
+                queue.send(three);
+            }
+        })
+        .ok()
+    };
+    play(plugin, make, open, open_midi, |editor, poll, at_close| crate::sys::run_window(title, editor, poll, at_close))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openplugin_core::{Category, Frame, ParamInfo, PluginInfo, Unit};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::sync::Mutex;
+
+    static PARAMS: [ParamInfo; 1] = [ParamInfo::new("level", "Level", 0.0, 1.0, 0.5, Unit::None)];
+    static INFO: PluginInfo = PluginInfo::new("com.example.standalone.steady", "Steady", "Test", "0.1.0", Category::Utility, &PARAMS);
+
+    /// What happened, in order: device stops, plugin drops and `prepare` calls.
+    type Log = Arc<Mutex<Vec<String>>>;
+
+    /// Plays its level on every sample.
+    struct Steady {
+        level: f32,
+        log: Log,
+    }
+
+    impl Drop for Steady {
+        fn drop(&mut self) {
+            self.log.lock().unwrap().push("plugin dropped".into());
+        }
+    }
+
+    impl Plugin for Steady {
+        fn info(&self) -> &'static PluginInfo {
+            &INFO
+        }
+        fn prepare(&mut self, sample_rate: f32, max_block: usize, _: usize) {
+            self.log.lock().unwrap().push(format!("prepare {sample_rate} {max_block}"));
+        }
+        fn reset(&mut self) {}
+        fn set_param(&mut self, id: &str, value: f32) -> bool {
+            if id == "level" {
+                self.level = value;
+            }
+            id == "level"
+        }
+        fn param(&self, id: &str) -> Option<f32> {
+            (id == "level").then_some(self.level)
+        }
+        fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
+            for channel in io {
+                channel[..frames].fill(self.level);
+            }
+        }
+    }
+
+    thread_local! {
+        static HOST: RefCell<Option<EditorHost>> = const { RefCell::new(None) };
+    }
+
+    struct Blank;
+
+    impl Editor for Blank {
+        fn size(&self) -> (u32, u32) {
+            (8, 8)
+        }
+        fn param_changed(&mut self, _: usize, _: f32) {}
+        fn render(&mut self, _: f32) -> Frame<'_> {
+            Frame::new(&[], 0, 0)
+        }
+    }
+
+    fn make_blank(host: EditorHost) -> Option<Box<dyn Editor>> {
+        HOST.with_borrow_mut(|slot| *slot = Some(host));
+        Some(Box::new(Blank))
+    }
+
+    /// A stream or MIDI input that is no device: it holds what a real one
+    /// holds, says it is alive while `alive` says so, and logs its drop.
+    struct Fake<T> {
+        _held: T,
+        name: &'static str,
+        alive: Rc<Cell<bool>>,
+        log: Log,
+    }
+
+    impl<T> Device for Fake<T> {
+        fn alive(&self) -> bool {
+            self.alive.get()
+        }
+    }
+
+    impl<T> Drop for Fake<T> {
+        fn drop(&mut self) {
+            self.log.lock().unwrap().push(format!("{} stopped", self.name));
+        }
+    }
+
+    /// The newest callback a fake stream holds, for the test to call.
+    type Current = Rc<RefCell<Option<Callback>>>;
+
+    fn one_block(current: &Current) -> [f32; 4] {
+        let mut block = [9.0f32; 4];
+        (current.borrow_mut().as_mut().expect("a callback"))(&mut block);
+        block
+    }
+
+    fn second(poll: &mut Poll, editor: &mut dyn Editor) {
+        for _ in 0..30 {
+            poll(editor);
+        }
+    }
+
+    #[test]
+    fn the_keyboard_is_not_the_through_port_of_linux() {
+        assert_eq!(keyboard(["Midi Through Port-0", "Keystation 49"].into_iter()), Some(1));
+        assert_eq!(keyboard(["IAC Driver Bus 1", "Keystation 49"].into_iter()), Some(0));
+        assert_eq!(keyboard(["Midi Through Port-0"].into_iter()), None);
+        assert_eq!(keyboard([].into_iter()), None);
+    }
+
+    #[test]
+    fn closing_stops_the_stream_before_the_plugin_goes() {
+        let log = Log::default();
+        let alive = Rc::new(Cell::new(true));
+        let (stream_log, stream_alive, midi_log, midi_alive, seen) = (log.clone(), alive.clone(), log.clone(), alive.clone(), log.clone());
+        let code = play(
+            Box::new(Steady { level: 0.5, log: log.clone() }),
+            make_blank,
+            move |build| Some(Fake { _held: build(48_000.0, 2, 64), name: "stream", alive: stream_alive.clone(), log: stream_log.clone() }),
+            move |queue| Some(Fake { _held: queue, name: "midi", alive: midi_alive.clone(), log: midi_log.clone() }),
+            move |mut editor, mut poll, at_close| {
+                second(&mut poll, editor.as_mut());
+                at_close();
+                // The editor and the poll are still here, as on macOS, where the process ends now.
+                assert_eq!(seen.lock().unwrap()[1..], ["midi stopped", "stream stopped"]);
+                3
+            },
+        );
+        assert_eq!(code, 3);
+        HOST.with_borrow_mut(|slot| *slot = None);
+        assert_eq!(*log.lock().unwrap(), ["prepare 48000 64", "midi stopped", "stream stopped", "plugin dropped"]);
+    }
+
+    #[test]
+    fn the_window_opens_with_no_device() {
+        let reached = Rc::new(Cell::new(false));
+        let window_reached = reached.clone();
+        let code = play(
+            Box::new(Steady { level: 0.5, log: Log::default() }),
+            make_blank,
+            |_| None::<Fake<Callback>>,
+            |_| None::<Fake<MidiHandle>>,
+            move |mut editor, mut poll, at_close| {
+                window_reached.set(true);
+                second(&mut poll, editor.as_mut());
+                HOST.with_borrow(|host| host.clone()).unwrap().perform(0, 0.25);
+                second(&mut poll, editor.as_mut());
+                at_close();
+                0
+            },
+        );
+        assert!(reached.get(), "the window was not opened");
+        assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn a_stopped_output_is_opened_again_at_the_new_rate_with_the_same_values() {
+        let log = Log::default();
+        let alive = Rc::new(Cell::new(true));
+        let current = Current::default();
+        let opens = Rc::new(Cell::new(0));
+        let midi_opens = Rc::new(Cell::new(0));
+        let (stream_log, stream_alive, stream_current, stream_opens) = (log.clone(), alive.clone(), current.clone(), opens.clone());
+        let (midi_log, midi_alive, midi_count) = (log.clone(), alive.clone(), midi_opens.clone());
+        let seen = log.clone();
+        play(
+            Box::new(Steady { level: 0.5, log: log.clone() }),
+            make_blank,
+            move |build| {
+                stream_opens.set(stream_opens.get() + 1);
+                // The first device runs at 48 kHz; the second try finds none; then one at 44.1 kHz.
+                let (rate, max_frames) = match stream_opens.get() {
+                    1 => (48_000.0, 64),
+                    2 => return None,
+                    _ => (44_100.0, 128),
+                };
+                *stream_current.borrow_mut() = Some(build(rate, 2, max_frames));
+                stream_alive.set(true);
+                Some(Fake { _held: (), name: "stream", alive: stream_alive.clone(), log: stream_log.clone() })
+            },
+            move |queue| {
+                midi_count.set(midi_count.get() + 1);
+                Some(Fake { _held: queue, name: "midi", alive: midi_alive.clone(), log: midi_log.clone() })
+            },
+            |mut editor, mut poll, at_close| {
+                assert_eq!(one_block(&current), [0.5; 4]);
+                HOST.with_borrow(|host| host.clone()).unwrap().perform(0, 0.75);
+                assert_eq!(one_block(&current), [0.75; 4]);
+                second(&mut poll, editor.as_mut());
+                assert_eq!(opens.get(), 1, "a running stream is left alone");
+
+                alive.set(false); // the person changes the device's rate
+                *current.borrow_mut() = None;
+                second(&mut poll, editor.as_mut());
+                assert_eq!((opens.get(), current.borrow().is_some()), (2, false), "tried once, and there was no device");
+                second(&mut poll, editor.as_mut());
+                assert_eq!((opens.get(), midi_opens.get()), (3, 2), "tried again a second later, and the MIDI input with it");
+                assert_eq!(seen.lock().unwrap()[1..], ["midi stopped", "stream stopped", "prepare 44100 128"]);
+                assert_eq!(one_block(&current), [0.75; 4], "the value of before the change");
+                at_close();
+                0
+            },
+        );
+    }
 }

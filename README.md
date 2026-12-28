@@ -235,7 +235,7 @@ An unsigned native adapter in `native/aax` links an external Avid SDK and calls 
 Built with an ARA SDK checkout (`--ara-sdk`), the VST3 (macOS, Windows, Linux), the Audio Unit and the CLAP on macOS are ARA 2 plug-ins: a host hands the plugin its clips' audio, and the plugin learns each playback region (where it sits in the song and in the source), which regions each instance plays or edits, and keeps its own data in the host's ARA archive (`Plugin::set_ara`, `openplugin::core::ara`). AAX has no ARA route. See [docs/ARA.md](docs/ARA.md).
 
 ### Standalone
-The plugin's own binary calls `openplugin_standalone::run(title, plugin, make_editor)`, and `scripts/build_plugin.sh --standalone-bin` wraps it as an application. It shows the editor in a window and plays the plugin on the machine's default audio output, at the device's sample rate and block size, with the first MIDI input as its keyboard. With no audio device the window opens and stays silent. It opens no audio input, so an effect gets silence, and it has no device chooser.
+The plugin's own binary calls `openplugin_standalone::run(title, plugin, make_editor)`, and `scripts/build_plugin.sh --standalone-bin` wraps it as an application. It shows the editor in a window and plays the plugin on the machine's default audio output, at the device's sample rate and block size, with the first MIDI input as its keyboard. With no audio device the window opens silent, and an output that stops is opened again. It opens no audio input, so an effect gets silence, and it has no device chooser.
 
 ---
 

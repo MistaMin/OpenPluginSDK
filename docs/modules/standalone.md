@@ -49,7 +49,7 @@ Plugin channel `n` goes to device channel `n`. A mono plugin plays on the first 
 ## Key methods
 
 - **Application:** `run(title, plugin, make_editor) -> i32`, main thread. Its two halves, usable alone: `engine(plugin, open)` joins the plugin to an output (`open` gets the device's rate, channels and largest block, and returns the stream), and `editor_for(session, make_editor)` makes the editor and the `Poll` a window runs before each tick.
-- **Player:** `new(plugin, sample_rate, max_block)`, `midi_handle()`, `session()`, `notes_off()`, `process(output, output_channels, input)`.
+- **Player:** `new(plugin, sample_rate, max_block)`, `with_session(session, sample_rate, max_block)` for a device opened again, `midi_handle()`, `session()`, `notes_off()`, `process(output, output_channels, input)`.
 - **MIDI:** `MidiHandle::send([u8; 3]) -> bool` and `MidiHandle::dropped() -> u64`. A full queue refuses the message and counts it.
 - **Stand-in:** `StandIn::new(seed, max_callback)` and `StandIn::run(...)` call the player with callback sizes that vary by the seed, collect the output, and run a hook before and after each callback.
 
@@ -58,10 +58,10 @@ Plugin channel `n` goes to device channel `n`. A mono plugin plays on the first 
 - **Build off the audio thread:** `Player::new` allocates and prepares the plugin. `Player::process` allocates nothing, takes no lock and catches plugin panics.
 - **Callback size:** `process` cuts any callback into blocks of at most the prepared largest block. A 0-frame callback does nothing; a 1-frame callback works.
 - **Non-finite samples:** a plugin panic or a refused block writes silence; a non-finite output sample becomes `0.0`.
-- **MIDI queue:** one producer handle; `midi_handle()` returns `None` after the first call. Messages are delivered at offset 0 before the next block.
+- **MIDI queue:** one producer handle; `midi_handle()` returns `None` after the first call. Messages are delivered at offset 0 before the next block: timing is as coarse as the device's block.
 - **Transport:** stopped with no tempo. There is no play button yet.
-- **`run` opens no audio input:** an effect gets silence. It takes the default output and the first MIDI port, and has no chooser. Rate, channels and block size are the device's.
-- **No device is not an error:** with no output, or a rate the plugin refuses, the window opens and the audio is silent. An output or MIDI input that goes away stays away until the next start; a lost MIDI input sends All Notes Off.
+- **`run` opens no audio input:** an effect gets silence. It takes the default output and the first MIDI port (not Linux's "Midi Through"), and has no chooser. Rate, channels and block size are the device's.
+- **No device is not an error:** with no output, or a rate the plugin refuses, the window opens and the audio is silent. An output that stops (unplugged, another rate, another default device) is opened again within about a second and tried each second; the plugin is prepared for the new rate and keeps its values. A MIDI input that goes away alone stays away until the next start; it sends pedal up and All Notes Off.
 - **Closing:** the stream stops before the plugin is dropped, because the callback holds the session. On macOS the process ends inside `run`: code after it does not run.
 - **Tests:** never call `run` in a test, it opens real devices. Pass `engine` a stand-in: `engine(plugin, |build| Some(build(48_000.0, 2, 256)))` hands back the callback.
 

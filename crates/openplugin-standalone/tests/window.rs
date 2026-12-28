@@ -111,7 +111,8 @@ fn stand_in(plugin: impl Plugin + 'static, rate: f64, channels: u16, max_frames:
 
 /// `frames` frames in callbacks of sizes that vary by `seed`, from 1 to `max` frames.
 fn play(callback: &mut Callback, channels: usize, frames: usize, max: usize, mut seed: u64) -> Vec<f32> {
-    let mut output = vec![0.0f32; frames * channels];
+    // Not silence: a callback that does not run leaves the ones.
+    let mut output = vec![1.0f32; frames * channels];
     let mut done = 0;
     while done < frames {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
@@ -137,6 +138,7 @@ fn host_render(plugin: impl Plugin + 'static, rate: f64, max_block: usize, frame
 #[test]
 fn gain_runs_one_second_through_the_standalone_path_and_matches_host() {
     // The standalone opens no input, so the gain example gets silence, here and in the host.
+    // The buffer arrives full of ones: zeros prove the callback wrote the whole second.
     let mut engine = stand_in(example_gain::GainPlugin::default(), 48_000.0, 2, 256);
     let got = play(engine.stream.as_mut().unwrap(), 2, 48_000, 256, 0xA5A5);
     assert_eq!(got, host_render(example_gain::GainPlugin::default(), 48_000.0, 256, 48_000, None));
