@@ -10,7 +10,7 @@
 
 use openplugin_core::editor::{DamageRect, Key, Modifiers, SizeRange};
 use openplugin_core::{Editor, Frame};
-use openplugin_dri::x11::{run_window, EditorView, DOUBLE_CLICK_MS};
+use openplugin_dri::x11::{display_scale, run_window, EditorView, DOUBLE_CLICK_MS};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -46,8 +46,9 @@ fn connect(test: &str) -> Option<(RustConnection, usize)> {
     }
 }
 
-/// The screen space one test's parent window has to itself (the window is 10 less each way).
-const CELL: (u32, u32) = (340, 280);
+/// The screen space one test's parent window has to itself, in points (the window is 10 pixels
+/// less each way): the largest editor here is 100 x 80, and a 640 x 480 screen has room for all.
+const CELL: (u32, u32) = (110, 90);
 
 #[derive(Clone, Debug, PartialEq)]
 enum Call {
@@ -206,15 +207,18 @@ impl Host {
         }
         let parent = conn.generate_id().unwrap();
         // Every test's window has a place of its own: where two overlap, the
-        // one below is clipped and reads back the one above.
-        static SLOT: AtomicU32 = AtomicU32::new(0);
+        // one below is clipped and reads back the one above. The first place is
+        // where `run_window`'s window opens when no window manager moves it.
+        static SLOT: AtomicU32 = AtomicU32::new(1);
         let slot = SLOT.fetch_add(1, Ordering::Relaxed);
         let (screen_w, screen_h) = (u32::from(conn.setup().roots[screen].width_in_pixels), u32::from(conn.setup().roots[screen].height_in_pixels));
-        let (columns, rows) = ((screen_w / CELL.0).max(1), (screen_h / CELL.1).max(1));
-        let (x, y) = ((slot % columns) * CELL.0, (slot / columns % rows) * CELL.1);
+        let scale = display_scale();
+        let cell = ((CELL.0 as f32 * scale).ceil() as u32, (CELL.1 as f32 * scale).ceil() as u32);
+        let (columns, rows) = ((screen_w / cell.0).max(1), (screen_h / cell.1).max(1));
+        let (x, y) = ((slot % columns) * cell.0, (slot / columns % rows) * cell.1);
         // Unmanaged, so the window manager neither tiles nor decorates it.
         let aux = CreateWindowAux::new().override_redirect(1).background_pixel(0).event_mask(EventMask::KEY_PRESS | EventMask::KEY_RELEASE);
-        conn.create_window(0, parent, root, x as i16, y as i16, (CELL.0 - 10) as u16, (CELL.1 - 10) as u16, 0, WindowClass::INPUT_OUTPUT, 0, &aux)
+        conn.create_window(0, parent, root, x as i16, y as i16, (cell.0 - 10) as u16, (cell.1 - 10) as u16, 0, WindowClass::INPUT_OUTPUT, 0, &aux)
             .unwrap()
             .check()
             .unwrap();
