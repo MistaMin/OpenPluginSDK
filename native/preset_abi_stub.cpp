@@ -10,6 +10,8 @@
 //   op_stub_set_abi(abi)         reported by op_shell_abi_version and OpShellInfo.abi
 //   op_stub_preset_calls()       calls to the four op_shell_preset_* functions so far
 //   op_stub_reset_preset_calls() resets that counter
+//   op_stub_create_calls()       calls to op_shell_create so far
+//   op_stub_reset_create_calls() resets that counter
 #include "op_shell.h"
 #include <atomic>
 #include <cmath>
@@ -37,6 +39,7 @@ struct Engine {
 
 std::atomic<uint32_t> gAbi{OP_SHELL_ABI};
 std::atomic<uint32_t> gPresetCalls{0};
+std::atomic<uint32_t> gCreateCalls{0};
 
 void put_text(char* dst, size_t size, const char* src) {
     if (!dst || size == 0) return;
@@ -52,6 +55,8 @@ extern "C" {
 __attribute__((visibility("default"))) void op_stub_set_abi(uint32_t abi) { gAbi.store(abi, std::memory_order_relaxed); }
 __attribute__((visibility("default"))) uint32_t op_stub_preset_calls(void) { return gPresetCalls.load(std::memory_order_relaxed); }
 __attribute__((visibility("default"))) void op_stub_reset_preset_calls(void) { gPresetCalls.store(0, std::memory_order_relaxed); }
+__attribute__((visibility("default"))) uint32_t op_stub_create_calls(void) { return gCreateCalls.load(std::memory_order_relaxed); }
+__attribute__((visibility("default"))) void op_stub_reset_create_calls(void) { gCreateCalls.store(0, std::memory_order_relaxed); }
 
 uint32_t op_shell_abi_version(void) { return gAbi.load(std::memory_order_relaxed); }
 
@@ -95,6 +100,7 @@ double op_shell_to_plain(uint32_t index, double normalized) { return index < 2 ?
 double op_shell_to_normalized(uint32_t index, double plain) { return index < 2 ? plain : 0.0; }
 
 void* op_shell_create(double rate, uint32_t, uint32_t channels) {
+    ++gCreateCalls;
     if (channels != 1 && channels != 2) return nullptr;
     if (!(rate >= 1000.0 && rate <= 768000.0)) return nullptr;
     return new (std::nothrow) Engine();

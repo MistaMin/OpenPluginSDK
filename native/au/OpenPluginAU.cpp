@@ -1017,12 +1017,6 @@ public:
         if (number < 0 || number >= static_cast<int64_t>(factoryPresets_.size())) return kAudioUnitErr_InvalidPropertyValue;
         return applyFactoryPreset(static_cast<uint32_t>(number));
     }
-    // AUBase routes presetNumber < 0 here. Factory presets are chosen by their
-    // presetNumber (>= 0); negative numbers and custom names are refused with
-    // nothing changed and no notice.
-    OSStatus NewCustomPresetSet(const AUPreset&) override {
-        return kAudioUnitErr_InvalidPropertyValue;
-    }
     bool validValue(AudioUnitParameterID id, AudioUnitParameterValue value) const {
         const int index = indexOf(id);
         if (index < 0 || !std::isfinite(value)) return false;

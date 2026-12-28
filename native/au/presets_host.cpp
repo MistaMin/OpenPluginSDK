@@ -343,8 +343,8 @@ void test_invalid_and_old_states(const char* bundlePath, const std::string& fixt
     log.resetCounts();
 
     const float g0 = param(unit, 0), w0 = param(unit, 1);
-    const PresetInfoCopy beforeCur = present_preset(unit);
     CFDictionaryRef beforeDict = class_info(unit);
+    const CFIndex beforeKeyCount = CFDictionaryGetCount(beforeDict);
     CFDataRef beforeData = static_cast<CFDataRef>(CFDictionaryGetValue(beforeDict, CFSTR("OpenPluginState")));
     std::vector<uint8_t> beforeBlob(CFDataGetLength(beforeData));
     if (!beforeBlob.empty()) std::memcpy(beforeBlob.data(), CFDataGetBytePtr(beforeData), beforeBlob.size());
@@ -352,8 +352,33 @@ void test_invalid_and_old_states(const char* bundlePath, const std::string& fixt
 
     CFStringRef nameOne = CFStringCreateWithCString(nullptr, presets[0].name.c_str(), kCFStringEncodingUTF8);
     CFStringRef nameBogus = CFStringCreateWithCString(nullptr, "NoSuchPresetKey", kCFStringEncodingUTF8);
-    CHECK(nameOne && nameBogus);
+    CFStringRef nameUser = CFStringCreateWithCString(nullptr, "My User Preset", kCFStringEncodingUTF8);
+    CHECK(nameOne && nameBogus && nameUser);
 
+    // A negative presetNumber with a name is AUBase's named user preset (NewCustomPresetSet
+    // not overridden): the name is stored for PresentPreset and ClassInfo, no parameter
+    // moves, AUBase posts one PresentPreset notice and no parameter or ClassInfo notice.
+    log.resetCounts();
+    CHECK(set_present(unit, -7, nameUser) == noErr);
+    CHECK(param(unit, 0) == g0 && param(unit, 1) == w0);
+    const PresetInfoCopy customCur = present_preset(unit);
+    CHECK(customCur.number == -7 && customCur.name == "My User Preset");
+    CHECK(log.totalParam.load() == 0 && log.presentPreset.load() == 1 && log.classInfo.load() == 0 && log.offMain.load() == 0);
+    CFDictionaryRef customDict = class_info(unit);
+    CHECK(CFDictionaryGetCount(customDict) == beforeKeyCount);
+    const void* nameVal = CFDictionaryGetValue(customDict, CFSTR(kAUPresetNameKey));
+    CHECK(nameVal && CFGetTypeID(static_cast<CFTypeRef>(const_cast<void*>(nameVal))) == CFStringGetTypeID());
+    CHECK(cfstr(static_cast<CFStringRef>(const_cast<void*>(nameVal))) == "My User Preset");
+    CFRelease(customDict);
+
+    // A fresh unit before Initialize accepts a named custom preset too, also with a factory preset's name.
+    AudioUnit earlyCustom = proof_make_unit(comp, 2);
+    CHECK(set_present(earlyCustom, -2, nameOne) == noErr);
+    const PresetInfoCopy earlyCur = present_preset(earlyCustom);
+    CHECK(earlyCur.number == -2 && earlyCur.name == presets[0].name);
+    CHECK(AudioComponentInstanceDispose(earlyCustom) == noErr);
+
+    log.resetCounts();
     for (SInt32 badNum : {2, 3, 99, INT32_MAX}) {
         CHECK(set_present(unit, badNum, nullptr) != noErr);
         CHECK(set_present(unit, badNum, nameOne) != noErr);
@@ -361,15 +386,13 @@ void test_invalid_and_old_states(const char* bundlePath, const std::string& fixt
     }
     for (SInt32 negNum : {-1, -5, INT32_MIN}) {
         CHECK(set_present(unit, negNum, nullptr) != noErr);
-        CHECK(set_present(unit, negNum, nameOne) != noErr);
-        CHECK(set_present(unit, negNum, nameBogus) != noErr);
     }
     CHECK(set_present(unit, 0, nullptr, sizeof(AUPreset) - 1) != noErr);
     CHECK(set_present(unit, 0, nullptr, sizeof(AUPreset), kAudioUnitScope_Input) != noErr);
 
     CHECK(param(unit, 0) == g0 && param(unit, 1) == w0);
     const PresetInfoCopy afterCur = present_preset(unit);
-    CHECK(afterCur.number == beforeCur.number && afterCur.name == beforeCur.name);
+    CHECK(afterCur.number == customCur.number && afterCur.name == customCur.name);
     CHECK(log.totalParam.load() == 0 && log.classInfo.load() == 0 && log.presentPreset.load() == 0 && log.offMain.load() == 0);
     CFDictionaryRef afterDict = class_info(unit);
     CFDataRef afterData = static_cast<CFDataRef>(CFDictionaryGetValue(afterDict, CFSTR("OpenPluginState")));
@@ -378,7 +401,8 @@ void test_invalid_and_old_states(const char* bundlePath, const std::string& fixt
     CFRelease(afterDict);
     CFRelease(nameOne);
     CFRelease(nameBogus);
-    std::puts("AU invalid presets: too large, negative, unknown name, wrong size and wrong scope all refused, nothing changed and no host notice: PASS");
+    CFRelease(nameUser);
+    std::puts("AU invalid and custom presets: negative with name stored without parameter change, negative without name, bad factory number, wrong size/scope refused with nothing changed and no host notice: PASS");
 
     // Pre-change AU ClassInfo fixtures: with OpenPluginState and base-only (no OpenPluginState key).
     for (const char* file : {"au_classinfo_pre.bin", "au_classinfo_base_only.bin"}) {
@@ -565,6 +589,15 @@ void test_abi_mix(const char* presetAbiBundlePath) {
         set_class_info(u, ci);
         CFRelease(ci);
         CHECK(std::fabs(param(u, 0) - 0.5f) < 1e-5f);
+        // A plug-in without presets also keeps AUBase's named custom preset behaviour.
+        CFStringRef userName = CFStringCreateWithCString(nullptr, "User Named", kCFStringEncodingUTF8);
+        CHECK(userName && set_present(u, -4, userName) == noErr);
+        const PresetInfoCopy uc = present_preset(u);
+        CHECK(uc.number == -4 && uc.name == "User Named");
+        CHECK(std::fabs(param(u, 0) - 0.5f) < 1e-5f);
+        CHECK(set_present(u, -4, nullptr) != noErr);
+        CHECK(present_preset(u).name == "User Named");
+        CFRelease(userName);
         CHECK(presetCalls() == 0);
         CHECK(AudioUnitUninitialize(u) == noErr);
         CHECK(AudioComponentInstanceDispose(u) == noErr);
@@ -586,14 +619,16 @@ void test_abi_mix(const char* presetAbiBundlePath) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 4) {
-        std::fprintf(stderr, "usage: AUPresetsProof <Example Gain.component> <PresetAbi.component> <pre_presets fixture dir>\n");
+    if (argc != 4 && argc != 5) {
+        std::fprintf(stderr, "usage: AUPresetsProof <Example Gain.component> <PresetAbi.component> <pre_presets fixture dir> [test name]\n");
         return 2;
     }
-    test_example_presets(argv[1], argv[3]);
-    test_invalid_and_old_states(argv[1], argv[3]);
-    test_rapid_no_alloc_on_render(argv[1]);
-    test_abi_mix(argv[2]);
+    const std::string only = argc == 5 ? argv[4] : "";
+    auto run = [&](const char* name) { return only.empty() || only == name; };
+    if (run("example_presets")) test_example_presets(argv[1], argv[3]);
+    if (run("invalid_and_custom")) test_invalid_and_old_states(argv[1], argv[3]);
+    if (run("rapid_no_alloc")) test_rapid_no_alloc_on_render(argv[1]);
+    if (run("abi_mix")) test_abi_mix(argv[2]);
     std::puts("AU factory presets proof: ALL PASS");
     return 0;
 }

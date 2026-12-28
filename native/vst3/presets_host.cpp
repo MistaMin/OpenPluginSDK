@@ -438,6 +438,8 @@ void test_program_list_and_selection(IPluginFactory* factory, const TUID cid, co
         CHECK(std::fabs(h.controller->getParamNormalized(0) - norms[0]) > 0.05);  // starts away from target
 
         // Way A: host program menu on the controller's program-change parameter.
+        // Stopped stream (idle processor): controller sends kEditMessage, which the processor takes while idle.
+        h.processor->setProcessing(false);
         h.handler.reset();
         const double normP = p / static_cast<double>(list.programCount - 1);
         CHECK(h.controller->setParamNormalized(progParam, normP) == kResultOk);
@@ -459,6 +461,10 @@ void test_program_list_and_selection(IPluginFactory* factory, const TUID cid, co
         (void)plain;
 
         // Way B: program point in the processor's input queue ONLY (controller setter not called for it).
+        // Move current program to the other preset first so program p is a change, not a repeat (repeats are no-ops).
+        ParameterChanges otherProg;
+        otherProg.addParameterData(progParam, idx)->addPoint(0, p == 0 ? 1.0 : 0.0, idx);
+        h.render_sine(&otherProg);
         CHECK(h.controller->setParamNormalized(0, perturbNorm) == kResultOk);
         CHECK(h.controller->setParamNormalized(1, p == 0 ? 0.0 : 1.0) == kResultOk);
         h.render_sine(&perturb);
@@ -489,11 +495,11 @@ void test_program_list_and_selection(IPluginFactory* factory, const TUID cid, co
         pump_runloop_ms(80);
         CHECK(h.handler.totalRestarts == 0 && h.handler.dirty == 0);
 
-        // State saved after choosing a preset has no new field (same byte sizes as pre-change state).
+        // Component state has no new field; controller state appends the 12-byte record only when program > 0.
         CHECK(h.state_bytes().size() == preCompSize);
         MemoryStream cs;
         CHECK(h.controller->getState(&cs) == kResultOk);
-        CHECK(static_cast<size_t>(cs.getSize()) == preCtrlSize);
+        CHECK(static_cast<size_t>(cs.getSize()) == preCtrlSize + (p > 0 ? 12 : 0));
     }
     units->release();
     op_shell_destroy(ref);
@@ -622,7 +628,7 @@ void test_old_states(IPluginFactory* factory, const TUID cid, const std::string&
         CHECK(std::fabs(c.controller->normalizedParamToPlain(0, c.controller->getParamNormalized(0)) - 6.0) < 1e-3);
     }
     op_shell_destroy(ref);
-    std::puts("VST3 state: pre-change component, controller and shell states load with their values; preset saved as parameters only: PASS");
+    std::puts("VST3 state: pre-change component, controller and shell states load with their values; preset values and program record rules hold: PASS");
 }
 
 std::vector<float> render_frames(VstHost& h, const std::vector<float>& input, IParameterChanges* inChanges = nullptr, IParameterChanges* outChanges = nullptr) {
@@ -678,7 +684,19 @@ void test_no_presets(const std::string& trackBundlePath) {
     CHECK(h.controller->getParameterCount() == plainParams + bypassParams);
     h.activate();
     CHECK(h.render_sine().size() == 256);
-    std::puts("VST3 no presets: Track Stub shows no IUnitInfo program list, no program-change parameter, unchanged parameter list: PASS");
+    // A plug-in without presets keeps its controller and component states byte for byte.
+    MemoryStream cs;
+    CHECK(h.controller->getState(&cs) == kResultOk);
+    const auto ctrlBefore = stream_bytes(cs);
+    CHECK(ctrlBefore.size() == 12 + static_cast<size_t>(h.controller->getParameterCount()) * 8);
+    CHECK(set_controller_state(h.controller, ctrlBefore, false));
+    MemoryStream csAfter;
+    CHECK(h.controller->getState(&csAfter) == kResultOk);
+    CHECK(stream_bytes(csAfter) == ctrlBefore);
+    const auto compBefore = h.state_bytes();
+    CHECK(set_component_state(h.component, compBefore));
+    CHECK(h.state_bytes() == compBefore);
+    std::puts("VST3 no presets: Track Stub shows no IUnitInfo program list, no program-change parameter, unchanged parameter list, state byte-identical: PASS");
 }
 
 void test_sample_offsets(IPluginFactory* factory, const TUID cid) {
@@ -708,6 +726,7 @@ void test_sample_offsets(IPluginFactory* factory, const TUID cid) {
     }
 
     {
+        h.processor->setProcessing(false);
         CHECK(h.controller->setParamNormalized(prog, 0.0) == kResultOk);
         h.render_sine();
         CHECK(op_shell_apply_preset(ref, 0) == 1);
@@ -831,6 +850,7 @@ void test_rapid_presets_no_alloc(IPluginFactory* factory, const TUID cid) {
         lastOne.addParameterData(prog, idx)->addPoint(0, 1.0, idx);
         h.render_sine(&lastOne);
         h.render_sine();
+        pump_runloop_ms(40);
 
         void* ref = op_shell_create(48000.0, 256, 2);
         CHECK(ref && op_shell_apply_preset(ref, 1) == 1);
@@ -884,7 +904,6 @@ void test_abi_mix(const std::string& stubBundlePath) {
         CHECK(h.controller->setParamNormalized(progOf(h.controller), 1.0) == kResultOk);
         CHECK(std::fabs(h.controller->getParamNormalized(0) - 0.8) < 1e-5 && std::fabs(h.controller->getParamNormalized(1) - 0.1) < 1e-5);
         CHECK(max_difference(h.render_sine(), expectedGainAudio(0.8, 0.1)) < 1e-5);
-        CHECK(presetCalls() > 0);
         const auto saved = h.state_bytes();
         CHECK(h.controller->setParamNormalized(0, 0.1) == kResultOk);
         CHECK(set_component_state(h.component, saved) && set_controller_state(h.controller, saved, true));
@@ -947,23 +966,435 @@ void test_abi_mix(const std::string& stubBundlePath) {
     std::puts("VST3 ABI mix: new shell with ABI 15 and ABI 13 libraries works (13 gets no presets, 0 preset calls); library 12 refused cleanly; stub ABI 14 presets work: PASS");
 }
 
+tresult flush_process(VstHost& h, IParameterChanges* in) {
+    ProcessData data{};
+    data.processMode = kRealtime;
+    data.symbolicSampleSize = kSample32;
+    data.numSamples = 0;
+    data.inputParameterChanges = in;
+    return h.processor->process(data);
+}
+
+void check_head_values(IComponent* component, const std::vector<double>& want, const char* what) {
+    const auto head = component_head(component, static_cast<uint32_t>(want.size()));
+    for (size_t i = 0; i < want.size(); ++i) {
+        if (std::fabs(head[i] - want[i]) >= 1e-5) {
+            std::fprintf(stderr, "%s: processor value %zu is %.9f, expected %.9f (all: %.9f, %.9f)\n", what, i, head[i], want[i],
+                         want.size() > 0 ? head[0] : 0.0, want.size() > 1 ? head[1] : 0.0);
+            CHECK(false);
+        }
+    }
+}
+
+// Review item 5: preset table and its scratch engine are built once per loaded library.
+void test_preset_table_once_per_library(const std::string& stubBundlePath) {
+    Bundle b(stubBundlePath.c_str());
+    auto setAbi = reinterpret_cast<void (*)(uint32_t)>(b.symbol("op_stub_set_abi"));
+    auto createCalls = reinterpret_cast<uint32_t (*)()>(b.symbol("op_stub_create_calls"));
+    auto resetCreateCalls = reinterpret_cast<void (*)()>(b.symbol("op_stub_reset_create_calls"));
+    auto presetCalls = reinterpret_cast<uint32_t (*)()>(b.symbol("op_stub_preset_calls"));
+    auto resetPresetCalls = reinterpret_cast<void (*)()>(b.symbol("op_stub_reset_preset_calls"));
+    CHECK(setAbi && createCalls && resetCreateCalls && presetCalls && resetPresetCalls);
+    TUID ctrlCid{};
+    bool foundCtrl = false;
+    for (int32 i = 0; i < b.factory->countClasses(); ++i) {
+        PClassInfo ci{};
+        if (b.factory->getClassInfo(i, &ci) == kResultOk && std::strcmp(ci.category, kVstComponentControllerClass) == 0) {
+            std::memcpy(ctrlCid, ci.cid, 16);
+            foundCtrl = true;
+        }
+    }
+    CHECK(foundCtrl);
+    setAbi(OP_SHELL_ABI);
+    resetCreateCalls();
+    resetPresetCalls();
+    HostApplication hostApp;
+    IComponent* comps[3]{};
+    IEditController* ctrls[3]{};
+    for (int i = 0; i < 3; ++i) {
+        CHECK(b.factory->createInstance(b.effect.cid, IComponent::iid, reinterpret_cast<void**>(&comps[i])) == kResultOk && comps[i]);
+        CHECK(comps[i]->initialize(&hostApp) == kResultOk);
+        CHECK(b.factory->createInstance(ctrlCid, IEditController::iid, reinterpret_cast<void**>(&ctrls[i])) == kResultOk && ctrls[i]);
+        CHECK(ctrls[i]->initialize(&hostApp) == kResultOk);
+        CHECK(ctrls[i]->getParameterCount() == 4);
+        find_program_param(ctrls[i], true);
+    }
+    const uint32_t creates = createCalls();
+    std::printf("VST3 preset table: op_shell_create calls over 3 instances (3 processors + 3 controllers) = %u (expected 1)\n", creates);
+    std::fflush(stdout);
+    CHECK(creates == 1);
+    for (int i = 0; i < 3; ++i) {
+        comps[i]->terminate();
+        comps[i]->release();
+        ctrls[i]->terminate();
+        ctrls[i]->release();
+    }
+    // New instances reuse the table with no further scratch engine.
+    for (int i = 0; i < 3; ++i) {
+        CHECK(b.factory->createInstance(ctrlCid, IEditController::iid, reinterpret_cast<void**>(&ctrls[i])) == kResultOk && ctrls[i]);
+        CHECK(ctrls[i]->initialize(&hostApp) == kResultOk && ctrls[i]->getParameterCount() == 4);
+        ctrls[i]->terminate();
+        ctrls[i]->release();
+    }
+    CHECK(createCalls() == 1);
+
+    // Version check is outside the static: ABI 13 gets no list and makes no preset calls even after the cache is warm.
+    setAbi(13);
+    resetPresetCalls();
+    IEditController* oldCtrl = nullptr;
+    CHECK(b.factory->createInstance(ctrlCid, IEditController::iid, reinterpret_cast<void**>(&oldCtrl)) == kResultOk && oldCtrl);
+    CHECK(oldCtrl->initialize(&hostApp) == kResultOk);
+    CHECK(find_program_param(oldCtrl, false) == 0 && oldCtrl->getParameterCount() == 3);
+    CHECK(presetCalls() == 0);
+    oldCtrl->terminate();
+    oldCtrl->release();
+
+    setAbi(OP_SHELL_ABI);
+    IEditController* newCtrl = nullptr;
+    CHECK(b.factory->createInstance(ctrlCid, IEditController::iid, reinterpret_cast<void**>(&newCtrl)) == kResultOk && newCtrl);
+    CHECK(newCtrl->initialize(&hostApp) == kResultOk && newCtrl->getParameterCount() == 4);
+    find_program_param(newCtrl, true);
+    newCtrl->terminate();
+    newCtrl->release();
+    CHECK(createCalls() == 1);
+    std::puts("VST3 preset table: one scratch engine per library across processors/controllers and later instances, ABI check outside cache: PASS");
+}
+
+// Review item 2: a 0-sample flush on a live engine applies program and parameter points in (offset, order) sequence.
+void test_flush_program_and_param_points(IPluginFactory* factory, const TUID cid) {
+    VstHost h(factory, cid);
+    const ParamID prog = find_program_param(h.controller, true);
+    h.activate();
+    h.render_sine();
+    const auto norms1 = preset_norms(1, 2);
+    const double wEarly = 1.0;  // Warm before the program point in order; program 1 sets Warm to norms1[1] (0).
+    const double gAfter = op_shell_to_normalized(0, -3.5f);  // Gain point after the program point in order.
+    CHECK(std::fabs(norms1[1] - wEarly) > 0.5 && std::fabs(gAfter - norms1[0]) > 0.05);
+
+    // Queue order decides `order` at equal sample offsets: Warm (order 0), program 1 (order 1), Gain (order 2).
+    ParameterChanges pc;
+    int32 idx = 0;
+    pc.addParameterData(1, idx)->addPoint(0, wEarly, idx);
+    pc.addParameterData(prog, idx)->addPoint(0, 1.0, idx);
+    pc.addParameterData(0, idx)->addPoint(0, gAfter, idx);
+
+    h.handler.reset();
+    CHECK(flush_process(h, &pc) == kResultOk);
+    const double expectedGain = static_cast<double>(static_cast<float>(gAfter));
+    check_head_values(h.component, {expectedGain, norms1[1]}, "flush (live engine) program+param order");
+
+    // The engine itself received the same values: next block's audio equals the reference with those values.
+    void* ref = op_shell_create(48000.0, 512, 2);
+    CHECK(ref);
+    CHECK(op_shell_apply_preset(ref, 1) == 1);
+    CHECK(op_shell_set_normalized(ref, 0, static_cast<float>(gAfter)) == 1);
+    std::vector<float> refAudio;
+    render_reference_sine(ref, refAudio);
+    CHECK(max_difference(h.render_sine(), refAudio) < 1e-4);
+    op_shell_destroy(ref);
+
+    // Host is told of the program choice from the flush on the main thread.
+    CHECK(pump_until([&] { return std::fabs(h.controller->getParamNormalized(0) - expectedGain) < 1e-5 && std::fabs(h.controller->getParamNormalized(1) - norms1[1]) < 1e-5; }));
+    CHECK(h.handler.valuesRestarts >= 1 && h.handler.dirty >= 1 && h.handler.offMain == 0);
+    std::puts("VST3 flush (live engine): program and parameter points applied in (offset, order) into values_ and engine, host told: PASS");
+}
+
+// Review item 3: controller program choice sends openplugin.edit (idle-only on processor), not kValuesMessage.
+void test_controller_program_edit_running(IPluginFactory* factory, const TUID cid) {
+    VstHost h(factory, cid);
+    const ParamID prog = find_program_param(h.controller, true);
+    h.activate();
+    const auto norms1 = preset_norms(1, 2);
+
+    // Program point at offset 0 (program 1) and a gain point later (offset 64) go through the host queue.
+    const double gNorm = op_shell_to_normalized(0, -6.0f);
+    CHECK(std::fabs(gNorm - norms1[0]) > 0.05);
+    ParameterChanges pc;
+    int32 idx = 0;
+    pc.addParameterData(prog, idx)->addPoint(0, 1.0, idx);
+    pc.addParameterData(0, idx)->addPoint(64, gNorm, idx);
+    h.render_sine(&pc);  // no run-loop pump: processor lastBlockMs_ and processing_ keep idle() false
+    check_head_values(h.component, {gNorm, norms1[1]}, "after queue block");
+
+    // Controller call arrives after the gain point while a stream runs: processor must not take it.
+    h.handler.reset();
+    CHECK(h.controller->setParamNormalized(prog, 0.0) == kResultOk);
+    check_head_values(h.component, {gNorm, norms1[1]}, "gain point after program must win over late controller program call");
+
+    void* ref = op_shell_create(48000.0, 512, 2);
+    CHECK(ref && op_shell_apply_preset(ref, 1) == 1);
+    CHECK(op_shell_set_normalized(ref, 0, static_cast<float>(gNorm)) == 1);
+    std::vector<float> refAudio;
+    render_reference_sine(ref, refAudio);
+    CHECK(max_difference(h.render_sine(), refAudio) < 1e-4);
+    op_shell_destroy(ref);
+
+    // When the processor is idle, the same openplugin.edit path writes the preset row into values_ and raises generation_.
+    VstHost h2(factory, cid);
+    const ParamID prog2 = find_program_param(h2.controller, true);
+    h2.activate();
+    h2.processor->setProcessing(false);
+    CHECK(h2.controller->setParamNormalized(prog2, 1.0) == kResultOk);
+    check_head_values(h2.component, norms1, "idle processor applies kEditMessage program row");
+    void* ref2 = op_shell_create(48000.0, 512, 2);
+    CHECK(ref2 && op_shell_apply_preset(ref2, 1) == 1);
+    std::vector<float> refAudio2;
+    render_reference_sine(ref2, refAudio2);
+    CHECK(max_difference(h2.render_sine(), refAudio2) < 1e-4);
+    op_shell_destroy(ref2);
+    std::puts("VST3 controller program openplugin.edit: ignored while stream runs (later gain point wins), applies preset row into values_ when idle: PASS");
+}
+
+// Review item 4: repeated program number is a no-op on every path; current program survives save/load via controller state.
+void test_repeat_program_and_state(IPluginFactory* factory, const TUID cid, const std::string& fixturesDir) {
+    const size_t preCompSize = read_file(fixturesDir + "/vst3_component_state.bin").size();
+    const size_t preCtrlSize = read_file(fixturesDir + "/vst3_controller_state.bin").size();
+    const auto norms0 = preset_norms(0, 2), norms1 = preset_norms(1, 2);
+    const double gCustom = op_shell_to_normalized(0, -2.5f), wCustom = 0.0;
+    const double gCustomF = static_cast<double>(static_cast<float>(gCustom));
+    CHECK(std::fabs(gCustom - norms0[0]) > 0.05 && std::fabs(gCustom - norms1[0]) > 0.05);
+
+    auto setCustomBoth = [&](VstHost& h) {
+        CHECK(h.controller->setParamNormalized(0, gCustom) == kResultOk);
+        CHECK(h.controller->setParamNormalized(1, wCustom) == kResultOk);
+        ParameterChanges pc;
+        int32 idx = 0;
+        pc.addParameterData(0, idx)->addPoint(0, gCustom, idx);
+        pc.addParameterData(1, idx)->addPoint(0, wCustom, idx);
+        h.render_sine(&pc);
+        check_head_values(h.component, {gCustomF, wCustom}, "custom values set via queue");
+        pump_runloop_ms(25);
+        check_controller_norms(h.controller, {gCustom, wCustom});
+        h.handler.reset();
+    };
+
+    // holdFlush (no live engine): first program 0 choice on a new instance applies; a repeat then changes nothing.
+    {
+        VstHost h(factory, cid);  // not activated: processor has no engine yet, numSamples == 0 calls holdFlush
+        const ParamID prog = find_program_param(h.controller, true);
+        ParameterChanges first;
+        int32 idx = 0;
+        first.addParameterData(prog, idx)->addPoint(0, 0.0, idx);
+        CHECK(flush_process(h, &first) == kResultOk);
+        check_head_values(h.component, norms0, "holdFlush first program 0 on new instance applies");
+
+        ParameterChanges custom;
+        custom.addParameterData(0, idx)->addPoint(0, gCustom, idx);
+        custom.addParameterData(1, idx)->addPoint(0, wCustom, idx);
+        CHECK(flush_process(h, &custom) == kResultOk);
+        check_head_values(h.component, {gCustomF, wCustom}, "holdFlush custom values");
+
+        CHECK(flush_process(h, &first) == kResultOk);  // repeat program 0: ignored
+        check_head_values(h.component, {gCustomF, wCustom}, "holdFlush repeat of current program 0");
+    }
+
+    // Live engine: controller repeat, queue repeat and flush repeat all change nothing and tell host nothing.
+    {
+        VstHost h(factory, cid);
+        h.activate();
+        const ParamID prog = find_program_param(h.controller, true);
+        // New instance: program parameter shows 0, yet no program is current, so choosing program 0 applies (controller and queue).
+        setCustomBoth(h);
+        CHECK(std::fabs(h.controller->getParamNormalized(prog) - 0.0) < 1e-9);
+        CHECK(h.controller->setParamNormalized(prog, 0.0) == kResultOk);
+        check_controller_norms(h.controller, norms0);
+        ParameterChanges p0;
+        int32 pidx = 0;
+        p0.addParameterData(prog, pidx)->addPoint(0, 0.0, pidx);
+        h.render_sine(&p0);  // processor's first choice of program 0 via queue (its currentProgram_ was still -1)
+        check_head_values(h.component, norms0, "first queue program 0 on new processor instance applies");
+        pump_runloop_ms(25);
+
+        setCustomBoth(h);
+        // Controller repeat of current program 0.
+        CHECK(h.controller->setParamNormalized(prog, 0.0) == kResultOk);
+        check_controller_norms(h.controller, {gCustom, wCustom});
+        check_head_values(h.component, {gCustomF, wCustom}, "controller repeat of current program");
+        CHECK(h.handler.totalRestarts == 0 && h.handler.dirty == 0);
+
+        // Queue repeat in a normal block: values stay, no outputParameterChanges, no host notice.
+        ParameterChanges pq;
+        int32 idx = 0;
+        pq.addParameterData(prog, idx)->addPoint(0, 0.0, idx);
+        ParameterChanges outQ;
+        h.render_sine(&pq, &outQ);
+        check_head_values(h.component, {gCustomF, wCustom}, "queue repeat of current program");
+        CHECK(outQ.getParameterCount() == 0);
+
+        // Flush repeat with live engine.
+        CHECK(flush_process(h, &pq) == kResultOk);
+        check_head_values(h.component, {gCustomF, wCustom}, "flush repeat of current program");
+        pump_runloop_ms(40);
+        CHECK(h.handler.totalRestarts == 0 && h.handler.dirty == 0 && h.handler.valuesRestarts == 0);
+        check_controller_norms(h.controller, {gCustom, wCustom});
+    }
+
+    // Old state without the program record: after load program 0 counts as current; host repeating 0 keeps loaded values.
+    {
+        const auto compBytes = read_file(fixturesDir + "/vst3_component_state.bin");
+        const auto ctrlBytes = read_file(fixturesDir + "/vst3_controller_state.bin");
+        const double oldGain = op_shell_to_normalized(0, -3.5f);
+        VstHost h(factory, cid);
+        const ParamID prog = find_program_param(h.controller, true);
+        CHECK(set_component_state(h.component, compBytes));
+        CHECK(set_controller_state(h.controller, compBytes, true));
+        CHECK(set_controller_state(h.controller, ctrlBytes, false));  // old OPCS controller state (no record)
+        MemoryStream reSaved;
+        CHECK(h.controller->getState(&reSaved) == kResultOk);
+        CHECK(stream_bytes(reSaved) == ctrlBytes);  // byte for byte unchanged for program 0
+        h.activate();
+        h.render_sine();
+        check_head_values(h.component, {oldGain, 1.0}, "old state values loaded");
+
+        h.handler.reset();
+        CHECK(h.controller->setParamNormalized(prog, 0.0) == kResultOk);
+        check_controller_norms(h.controller, {oldGain, 1.0});
+        check_head_values(h.component, {oldGain, 1.0}, "old state: repeated program 0 via controller");
+        ParameterChanges pq;
+        int32 idx = 0;
+        pq.addParameterData(prog, idx)->addPoint(0, 0.0, idx);
+        h.render_sine(&pq);
+        check_head_values(h.component, {oldGain, 1.0}, "old state: repeated program 0 via queue");
+        CHECK(flush_process(h, &pq) == kResultOk);
+        check_head_values(h.component, {oldGain, 1.0}, "old state: repeated program 0 via flush");
+        pump_runloop_ms(30);
+        CHECK(h.handler.totalRestarts == 0 && h.handler.dirty == 0);
+    }
+
+    // New controller state with current program N = 1 and changed parameter values.
+    {
+        VstHost a(factory, cid);
+        const ParamID prog = find_program_param(a.controller, true);
+        // Choose program 1 on both halves while idle, then tweak parameters to custom values.
+        a.activate();
+        a.processor->setProcessing(false);
+        CHECK(a.controller->setParamNormalized(prog, 1.0) == kResultOk);
+        check_head_values(a.component, norms1, "program 1 chosen before custom tweak");
+        setCustomBoth(a);
+        CHECK(a.controller->getParamNormalized(prog) == 1.0);
+
+        MemoryStream cs;
+        CHECK(a.controller->getState(&cs) == kResultOk);
+        const auto savedCtrl = stream_bytes(cs);
+        CHECK(savedCtrl.size() == preCtrlSize + 12);
+        const auto savedComp = a.state_bytes();
+        CHECK(savedComp.size() == preCompSize);
+        int32 recTag = 0, recVer = 0, recProg = -1;
+        std::memcpy(&recTag, savedCtrl.data() + preCtrlSize, 4);
+        std::memcpy(&recVer, savedCtrl.data() + preCtrlSize + 4, 4);
+        std::memcpy(&recProg, savedCtrl.data() + preCtrlSize + 8, 4);
+        CHECK(recTag == 0x4F505250 && recVer == 1 && recProg == 1);
+
+        // Malformed records and sizes are refused with nothing changed.
+        {
+            VstHost bad(factory, cid);
+            const double d0 = bad.controller->getParamNormalized(0), d1 = bad.controller->getParamNormalized(1);
+            auto putBad = [&](size_t off, int32 v) {
+                std::vector<uint8_t> b = savedCtrl;
+                std::memcpy(b.data() + off, &v, 4);
+                return b;
+            };
+            auto badSize = [&](size_t bytes) { std::vector<uint8_t> b = savedCtrl; b.resize(bytes, 0); return b; };
+            CHECK(!set_controller_state(bad.controller, putBad(preCtrlSize, 123), false));
+            CHECK(!set_controller_state(bad.controller, putBad(preCtrlSize + 4, 2), false));
+            CHECK(!set_controller_state(bad.controller, badSize(preCtrlSize + 8), false));
+            CHECK(!set_controller_state(bad.controller, badSize(preCtrlSize + 16), false));
+            CHECK(bad.controller->getParamNormalized(0) == d0 && bad.controller->getParamNormalized(1) == d1);
+        }
+        for (int32 badProg : {99, -3}) {
+            VstHost outRange(factory, cid);
+            const ParamID oprog = find_program_param(outRange.controller, true);
+            std::vector<uint8_t> b = savedCtrl;
+            std::memcpy(b.data() + preCtrlSize + 8, &badProg, 4);
+            CHECK(set_controller_state(outRange.controller, b, false));
+            check_controller_norms(outRange.controller, {gCustom, wCustom});
+            outRange.handler.reset();
+            CHECK(outRange.controller->setParamNormalized(oprog, 0.0) == kResultOk);
+            check_controller_norms(outRange.controller, {gCustom, wCustom});
+            CHECK(outRange.handler.totalRestarts == 0 && outRange.handler.dirty == 0);
+        }
+
+        // Load into a fresh instance in host order; repeated saved program N stays values through controller, queue and flush.
+        VstHost b(factory, cid);
+        b.activate();
+        CHECK(set_component_state(b.component, savedComp));
+        CHECK(set_controller_state(b.controller, savedComp, true));
+        CHECK(set_controller_state(b.controller, savedCtrl, false));
+        b.render_sine();
+        check_head_values(b.component, {gCustomF, wCustom}, "loaded component+controller state values");
+        check_controller_norms(b.controller, {gCustom, wCustom});
+
+        b.handler.reset();
+        CHECK(b.controller->setParamNormalized(prog, 1.0) == kResultOk);
+        check_controller_norms(b.controller, {gCustom, wCustom});
+        check_head_values(b.component, {gCustomF, wCustom}, "after load repeated saved program N via controller");
+        ParameterChanges pq;
+        int32 idx = 0;
+        pq.addParameterData(prog, idx)->addPoint(0, 1.0, idx);
+        ParameterChanges outQ;
+        b.render_sine(&pq, &outQ);
+        check_head_values(b.component, {gCustomF, wCustom}, "after load repeated saved program N via queue");
+        CHECK(outQ.getParameterCount() == 0);
+        CHECK(flush_process(b, &pq) == kResultOk);
+        check_head_values(b.component, {gCustomF, wCustom}, "after load repeated saved program N via flush");
+        pump_runloop_ms(40);
+        check_controller_norms(b.controller, {gCustom, wCustom});
+        CHECK(b.handler.totalRestarts == 0 && b.handler.dirty == 0);
+
+        // Host that does not load controller state falls back to program 0: after component load + setComponentState (even over
+        // a previous program 1 selection) repeating 0 keeps the component values.
+        VstHost c(factory, cid);
+        const ParamID cprog = find_program_param(c.controller, true);
+        c.activate();
+        c.processor->setProcessing(false);
+        CHECK(c.controller->setParamNormalized(cprog, 1.0) == kResultOk);  // program 1 current before load
+        CHECK(set_component_state(c.component, savedComp));
+        CHECK(set_controller_state(c.controller, savedComp, true));
+        c.processor->setProcessing(false);
+        CHECK(c.controller->setParamNormalized(cprog, 0.0) == kResultOk);
+        check_controller_norms(c.controller, {gCustom, wCustom});
+        check_head_values(c.component, {gCustomF, wCustom}, "component-only load: repeated program 0 via controller");
+        ParameterChanges q0;
+        q0.addParameterData(cprog, idx)->addPoint(0, 0.0, idx);
+        c.render_sine(&q0);
+        check_head_values(c.component, {gCustomF, wCustom}, "component-only load: repeated program 0 via queue");
+
+        // Choosing another program (program 0) after loaded program N applies on controller and processor.
+        CHECK(b.controller->setParamNormalized(prog, 0.0) == kResultOk);  // b current is still N=1 (above repeats kept it)
+        check_controller_norms(b.controller, norms0);
+        ParameterChanges qChoose0;
+        qChoose0.addParameterData(prog, idx)->addPoint(0, 0.0, idx);
+        b.render_sine(&qChoose0);
+        check_head_values(b.component, norms0, "choosing another program (0) after saved program N applies via queue");
+    }
+    std::puts("VST3 repeat program and state: repeats no-op on controller/queue/flush/holdFlush with no notice, current program kept in controller state record, old states program 0: PASS");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 5) {
-        std::fprintf(stderr, "usage: VST3PresetsProof <Example Gain.vst3> <PresetAbi.vst3> <Track Stub.vst3> <pre_presets fixture dir>\n");
+    if (argc != 5 && argc != 6) {
+        std::fprintf(stderr, "usage: VST3PresetsProof <Example Gain.vst3> <PresetAbi.vst3> <Track Stub.vst3> <pre_presets fixture dir> [test name]\n");
         return 2;
     }
-    {
+    const std::string only = argc == 6 ? argv[5] : "";
+    auto run = [&](const char* name) { return only.empty() || only == name; };
+    // once_table first: its static table must be cold when run with the rest.
+    if (run("once_table")) test_preset_table_once_per_library(argv[2]);
+    if (run("program_list") || run("invalid_choices") || run("old_states") || run("sample_offsets") || run("rapid_no_alloc") ||
+        run("flush_points") || run("controller_edit") || run("repeat_state")) {
         Bundle editor(argv[1]);
-        test_program_list_and_selection(editor.factory, editor.effect.cid, argv[4]);
-        test_invalid_choices(editor.factory, editor.effect.cid);
-        test_old_states(editor.factory, editor.effect.cid, argv[4]);
-        test_sample_offsets(editor.factory, editor.effect.cid);
-        test_rapid_presets_no_alloc(editor.factory, editor.effect.cid);
+        if (run("program_list")) test_program_list_and_selection(editor.factory, editor.effect.cid, argv[4]);
+        if (run("invalid_choices")) test_invalid_choices(editor.factory, editor.effect.cid);
+        if (run("old_states")) test_old_states(editor.factory, editor.effect.cid, argv[4]);
+        if (run("sample_offsets")) test_sample_offsets(editor.factory, editor.effect.cid);
+        if (run("rapid_no_alloc")) test_rapid_presets_no_alloc(editor.factory, editor.effect.cid);
+        if (run("flush_points")) test_flush_program_and_param_points(editor.factory, editor.effect.cid);
+        if (run("controller_edit")) test_controller_program_edit_running(editor.factory, editor.effect.cid);
+        if (run("repeat_state")) test_repeat_program_and_state(editor.factory, editor.effect.cid, argv[4]);
     }
-    test_no_presets(argv[3]);
-    test_abi_mix(argv[2]);
+    if (run("no_presets")) test_no_presets(argv[3]);
+    if (run("abi_mix")) test_abi_mix(argv[2]);
     std::puts("VST3 factory presets proof: ALL PASS");
     return 0;
 }

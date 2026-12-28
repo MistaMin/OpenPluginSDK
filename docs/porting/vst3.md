@@ -60,7 +60,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `getState`, `setState` with more than parameters | `save_state() -> Option<Vec<u8>>`, `load_state(&[u8]) -> bool` | Put the parameter values in the bytes too: the CLAP entry stores this chunk alone when there is one. Start with a magic and a version, and change nothing when you return `false` |
 | `IEditController::getState`, `setState` (controller-only state) | The same chunk | There is one state |
 | `IBStreamer` reads of an old state | `openplugin::core::foreign_state::bytes::Reader` | Mind the byte order the old code chose. See [Foreign state import](../PORTING.md#foreign-state-import) |
-| Program lists (`IUnitInfo::getProgramListInfo`, `IProgramListData`) | `preset_count`, `preset_name`, `preset_values`, served by a `PresetBank` | One program list on the root unit in `IUnitInfo` and one program-change parameter appended last in the controller; `IProgramListData` is not implemented (values come from parameter queues and `restartComponent(kParamValuesChanged)`). Only when `preset_count() > 0` |
+| Program lists (`IUnitInfo::getProgramListInfo`, `IProgramListData`) | `preset_count`, `preset_name`, `preset_values`, served by a `PresetBank` | One program list on the root unit in `IUnitInfo` and one program-change parameter appended last in the controller; `IProgramListData` is not implemented (values come from parameter queues and `restartComponent(kParamValuesChanged)`). Repeating the current program is a no-op; current program above 0 is saved only in the controller state record ([FORMATS.md](../FORMATS.md#factory-presets)). Only when `preset_count() > 0` |
 
 ### Editor
 
