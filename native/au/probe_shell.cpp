@@ -13,11 +13,21 @@
 // Mode 1: out[c] = 0.01 * (role of output channel c + 1), the CLAP surround id of the channel in
 //   the selected layout, so the proof sees which role each canonical index carries.
 // Notes are echoed to the MIDI output an octave up, and raw MIDI as it came, at their offsets.
+// OP_PROBE_BUSES=1 (the buses proof, buses_host.cpp): a bus list with a 5.1 input "Key" and a 5.1
+// output "Stems", no sidechain in the layouts, and a reported latency of 8 samples.
+//     stems[c] = 0.01 * (role of c + 1) + key[c]
 // Everything the plugin saw is in the ProbeReport (probe.h).
 #include "op_shell.h"
 #include "../vst3/stub_session.h"
 #include "probe.h"
+#define OP_STUB_OWN_EXTRAS 1
+#if OP_PROBE_BUSES
+#define OP_STUB_OWN_BUSES 1
+#define OP_STUB_OWN_F64 1
+#endif
 #include "stub_identity.h"
+#include "stub_long_midi.h"
+#include <atomic>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -68,7 +78,9 @@ const LayoutDef* layouts(uint32_t& count) {
 #else
 const LayoutDef* layouts(uint32_t& count) {
     static const LayoutDef table[] = {
+#if !OP_PROBE_BUSES
         {"stereo+sidechain", stereo(), stereo(), stereo()},
+#endif
         {"stereo", stereo(), stereo(), absent()},
         {"mono", mono(), mono(), absent()},
         {"5.1", s51(), s51(), absent()},
@@ -94,7 +106,9 @@ struct Engine {
     OpMidiEvent midi[OP_MAX_MIDI_OUT];
     uint32_t midi_count = 0;
     uint32_t midi_read = 0;
+    LongStore long_in, long_out;  // every SysEx is echoed at its offset
     bool offline = false;
+    OpTransportExtras pending_extras{};
 };
 }
 
@@ -122,7 +136,10 @@ size_t op_shell_param_group(uint32_t, char* buf, size_t cap) {
     if (buf && cap > 0) buf[0] = '\0';
     return 0;
 }
-uint32_t op_shell_abi_version(void) { return OP_PROBE_ABI; }
+// The version this stand-in reports: the proof sets an older one and puts this one back.
+static std::atomic<uint32_t> gAbi{OP_PROBE_ABI};
+void op_probe_set_abi(uint32_t abi) { gAbi.store(abi, std::memory_order_relaxed); }
+uint32_t op_shell_abi_version(void) { return gAbi.load(std::memory_order_relaxed); }
 // ABI 6: the probes never change their latency or parameter info.
 uint32_t op_shell_take_changes(void*) { return 0; }
 // ABI 4: the probes keep no track.
@@ -140,7 +157,7 @@ uint32_t op_shell_note_ports(void) {
 uint32_t op_shell_info(OpShellInfo* out) {
     if (!out) return 0;
     std::memset(out, 0, sizeof(*out));
-    out->abi = OP_PROBE_ABI;
+    out->abi = gAbi.load(std::memory_order_relaxed);
     out->param_count = 2;
     copy(out->name, sizeof(out->name), "Probe");
     copy(out->vendor, sizeof(out->vendor), "OpenPlugin");
@@ -183,7 +200,11 @@ void op_shell_reset(void* instance) {
     std::memset(e->held, 0, sizeof(e->held));
     e->midi_count = e->midi_read = 0;
 }
+#if OP_PROBE_BUSES
+uint32_t op_shell_latency(void*) { return 8; }
+#else
 uint32_t op_shell_latency(void*) { return 0; }
+#endif
 uint32_t op_shell_set_plain(void* instance, uint32_t index, float plain) {
     if (!instance || index > 1) return 0;
     (index == 0 ? static_cast<Engine*>(instance)->gain : static_cast<Engine*>(instance)->mode) = plain;
@@ -223,6 +244,13 @@ void op_shell_set_offline(void* instance, uint32_t offline) {
     gReport.offline = offline;
 }
 
+uint32_t op_shell_set_transport_extras(void* instance, const OpTransportExtras* extras) {
+    if (!instance || !extras || extras->struct_size < sizeof(OpTransportExtras)) return 0;
+    static_cast<Engine*>(instance)->pending_extras = *extras;
+    ++gReport.extras_calls;
+    return 1;
+}
+
 uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
     if (!instance || !args || args->struct_size < sizeof(OpProcess) || !args->outputs || args->event_count > OP_MAX_EVENTS) return 0;
     auto* e = static_cast<Engine*>(instance);
@@ -233,12 +261,17 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
     gReport.sidechain_channels = args->sidechain_channels;
     gReport.layout_selected = e->layout;
     gReport.have_transport = args->transport != nullptr;
-    if (args->transport) gReport.transport = *args->transport;
+    if (args->transport) {
+        gReport.transport = *args->transport;
+        gReport.extras = e->pending_extras;
+    }
+    e->pending_extras = OpTransportExtras{};
     std::memset(gReport.input_first, 0, sizeof(gReport.input_first));
     std::memset(gReport.sidechain_first, 0, sizeof(gReport.sidechain_first));
     for (uint32_t c = 0; args->inputs && c < args->input_channels && c < kProbeMaxChannels; ++c) gReport.input_first[c] = args->frames ? args->inputs[c][0] : 0.0f;
     for (uint32_t c = 0; args->sidechain && c < args->sidechain_channels && c < kProbeMaxChannels; ++c) gReport.sidechain_first[c] = args->frames ? args->sidechain[c][0] : 0.0f;
     e->midi_count = e->midi_read = 0;
+    e->long_out.clear();
 
     // The events in offset order, and kept in the report.
     static thread_local OpEvent sorted[OP_MAX_EVENTS];
@@ -273,6 +306,8 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
                 if (e->midi_count < OP_MAX_MIDI_OUT) e->midi[e->midi_count++] = {ev.offset, {static_cast<uint8_t>(0x80 | ev.channel), static_cast<uint8_t>(ev.note + 12), ev.velocity, 0}};
             } else if (ev.kind == OP_EVENT_MIDI) {
                 if (e->midi_count < OP_MAX_MIDI_OUT) e->midi[e->midi_count++] = {ev.offset, {ev.midi[0], ev.midi[1], ev.midi[2], 0}};
+            } else if (ev.kind == OP_EVENT_MIDI_LONG && ev.index < e->long_in.count) {
+                e->long_out.push(ev.offset, e->long_in.bytes + e->long_in.start[ev.index], e->long_in.size[ev.index]);
             }
         }
         for (uint32_t c = 0; c < args->output_channels; ++c) {
@@ -288,8 +323,36 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
             args->outputs[c][i] = value;
         }
     }
+    e->long_in.clear();
     return 1;
 }
+#if OP_PROBE_BUSES
+// While set, "Stems" is a speaker set that no channel layout tag names.
+static bool gOddBus = false;
+void op_probe_odd_bus(uint32_t on) { gOddBus = on != 0; }
+uint32_t op_shell_has_bus_list(void) { return 1; }
+// Claims doubles, which a shell must not offer beside a bus list: op_shell_process_aux is float.
+uint32_t op_shell_supports_f64(void) { return 1; }
+uint32_t op_shell_process_events_f64(void*, const OpProcess64*) { return 0; }
+uint32_t op_shell_aux_bus_count(uint32_t) { return 1; }
+uint32_t op_shell_aux_bus(uint32_t input, uint32_t index, OpAuxBus* out) {
+    if (index > 0 || !out) return 0;
+    std::memset(out, 0, sizeof(*out));
+    out->bus = s51();
+    if (gOddBus && !input) out->bus.roles[5] = 8;  // back centre, and no back right
+    out->role = input ? OP_AUX_ROLE_SIDECHAIN : OP_AUX_ROLE_AUX;
+    copy(out->name, sizeof(out->name), input ? "Key" : "Stems");
+    return 1;
+}
+uint32_t op_shell_process_aux(void* instance, const OpProcess* args, const OpAux* aux) {
+    if (!aux || aux->struct_size < sizeof(OpAux) || aux->input_channels != 6 || aux->output_channels != 6) return 0;
+    if (!op_shell_process_events(instance, args)) return 0;
+    for (uint32_t c = 0; c < 6; ++c) {
+        for (uint32_t i = 0; aux->outputs[c] && i < args->frames; ++i) aux->outputs[c][i] = 0.01f * (k51[c] + 1) + (aux->inputs[c] ? aux->inputs[c][i] : 0.0f);
+    }
+    return 1;
+}
+#endif
 uint32_t op_shell_midi_out(void* instance, OpMidiEvent* out, uint32_t capacity) {
     if (!instance || !out) return 0;
     auto* e = static_cast<Engine*>(instance);
@@ -299,6 +362,19 @@ uint32_t op_shell_midi_out(void* instance, OpMidiEvent* out, uint32_t capacity) 
     return n;
 }
 uint32_t op_shell_midi_dropped(const void*) { return 0; }
+uint32_t op_shell_midi_long_in(void* instance, const uint8_t* bytes, uint32_t size) {
+    stubLongCall(gAbi.load(std::memory_order_relaxed));
+    return instance ? static_cast<Engine*>(instance)->long_in.push(0, bytes, size) : OP_MIDI_LONG_REFUSED;
+}
+const uint8_t* op_shell_midi_long_out(void* instance, uint32_t index, uint32_t* offset, uint32_t* size) {
+    stubLongCall(gAbi.load(std::memory_order_relaxed));
+    if (!instance || !offset || !size) return nullptr;
+    const LongStore& out = static_cast<Engine*>(instance)->long_out;
+    if (index >= out.count) return nullptr;
+    *offset = out.offset[index];
+    *size = out.size[index];
+    return out.bytes + out.start[index];
+}
 
 // State: both parameters.
 uint32_t op_shell_save_state(void* instance, uint8_t* out, uint32_t capacity, uint32_t* needed) {

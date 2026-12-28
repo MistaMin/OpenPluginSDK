@@ -27,6 +27,11 @@ uint32_t op_shell_layout(uint32_t index, OpLayout* out) {
         bus->roles[1] = 1;
     }
     std::memset(out->sidechain.roles, OP_ROLE_NONE, sizeof(out->sidechain.roles));
+#if OP_STUB_F64
+    // The 64-bit stand-in has a mono sidechain, for the sidechain part of vst3_f64_proof.
+    out->sidechain.kind = OP_BUS_MONO;
+    out->sidechain.channels = 1;
+#endif
     std::strcpy(out->name, "Stereo");
     return 1;
 }
@@ -47,6 +52,8 @@ uint32_t op_shell_take_changes(void*) { return 0; }
 #endif
 uint32_t op_shell_midi_out(void*, OpMidiEvent*, uint32_t) { return 0; }
 uint32_t op_shell_midi_dropped(const void*) { return 0; }
+uint32_t op_shell_midi_long_in(void*, const uint8_t*, uint32_t) { return OP_MIDI_LONG_REFUSED; }
+const uint8_t* op_shell_midi_long_out(void*, uint32_t, uint32_t*, uint32_t*) { return nullptr; }
 uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
     if (!instance || !args || args->struct_size < sizeof(OpProcess) || !args->inputs || !args->outputs || args->input_channels < 1 || args->output_channels < 1)
         return 0;

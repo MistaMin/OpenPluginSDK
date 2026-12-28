@@ -56,6 +56,15 @@ fn unpinnable(format: PinFormat, id: u32) -> Option<String> {
     }
 }
 
+/// The id the SDK's VST3 shell gives its program parameter beside `params`, as `program_param_id` in
+/// `native/vst3/OpenPluginVST3.cpp` does: the first id from the base up that no plugin parameter holds
+/// (the bypass and MIDI controller ids are below the base).
+pub(crate) fn vst3_shell_program_id(params: &[Param]) -> u32 {
+    (VST3_PROGRAM_PARAM_BASE..=VST3_MAX_PARAM_ID)
+        .find(|id| !params.iter().any(|p| p.id == *id && !p.has_flag("program_change")))
+        .unwrap_or(VST3_PROGRAM_PARAM_BASE)
+}
+
 /// One [`Pin`] per parameter of a manifest scanned from `format` (`clap`,
 /// `vst3`, `au`). A table whose ids are all positions needs no pins. As soon
 /// as one parameter needs one, every parameter gets its pin, so the table can
@@ -64,7 +73,18 @@ pub fn pins(format: &str, params: &[Param]) -> Vec<Pin> {
     let Some((kind, method)) = pin_format(format) else {
         return vec![Pin::Position; params.len()];
     };
-    let blocked: Vec<Option<String>> = params.iter().map(|p| unpinnable(kind, p.id)).collect();
+    // A plain parameter may hold the program parameter's id (the shell then counts up), so only the flagged one is named.
+    let program = (kind == PinFormat::Vst3).then(|| vst3_shell_program_id(params));
+    let blocked: Vec<Option<String>> = params
+        .iter()
+        .map(|p| {
+            unpinnable(kind, p.id).or_else(|| {
+                (Some(p.id) == program && p.has_flag("program_change")).then(|| {
+                    format!("{} is the id of the program parameter the SDK's VST3 shell adds itself when the plugin has presets: leave this parameter out unless the plugin has a program parameter of its own", p.id)
+                })
+            })
+        })
+        .collect();
     let needed = params.iter().zip(&blocked).enumerate().any(|(index, (p, why))| why.is_none() && p.id as usize != index);
     params
         .iter()

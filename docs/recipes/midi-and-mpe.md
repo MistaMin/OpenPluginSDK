@@ -139,6 +139,10 @@ assert_eq!(synth.pull_note_end(), Some(note));
 assert_eq!(synth.pull_note_end(), None);
 ```
 
+## SysEx
+
+`midi_long(offset, &[u8])` receives a whole SysEx and `pull_midi_long()` sends one. Without an override `pull_midi_long` sends nothing and `midi_long` passes a SysEx of two or three bytes on to `midi`. The cap is 8192 bytes and a longer message is dropped whole ([../FORMATS.md](../FORMATS.md#long-midi)).
+
 ## Standard MIDI files
 
 `openplugin_core::midi_file` reads and writes format 0 and format 1 `.mid` files off the audio thread. The model keeps the file's time division and each event's absolute tick; it does not rescale ticks or pair notes.

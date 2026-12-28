@@ -1,4 +1,4 @@
-//! Reading WAV, RF64, AIFF and AIFF-C files into planar `f32` samples.
+//! Reading WAV, RF64, AIFF, AIFF-C, FLAC, Ogg Vorbis and Opus files into planar `f32` samples.
 //!
 //! [`decode`] takes the whole file as bytes and returns the sample rate and
 //! one `Vec<f32>` per channel. The format is recognised from the bytes, not a
@@ -13,40 +13,65 @@
 //! - AIFF and AIFF-C: 8-bit signed, 16, 24 and 32-bit big-endian PCM (`NONE`,
 //!   `twos`), little-endian PCM (`sowt`), and 32/64-bit big-endian float
 //!   (`fl32`/`FL32`, `fl64`/`FL64`). The sample rate is an 80-bit float.
+//! - FLAC (RFC 9639), also after an ID3v2 tag: 4 to 32 bits, 1 to 8 channels,
+//!   fixed and variable block size, inside and outside the streamable subset.
+//!   The checksums of every frame are checked: one damaged frame refuses the
+//!   file, and so does a rate, depth or channel count that changes in it. If
+//!   the sample count is unknown (0), frames must fill the file to its end.
+//! - Ogg Vorbis: Vorbis I with 1 to 8 channels, in the channel order of
+//!   `openplugin_core::SpeakerLayout`, cut to the exact number of frames that
+//!   was encoded. A file with several streams, at once or one after the other,
+//!   is an unsupported codec, and a wrong page checksum a damaged header.
+//! - Opus in Ogg (RFC 6716, 8251 and 7845), always at 48 kHz: 1 to 8 channels
+//!   (mapping families 0 and 1) in the order of `SpeakerLayout`, with the
+//!   header's gain and exactly the number of frames that was encoded. Samples
+//!   may lie outside [-1, 1]. A frame without data (silence that the encoder
+//!   did not send) is filled in with noise that fades out.
 //!
 //! Integer samples use the full scale of [`crate::pcm`]: the half-open range
-//! [-1, 1), so `-32768` is `-1.0` for 16-bit PCM. Float samples that are not
-//! finite read as `0.0`, and a finite 64-bit sample beyond the `f32` range
-//! saturates to the largest finite `f32`. A file is refused with
+//! [-1, 1), so `-32768` is `-1.0` for 16-bit PCM and `-2048` for 12-bit FLAC.
+//! Float samples that are not finite read as `0.0`, and a finite 64-bit sample
+//! beyond the `f32` range saturates to the largest finite `f32`. A file is refused with
 //! [`SampleError`] when it is not a known format, its header chunk or sound
 //! data runs past the end of the bytes given, a codec is not supported, or
 //! the header is damaged or inconsistent. Bytes after the header chunk and
 //! sound data have both been read completely are ignored.
 
+#[path = "samples/flac.rs"]
+mod flac;
+
 use crate::finite_f32;
 use crate::pcm::{i16_to_f32, i24_to_f32, i32_to_f32};
+
+#[path = "samples/ogg.rs"]
+mod ogg;
+#[path = "samples/vorbis.rs"]
+mod vorbis;
+#[path = "samples/opus/mod.rs"]
+mod opus;
 
 /// Why [`decode`] refused a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SampleError {
-    /// The bytes are not a WAV, RF64, AIFF or AIFF-C file.
+    /// The bytes are not a WAV, RF64, AIFF, AIFF-C, FLAC, Ogg Vorbis or Opus file.
     UnknownFormat,
     /// The header chunk or the sound data runs past the end of the bytes given.
     Truncated,
     /// The file is well formed but uses a codec this reader does not decode.
     UnsupportedCodec,
-    /// The header is malformed or inconsistent with the format.
+    /// The header is malformed or inconsistent with the format, or a FLAC frame,
+    /// an Ogg page or an Opus packet is damaged.
     DamagedHeader,
 }
 
 impl std::fmt::Display for SampleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::UnknownFormat => "not a WAV, RF64, AIFF or AIFF-C file",
+            Self::UnknownFormat => "not a WAV, RF64, AIFF, AIFF-C, FLAC, Ogg Vorbis or Opus file",
             Self::Truncated => "audio file is truncated",
             Self::UnsupportedCodec => "unsupported audio codec",
-            Self::DamagedHeader => "damaged audio file header",
+            Self::DamagedHeader => "damaged audio file",
         })
     }
 }
@@ -62,13 +87,17 @@ pub struct Samples {
     pub channels: Vec<Vec<f32>>,
 }
 
-/// Decodes WAV, RF64, AIFF or AIFF-C bytes into planar `f32` channels.
+/// Decodes WAV, RF64, AIFF, AIFF-C, FLAC, Ogg Vorbis or Opus bytes into planar `f32` channels.
 ///
 /// The format is recognised from the bytes, not a file name. A file whose
 /// header chunk or sound data is cut off, and a damaged header, are errors;
 /// bytes after the header chunk and sound data have been read completely are
-/// ignored. Memory is allocated only in proportion to the audio bytes present:
-/// call off the audio thread.
+/// ignored. Memory is allocated for audio that is present, never for a length a
+/// header claims: in proportion to the audio bytes of an unpacked format, and
+/// to the decoded audio of a packed one, which can be far larger than the file:
+/// a FLAC frame of 30 bytes can hold 65535 samples of silence for each of 8
+/// channels, an Ogg Vorbis packet of 2 bytes 4096, and an Opus packet of 2 bytes
+/// 5760. Call off the audio thread.
 ///
 /// # Example
 ///
@@ -87,6 +116,8 @@ pub fn decode(bytes: &[u8]) -> Result<Samples, SampleError> {
     match bytes.get(..4) {
         Some(b"RIFF") | Some(b"RF64") => decode_wav(bytes),
         Some(b"FORM") => decode_aiff(bytes),
+        Some(b"fLaC") | Some([b'I', b'D', b'3', _]) => flac::decode_flac(bytes),
+        Some(b"OggS") => ogg::decode(bytes),
         _ => Err(SampleError::UnknownFormat),
     }
 }

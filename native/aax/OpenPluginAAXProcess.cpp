@@ -9,10 +9,14 @@
 //  - MIDI from the local input node becomes note and MIDI events at the
 //    packet's own timestamp (a sample offset in the buffer). MIDI the plugin
 //    produces is posted to the local output node at its offset.
-//  - The transport is read from the transport node (AAX_ITransport, version 1
-//    methods only) once per callback, with no lock, and passed with the block.
+//  - The transport is read from the transport node (AAX_ITransport: version 1
+//    methods, and GetTimeCodeInfo only on a host known to have version 2) once
+//    per callback, with no lock, and passed with the block.
 //  - A sidechain, when the host connects one, is the extra input channel that
 //    the side-chain field points at.
+//  - A plugin with a bus list (ABI 15) runs through op_shell_process_aux: its
+//    sidechain is that same channel, and its further outputs are the auxiliary
+//    output stems, whose buffers follow the main ones in the output array.
 //  - Channels are reordered at the edge: the engine sees the SDK's canonical
 //    order, the host's buffers stay in Pro Tools' film order. Only pointers
 //    move; no sample is copied for it.
@@ -115,8 +119,27 @@ bool channelMap(const OpBus& bus, const Stem& stem, uint8_t* map) {
     }
     return true;
 }
+bool busListChannels(uint32_t* in, uint32_t* out) {
+    *in = *out = 0;
+    OpAuxBus bus{};
+    const uint32_t inputs = op_shell_aux_bus_count(1), outputs = op_shell_aux_bus_count(0);
+    if (inputs > 1) return false;
+    if (inputs == 1) {
+        if (!op_shell_aux_bus(1, 0, &bus) || bus.role != OP_AUX_ROLE_SIDECHAIN) return false;
+        *in = bus.bus.channels;
+        if (*in == 0 || *in > kMaxAuxChannels) return false;
+    }
+    for (uint32_t i = 0; i < outputs; ++i) {
+        const Stem* stem = op_shell_aux_bus(0, i, &bus) ? stemForBus(bus.bus) : nullptr;
+        if (!stem || stem->channels > 2) return false;
+        *out += stem->channels;
+    }
+    return *out <= kMaxAuxChannels;
+}
 std::vector<Config> buildConfigs(const OpShellInfo& info) {
     std::vector<Config> list;
+    uint32_t auxIn = 0, auxOut = 0;
+    if (!busListChannels(&auxIn, &auxOut)) return list;
     const auto add = [&](AAX_EStemFormat input, AAX_EStemFormat output, int32_t layout, bool sidechain) {
         for (Config& have : list) {
             if (have.input != input || have.output != output) continue;
@@ -164,6 +187,9 @@ std::vector<Config> buildConfigs(const OpShellInfo& info) {
         mono = mono || (c.input == AAX_eStemFormat_Mono && c.output == AAX_eStemFormat_Mono);
     }
     if (stereo && !mono && op_shell_kind() == OP_KIND_EFFECT) add(AAX_eStemFormat_Mono, AAX_eStemFormat_Mono, -1, false);
+    // The list is the same for every layout, and its layouts report no sidechain of their own.
+    if (auxIn > 0)
+        for (Config& c : list) c.sidechain = true;
     // Plug-in IDs: the ABI's own for mono and stereo, a hash of the stereo ID and the stems for the rest
     // (bit 0x20 set in every byte, as for the others, so no byte is zero).
     for (Config& c : list) {
@@ -238,7 +264,35 @@ void fillBars(OpTransport& t) {
     t.bar_start = index * bar;
 }
 }
-bool readTransport(AAX_IMIDINode* node, double rate, OpTransport* out) {
+namespace {
+// An AAX frame rate as base rate and OP_TIMECODE_* flags; false for Undeclared and for a value not known here.
+bool frameRate(AAX_EFrameRate rate, uint32_t& base, uint32_t& flags) {
+    const uint32_t drop = OP_TIMECODE_DROP, pull = OP_TIMECODE_PULL_DOWN;
+    switch (rate) {
+        case AAX_eFrameRate_24Frame: base = 24; flags = 0; return true;
+        case AAX_eFrameRate_23976: base = 24; flags = pull; return true;
+        case AAX_eFrameRate_25Frame: base = 25; flags = 0; return true;
+        case AAX_eFrameRate_30NonDrop: base = 30; flags = 0; return true;
+        case AAX_eFrameRate_30DropFrame: base = 30; flags = drop; return true;
+        case AAX_eFrameRate_2997NonDrop: base = 30; flags = pull; return true;
+        case AAX_eFrameRate_2997DropFrame: base = 30; flags = drop | pull; return true;
+        case AAX_eFrameRate_48Frame: base = 48; flags = 0; return true;
+        case AAX_eFrameRate_47952: base = 48; flags = pull; return true;
+        case AAX_eFrameRate_50Frame: base = 50; flags = 0; return true;
+        case AAX_eFrameRate_60NonDrop: base = 60; flags = 0; return true;
+        case AAX_eFrameRate_60DropFrame: base = 60; flags = drop; return true;
+        case AAX_eFrameRate_5994NonDrop: base = 60; flags = pull; return true;
+        case AAX_eFrameRate_5994DropFrame: base = 60; flags = drop | pull; return true;
+        case AAX_eFrameRate_100Frame: base = 100; flags = 0; return true;
+        case AAX_eFrameRate_120NonDrop: base = 120; flags = 0; return true;
+        case AAX_eFrameRate_120DropFrame: base = 120; flags = drop; return true;
+        case AAX_eFrameRate_11988NonDrop: base = 120; flags = pull; return true;
+        case AAX_eFrameRate_11988DropFrame: base = 120; flags = drop | pull; return true;
+        default: return false;
+    }
+}
+}
+bool readTransport(AAX_IMIDINode* node, double rate, OpTransport* out, OpTransportExtras* extras, bool timeCode) {
     if (!node || !out) return false;
     AAX_ITransport* transport = node->GetTransport();
     if (!transport) return false;
@@ -271,6 +325,28 @@ bool readTransport(AAX_IMIDINode* node, double rate, OpTransport* out) {
     }
     fillBars(t);
     *out = t;
+    if (extras) {
+        OpTransportExtras x{};
+        x.struct_size = sizeof(OpTransportExtras);
+        bool looping = false;
+        int64_t loopStart = 0, loopEnd = 0;
+        if (transport->GetCurrentLoopPosition(&looping, &loopStart, &loopEnd) == AAX_SUCCESS && looping) {
+            x.loop_start = static_cast<double>(loopStart) / kTicksPerQuarter;
+            x.loop_end = static_cast<double>(loopEnd) / kTicksPerQuarter;
+            x.flags |= OP_EXTRA_LOOP;
+        }
+        // A version 2 transport method. The node's interface is not versioned (AAX_IMIDINode.h:
+        // calling what the host lacks is undefined), so only a host known to have it is asked.
+        AAX_EFrameRate frames = AAX_eFrameRate_Undeclared;
+        int32_t offset = 0;
+        if (timeCode && transport->GetTimeCodeInfo(&frames, &offset) == AAX_SUCCESS && frameRate(frames, x.timecode_base, x.timecode_flags)) {
+            // The session start as a count of frames at the real rate. AAX has no host clock.
+            const double fps = (x.timecode_flags & OP_TIMECODE_PULL_DOWN) ? x.timecode_base * 1000.0 / 1001.0 : static_cast<double>(x.timecode_base);
+            x.edit_origin = offset / fps;
+            x.flags |= OP_EXTRA_TIMECODE | OP_EXTRA_EDIT_ORIGIN;
+        }
+        *extras = x;
+    }
     return true;
 }
 ProcessState::~ProcessState() {
@@ -301,7 +377,6 @@ bool ProcessState::prepareStems(double rate, AAX_EStemFormat inputStem, AAX_ESte
     Bus nextIn, nextOut;
     nextIn.aax = inStem->channels;
     nextOut.aax = outStem->channels;
-    bool nextSide = false;
     bool nextNoteOnly = false;
     uint32_t createChannels = 2;
     OpLayout layout{};
@@ -323,7 +398,6 @@ bool ProcessState::prepareStems(double rate, AAX_EStemFormat inputStem, AAX_ESte
         } else {
             nextNoteOnly = true;
         }
-        nextSide = layout.sidechain.kind != OP_BUS_ABSENT;
     }
     void* next = op_shell_create(rate, kMaxBlock, createChannels);
     if (!next) return false;
@@ -336,7 +410,9 @@ bool ProcessState::prepareStems(double rate, AAX_EStemFormat inputStem, AAX_ESte
     engine = next;
     in = nextIn;
     out = nextOut;
-    sidechain = nextSide;
+    sidechain = config.sidechain;
+    busList = op_shell_has_bus_list() != 0;
+    busListChannels(&auxIn, &auxOut);
     noteOnly = nextNoteOnly;
     notePorts = op_shell_note_ports();
     channels = out.aax;
@@ -365,6 +441,7 @@ bool ProcessState::prepareStems(double rate, AAX_EStemFormat inputStem, AAX_ESte
 }
 void ProcessState::reset() {
     if (engine) op_shell_reset(engine);
+    sysexOpen = false;
     for (auto& l : line) std::fill(l.begin(), l.end(), 0.f);
     linePos = 0;
     mixPending = true;
@@ -423,18 +500,81 @@ void applyBypass(ProcessState& state, Context* context, unsigned offset, unsigne
     }
     state.mix = mix;
 }
+// One input packet seen as part of a SysEx (ABI 15). True when it was one: the packet is
+// used up. A whole message becomes an OP_EVENT_MIDI_LONG at the offset of the packet that
+// ends it, `index` its place in longReady; one that does not fit there is dropped whole.
+bool sysexPacket(ProcessState& state, const AAX_CMidiPacket& packet, uint32_t frames, uint32_t& events) {
+    if (packet.mLength == 0 || packet.mLength > 4) return false;
+    const uint8_t first = packet.mData[0];
+    if (first == 0xF0) {
+        state.sysexOpen = true;
+        state.sysexOver = false;
+        state.sysexLen = 0;
+    } else if (!state.sysexOpen || first >= 0xF8) {
+        return false;  // not SysEx; a real-time message leaves the one in flight open, also inside a packet
+    } else if ((first & 0x80) && first != 0xF7) {
+        state.sysexOpen = false;  // another message: the SysEx in flight never ended
+        return false;
+    }
+    for (uint32_t i = 0; i < packet.mLength; ++i) {
+        const uint8_t byte = packet.mData[i];
+        if (byte >= 0xF8) continue;
+        if (i > 0 && (byte & 0x80) && byte != 0xF7) {
+            state.sysexOpen = false;
+            return true;
+        }
+        if (state.sysexLen < OP_MIDI_LONG_MAX) state.sysex[state.sysexLen++] = byte;
+        else state.sysexOver = true;
+        if (byte != 0xF7) continue;
+        state.sysexOpen = false;
+        if (!state.sysexOver && events < OP_MAX_EVENTS && state.longCount < OP_MIDI_LONG_BLOCK_MESSAGES &&
+            state.sysexLen <= OP_MIDI_LONG_BLOCK_BYTES - state.longUsed) {
+            std::memcpy(state.longReady + state.longUsed, state.sysex, state.sysexLen);
+            state.longStart[state.longCount] = state.longUsed;
+            state.longSize[state.longCount] = state.sysexLen;
+            state.longUsed += state.sysexLen;
+            OpEvent& event = state.events[events++];
+            event = OpEvent{};
+            event.kind = OP_EVENT_MIDI_LONG;
+            event.offset = std::min(packet.mTimestamp, frames - 1);
+            event.index = state.longCount++;
+        }
+        return true;
+    }
+    return true;
+}
 // MIDI the plugin produced in the piece that started at `offset`, posted to the output node.
 void postMidi(ProcessState& state, AAX_IMIDINode* node, unsigned offset) {
+    // In time order; at one sample the three-byte messages first. A SysEx before `until`
+    // goes out as a run of packets of up to four bytes with one timestamp.
+    uint32_t next = 0;
+    const auto postLong = [&](uint32_t until) {
+        for (; node; ++next) {
+            uint32_t at = 0, size = 0;
+            const uint8_t* bytes = op_shell_midi_long_out(state.engine, next, &at, &size);
+            if (!bytes || at >= until) break;
+            for (uint32_t done = 0; done < size; done += 4) {
+                AAX_CMidiPacket packet{};
+                packet.mTimestamp = offset + at;
+                packet.mLength = std::min<uint32_t>(4, size - done);
+                std::memcpy(packet.mData, bytes + done, packet.mLength);
+                packet.mIsImmediate = packet.mTimestamp == 0 ? 1 : 0;
+                node->PostMIDIPacket(&packet);
+            }
+        }
+    };
     OpMidiEvent events[64];
     for (;;) {
         const uint32_t n = op_shell_midi_out(state.engine, events, 64);
         if (node)
             for (uint32_t i = 0; i < n; ++i) {
+                postLong(events[i].offset);
                 AAX_CMidiPacket packet = midiFromEvent(events[i], offset + events[i].offset);
                 node->PostMIDIPacket(&packet);
             }
         if (n < 64) break;
     }
+    postLong(UINT32_MAX);
 }
 }
 void AAX_CALLBACK process(Context* const begin[], const void* end) {
@@ -447,8 +587,11 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
             for (uint32_t channel = 0; channel < state.out.aax; ++channel) {
                 if (context->output[channel]) std::fill_n(context->output[channel], frames, 0.f);
             }
+            for (uint32_t c = 0; c < state.auxOut; ++c)
+                if (float* aux = context->output[state.out.aax + c]) std::fill_n(aux, frames, 0.f);
         };
         if (!state.engine || !context->controls || state.out.aax == 0 || state.events.empty()) {
+            state.sysexOpen = false;  // this buffer's packets are not read: a SysEx in flight is lost
             silence();
             continue;
         }
@@ -460,6 +603,7 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
             for (uint32_t c = 0; wired && c < state.in.aax; ++c) wired = context->input[c] != nullptr;
         }
         if (!wired) {
+            state.sysexOpen = false;
             silence();
             continue;
         }
@@ -472,11 +616,13 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
         // A refused packet silences the block, unless the signal is bypassed:
         // that does not depend on the values.
         if (!valid && !bypass) {
+            state.sysexOpen = false;
             silence();
             continue;
         }
         // Events for the whole AAX buffer. MIDI first: it has the room it needs.
         uint32_t events = 0;
+        state.longCount = state.longUsed = 0;
         // Fields Describe did not register hold undefined values in a real host, so each
         // optional field is read only when this plugin registered it.
         AAX_IMIDINode* const midiIn = (state.notePorts & OP_NOTE_PORT_INPUT) ? context->midiIn : nullptr;
@@ -484,9 +630,13 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
         const int32_t* const sideChainIndex = state.sidechain ? context->sideChain : nullptr;
         if (midiIn) {
             if (const AAX_CMidiStream* stream = midiIn->GetNodeBuffer(); stream && stream->mBuffer) {
-                for (uint32_t i = 0; i < stream->mBufferSize && events < OP_MAX_EVENTS; ++i) {
+                uint32_t i = 0;
+                for (; i < stream->mBufferSize && events < OP_MAX_EVENTS; ++i) {
+                    if (sysexPacket(state, stream->mBuffer[i], frames, events)) continue;
                     if (midiToEvent(stream->mBuffer[i], frames, &state.events[events])) ++events;
                 }
+                // The event list is full and packets stay unread: a SysEx in flight is lost.
+                if (i < stream->mBufferSize) state.sysexOpen = false;
             }
         }
         if (valid) {
@@ -515,7 +665,8 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
             }
         }
         OpTransport transport{};
-        const bool haveTransport = context->transport && readTransport(context->transport, state.sampleRate, &transport);
+        OpTransportExtras extras{};
+        const bool haveTransport = context->transport && readTransport(context->transport, state.sampleRate, &transport, &extras, state.timeCode);
         // The host's sidechain: the extra channel after the main inputs; an index of 0 means none.
         const float* sidechain[1] = {nullptr};
         if (sideChainIndex && context->input && *sideChainIndex > 0 && *sideChainIndex < 64) {
@@ -540,6 +691,12 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
                 const OpEvent& event = state.events[i];
                 if (event.offset < offset || event.offset >= offset + count) continue;
                 state.pieceEvents[pieceCount] = event;
+                if (event.kind == OP_EVENT_MIDI_LONG) {
+                    // The bytes go to the library with the piece they fall in; a refused message is left out.
+                    const uint32_t handle = op_shell_midi_long_in(state.engine, state.longReady + state.longStart[event.index], state.longSize[event.index]);
+                    if (handle == OP_MIDI_LONG_REFUSED) continue;
+                    state.pieceEvents[pieceCount].index = handle;
+                }
                 state.pieceEvents[pieceCount++].offset = event.offset - offset;
             }
             OpTransport pieceTransport = transport;
@@ -565,7 +722,28 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
             args.event_count = pieceCount;
             args.events = state.pieceEvents.data();
             args.transport = haveTransport ? &pieceTransport : nullptr;
-            if (!op_shell_process_events(state.engine, &args)) {
+            // Every piece gets the callback's loop, rate and origin (abiOk() already asked for ABI 15).
+            if (haveTransport) op_shell_set_transport_extras(state.engine, &extras);
+            // The bus list's channels: the mono key on the sidechain's first one, and the auxiliary
+            // outputs after the main ones. A null channel is silent in and thrown away out.
+            const float* auxInPointers[kMaxAuxChannels] = {};
+            float* auxOutPointers[kMaxAuxChannels];
+            OpAux aux{};
+            if (state.busList) {
+                if (sidechain[0]) auxInPointers[0] = sidechain[0] + offset;
+                for (uint32_t c = 0; c < state.auxOut; ++c) { float* ch = context->output[state.out.aax + c]; auxOutPointers[c] = ch ? ch + offset : nullptr; }
+                aux.struct_size = sizeof(OpAux);
+                aux.input_channels = state.auxIn;
+                aux.inputs = auxInPointers;
+                aux.output_channels = state.auxOut;
+                aux.outputs = auxOutPointers;
+            }
+            const bool ran = state.busList ? op_shell_process_aux(state.engine, &args, &aux) : op_shell_process_events(state.engine, &args);
+            // Bypassed: the further outputs have no dry signal and are silent at once, also when the engine refused.
+            if (bypass)
+                for (uint32_t c = 0; c < state.auxOut; ++c)
+                    if (auxOutPointers[c]) std::fill_n(auxOutPointers[c], count, 0.f);
+            if (!ran) {
                 failed = true;
                 // Output that is fully bypassed does not need the engine.
                 if (!bypass || state.mix != 1.f) break;

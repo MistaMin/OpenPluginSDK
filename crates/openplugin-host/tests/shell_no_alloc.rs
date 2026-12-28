@@ -277,6 +277,13 @@ fn events_do_not_allocate() {
         }
     }
     let transport = shell::OpTransport { flags: shell::TRANSPORT_PLAYING | shell::TRANSPORT_HAS_TEMPO, tempo: 120.0, ..shell::OpTransport::default() };
+    let extras = shell::OpTransportExtras {
+        struct_size: std::mem::size_of::<shell::OpTransportExtras>() as u32,
+        flags: shell::EXTRA_LOOP | shell::EXTRA_TIMECODE | shell::EXTRA_HOST_TIME | shell::EXTRA_EDIT_ORIGIN,
+        loop_end: 4.0,
+        timecode_base: 30,
+        ..shell::OpTransportExtras::default()
+    };
     let args = shell::OpProcess {
         struct_size: std::mem::size_of::<shell::OpProcess>() as u32,
         frames: 512,
@@ -298,6 +305,7 @@ fn events_do_not_allocate() {
         shell::set_offline(instance, 1);
         let mut ran = 0;
         for _ in 0..4 {
+            shell::set_transport_extras(instance, &extras);
             ran += shell::process_events(instance, &args);
             pulled += shell::midi_out(instance, midi.as_mut_ptr(), 32);
             shell::midi_dropped(instance);
@@ -311,6 +319,27 @@ fn events_do_not_allocate() {
     });
     assert_eq!(ran, 4);
     assert!(pulled > 0, "no MIDI came out");
+    // The same block on doubles (ABI 15).
+    let input64 = [0.5f64; 512];
+    let mut out64 = [[0.0f64; 512]; 2];
+    let ins64 = [input64.as_ptr(), input64.as_ptr()];
+    let outs64 = out64.each_mut().map(|c| c.as_mut_ptr());
+    let sides64 = [input64.as_ptr()];
+    let wide = shell::OpProcess64 {
+        struct_size: std::mem::size_of::<shell::OpProcess64>() as u32,
+        frames: 512,
+        inputs: ins64.as_ptr(),
+        input_channels: 2,
+        output_channels: 2,
+        outputs: outs64.as_ptr(),
+        sidechain: sides64.as_ptr(),
+        sidechain_channels: 1,
+        event_count: events.len() as u32,
+        events: events.as_ptr(),
+        transport: &transport,
+    };
+    let ran = measured("events on doubles", || unsafe { (0..4).map(|_| shell::process_events_f64(instance, &wide)).sum::<u32>() });
+    assert_eq!(ran, 4);
     unsafe { shell::destroy(instance) };
 }
 

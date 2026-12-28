@@ -20,6 +20,8 @@ inline constexpr uint32_t kMaxParams = 4096;
 inline constexpr uint32_t kMaxBlock = 2048;
 // Most channels one AAX bus carries here (the widest stem the shell maps is 9.1.6, 16).
 inline constexpr uint32_t kMaxChannels = 16;
+// Most channels the further buses of one side have together (openplugin_core BusList::new).
+inline constexpr uint32_t kMaxAuxChannels = 64;
 // The library must be at least as new as this header (docs/SHELL.md, Versioning).
 inline bool abiOk() { return op_shell_abi_version() >= static_cast<uint32_t>(OP_SHELL_ABI); }
 // The AAX parameter ID of the parameter at `index` (ABI 8): the plugin's pin, or the
@@ -90,10 +92,16 @@ struct Config {
     AAX_EStemFormat input = AAX_eStemFormat_None;
     AAX_EStemFormat output = AAX_eStemFormat_None;
     int32_t layout = -1;        // op_shell_set_layout index; -1: the channel-count engine of ABI 1 (mono or stereo)
-    bool sidechain = false;     // the layout has a sidechain bus
+    bool sidechain = false;     // the layout, or the plugin's bus list, has a sidechain bus
     uint32_t pluginId = 0;
 };
-// Every component for the plugin's layouts, from op_shell_layout*. Empty when no layout has an AAX stem.
+// The channels of the plugin's bus list (ABI 15): all further inputs, all further outputs, 0 and 0
+// without one. False for a list AAX cannot carry. AAX has one side chain and it is mono, so the
+// inputs are none or one sidechain (channel 0 gets the key, as for a layout's sidechain); auxiliary
+// output stems are mono or stereo (AAX_IComponentDescriptor.h, AddAuxOutputStem).
+bool busListChannels(uint32_t* in, uint32_t* out);
+// Every component for the plugin's layouts, from op_shell_layout*. Empty when no layout has an AAX
+// stem, and for a bus list AAX cannot carry.
 std::vector<Config> buildConfigs(const OpShellInfo& info);
 struct ProcessState {
     void* engine = nullptr;
@@ -112,11 +120,19 @@ struct ProcessState {
         uint8_t map[kMaxChannels] = {};
     };
     Bus in, out;
-    bool sidechain = false;    // the selected layout has a sidechain bus
+    bool sidechain = false;    // the selected layout, or the bus list, has a sidechain bus
+    // The plugin has a bus list (ABI 15): blocks go through op_shell_process_aux with these
+    // channel totals. The auxiliary outputs follow the main ones in Context::output.
+    bool busList = false;
+    uint32_t auxIn = 0, auxOut = 0;
     bool noteOnly = false;     // the layout has no audio output: audio passes through, MIDI is the point
     // The plugin's note ports (op_shell_note_ports), so process() reads the MIDI node fields only
     // when Describe registered them: AAX leaves an unregistered context field undefined, not null.
     uint32_t notePorts = 0;
+    // The host has the version 2 transport (GetTimeCodeInfo). The data model asks its versioned
+    // transport once in EffectInit, before the first block; process() only reads it. The
+    // transport node's own interface is not versioned, so without this the call is not made.
+    bool timeCode = false;
     // Bypass: the input delayed by the latency now, crossfaded with the engine
     // output. All of it is allocated in prepare(); process() only reads and
     // writes it. The line holds delayCap + 1 samples per channel, delayCap the
@@ -134,6 +150,19 @@ struct ProcessState {
     // Block scratch, sized in prepare(): the events of the whole AAX buffer and of one piece of it.
     std::vector<OpEvent> events;
     std::vector<OpEvent> pieceEvents;
+    // Long MIDI (ABI 15). AAX carries a SysEx as a run of packets of up to four bytes,
+    // which may go on in the next buffer: `sysex` collects the one in flight; one over
+    // OP_MIDI_LONG_MAX bytes, or broken off by another status byte, is dropped whole.
+    // `longReady` holds the whole ones of this buffer until their piece runs.
+    uint8_t sysex[OP_MIDI_LONG_MAX];
+    uint32_t sysexLen = 0;
+    bool sysexOpen = false;
+    bool sysexOver = false;
+    uint8_t longReady[OP_MIDI_LONG_BLOCK_BYTES];
+    uint32_t longStart[OP_MIDI_LONG_BLOCK_MESSAGES];
+    uint32_t longSize[OP_MIDI_LONG_BLOCK_MESSAGES];
+    uint32_t longCount = 0;
+    uint32_t longUsed = 0;
     // The value the engine holds for each parameter, as far as the algorithm knows, so a
     // block asks the engine only about what may have moved: `check` marks a value sent as
     // an event in the last block (a block during a state call is skipped, events and all),
@@ -182,11 +211,14 @@ enum Field : AAX_CFieldIndex {
 };
 // AAX ticks per quarter note (AAX_ITransport::GetCurrentTickPosition).
 inline constexpr double kTicksPerQuarter = 960000.0;
-// Reads the transport node with the version 1 AAX_ITransport methods only (the node's
-// interface is not versioned). False when there is no node or it gave nothing usable.
-bool readTransport(AAX_IMIDINode* node, double sampleRate, OpTransport* out);
+// Reads the transport node. Its interface is not versioned and a method the host lacks is
+// undefined behaviour, so only version 1 AAX_ITransport methods are called, plus GetTimeCodeInfo
+// (version 2) when `timeCode` says the host is known to have it (ProcessState::timeCode).
+// False when there is no node or it gave nothing usable. `extras`, when given, takes the loop
+// while Pro Tools loops and, with `timeCode`, the timecode rate and the edit origin (ABI 15).
+bool readTransport(AAX_IMIDINode* node, double sampleRate, OpTransport* out, OpTransportExtras* extras = nullptr, bool timeCode = false);
 // Converts one AAX MIDI packet to a shell event. False when the packet is not one the ABI carries
-// (SysEx, a data byte over 127, an empty packet).
+// as a three-byte event (SysEx, which goes the long way; a data byte over 127; an empty packet).
 bool midiToEvent(const AAX_CMidiPacket& packet, uint32_t frames, OpEvent* out);
 // The packet for one shell MIDI output event, with its length from the status byte.
 AAX_CMidiPacket midiFromEvent(const OpMidiEvent& event, uint32_t offset);

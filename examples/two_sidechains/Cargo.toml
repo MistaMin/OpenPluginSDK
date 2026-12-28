@@ -1,0 +1,16 @@
+[package]
+name = "example-two-sidechains"
+description = "A pass-through effect that meters two sidechain inputs apart, for the several-buses proofs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# staticlib: the VST3 bus proof in native/ links it in place of the example
+# (-DOP_KEYS_LIB, or libexample_two_sidechains.a next to OP_RUST_LIB). rlib: the
+# CLAP, LV2 and shell proofs in tests/ call its exports.
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+openplugin = { workspace = true }

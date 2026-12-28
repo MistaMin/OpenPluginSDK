@@ -1,0 +1,16 @@
+[package]
+name = "example-aux-outputs"
+description = "A drum instrument with a stereo main output and two mono aux outputs, for the several-buses proofs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# staticlib: the VST3 bus proof in native/ links it in place of the example
+# (-DOP_AUX_LIB, or libexample_aux_outputs.a next to OP_RUST_LIB). rlib: the
+# CLAP, LV2 and shell proofs in tests/ call its exports.
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+openplugin = { workspace = true }

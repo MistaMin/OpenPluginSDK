@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use openplugin_core::session_data::{decode_record, encode_record, MAX_SESSION_DATA};
 use openplugin_core::{
-    decode_params, encode_params, restore_params, Channels, ChannelsMut, IoConfig, ParamFlags, ParamInfo, Plugin, PluginInfo, SessionData, Tail, Transport,
+    decode_params, encode_params, restore_params, Channels, ChannelsMut, FrameRate, IoConfig, ParamFlags, ParamInfo, Plugin, PluginInfo, SessionData, Tail, Transport,
     STEREO_LAYOUTS,
 };
 
@@ -409,6 +409,10 @@ struct Session<'s, P: Plugin> {
     side: Vec<Vec<f32>>,
     scratch: Vec<Vec<f32>>,
     scratch_side: Vec<Vec<f32>>,
+    /// [`Plugin::bus_list`]: with one, `side` holds every further input, `aux_out` every
+    /// further output, and each block goes through `process_aux`.
+    list: Option<&'static openplugin_core::BusList>,
+    aux_out: Vec<Vec<f32>>,
     dead: bool,
     frames_done: u64,
     blocks: u64,
@@ -472,6 +476,8 @@ impl<'s, P: Plugin> Session<'s, P> {
             side: Vec::new(),
             scratch: Vec::new(),
             scratch_side: Vec::new(),
+            list: None,
+            aux_out: Vec::new(),
             dead: false,
             frames_done: 0,
             blocks: 0,
@@ -509,6 +515,11 @@ impl<'s, P: Plugin> Session<'s, P> {
         s.scratch = alloc_buf(main, max_block);
         s.side = alloc_buf(layout.sidechain_channels(), max_block);
         s.scratch_side = alloc_buf(layout.sidechain_channels(), max_block);
+        s.list = s.catching("bus_list", |p| p.bus_list())?;
+        if let Some(list) = s.list {
+            (s.side, s.aux_out) = list.scratch(max_block);
+            s.scratch_side = s.side.clone();
+        }
         s.note_ports = s.catching("note_ports", |p| p.note_ports())?;
         s.catching("set_offline", |p| p.set_offline(offline))?;
         s.catching("prepare_layout", |p| p.prepare_layout(rate, max_block, layout))?;
@@ -634,6 +645,11 @@ impl<'s, P: Plugin> Session<'s, P> {
             t.quarter_notes = wild[r.below(wild.len())];
             t.bar_start = wild[r.below(wild.len())];
             t.bar_number = if r.chance(0.5) { i64::MIN } else { i64::MAX };
+            // From the values drawn above: more draws would move every seed's later steps.
+            t.loop_range = Some((t.seconds, t.bar_start));
+            t.timecode = Some(FrameRate::new(t.numerator, t.playing, t.recording));
+            t.host_time_ns = t.playing.then_some(u64::MAX);
+            t.edit_origin = Some(t.quarter_notes);
             t
         } else {
             if self.rng.chance(0.2) {
@@ -652,6 +668,12 @@ impl<'s, P: Plugin> Session<'s, P> {
             t.quarter_notes = seconds * tempo / 60.0;
             t.bar_start = (seconds * tempo / 240.0).floor() * 4.0;
             t.bar_number = (seconds * tempo / 240.0) as i64;
+            if t.playing {
+                t.loop_range = Some((0.0, 16.0));
+                t.timecode = Some(FrameRate::new(30, true, true));
+                t.host_time_ns = Some((seconds * 1e9) as u64);
+                t.edit_origin = Some(3600.0);
+            }
             t
         };
         self.pos = self.pos.saturating_add(frames as i64);
@@ -708,7 +730,11 @@ impl<'s, P: Plugin> Session<'s, P> {
         if direct {
             let mut io = std::mem::take(&mut self.io);
             let side = std::mem::take(&mut self.side);
-            if via_buses {
+            if let Some(list) = self.list {
+                let mut out = std::mem::take(&mut self.aux_out);
+                self.guarded("process_aux", |p| openplugin_core::AuxIo::run(p, list, &mut ChannelsMut::new(&mut io), &side, &mut out, n));
+                self.aux_out = out;
+            } else if via_buses {
                 let side = Channels::new(&side);
                 let sc = has_side.then_some(&*side);
                 self.guarded("process_buses", |p| p.process_buses(&mut ChannelsMut::new(&mut io), sc, n));
@@ -726,7 +752,11 @@ impl<'s, P: Plugin> Session<'s, P> {
             for (dst, src) in scratch_side.iter_mut().zip(&self.side) {
                 dst[..n].copy_from_slice(&src[a..b]);
             }
-            if via_buses {
+            if let Some(list) = self.list {
+                let mut out = std::mem::take(&mut self.aux_out);
+                self.guarded("process_aux", |p| openplugin_core::AuxIo::run(p, list, &mut ChannelsMut::new(&mut scratch), &scratch_side, &mut out, n));
+                self.aux_out = out;
+            } else if via_buses {
                 let side = Channels::new(&scratch_side);
                 let sc = has_side.then_some(&*side);
                 self.guarded("process_buses", |p| p.process_buses(&mut ChannelsMut::new(&mut scratch), sc, n));
@@ -755,6 +785,11 @@ impl<'s, P: Plugin> Session<'s, P> {
         }
         if hostile_transport || self.rng.chance(0.4) {
             self.transport_step(frames, hostile_transport);
+        }
+        // One fixed SysEx (an identity request) in the first block; no random draw, so the
+        // seeds give the runs they gave before.
+        if self.blocks == 0 && self.note_ports.input {
+            self.guarded("midi_long", |p| p.midi_long(0, &[0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7]));
         }
         let mut param_events: Vec<(usize, usize, f32)> = Vec::new();
         for ev in events {
@@ -809,6 +844,7 @@ impl<'s, P: Plugin> Session<'s, P> {
         }
         if self.note_ports.output {
             self.drain_midi(frames);
+            self.drain_midi_long();
         }
         self.frames_done += frames as u64;
         self.blocks += 1;
@@ -830,6 +866,16 @@ impl<'s, P: Plugin> Session<'s, P> {
             }
         }
         self.fail(Check::NoPanic, "pull_midi never returned None in 4096 calls".to_string());
+    }
+
+    /// A host always empties the long output too; the call is measured like the others.
+    fn drain_midi_long(&mut self) {
+        for _ in 0..4096 {
+            if !matches!(self.guarded("pull_midi_long", |p| p.pull_midi_long().is_some()), Some(true)) {
+                return;
+            }
+        }
+        self.fail(Check::NoPanic, "pull_midi_long never returned None in 4096 calls".to_string());
     }
 
     fn check_latency(&mut self, had_params: bool, frames: usize) {

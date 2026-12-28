@@ -30,6 +30,11 @@ pub struct ChangeHost {
     pub latency_changed: AtomicU32,
     pub rescans: AtomicU32,
     pub last_rescan_flags: AtomicU32,
+    pub dirty: AtomicU32,
+    pub preset_loaded: AtomicU32,
+    pub preset_errors: AtomicU32,
+    pub last_loaded_kind: AtomicU32,
+    pub last_loaded_null_key: AtomicBool,
     /// Set when `latency.changed` or `params.rescan` ran off the main thread.
     pub off_main: AtomicBool,
     /// Set when `latency.changed` ran outside `activate`.
@@ -46,6 +51,11 @@ impl ChangeHost {
             latency_changed: AtomicU32::new(0),
             rescans: AtomicU32::new(0),
             last_rescan_flags: AtomicU32::new(0),
+            dirty: AtomicU32::new(0),
+            preset_loaded: AtomicU32::new(0),
+            preset_errors: AtomicU32::new(0),
+            last_loaded_kind: AtomicU32::new(u32::MAX),
+            last_loaded_null_key: AtomicBool::new(false),
             off_main: AtomicBool::new(false),
             changed_outside_activate: AtomicBool::new(false),
             in_activate: AtomicBool::new(false),
@@ -116,8 +126,42 @@ unsafe extern "C" fn extension(_host: *const clap_host, id: *const c_char) -> *c
     if id == EXT_PARAMS {
         return &PARAMS as *const clap_host_params as *const c_void;
     }
+    if id == EXT_STATE {
+        return &STATE as *const clap_host_state as *const c_void;
+    }
+    if id == EXT_PRESET_LOAD || id == EXT_PRESET_LOAD_COMPAT {
+        return &HOST_PRESET_LOAD as *const clap_host_preset_load as *const c_void;
+    }
     std::ptr::null()
 }
+
+unsafe extern "C" fn mark_dirty(h: *const clap_host) {
+    let this = host(h);
+    this.dirty.fetch_add(1, Ordering::SeqCst);
+    if !on_main() {
+        this.off_main.store(true, Ordering::SeqCst);
+    }
+}
+
+unsafe extern "C" fn preset_on_error(h: *const clap_host, _kind: u32, _loc: *const c_char, _key: *const c_char, _os: i32, msg: *const c_char) {
+    host(h).preset_errors.fetch_add(1, Ordering::SeqCst);
+    if msg.is_null() {
+        host(h).off_main.store(true, Ordering::SeqCst);
+    }
+}
+
+unsafe extern "C" fn preset_loaded_cb(h: *const clap_host, kind: u32, _loc: *const c_char, key: *const c_char) {
+    let this = host(h);
+    this.preset_loaded.fetch_add(1, Ordering::SeqCst);
+    this.last_loaded_kind.store(kind, Ordering::SeqCst);
+    this.last_loaded_null_key.store(key.is_null(), Ordering::SeqCst);
+    if !on_main() {
+        this.off_main.store(true, Ordering::SeqCst);
+    }
+}
+
+static STATE: clap_host_state = clap_host_state { mark_dirty: Some(mark_dirty) };
+static HOST_PRESET_LOAD: clap_host_preset_load = clap_host_preset_load { on_error: Some(preset_on_error), loaded: Some(preset_loaded_cb) };
 
 /// One parameter-value event, as a host hands it to `process`.
 pub struct Events {

@@ -743,7 +743,9 @@ fn fuzz_blocks(adapter: &ClapAdapter<Hostile>, iterations: usize, rng: &mut Rng,
             let flush = unsafe { (*params).flush }.expect("clap_plugin_params.flush");
             unsafe { flush(plugin, in_events_ptr, out_events_ptr) };
         }
-        assert!(sink.pushed <= 1, "iteration {iteration}: more than one MIDI event drained");
+        // The plugin holds one message a drain, and a block is drained after each of its pieces:
+        // never more than the 256 events the schedule holds.
+        assert!(sink.pushed <= 256, "iteration {iteration}: more MIDI events drained than the block had pieces");
 
         for (index, info) in PARAMS.iter().enumerate() {
             let value = plane.load(index).expect("every parameter has a plane slot");

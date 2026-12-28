@@ -16,7 +16,9 @@
 #include "proof_au.h"
 #include "probe.h"
 #include "OpenPluginAUBridge.h"
+#include <mach/mach_time.h>
 #include <CoreMIDI/CoreMIDI.h>
+#include <cstdlib>
 #include <map>
 
 namespace {
@@ -24,6 +26,8 @@ struct Probe {
     AudioComponent component = nullptr;
     const ProbeReport* (*report)() = nullptr;
     void (*reset)() = nullptr;
+    void (*setAbi)(uint32_t) = nullptr;
+    void (*setAuxBuses)(uint32_t) = nullptr;
 };
 
 Probe load(const char* path) {
@@ -31,7 +35,9 @@ Probe load(const char* path) {
     p.component = proof_register_component(path);
     p.report = reinterpret_cast<const ProbeReport* (*)()>(proof_bundle_symbol("op_probe_report"));
     p.reset = reinterpret_cast<void (*)()>(proof_bundle_symbol("op_probe_reset"));
-    CHECK(p.component && p.report && p.reset);
+    p.setAbi = reinterpret_cast<void (*)(uint32_t)>(proof_bundle_symbol("op_probe_set_abi"));
+    p.setAuxBuses = reinterpret_cast<void (*)(uint32_t)>(proof_bundle_symbol("op_stub_set_aux_buses"));
+    CHECK(p.component && p.report && p.reset && p.setAbi);
     return p;
 }
 
@@ -76,6 +82,9 @@ OSStatus set_layout(AudioUnit u, AudioUnitScope scope, AudioUnitElement element,
 }
 
 using Matrix = std::vector<std::vector<float>>;
+// What a render's time stamp carries besides the sample time: a host time in mach ticks and a SMPTE type.
+struct Stamp { bool hostTime = false; UInt64 ticks = 0; bool smpte = false; UInt32 smpteType = 0; };
+Stamp g_stamp;
 OSStatus render(AudioUnit u, UInt32 channels, UInt32 frames, double start, Matrix& out) {
     std::vector<uint8_t> raw(sizeof(AudioBufferList) + sizeof(AudioBuffer) * channels, 0);
     auto* list = reinterpret_cast<AudioBufferList*>(raw.data());
@@ -85,6 +94,16 @@ OSStatus render(AudioUnit u, UInt32 channels, UInt32 frames, double start, Matri
     AudioTimeStamp stamp{};
     stamp.mFlags = kAudioTimeStampSampleTimeValid;
     stamp.mSampleTime = start;
+    if (g_stamp.hostTime) {
+        stamp.mFlags |= kAudioTimeStampHostTimeValid;
+        stamp.mHostTime = g_stamp.ticks;
+    } else {
+        stamp.mHostTime = 987654321;  // without its flag this is not a time
+    }
+    if (g_stamp.smpte) {
+        stamp.mFlags |= kAudioTimeStampSMPTETimeValid;
+        stamp.mSMPTETime.mType = static_cast<SMPTETimeType>(g_stamp.smpteType);
+    }
     AudioUnitRenderActionFlags flags = 0;
     return AudioUnitRender(u, &flags, &stamp, 0, frames, list);
 }
@@ -188,7 +207,7 @@ void check_midi_info(AudioUnit u) {
 bool is(const Packet& p, uint64_t time, std::initializer_list<uint8_t> bytes) { return p.time == time && p.bytes == std::vector<uint8_t>(bytes); }
 
 // ---- transport -----------------------------------------------------------------------------
-struct Host { double beat = 12.5, tempo = 133.0; bool playing = true, recording = true; double position = 96000.0; Float32 numerator = 3; UInt32 denominator = 8; double downbeat = 12.0; };
+struct Host { double beat = 12.5, tempo = 133.0; bool playing = true, recording = true; double position = 96000.0; Float32 numerator = 3; UInt32 denominator = 8; double downbeat = 12.0; bool cycling = false; double cycleStart = 8.0, cycleEnd = 16.0; };
 OSStatus host_beat(void* ref, Float64* beat, Float64* tempo) {
     const auto* h = static_cast<const Host*>(ref);
     if (beat) *beat = h->beat;
@@ -209,9 +228,9 @@ OSStatus host_state2(void* ref, Boolean* playing, Boolean* recording, Boolean* c
     if (recording) *recording = h->recording;
     if (changed) *changed = false;
     if (position) *position = h->position;
-    if (cycling) *cycling = false;
-    if (cycleStart) *cycleStart = 0;
-    if (cycleEnd) *cycleEnd = 0;
+    if (cycling) *cycling = h->cycling;
+    if (cycleStart) *cycleStart = h->cycleStart;
+    if (cycleEnd) *cycleEnd = h->cycleEnd;
     return noErr;
 }
 void set_host(AudioUnit u, Host* h) {
@@ -277,6 +296,34 @@ void instrument_proof(const Probe& p) {
     midi.calls = 0;
     CHECK(render(u, 2, 512, 512, out) == noErr);
     CHECK(midi.calls == 0);
+    // Long MIDI (shell ABI 15): MusicDeviceSysEx has no sample offset, so a whole SysEx is
+    // delivered at sample 0 of the next render, in its place among the other events, and
+    // comes back byte for byte; at the cap it passes, and one byte over, or a piece of a
+    // message, is refused whole with an error.
+    {
+        std::vector<uint8_t> atCap(OP_MIDI_LONG_MAX, 0x11), over(OP_MIDI_LONG_MAX + 1, 0x11);
+        atCap.front() = over.front() = 0xF0;
+        atCap.back() = over.back() = 0xF7;
+        const std::vector<uint8_t> small = {0xF0, 0x7E, 0x01, 0x02, 0xF7};
+        const uint8_t piece[] = {0xF0, 0x01, 0x02}, status[] = {0xF0, 0x90, 0xF7};
+        p.reset();
+        CHECK(MusicDeviceSysEx(u, small.data(), static_cast<UInt32>(small.size())) == noErr);
+        CHECK(MusicDeviceMIDIEvent(u, 0xB0, 7, 99, 0) == noErr);
+        CHECK(MusicDeviceSysEx(u, over.data(), static_cast<UInt32>(over.size())) != noErr);
+        CHECK(MusicDeviceSysEx(u, piece, sizeof(piece)) != noErr);
+        CHECK(MusicDeviceSysEx(u, status, sizeof(status)) != noErr);
+        CHECK(MusicDeviceSysEx(u, atCap.data(), static_cast<UInt32>(atCap.size())) == noErr);
+        CHECK(render(u, 2, 512, 1024, out) == noErr);
+        const ProbeReport* seen = p.report();
+        CHECK(seen->event_total == 3 && seen->events[0].kind == OP_EVENT_MIDI_LONG && seen->events[1].kind == OP_EVENT_MIDI && seen->events[2].kind == OP_EVENT_MIDI_LONG);
+        CHECK(seen->events[0].offset == 0 && seen->events[2].offset == 0);
+        // The three-byte message's list first, then the SysEx in a list of their own.
+        CHECK(midi.calls == 2 && midi.packets.size() == 3 && is(midi.packets[0], 0, {0xB0, 7, 99}));
+        CHECK(midi.packets[1].time == 0 && midi.packets[1].bytes == small && midi.packets[2].time == 0 && midi.packets[2].bytes == atCap);
+        midi.packets.clear();
+        midi.calls = 0;
+        std::printf("AU instrument: SysEx (long MIDI) by MusicDeviceSysEx reaches the plugin at sample 0 of the next render and comes back byte for byte, at the cap of %d bytes; over the cap or in pieces refused whole\n", OP_MIDI_LONG_MAX);
+    }
     // No allocation while rendering notes, a controller, MIDI out and the host's transport.
     {
         Host steady;
@@ -355,10 +402,45 @@ void instrument_proof(const Probe& p) {
     CHECK(t.sample_pos == 96000 + 65536 && std::fabs(t.seconds - (2.0 + 65536.0 / 48000.0)) < 1e-9);
     CHECK(std::fabs(t.quarter_notes - (12.5 + 65536.0 / 48000.0 * 133.0 / 60.0)) < 1e-9);
     std::printf("AU transport: playing, recording, tempo %.0f, %u/%u, beat %.4f, bar start %.1f, bar %lld, sample %lld, %.4f s reach the plugin\n", t.tempo, t.numerator, t.denominator, t.quarter_notes, t.bar_start, static_cast<long long>(t.bar_number), static_cast<long long>(t.sample_pos), t.seconds);
+    // This host sent no loop, no SMPTE type and no valid host time: none of the ABI 15 values, in either piece.
+    CHECK(r->extras_calls == 2 && r->extras.struct_size == sizeof(OpTransportExtras) && r->extras.flags == 0);
+    // A loop, 29.97 drop-frame and a host time (ABI 15). An Audio Unit host has no edit origin.
+    double start = 600000;  // AUBase renders once per sample time: every render below has its own
+    mach_timebase_info_data_t timebase{};
+    mach_timebase_info(&timebase);
+    const UInt64 ticks = 3000000000ULL;
+    const uint64_t ns = static_cast<uint64_t>(static_cast<__uint128_t>(ticks) * timebase.numer / timebase.denom);
+    host.cycling = true;
+    g_stamp = Stamp{true, ticks, true, kSMPTETimeType2997Drop};
+    CHECK(render(u, 2, 66000, start += 100000, out) == noErr);
+    r = p.report();
+    CHECK(r->extras.flags == (OP_EXTRA_LOOP | OP_EXTRA_TIMECODE | OP_EXTRA_HOST_TIME));
+    CHECK(r->extras.loop_start == 8.0 && r->extras.loop_end == 16.0);
+    CHECK(r->extras.timecode_base == 30 && r->extras.timecode_flags == (OP_TIMECODE_DROP | OP_TIMECODE_PULL_DOWN));
+    // The report holds the second piece: the clock 65536 frames after the render's start, in nanoseconds, not ticks.
+    CHECK(r->extras.host_time_ns == ns + static_cast<uint64_t>(65536 * 1e9 / 48000.0));
+    CHECK(render(u, 2, 256, start += 100000, out) == noErr);
+    CHECK(p.report()->extras.host_time_ns == ns);
+    const struct { UInt32 type; uint32_t base, flags; } rates[] = {
+        {kSMPTETimeType2997, 30, OP_TIMECODE_PULL_DOWN}, {kSMPTETimeType30, 30, 0}, {kSMPTETimeType30Drop, 30, OP_TIMECODE_DROP},
+        {kSMPTETimeType2398, 24, OP_TIMECODE_PULL_DOWN}, {kSMPTETimeType5994, 60, OP_TIMECODE_PULL_DOWN}, {kSMPTETimeType25, 25, 0}};
+    for (const auto& rate : rates) {
+        g_stamp.smpteType = rate.type;
+        CHECK(render(u, 2, 256, start += 100000, out) == noErr);
+        CHECK((p.report()->extras.flags & OP_EXTRA_TIMECODE) && p.report()->extras.timecode_base == rate.base && p.report()->extras.timecode_flags == rate.flags);
+    }
+    g_stamp.smpteType = 999;  // a type this shell does not know is no rate
+    CHECK(render(u, 2, 256, start += 100000, out) == noErr);
+    CHECK(p.report()->extras.flags == (OP_EXTRA_LOOP | OP_EXTRA_HOST_TIME));
+    std::printf("AU transport: a loop 8..16, 29.97 drop-frame and a host time of %llu ns (%llu ticks) reach the plugin ABI; a later piece gets the later clock\n", static_cast<unsigned long long>(ns), static_cast<unsigned long long>(ticks));
+    // The next render brings none of them: all empty again.
+    host.cycling = false;
+    g_stamp = Stamp{};
     host.playing = false;
     host.recording = false;
-    CHECK(render(u, 2, 256, 600000, out) == noErr);
+    CHECK(render(u, 2, 256, start += 100000, out) == noErr);
     CHECK(p.report()->transport.flags == (all & ~(OP_TRANSPORT_PLAYING | OP_TRANSPORT_RECORDING)));
+    CHECK(p.report()->extras.flags == 0);
     finish(u);
 
     // No host callbacks: the position comes from the render time stamp, nothing else is claimed.
@@ -690,6 +772,28 @@ void effect_proof(const Probe& p, bool musicFx) {
     }
 }
 
+// A library of ABI 13 or 14 has no long MIDI calls: the shell refuses a SysEx at the call
+// and never makes them (the stand-in ends the proof if it does); the rest still passes.
+void old_library_proof(const Probe& p) {
+    for (const uint32_t abi : {13u, 14u}) {
+        p.setAbi(abi);
+        p.reset();
+        AudioUnit u = make_unit(p, 0, 2);
+        MidiCapture midi;
+        set_midi_callback(u, &midi);
+        CHECK(AudioUnitInitialize(u) == noErr);
+        const uint8_t small[] = {0xF0, 0x7E, 0x01, 0xF7};
+        CHECK(MusicDeviceSysEx(u, small, sizeof(small)) != noErr);
+        CHECK(MusicDeviceMIDIEvent(u, 0xB0, 7, 99, 10) == noErr);
+        Matrix out;
+        CHECK(render(u, 2, 512, 0, out) == noErr);
+        CHECK(midi.calls == 1 && midi.packets.size() == 1);
+        finish(u);
+        p.setAbi(OP_SHELL_ABI);
+    }
+    std::puts("AU ABI check: a library of ABI 13 or 14 gets no long MIDI call; a SysEx is refused at the call and a controller still passes");
+}
+
 void abi_proof(const Probe& newer, const Probe& older) {
     newer.reset();
     AudioUnit u = make_unit(newer, 2, 2);
@@ -698,11 +802,25 @@ void abi_proof(const Probe& newer, const Probe& older) {
     CHECK(AudioUnitInitialize(u) == noErr);
     Matrix m;
     CHECK(render(u, 2, 64, 0, m) == noErr && near(m[0][0], 0.5f));
+    CHECK(newer.report()->extras_calls == 1);  // a library of ABI 15 or later is given the extras
     finish(u);
     u = make_unit(older, 2, 2);
     set_source(u, 0, &s);
     CHECK(AudioUnitInitialize(u) == kAudioUnitErr_FailedInitialization);
     CHECK(AudioComponentInstanceDispose(u) == noErr);
+    // A bus list with a further bus the library does not describe (ABI 15): the unit refuses to
+    // initialize, where running it would drop the bus (buses_host.cpp has the buses it carries). The same library without the bus initializes.
+    CHECK(newer.setAuxBuses);
+    newer.setAuxBuses(1);
+    u = make_unit(newer, 2, 2);
+    CHECK(AudioUnitInitialize(u) == kAudioUnitErr_FailedInitialization);
+    CHECK(AudioComponentInstanceDispose(u) == noErr);
+    newer.setAuxBuses(0);
+    u = make_unit(newer, 2, 2);
+    set_source(u, 0, &s);
+    CHECK(AudioUnitInitialize(u) == noErr);
+    finish(u);
+    std::puts("AU buses: a bus list with a bus the library does not describe is refused at Initialize");
     std::printf("AU ABI check: a library of version %d works with a shell built for %d; a library of version 2 is refused at Initialize\n", OP_SHELL_ABI + 1, OP_SHELL_ABI);
 }
 }  // namespace
@@ -726,6 +844,7 @@ int main(int argc, char** argv) {
     effect_proof(fx, false);
     instrument_proof(inst);
     effect_proof(musicFx, true);
+    old_library_proof(inst);
     abi_proof(newer, older);
     std::puts("AU events proof: component types, MIDI in and out with sample offsets, parameter events, transport, sidechain, layouts and roles, offline, ABI check: PASS");
     return 0;

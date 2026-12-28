@@ -587,7 +587,7 @@ tan(w_k / 2) = tan(pi f / fs) * tan((2k + 1) pi / (2N))      for 2k + 1 < N
 
 ## Samples
 
-`openplugin_dsp::samples` turns the bytes of a WAV, RF64, AIFF or AIFF-C file into the file's sample rate and one planar `f32` buffer per channel. It does no file access, recognises the format from the bytes, and allocates in proportion to the audio bytes present, so read and decode off the audio thread.
+`openplugin_dsp::samples` turns the bytes of a WAV, RF64, AIFF, AIFF-C, FLAC, Ogg Vorbis or Opus file into the file's sample rate and one planar `f32` buffer per channel. It does no file access, recognises the format from the bytes, and allocates in proportion to the audio bytes present, or for a packed format (FLAC, Ogg Vorbis, Opus) to the decoded audio (much larger than the file when it is mostly silence), so read and decode off the audio thread.
 
 ```rust
 use openplugin_dsp::samples::{decode, SampleError};
@@ -608,11 +608,74 @@ Supported formats:
 
 - WAV: PCM 8-bit unsigned, 16, 24 and 32-bit integer, 32 and 64-bit IEEE float, plain and `WAVE_FORMAT_EXTENSIBLE` (the whole SubFormat GUID and `cbSize` are checked; PCM valid bits from 1 to the container width, or 0, decode as the container, while nonzero float valid bits must equal the container), plus RF64 with a `ds64` chunk. Chunks may appear in any order, unknown chunks are skipped, and odd chunk sizes are padded.
 - AIFF and AIFF-C: 8-bit signed, 16, 24 and 32-bit big-endian PCM (`NONE`, `twos`), little-endian PCM (`sowt`), and 32/64-bit big-endian float (`fl32`/`FL32`, `fl64`/`FL64`). The 80-bit sample rate keeps its fraction in `f64`.
-- Every channel count from 1 is returned in order.
+- FLAC (RFC 9639), also after an ID3v2 tag: 4 to 32 bits, 1 to 8 channels, fixed and variable block size, inside and outside the streamable subset. FLAC in Ogg is not read.
+- Ogg Vorbis: everything in the Vorbis I specification that a decoder needs, with 1 to 8 channels. The number of frames is the number that was encoded: the granule positions cut the start and the end. Several streams in one file, at once or one after the other, and more than 8 channels are `UnsupportedCodec`; a wrong page checksum or a missing page is `DamagedHeader`, a file without its last page `Truncated`. Three minutes of 44.1 kHz stereo decode in about a second in a release build.
+- Opus in Ogg (RFC 6716 with RFC 8251, and RFC 7845): SILK, CELT and hybrid at every bandwidth and frame size, always at 48 kHz, with exactly the number of frames that was encoded and the header's output gain. 1 to 8 channels come in `SpeakerLayout` order ([SURROUND.md](SURROUND.md)). Samples may lie outside [-1, 1]. Other channel mapping families (ambisonics, unnamed channels) and chained files are `UnsupportedCodec`. Frames that the encoder left empty are filled in with fading noise; there is no concealment for lost packets. A plugin with this reader ships the licence text of the reference decoder, which is in `NOTICE`; `openplugin-port licenses` ([BUILD.md](BUILD.md#licences)) collects it.
+- Every channel count from 1 is returned in order; for Ogg Vorbis and Opus that is the order of `SpeakerLayout` (`L R C LFE ...`), not the one in the file.
 
-Integer samples follow the full scale of `pcm` (the half-open range [-1, 1), so `-32768` is `-1.0` for 16-bit PCM). Non-finite float samples read as `0.0`; a finite 64-bit sample beyond the `f32` range saturates to the largest finite `f32`.
+Integer samples follow the full scale of `pcm` (the half-open range [-1, 1), so `-32768` is `-1.0` for 16-bit PCM and `-2048` for 12-bit FLAC). Non-finite float samples read as `0.0`; a finite 64-bit sample beyond the `f32` range saturates to the largest finite `f32`.
 
-Errors are `SampleError`: `UnknownFormat`, `Truncated`, `UnsupportedCodec` or `DamagedHeader`. A file whose header chunk (`fmt ` or `COMM`) or sound data is cut off is refused, including a data or SSND chunk that claims more bytes than are present, a partial last frame, or AIFF sound data shorter or longer than the frame count in `COMM`; stray bytes or a cut-off chunk after the header and sound data have been read are ignored. A zero channel count, zero or non-finite rate, a block size or align that does not fit the format, more valid bits than the container, nonzero float valid bits other than the container's, and a missing header or data chunk are refused as well.
+Errors are `SampleError`: `UnknownFormat`, `Truncated`, `UnsupportedCodec` or `DamagedHeader`. A file whose header chunk (`fmt ` or `COMM`) or sound data is cut off is refused, including a data or SSND chunk that claims more bytes than are present, a partial last frame, or AIFF sound data shorter or longer than the frame count in `COMM`; stray bytes or a cut-off chunk after the header and sound data have been read are ignored. A zero channel count, zero or non-finite rate, a block size or align that does not fit the format, more valid bits than the container, nonzero float valid bits other than the container's, and a missing header or data chunk are refused as well. A FLAC file is refused as `DamagedHeader` when the checksum of any frame is wrong, a frame's rate, depth or channel count is not that of STREAMINFO, or there are more samples than it counts, and as `Truncated` when there are fewer. If STREAMINFO leaves the sample count open (0), frames must fill the file to its end, and a cut exactly between two frames cannot be seen. The MD5 of the audio is not checked. An Ogg file with a wrong checksum, a missing page or a damaged Opus packet is `DamagedHeader`.
+
+### Key-zoned sampler voice
+
+`openplugin_dsp::sampler` (feature `sampler`; via `openplugin` `dsp-sampler`, in `full`/`dsp-full`) plays `Samples` buffers across key and velocity zones on the SDK's `VoiceAllocator` (its allocation and stealing rules are unchanged). A `SampleZone` names key range, velocity range, root key, `fine_tune_cents`, linear `gain`, `start..end` frames, an optional forward `loop_points` `ls..le` inside `start..end`, and an `Arc<Samples>` (shared, never copied per voice — also works with `SharedCache<Samples>`, whose `get_or_build` returns `Arc<Samples>`). Buffers come from `samples::decode` or are made in code. `ZoneMap::new` validates and indexes them off the audio thread and returns `ZoneError` for a bad zone (`KeyRange`, `VelocityRange`, `SampleRange` for empty or out-of-bounds `start..end`, `LoopRange` for an empty loop or loop outside `start..end`, `NoSamples`, `ChannelCount` for other than 1 or 2 equal-length channels, `SampleRate`, `RootKey`, `FineTune`, `Gain`).
+
+Maps reach the running audio thread through `openplugin_core::worker`'s `Loader`/`Slot` (`Sampler::with_loader` builds both, or pass a `Slot` to `Sampler::new`). Build `ZoneMap` off the audio thread, submit `loader.submit(move || map)`, and `Sampler::process` calls `slot.poll_held()` at block start: no allocation, lock or free on the audio thread; replaced maps and buffers drop on the worker thread. For cross-instance tables `SharedCache` holds the `Arc`; `Slot` is what moves map swaps without dropping on the audio thread.
+
+```rust
+use std::sync::Arc;
+use openplugin_dsp::sampler::{SampleZone, Sampler, ZoneMap};
+use openplugin_dsp::samples::decode;
+
+// Main or worker thread: decode once, build and check the map off the audio thread.
+let bytes = std::fs::read("strings_c4.wav").unwrap();
+let sample = Arc::new(decode(&bytes).unwrap());
+let zone = SampleZone::new(sample, (36, 96), (1, 127), 60)
+    .with_range(0, 48_000)
+    .with_loop(4_000, 40_000)
+    .with_gain(0.8);
+let map = ZoneMap::new(vec![zone]).unwrap();
+
+// `sampler` lives on the audio thread; `maps` (`Loader`) on the main thread.
+let (mut sampler, mut maps) = Sampler::<32>::with_loader(48_000.0, map, 4);
+sampler.note_on(0, 60, 100); // or note_on(offset, ...) for a sample offset in the block
+let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
+sampler.process(&mut [&mut l, &mut r], 64);
+sampler.note_off(0, 60);
+let _ = maps.submit(|| ZoneMap::empty()); // a later swap, picked up by poll
+```
+
+Rules and limits:
+
+- A note or velocity outside every zone takes no `VoiceAllocator` voice and is silent. Overlapping zones that match the same `(note, velocity)` all sound on that note's voice, up to `MAX_ZONES_PER_NOTE` (4) layers in map order. Polyphony for new notes is the allocator's (`N` voices, `set_max_voices` limit). Mono (`channels.len() == 1`) files play identically on L and R; stereo keeps its two channels.
+- Pitch step is `2^((pitch - root + bend + fine_tune_cents/100)/12) * file_rate / host_rate`, clamped to `1/64..=16`. `pitch` is `Voice::pitch()` (key, glide, `Expression::Tuning`); `bend` comes from MIDI `0xE0` via `mpe::bend_unit` times the bend range (`set_pitch_bend_range`, 2 semitones default; channel-less notes follow bend channel 0). `note`, `note_off`, `midi`, `note_expression` take a block `offset` and apply at that exact sample inside `process` (offsets at or past block length apply at block end). Blocks of 1, 7, 64 and 1024 produce bit-identical output on the same event script. More than `MAX_EVENTS` (256) events before one `process` applies the oldest queued event immediately and queues the new one, so order is kept and none are dropped. `examples/sampler` is the complete instrument and its `src/lib.rs` shows `Plugin` forwarding and `pull_note_end`.
+- Interpolation is band-limited `SincKernel` weights (`Quality::Medium` default, settable with `Sampler::with_quality`) with periodic tap wrapping into the loop so the seam is exact, plus a one-time crossfade on first loop entry. At `ratio == 1.0` and an integer read position the file sample is read directly: root key, zero fine tune, zero bend and file rate == host rate give bit-identical file samples (outside the 32-sample start fade, 32-source-frame non-loop end fade, and envelope * velocity * gain). Non-looped samples free their voice at `end`; loops keep looping during ADSR release and free when release ends. Stolen or retriggered voices fade their outgoing sound over 64 samples, and the voice is kept until those tails finish fading.
+- Map swaps never retarget a sounding layer or tail to the new map: each keeps reading the map it started on (`zone_index`, root, file rate, loop) until it ends or its envelope/tail finishes, with no click and no pitch change. Notes started after the swap match and play the new map at once. `Slot::poll_held` keeps each replaced map in one of `HELD_SLOTS` (16) preallocated hold slots while any head slot still references it and `Slot::release_held` hands it back to the worker's return queue once unreferenced, so maps and `Arc<Samples>` buffers always free on the worker thread even when swaps arrive faster than notes end. If all hold slots are occupied, taking a further map waits in the bounded `ready` queue until a later `process` frees one.
+- Mono and legato (`allocator_mut().set_mode`): letting go of the top key goes back to the key that is still held and starts that key's zones from the live map. Mono starts the envelope again, legato lets it run on; with no zone for that key the voice is released. `VoiceAllocator` remembers held keys by key number only, so the older key comes back with the velocity, channel and note id of the key just let go.
+- Not included: SFZ, disk streaming, round robin, zone filter, or a zone editor.
+
+Measured pitch-up aliasing at 48 kHz host and 48 kHz source (octave up = `note = root + 12`, integer-cycle loops so expected output is a pure tone; spurious is the largest FFT peak of the residual after subtracting a least-squares sine+DC fit):
+
+| `SincKernel` preset | 9 kHz -> 18 kHz fundamental | 9 kHz worst spurious (rel.) | 10 kHz -> 20 kHz fundamental | 10 kHz worst spurious (rel.) | Folded 14 kHz source -> alias at 20 kHz | Folded 15 kHz source -> alias at 18 kHz |
+|---|---:|---:|---:|---:|---:|---:|
+| `Low` (16 taps, 60 dB) | -4.50 dBFS | -146.0 dB | -11.47 dBFS | -137.0 dB | -79.11 dBFS | -64.64 dBFS |
+| `Medium` (32 taps, 80 dB, **default**) | **-0.37 dBFS** | **-153.5 dB** | **-4.90 dBFS** | **-143.7 dB** | **-94.51 dBFS** | **-82.28 dBFS** |
+| `High` (64 taps, 100 dB) | -0.00 dBFS | -151.3 dB | -0.11 dBFS | -144.4 dB | -107.29 dBFS | -109.69 dBFS |
+| `Best` (128 taps, 120 dB) | 0.00 dBFS | -140.2 dB | 0.00 dBFS | -144.5 dB | -130.65 dBFS | -138.42 dBFS |
+
+`Medium` passband edge at 48 kHz is 16.47 kHz, so 20 kHz sits in its transition band (-4.90 dB) while staying clean (`THD+N` -141.9 dB on the loop render, -150.5 dB at 18 kHz); choose `High` for -0.11 dB at 20 kHz and about -107 dB folded rejection if you accept its CPU cost. `Low` lets -64.6 dB folded content through and droops highs more.
+
+CPU load of 32 stereo voices at 48 kHz, release build, blocks of 64 (Mac Studio, Apple M1 Max). Share of one core from per-thread CPU time (`thread_cpu_time`) divided by audio duration, smallest of 8 runs after 64 warm-up blocks (wall-time minimum was the same to 0.01 % on every row). Looping stereo zone, sustain 1.0:
+
+| Kernel preset | All 32 at root key (ratio 1.0, exact unity reads) | All ratios <= 1 (root 90, notes 36..67; fixed tap count) | Root 60, notes 48..79 (ratios ~0.5..3.0) | 32 notes x 2 overlapping stereo zones (last spread) |
+|---|---:|---:|---:|---:|
+| `Low` | 4.00 % | 8.60 % | 10.65 % | 19.42 % |
+| `Medium` (default) | **4.01 %** | **12.05 %** | **15.78 %** | **29.77 %** |
+| `High` | 4.01 % | 21.18 % | 28.42 % | 53.40 % |
+| `Best` | 4.18 % | 35.98 % | 51.21 % | 97.95 % |
+
+Reproduce with `cargo test --release -p openplugin-dsp --test sampler_bench -- --ignored --nocapture --test-threads=1`. `VoiceAllocator` itself is unchanged; `crates/openplugin-dsp/tests/sampler.rs` proves zone isolation (with a swapped-zones negative control), silent misses taking no voice, root/1-octave/44.1 kHz pitch and bit-exact unity reads, 4-second loop THD+N below -92 dB with no seam step and exact non-loop freeing, allocator-rule stealing without clicks, bit-identical block sizes, exact event offsets, and zero allocation/free in `process` across 16 live map swaps. `examples/sampler` passes `openplugin-testing`'s conformance kit in debug and release.
 
 ## Utility
 

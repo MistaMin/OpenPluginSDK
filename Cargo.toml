@@ -6,6 +6,7 @@ members = [
     "crates/openplugin-targets",
     "crates/openplugin-host",
     "crates/openplugin-standalone",
+    "crates/openplugin-device",
     "crates/openplugin-binaural",
     "crates/openplugin-testing",
     "crates/openplugin",
@@ -20,7 +21,9 @@ members = [
     "examples/cpp_bridge",
     "examples/role_tags",
     "examples/session_data",
+    "examples/foreign_state",
     "examples/expression_synth",
+    "examples/sampler",
     "examples/ara",
     "examples/porting_guides",
     "examples/pinned",
@@ -29,6 +32,8 @@ members = [
     "examples/pinned/builds/plain_a",
     "examples/pinned/builds/plain_b",
     "examples/recipes",
+    "examples/aux_outputs",
+    "examples/two_sidechains",
     "tools/docgen",
 ]
 exclude = ["crates/goodlookindri"]

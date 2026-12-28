@@ -375,6 +375,6 @@ fn a_vst3_scan_of_the_built_example_gives_a_port_with_its_class_ids() {
     let port = library_ids(&lib);
     assert_eq!(hex16(&port.processor), vst3.class_id);
     assert_eq!(Some(hex16(&port.controller)), vst3.controller_class_id);
-    let scanned: Vec<u32> = manifest.plugin.params.iter().map(|p| p.id).filter(|id| *id != openplugin_core::identity::VST3_BYPASS_PARAM_ID).collect();
+    let scanned: Vec<u32> = manifest.plugin.params.iter().filter(|p| !p.has_flag("bypass") && !p.has_flag("program_change")).map(|p| p.id).collect();
     assert_eq!(port.vst3_params, scanned);
 }

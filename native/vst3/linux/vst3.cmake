@@ -224,6 +224,17 @@ if(NOT OP_EDITOR)
     add_test(NAME vst3_roles_proof COMMAND VST3RolesProof "${OP_VST3_DIR_OpenPluginVST3Roles}")
   endif()
 
+  # Several buses (ABI 15): the shell over Drum Outs and Two Keys, and over the example.
+  if(OP_BUSES_PROOFS)
+    op_vst3_module(OpenPluginVST3Drums "Drum Outs")
+    op_link_rust(OpenPluginVST3Drums "${OP_AUX_LIB}")
+    op_vst3_module(OpenPluginVST3Keys "Two Keys")
+    op_link_rust(OpenPluginVST3Keys "${OP_KEYS_LIB}")
+    op_vst3_proof(VST3BusesProof buses_host.cpp "${OP_VST3_SDK}/public.sdk/source/vst/hosting/parameterchanges.cpp")
+    add_dependencies(VST3BusesProof OpenPluginVST3Drums OpenPluginVST3Keys OpenPluginVST3)
+    add_test(NAME vst3_buses_proof COMMAND VST3BusesProof "${OP_VST3_DIR_OpenPluginVST3Drums}" "${OP_VST3_DIR_OpenPluginVST3Keys}" "${OP_VST3_DIR_OpenPluginVST3}")
+  endif()
+
   # Session data (ABI 12): the shell over examples/session_data; the module exports its op_stub_*.
   if(OP_SESSION_PROOFS)
     op_vst3_module(OpenPluginVST3Session "Session Data")
@@ -234,6 +245,18 @@ if(NOT OP_EDITOR)
       "${OP_SDK_SOURCE}/vst/hosting/pluginterfacesupport.cpp")
     add_dependencies(VST3SessionProof OpenPluginVST3Session)
     add_test(NAME vst3_session_data_proof COMMAND VST3SessionProof "${OP_VST3_DIR_OpenPluginVST3Session}")
+  endif()
+
+  # A previous plugin's state (ABI 10): the shell over examples/foreign_state.
+  if(OP_FOREIGN_PROOFS)
+    op_vst3_module(OpenPluginVST3Foreign "Ported Echo")
+    op_link_rust(OpenPluginVST3Foreign "${OP_FOREIGN_LIB}")
+    op_vst3_proof(VST3ForeignProof foreign_host.cpp
+      "${OP_SDK_SOURCE}/common/memorystream.cpp"
+      "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"
+      "${OP_SDK_SOURCE}/vst/hosting/pluginterfacesupport.cpp")
+    add_dependencies(VST3ForeignProof OpenPluginVST3Foreign)
+    add_test(NAME vst3_foreign_state_proof COMMAND VST3ForeignProof "${OP_VST3_DIR_OpenPluginVST3Foreign}")
   endif()
 endif()
 

@@ -18,6 +18,8 @@ pub use openplugin_host::shell::{
     layout_count,
     layout_selected,
     midi_dropped,
+    midi_long_in,
+    midi_long_out,
     midi_out,
     note_ports,
     process_events,
@@ -91,6 +93,25 @@ pub use openplugin_host::shell::{
     // ABI 13: an engine prepared once, with its state and values.
     create_unprepared,
     prepare,
+    // ABI 15: 64-bit audio.
+    process_events_f64,
+    supports_f64,
+    OpProcess64,
+    // ABI 15: several further buses.
+    aux_bus_count,
+    has_bus_list,
+    process_aux,
+    write_aux_bus,
+    OpAux,
+    OpAuxBus,
+    // ABI 14: factory presets.
+    apply_preset,
+    preset_count,
+    preset_index,
+    preset_name,
+    // ABI 15: loop, timecode, host time, edit origin.
+    set_transport_extras,
+    OpTransportExtras,
     // ABI 12: the instance's session data.
     session_data_attach,
     session_data_compose,
@@ -100,6 +121,70 @@ pub use openplugin_host::shell::{
 };
 /// ABI 11: the ARA calls `export_shell!` exports as `op_ara_*`.
 pub use openplugin_host::ara;
+
+/// How many samples [`ara_resample`] makes of `frames` samples at `from` Hz
+/// for playback at `to` Hz: every `i` with `i * from / to < frames`, which is
+/// `ceil(frames * to / from)` but for rounding, or 0 when it refuses
+/// (a rate that is not finite and positive, `from / to` outside
+/// [`openplugin_dsp::resample::MIN_RATIO`]..=[`openplugin_dsp::resample::MAX_RATIO`],
+/// or more than 2^40 samples, a bound far above any source that fits in
+/// memory, below which the count is exact in an `f64`).
+pub fn ara_resampled_len(frames: u64, from: f64, to: f64) -> u64 {
+    // At most 64 times as many come out: 2^46, where one more is still another f64.
+    const MAX_FRAMES: u64 = 1 << 40;
+    let ratio = from / to;
+    if frames > MAX_FRAMES
+        || !(from.is_finite() && to.is_finite() && from > 0.0 && to > 0.0)
+        || !(openplugin_dsp::resample::MIN_RATIO..=openplugin_dsp::resample::MAX_RATIO).contains(&ratio)
+    {
+        return 0;
+    }
+    let mut len = (frames as f64 / ratio).ceil();
+    // The division may round past a whole number either way: count as the kernel does.
+    while len >= 1.0 && (len - 1.0) * ratio >= frames as f64 {
+        len -= 1.0;
+    }
+    while len * ratio < frames as f64 {
+        len += 1.0;
+    }
+    if len < u64::MAX as f64 { len as u64 } else { 0 }
+}
+
+/// What the ARA shells play of a source at another rate than the instance's
+/// (ABI 15, `op_shell_ara_resample`): one channel of `from` Hz audio at `to`
+/// Hz, by [`openplugin_dsp::SincKernel`] of [`openplugin_dsp::Quality::High`].
+/// Output sample `i` is the source at position `i * from / to`, with no delay.
+/// Writes `min(out.len(), ara_resampled_len(..))` samples and returns that
+/// count. Allocates the kernel on its first call: never the audio thread.
+pub fn ara_resample(input: &[f32], from: f64, to: f64, out: &mut [f32]) -> usize {
+    static KERNEL: std::sync::OnceLock<openplugin_dsp::SincKernel> = std::sync::OnceLock::new();
+    let len = ara_resampled_len(input.len() as u64, from, to).min(out.len() as u64) as usize;
+    if len == 0 {
+        return 0;
+    }
+    KERNEL.get_or_init(|| openplugin_dsp::SincKernel::new(openplugin_dsp::Quality::High)).resample(input, from / to, &mut out[..len])
+}
+
+/// `op_shell_ara_resample` (ABI 15): [`ara_resample`] for the ARA glue. A null
+/// `out` asks for the length. 0 for a null input, a refused rate or a panic.
+///
+/// # Safety
+/// `input` holds `frames` samples and `out`, when not null, room for `capacity`.
+pub unsafe fn ara_resample_raw(input: *const f32, frames: u64, from: f64, to: f64, out: *mut f32, capacity: u64) -> u64 {
+    if out.is_null() {
+        return ara_resampled_len(frames, from, to);
+    }
+    let (Ok(frames), Ok(capacity)) = (usize::try_from(frames), usize::try_from(capacity)) else { return 0 };
+    if input.is_null() {
+        return 0;
+    }
+    std::panic::catch_unwind(|| {
+        // SAFETY: the caller's contract.
+        let (input, out) = unsafe { (std::slice::from_raw_parts(input, frames), std::slice::from_raw_parts_mut(out, capacity)) };
+        ara_resample(input, from, to, out) as u64
+    })
+    .unwrap_or(0)
+}
 
 #[cfg(all(feature = "editor", any(target_os = "macos", windows, target_os = "linux")))]
 pub use editor::OpEditorHost;
@@ -483,11 +568,18 @@ pub mod editor {
         }
     }
 
-    /// `op_editor_set_scale` on Linux (`op_editor_x11.h`): the X11 view takes
-    /// its scale from the display (`Xft.dpi`), not from the host. Always 0.
+    /// `op_editor_set_scale` on Linux (`op_editor_x11.h`): pixels per point,
+    /// from the host. 0 when the view keeps its own scale. With no editor:
+    /// whether an editor would take it.
+    ///
+    /// # Safety
+    /// `editor` is null or from [`create`].
     #[cfg(target_os = "linux")]
-    pub fn set_scale(_editor: *mut c_void, _scale: f64) -> u32 {
-        0
+    pub unsafe fn set_scale(editor: *mut c_void, scale: f64) -> u32 {
+        u32::from(match unsafe { view(editor) } {
+            Some(v) => v.set_scale(scale as f32),
+            None => openplugin_dri::x11::host_scale(scale as f32).is_some(),
+        })
     }
 
     /// `op_editor_scale` on Linux: device pixels per point of the view. 0 for no editor.
@@ -929,6 +1021,16 @@ macro_rules! export_shell {
         }
 
         #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_midi_long_in(instance: *mut ::std::ffi::c_void, bytes: *const u8, size: u32) -> u32 {
+            unsafe { $crate::shell::midi_long_in(instance as *mut $crate::shell::ShellInstance, bytes, size) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_midi_long_out(instance: *mut ::std::ffi::c_void, index: u32, offset: *mut u32, size: *mut u32) -> *const u8 {
+            unsafe { $crate::shell::midi_long_out(instance as *mut $crate::shell::ShellInstance, index, offset, size) }
+        }
+
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn op_shell_midi_dropped(instance: *const ::std::ffi::c_void) -> u32 {
             unsafe { $crate::shell::midi_dropped(instance as *const $crate::shell::ShellInstance) }
         }
@@ -1030,6 +1132,12 @@ macro_rules! export_shell {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn op_shell_latency_now(instance: *const ::std::ffi::c_void) -> u32 {
             unsafe { $crate::shell::latency_now(instance as *const $crate::shell::ShellInstance) }
+        }
+
+        // ---- ABI 15: an ARA source at another sample rate ----
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_ara_resample(input: *const f32, frames: u64, from_rate: f64, to_rate: f64, out: *mut f32, capacity: u64) -> u64 {
+            unsafe { $crate::shell::ara_resample_raw(input, frames, from_rate, to_rate, out, capacity) }
         }
 
         // ---- ABI 11: ARA document model, instance binding and archive ----
@@ -1143,6 +1251,65 @@ macro_rules! export_shell {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn op_shell_prepare(instance: *mut ::std::ffi::c_void) -> u32 {
             unsafe { $crate::shell::prepare(instance as *mut $crate::shell::ShellInstance) }
+        }
+
+        // ABI 15: 64-bit audio.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn op_shell_supports_f64() -> u32 {
+            $crate::shell::supports_f64::<$plugin>()
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_process_events_f64(instance: *mut ::std::ffi::c_void, args: *const $crate::shell::OpProcess64) -> u32 {
+            unsafe { $crate::shell::process_events_f64(instance as *mut $crate::shell::ShellInstance, args) }
+        }
+
+        // ABI 15: several further buses.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn op_shell_has_bus_list() -> u32 {
+            $crate::shell::has_bus_list::<$plugin>()
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn op_shell_aux_bus_count(input: u32) -> u32 {
+            $crate::shell::aux_bus_count::<$plugin>(input)
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_aux_bus(input: u32, index: u32, out: *mut $crate::shell::OpAuxBus) -> u32 {
+            unsafe { $crate::shell::write_aux_bus::<$plugin>(input, index, out) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_process_aux(instance: *mut ::std::ffi::c_void, args: *const $crate::shell::OpProcess, aux: *const $crate::shell::OpAux) -> u32 {
+            unsafe { $crate::shell::process_aux(instance as *mut $crate::shell::ShellInstance, args, aux) }
+        }
+
+        // ABI 14: factory presets.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn op_shell_preset_count() -> u32 {
+            $crate::shell::preset_count::<$plugin>()
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_preset_name(index: u32, buf: *mut ::std::ffi::c_char, cap: usize) -> usize {
+            unsafe { $crate::shell::preset_name::<$plugin>(index, buf as *mut u8, cap) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_apply_preset(instance: *mut ::std::ffi::c_void, index: u32) -> u32 {
+            unsafe { $crate::shell::apply_preset(instance as *mut $crate::shell::ShellInstance, index) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_preset_index(instance: *const ::std::ffi::c_void) -> i32 {
+            unsafe { $crate::shell::preset_index(instance as *const $crate::shell::ShellInstance) }
+        }
+
+        // ABI 15: loop, timecode, host time, edit origin.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_set_transport_extras(instance: *mut ::std::ffi::c_void, extras: *const $crate::shell::OpTransportExtras) -> u32 {
+            unsafe { $crate::shell::set_transport_extras(instance as *mut $crate::shell::ShellInstance, extras) }
         }
 
         #[unsafe(no_mangle)]

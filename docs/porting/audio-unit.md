@@ -8,7 +8,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 
 - The plugin becomes one `struct` that implements `Plugin`. The SDK's Audio Unit shell (`native/au`, [SHELL.md](../SHELL.md)) is the component a host loads. It is a version 2 unit built on the AudioUnitSDK base classes; there is no version 3 app extension.
 - The same code also exports CLAP, LV2, VST3 and AAX, and runs on Windows and Linux in the formats those systems have.
-- Scopes and elements go away. Parameters are global, a plugin has one main input, one main output and at most one sidechain, and audio is processed in place.
+- Scopes and elements go away. Parameters are global, a plugin has one main input, one main output and at most one sidechain (more with `Plugin::bus_list`), and audio is processed in place.
 - Times are in samples, not seconds: latency and tail are sample counts.
 - The Audio Unit is the shell format where the old identity carries over today: the type follows from the plugin's kind, and the subtype and manufacturer codes are build options. Keep them, and keep the parameters in the old order.
 
@@ -58,7 +58,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | The base class's `SaveState` and `RestoreState`: the `kAudioUnitProperty_ClassInfo` dictionary with the parameter values under `data` | The default `fullState` | Nothing to write | When parameters are the whole state, return `true` from `state_is_parameters_only`. The shell keeps every key the base class writes |
 | `SaveState`, `RestoreState` overridden to add keys | `fullState` overridden | `save_state() -> Option<Vec<u8>>`, `load_state(&[u8]) -> bool` | The shell stores the bytes under one more key, `OpenPluginState`. Put the parameter values in the bytes too: the CLAP entry stores this chunk alone when there is one. Change nothing when you return `false` |
 | A dictionary saved by the old unit | The same | The base class's restore | A dictionary without the shell's key is restored by the base class, which reads the parameters from `data`. See below |
-| `GetPresets`, `NewFactoryPresetSet`, `kAudioUnitProperty_FactoryPresets` | `factoryPresets`, `currentPreset` | `preset_count`, `preset_name`, `preset_values` | Not published to the host yet; see the list at the end |
+| `GetPresets`, `NewFactoryPresetSet`, `kAudioUnitProperty_FactoryPresets` | `factoryPresets`, `currentPreset` | `preset_count`, `preset_name`, `preset_values` | `GetPresets` and `NewFactoryPresetSet` are implemented on the shell; `kAudioUnitProperty_FactoryPresets` is offered when presets exist (base class handles both when none). `NewCustomPresetSet` is the base class's: a negative number with a name stores a named user preset for `PresentPreset` and `ClassInfo` without moving parameters; parameter values restore from `ClassInfo` as before |
 | An old dictionary read outside the Audio Unit | | `openplugin::core::foreign_state::plist` | Reads XML and binary property lists. See [Foreign state import](../PORTING.md#foreign-state-import) |
 
 ### Editor
@@ -81,7 +81,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | Input element 1 used as a sidechain | A second input bus in `inputBusses` | `IoConfig { sidechain: Some(layout), .. }` and `process_buses(io, sidechain, frames)` | One optional sidechain |
 | `kAudioUnitProperty_SupportedChannelLayoutTags`, `AudioChannelLayout` | `supportedChannelLayoutTags` on the bus | `SpeakerLayout::Surround51` and the others | The plugin always sees the SDK's channel order; the shell reorders by role. Find a channel with `SpeakerLayout::index_of`. See [SURROUND.md](../SURROUND.md) |
 | `kAudioUnitProperty_InPlaceProcessing` | `canProcessInPlace` | Always in place | |
-| More than one output element | More than one output bus | Not available | See the list at the end |
+| More than one output element | More than one output bus | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | One element per further bus after the main one, named after the bus, at the listed width only |
 
 ### MIDI
 
@@ -90,7 +90,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | The component type `aumu` or `aumf`; `MusicDeviceBase`, `AUMIDIEffectBase` | The same types | `PluginInfo::is_instrument`, `note_ports()` | The shell picks the type from the plugin's kind; `-DOP_AU_TYPE=aumf` makes an effect a music effect |
 | `HandleNoteOn`, `HandleNoteOff`, `HandleMIDIEvent` with an offset frame | `AURenderEventMIDI` in the render event list | `note_on(offset, note, velocity)`, `note_off(offset, note)`, `midi(offset, [u8; 3])` | The shell cuts the block at each event. A note-on with velocity 0 arrives as a note-off |
 | `kAudioUnitProperty_MIDIOutputCallback` | `MIDIOutputEventBlock` | `pull_midi() -> Option<(u32, [u8; 3])>` | Drained after each piece of the block |
-| `HandleSysEx` | SysEx in the event list | Not available | See the list at the end |
+| `HandleSysEx` | SysEx in the event list | `midi_long(offset, &[u8])` in, `pull_midi_long()` out | A whole SysEx, `F0` to `F7`, of at most 8192 bytes; a longer one is dropped whole, and `MusicDeviceSysEx` has no offset, so it arrives at sample 0 of the next render ([FORMATS.md](../FORMATS.md#long-midi)) |
 
 ### Threading
 
@@ -334,9 +334,8 @@ That holds for a unit whose state was only its parameters. If the old unit added
 - **A version 3 app extension.** The shell is a version 2 component. An iOS or sandboxed extension target is not built.
 - **Parameters outside the global scope.** Parameter ids that are not `0..n` in table order are kept with `ParamInfo::with_au_id` (see [Identity pinning](../PORTING.md#identity-pinning)).
 - **Custom keys in the class info dictionary.** The old unit's own keys do not reach `load_state` through the Audio Unit shell. Same task.
-- **Factory presets in the host.** `preset_count`, `preset_name` and `preset_values` reach a Rust host through `openplugin-host`; the shell does not publish `kAudioUnitProperty_FactoryPresets`.
 - **True parameter ramps.** A ramped event arrives as steps 16 frames apart.
 - **Custom value text.** A parameter prints and parses by its `Unit` and its choice names.
-- **More than one output element, or more than one sidechain.**
-- **SysEx and MIDI 2 event lists.** MIDI reaches the plugin as messages of up to three bytes.
+- **More than one sidechain, an aux input, or a further output wider than stereo in AAX.** AAX has none of these, so the shell refuses such a list. It carries mono and stereo further outputs and one sidechain, as mono.
+- **MIDI 2 event lists.** MIDI reaches the plugin as MIDI 1.0: messages of up to three bytes, and SysEx through `midi_long`.
 - **Custom properties.** A host or a view cannot read a property the plugin defines; the editor shares state through `Plugin::editor_state`.

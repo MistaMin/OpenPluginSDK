@@ -71,10 +71,10 @@ fn same_param(got: &Inferred, want: &ParamInfo) {
     assert_eq!(flag_bits(&got.flags), want.flags.bits(), "{ctx}");
 }
 
-/// The manifest's parameters, turned into SDK terms, are the example's table. VST3 adds a host bypass parameter of its own.
+/// The manifest's parameters, turned into SDK terms, are the example's table. VST3 adds a host bypass and a program parameter of its own.
 fn assert_reproduces_table(m: &Manifest) {
     let mut plugin = m.plugin.clone();
-    plugin.params.retain(|p| !p.has_flag("bypass"));
+    plugin.params.retain(|p| !p.has_flag("bypass") && !p.has_flag("program_change"));
     let inferred = snippet::infer(&plugin);
     assert_eq!(inferred.len(), INFO.params.len(), "parameter count");
     for (got, want) in inferred.iter().zip(INFO.params) {
@@ -206,8 +206,17 @@ fn vst3_scan_reproduces_the_example() {
     assert_eq!(v.class_id, "34D4F20CA96548A2CCF8B6568B816BBE");
     assert_eq!(v.controller_class_id.as_deref(), Some("4F46AB32F25718AE0303BABE150A0BDF"));
     assert!(!v.single_component);
-    // The host bypass parameter is reported and flagged.
+    // The shell's own bypass and program-change parameters are reported after the plugin's two, with their own ids and flags.
+    assert_eq!(m.plugin.params.len(), 4);
+    let ids: Vec<u32> = m.plugin.params.iter().map(|p| p.id).collect();
+    assert_eq!(ids, [0, 1, openplugin_core::identity::VST3_BYPASS_PARAM_ID, 0x5052_474D]);
     assert!(m.plugin.params.iter().any(|p| p.has_flag("bypass")));
+    let program = &m.plugin.params[3];
+    assert_eq!(program.name, "Program");
+    assert_eq!((program.min, program.max, program.default, program.step_count), (0.0, 1.0, 0.0, 1));
+    assert_eq!(program.flags, ["automatable", "list", "program_change", "stepped"]);
+    assert_eq!(program.step_texts, ["Push", "Quiet"]);
+    assert_eq!(program.group, None);
 }
 
 #[test]

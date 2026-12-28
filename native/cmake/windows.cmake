@@ -93,6 +93,24 @@ else()
   message(STATUS "Role proofs not built: no example_role_tags.lib (cargo build --release --lib -p example-role-tags)")
 endif()
 
+# Drum Outs and Two Keys (examples/aux_outputs, examples/two_sidechains) for the buses proof
+# (ABI 15), found next to OP_RUST_LIB.
+set(OP_AUX_LIB "" CACHE FILEPATH "Rust static library of examples/aux_outputs, for the buses proof")
+set(OP_KEYS_LIB "" CACHE FILEPATH "Rust static library of examples/two_sidechains, for the buses proof")
+get_filename_component(OP_RUST_LIB_DIR "${OP_RUST_LIB}" DIRECTORY)
+if(NOT OP_AUX_LIB AND EXISTS "${OP_RUST_LIB_DIR}/example_aux_outputs.lib")
+  set(OP_AUX_LIB "${OP_RUST_LIB_DIR}/example_aux_outputs.lib")
+endif()
+if(NOT OP_KEYS_LIB AND EXISTS "${OP_RUST_LIB_DIR}/example_two_sidechains.lib")
+  set(OP_KEYS_LIB "${OP_RUST_LIB_DIR}/example_two_sidechains.lib")
+endif()
+if(OP_AUX_LIB AND EXISTS "${OP_AUX_LIB}" AND OP_KEYS_LIB AND EXISTS "${OP_KEYS_LIB}")
+  set(OP_BUSES_PROOFS ON)
+else()
+  set(OP_BUSES_PROOFS OFF)
+  message(STATUS "Buses proof not built: no example_aux_outputs.lib and example_two_sidechains.lib (cargo build --release --lib -p example-aux-outputs -p example-two-sidechains)")
+endif()
+
 # Expression Synth (examples/expression_synth) for the per-note expression proof,
 # found next to OP_RUST_LIB.
 set(OP_EXPRESSION_LIB "" CACHE FILEPATH "Rust static library of examples/expression_synth, for the expression proof")

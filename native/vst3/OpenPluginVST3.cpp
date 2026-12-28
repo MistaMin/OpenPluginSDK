@@ -49,17 +49,28 @@
 
 #include "../ara/ara_glue.h"
 
+#include <type_traits>
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
 namespace openplugin_vst {
-// The library must be at least the ABI this shell was written for (see
-// docs/SHELL.md, Versioning): a newer library only adds. Checked before any
-// ABI 2 symbol is called, so the shell never runs on an older library.
+// The oldest library ABI this shell can run: it calls ABI 13 entry points
+// (op_shell_create_unprepared, op_shell_prepare) unconditionally. ABI 14's preset
+// entry points are only called when op_shell_abi_version() >= 14, so a library of
+// ABI 13 still runs in a shell built for header ABI 14 (with no preset list), and
+// any newer library runs as well (docs/SHELL.md, Versioning). The same holds for
+// ABI 15's op_shell_set_transport_extras: an older library gets no loop, timecode,
+// host time or edit origin.
+// The long MIDI calls are ABI 15 too: an older library gets no SysEx.
+constexpr uint32_t kShellMinAbi = 13;
+constexpr uint32_t kExtrasMinAbi = 15;
+// The further buses of a plugin with a bus list (ABI 15) are asked for from this ABI on; an
+// older library has none and runs as before.
+constexpr uint32_t kBusListMinAbi = 15;
 bool load_info(OpShellInfo& info) {
     std::memset(&info, 0, sizeof(info));
-    if (op_shell_abi_version() < OP_SHELL_ABI) return false;
-    return op_shell_info(&info) && info.abi >= OP_SHELL_ABI && info.param_count > 0;
+    if (op_shell_abi_version() < kShellMinAbi) return false;
+    return op_shell_info(&info) && info.abi >= kShellMinAbi && info.param_count > 0;
 }
 
 // ---- Channel order at the edge ---------------------------------------------
@@ -151,6 +162,13 @@ void channel_map(const OpBus& bus, SpeakerArrangement arrangement, uint8_t* map)
     }
 }
 
+// One further bus of the plugin's bus list (ABI 15) as a VST3 aux bus.
+struct AuxBus {
+    OpAuxBus info{};
+    SpeakerArrangement arrangement = 0;
+    uint8_t map[OP_MAX_CHANNELS] = {};
+};
+
 // One layout of the plugin as VST3 arrangements.
 struct LayoutEntry {
     OpLayout layout{};
@@ -235,6 +253,27 @@ private:
     std::vector<std::pair<ParamID, uint32_t>> sorted_;
     bool identity_ = true;
 };
+
+// ---- Factory presets (ABI 14) -> IUnitInfo program lists ---------------------
+// One program list on the root unit when op_shell_preset_count() > 0, and one
+// program-change parameter appended after every existing parameter (plugin
+// parameters, bypass and MIDI controller parameters never move or renumber).
+constexpr uint32_t kPresetsMinAbi = 14;
+constexpr ParamID kProgramParamBase = 0x5052474D;  // 'PRGM', clear of kBypassId and kMidiParamBase
+
+ParamID program_param_id(const ParamIds& ids) {
+    for (ParamID id = kProgramParamBase; id <= 0x7FFFFFFFu; ++id) {
+        const bool midi = id >= kMidiParamBase && id - kMidiParamBase < kMidiParamCount;
+        if (id != kBypassId && !midi && ids.index(id) < 0) return id;
+    }
+    return kProgramParamBase;
+}
+
+int32 program_index_of(ParamValue normalized, uint32_t count) {
+    if (!std::isfinite(normalized) || count == 0 || normalized < 0.0 || normalized > 1.0) return -1;
+    if (count <= 1) return 0;
+    return static_cast<int32>(std::lround(normalized * static_cast<double>(count - 1)));
+}
 
 // ---- The head of the component state -------------------------------------------
 // Version 1 (a plugin without pinned parameter IDs writes it, as always):
@@ -461,6 +500,113 @@ static std::string strip_unit(const std::string& text, const char* unit) {
     return rest.empty() ? text : rest;
 }
 
+// Preset names and the normalized value each parameter takes for each preset.
+// A preset whose value count the library refuses (apply_preset answers 0) has
+// valid[p] == 0 and can never be selected. Never called from the audio thread.
+struct ShellPresetData {
+    uint32_t count = 0;
+    std::vector<std::string> names;
+    std::vector<uint8_t> valid;
+    std::vector<double> norms;  // count * paramCount, row-major per preset
+};
+
+ShellPresetData build_shell_presets(uint32_t paramCount) {
+    ShellPresetData out;
+    if (paramCount == 0) return out;
+    const uint32_t count = op_shell_preset_count();
+    if (count == 0) return out;
+    out.count = count;
+    out.names.resize(count);
+    out.valid.assign(count, 0);
+    out.norms.assign(static_cast<size_t>(count) * paramCount, 0.0);
+    for (uint32_t p = 0; p < count; ++p) {
+        std::string name = op_shell_calls::text([p](char* buf, size_t cap) { return op_shell_preset_name(p, buf, cap); });
+        if (name.empty()) name = "Preset " + std::to_string(p + 1);
+        out.names[p] = std::move(name);
+    }
+    void* scratch = nullptr;
+    for (double rate : {48000.0, 44100.0, 96000.0, 1000.0}) {
+        scratch = op_shell_create(rate, 512, 2);
+        if (scratch) break;
+    }
+    if (!scratch) return out;
+    for (uint32_t p = 0; p < count; ++p) {
+        if (!op_shell_apply_preset(scratch, p)) continue;
+        out.valid[p] = 1;
+        for (uint32_t i = 0; i < paramCount; ++i) {
+            out.norms[static_cast<size_t>(p) * paramCount + i] = std::clamp<double>(op_shell_get_normalized(scratch, i), 0.0, 1.0);
+        }
+    }
+    op_shell_destroy(scratch);
+    return out;
+}
+
+// Built once per loaded library from one scratch engine and shared by every
+// processor and controller. The ABI 14 gate stays outside the static: an older
+// library (or one reporting ABI < 14) must get an empty table and no preset calls.
+const ShellPresetData& load_shell_presets(uint32_t paramCount) {
+    static const ShellPresetData empty{};
+    if (op_shell_abi_version() < kPresetsMinAbi || paramCount == 0) return empty;
+    static const ShellPresetData table = build_shell_presets(paramCount);
+    return table;
+}
+
+const ShellPresetData& presets_for_library() {
+    OpShellInfo info{};
+    if (!load_info(info)) return load_shell_presets(0);
+    return load_shell_presets(info.param_count);
+}
+
+// The program-change parameter: a string list of the factory preset names, one
+// step per program, in the root unit, flagged kIsProgramChange. Independent of
+// op_shell_to_plain (it is not a plugin parameter). Never throws on bad input.
+class ProgramParameter final : public Parameter {
+public:
+    ProgramParameter(ParamID tag, const ShellPresetData& presets)
+        : Parameter(STR16("Program"), tag, nullptr, 0.0, presets.count > 0 ? static_cast<int32>(presets.count - 1) : 0,
+                    ParameterInfo::kCanAutomate | ParameterInfo::kIsList | ParameterInfo::kIsProgramChange, kRootUnitId),
+          count_(presets.count), presets_(presets) {
+        std::memset(info.units, 0, sizeof(info.units));
+        std::memset(info.shortTitle, 0, sizeof(info.shortTitle));
+        info.unitId = kRootUnitId;
+    }
+    ParamValue indexToNormalized(int32 index) const {
+        if (count_ <= 1 || index <= 0) return 0.0;
+        return static_cast<double>(index) / static_cast<double>(count_ - 1);
+    }
+    ParamValue toPlain(ParamValue normalized) const SMTG_OVERRIDE {
+        const int32 index = program_index_of(normalized, count_);
+        return index < 0 ? 0.0 : static_cast<ParamValue>(index);
+    }
+    ParamValue toNormalized(ParamValue plain) const SMTG_OVERRIDE {
+        if (!std::isfinite(plain) || count_ <= 1) return 0.0;
+        return indexToNormalized(static_cast<int32>(std::lround(std::clamp(plain, 0.0, static_cast<double>(count_ - 1)))));
+    }
+    void toString(ParamValue normalized, String128 string) const SMTG_OVERRIDE {
+        if (!string) return;
+        if (count_ == 0 || presets_.names.empty()) { string[0] = 0; return; }
+        const int32 found = program_index_of(normalized, count_);
+        const uint32_t index = static_cast<uint32_t>(found < 0 ? 0 : found);
+        const std::string& name = presets_.names[std::min<size_t>(index, presets_.names.size() - 1)];
+        utf8_to_utf16(name.data(), name.size(), string, 128);
+    }
+    bool fromString(const TChar* string, ParamValue& normalized) const SMTG_OVERRIDE {
+        if (!string || count_ == 0) return false;
+        const std::string text = utf16_to_utf8(string);
+        for (uint32_t i = 0; i < count_; ++i) {
+            if (presets_.names[i] == text) {
+                normalized = indexToNormalized(static_cast<int32>(i));
+                return true;
+            }
+        }
+        return false;
+    }
+    OBJ_METHODS(ProgramParameter, Parameter)
+private:
+    uint32_t count_;
+    const ShellPresetData& presets_;
+};
+
 class ShellParameter final : public Parameter {
 public:
     // `tag` is the ID the host stores, `index` the parameter's place in the ABI.
@@ -533,8 +679,10 @@ constexpr double kBypassFadeSeconds = 0.010;
 // parameter table it reads (ABI 9). Attribute "engine" (int, the pointer).
 constexpr const char* kEngineMessage = "openplugin.engine";
 // Processor to controller (ABI 6): the plugin's latency or parameter info
-// changed. Attribute "flags" (int, OP_CHANGE_*). Sent from the processor's
-// main-thread timer; the controller answers with restartComponent.
+// changed. Attribute "flags" (int, OP_CHANGE_*), and optionally "preset" (int,
+// preset index chosen through a processor parameter queue, or -1 for none).
+// Sent from the processor's main-thread timer; the controller answers with
+// restartComponent.
 constexpr const char* kChangesMessage = "openplugin.changes";
 // A flag of kChangesMessage beside the library's OP_CHANGE_* ones: the plugin set new session data,
 // so the instance's state changed (the controller tells the host: IComponentHandler2::setDirty).
@@ -563,8 +711,12 @@ constexpr const char* kForeignMessage = "openplugin.foreign";
 // Attribute "values" (binary): count + 1 little-endian doubles, normalized, the last the bypass.
 constexpr const char* kValuesMessage = "openplugin.values";
 // The controller's own state: int32 magic, int32 version 1, int32 count, count doubles, the bypass double.
+// When factory presets exist and the current program is above 0, one optional record follows:
+// int32 kControllerProgramTag, int32 kControllerProgramVersion, int32 program index. Component state never changes.
 constexpr int32 kControllerMagic = 0x5343504F;  // bytes 'O','P','C','S'
 constexpr int32 kControllerVersion = 1;
+constexpr int32 kControllerProgramTag = 0x4F505250;  // 'OPRP'
+constexpr int32 kControllerProgramVersion = 1;
 // The most a foreign state may be. A larger stream is not offered to the plugin.
 constexpr uint32_t kMaxForeignState = 16u << 20;
 
@@ -664,12 +816,13 @@ public:
             if (refs_.compare_exchange_weak(n, n + 1, std::memory_order_acq_rel, std::memory_order_relaxed)) return true;
         return false;
     }
-    Processor() {
+    Processor() : presets_(presets_for_library()) {
         OpShellInfo info{};
         if (!load_info(info)) return;
         setControllerClass(fuid_from(info.controller_cid));
         count_ = info.param_count;
         ids_.load(count_);
+        programParamId_ = program_param_id(ids_);
         values_ = std::make_unique<std::atomic<double>[]>(count_);
         defaults_.assign(count_, 0.0);
         for (uint32_t i = 0; i < count_; ++i) {
@@ -678,9 +831,12 @@ public:
             values_[i].store(defaults_[i]);
         }
         loadLayouts();
+        loadAux();
         const uint32_t ports = op_shell_note_ports();
         noteIn_ = (ports & OP_NOTE_PORT_INPUT) != 0;
         noteOut_ = (ports & OP_NOTE_PORT_OUTPUT) != 0;
+        // Long MIDI (ABI 15) only with a library that has it; an older one gets no SysEx.
+        longMidi_ = op_shell_abi_version() >= 15;
         expressions_.load();
     }
     ~Processor() override {
@@ -696,16 +852,23 @@ public:
     static FUnknown* create(void*) { return static_cast<IAudioProcessor*>(new Processor); }
 
     tresult PLUGIN_API initialize(FUnknown* context) SMTG_OVERRIDE {
-        if (count_ == 0) return kResultFalse;
+        if (count_ == 0 || listRefused_) return kResultFalse;
         main_ = std::this_thread::get_id();
         tresult result = AudioEffect::initialize(context);
         if (result != kResultOk) return result;
+        // Everything buildTransport reads: a host may leave out what is not asked for.
+        processContextRequirements.needTransportState().needTempo().needTimeSignature().needProjectTimeMusic().needBarPositionMusic().needCycleMusic().needFrameRate().needSystemTime();
         // Buses follow the plugin's layouts: a main input and output when any
         // layout has one, an aux input for the sidechain (inactive until the
         // host activates it, the VST3 convention), an event bus per note port.
         if (hasIn_) addAudioInput(STR16("Input"), firstArrangement(&LayoutEntry::input));
         if (hasSide_) addAudioInput(STR16("Sidechain"), firstArrangement(&LayoutEntry::sidechain), kAux, 0);
         if (hasOut_) addAudioOutput(STR16("Output"), firstArrangement(&LayoutEntry::output));
+        // The further buses of a bus list, after the main ones: aux buses, inactive until
+        // the host activates them, as the single sidechain is.
+        String128 auxName{};
+        for (const AuxBus& bus : auxIn_) addAudioInput(nameOf(bus, auxName), bus.arrangement, kAux, 0);
+        for (const AuxBus& bus : auxOut_) addAudioOutput(nameOf(bus, auxName), bus.arrangement, kAux, 0);
         if (noteIn_) addEventInput(STR16("MIDI In"), 16);
         if (noteOut_) addEventOutput(STR16("MIDI Out"), 16);
         select(0);
@@ -733,6 +896,25 @@ public:
         const int32 fullIn = mainIn + (hasSide_ ? 1 : 0);
         const int32 fullOut = hasOut_ ? 1 : 0;
         if (inputCount < 0 || outputCount < 0 || (inputCount && !inputs) || (outputCount && !outputs)) return kInvalidArgument;
+        if (hasList_) {
+            // The listed buses and no others: the host names the main buses alone, or every
+            // bus of a side, and each further bus keeps the arrangement the plugin listed.
+            const int32 listIn = mainIn + static_cast<int32>(auxIn_.size());
+            const int32 listOut = fullOut + static_cast<int32>(auxOut_.size());
+            if ((inputCount != listIn && inputCount != mainIn) || (outputCount != listOut && outputCount != fullOut)) return kResultFalse;
+            for (int32 i = mainIn; i < inputCount; ++i)
+                if (inputs[i] != auxIn_[static_cast<size_t>(i - mainIn)].arrangement) return kResultFalse;
+            for (int32 i = fullOut; i < outputCount; ++i)
+                if (outputs[i] != auxOut_[static_cast<size_t>(i - fullOut)].arrangement) return kResultFalse;
+            const SpeakerArrangement wantIn = hasIn_ ? inputs[0] : SpeakerArr::kEmpty;
+            const SpeakerArrangement wantOut = hasOut_ ? outputs[0] : SpeakerArr::kEmpty;
+            for (size_t i = 0; i < layouts_.size(); ++i) {
+                if (layouts_[i].input != wantIn || layouts_[i].output != wantOut) continue;
+                select(i);
+                return AudioEffect::setBusArrangements(inputs, inputCount, outputs, outputCount);
+            }
+            return kResultFalse;
+        }
         if ((inputCount != fullIn && inputCount != mainIn) || outputCount != fullOut) return kResultFalse;
         SpeakerArrangement in = SpeakerArr::kEmpty, out = SpeakerArr::kEmpty, side = SpeakerArr::kEmpty;
         if (hasIn_) in = inputs[0];
@@ -759,11 +941,20 @@ public:
         }
         return kResultFalse;
     }
-    tresult PLUGIN_API canProcessSampleSize(int32 size) SMTG_OVERRIDE { return size == kSample32 ? kResultTrue : kResultFalse; }
+    // 64-bit samples only for a plugin that processes them itself (ABI 15, Plugin::supports_f64).
+    // Not in an ARA build: the ARA renderer reads float.
+    static bool wideOk() {
+#if OP_HAS_ARA
+        return false;
+#else
+        return op_shell_abi_version() >= 15 && op_shell_supports_f64() != 0;
+#endif
+    }
+    tresult PLUGIN_API canProcessSampleSize(int32 size) SMTG_OVERRIDE { return size == kSample32 || (size == kSample64 && wideOk()) ? kResultTrue : kResultFalse; }
     tresult PLUGIN_API setupProcessing(ProcessSetup& setup) SMTG_OVERRIDE {
         if (reentered()) return kResultFalse;
         std::lock_guard<std::recursive_mutex> life(life_);
-        if (setup.symbolicSampleSize != kSample32 || setup.maxSamplesPerBlock < 1 || setup.maxSamplesPerBlock > 65536) return kInvalidArgument;
+        if (canProcessSampleSize(setup.symbolicSampleSize) != kResultTrue || setup.maxSamplesPerBlock < 1 || setup.maxSamplesPerBlock > 65536) return kInvalidArgument;
         if (!std::isfinite(setup.sampleRate) || setup.sampleRate < 8000.0 || setup.sampleRate > 768000.0) return kInvalidArgument;
         return AudioEffect::setupProcessing(setup);
     }
@@ -882,6 +1073,11 @@ public:
             for (double v : loaded) if (!std::isfinite(v) || v < 0.0 || v > 1.0) return kInvalidArgument;
             for (uint32_t i = 0; i + 1 < n; ++i) values_[i].store(loaded[i]);
             bypass_.store(loaded[n - 1] >= 0.5);
+            int64 program = 0;
+            if (attributes->getInt("program", program) == kResultOk) {
+                const bool validProgram = presets_.count > 0 && program >= 0 && program < static_cast<int64>(presets_.count);
+                currentProgram_.store(validProgram ? static_cast<int32>(program) : (presets_.count > 0 ? 0 : -1), std::memory_order_relaxed);
+            }
             generation_.fetch_add(1, std::memory_order_release);
             if (engine_) pushValues(engine_);
             return kResultOk;
@@ -897,6 +1093,7 @@ public:
             std::vector<double> loaded(defaults_);
             if (!loadForeign(static_cast<uint32_t>(kind), bytes, &loaded)) return kResultFalse;
             for (uint32_t i = 0; i < count_; ++i) values_[i].store(loaded[i]);
+            setProgramZeroCurrent();
             generation_.fetch_add(1, std::memory_order_release);
             if (engine_) pushValues(engine_);
             return kResultOk;
@@ -922,6 +1119,16 @@ public:
             if (!attributes || attributes->getInt("id", id) != kResultOk || attributes->getFloat("value", value) != kResultOk || !std::isfinite(value))
                 return kInvalidArgument;
             if (!idle()) return kResultOk;
+            if (presets_.count > 0 && static_cast<ParamID>(id) == programParamId_) {
+                const int32 program = program_index_of(value, presets_.count);
+                if (program < 0 || program >= static_cast<int32>(presets_.count) || !presets_.valid[static_cast<size_t>(program)]) return kResultOk;
+                if (program == currentProgram_.load(std::memory_order_relaxed)) return kResultOk;
+                const double* row = presets_.norms.data() + static_cast<size_t>(program) * count_;
+                for (uint32_t i = 0; i < count_; ++i) values_[i].store(row[i]);
+                currentProgram_.store(program, std::memory_order_relaxed);
+                generation_.fetch_add(1, std::memory_order_release);
+                return kResultOk;
+            }
             value = std::clamp(value, 0.0, 1.0);
             if (static_cast<ParamID>(id) == kBypassId) {
                 bypass_.store(value >= 0.5);
@@ -995,6 +1202,7 @@ public:
             std::vector<double> loaded(defaults_);
             if (read_all(stream, raw) && loadForeign(OP_FOREIGN_VST3_COMPONENT, raw, &loaded)) {
                 for (uint32_t i = 0; i < count_; ++i) values_[i].store(loaded[i]);
+                setProgramZeroCurrent();
                 generation_.fetch_add(1, std::memory_order_release);
                 if (engine_) pushValues(engine_);
                 return kResultOk;
@@ -1025,6 +1233,7 @@ public:
         }
         for (uint32_t i = 0; i < count_; ++i) values_[i].store(loaded[i]);
         bypass_.store(bypass != 0);
+        setProgramZeroCurrent();
         generation_.fetch_add(1, std::memory_order_release);
         if (hasTrailer && engine_) pushValues(engine_);
         return kResultOk;
@@ -1100,6 +1309,18 @@ public:
             int32 offset = 0;
             ParamValue value = 0.0;
             if (points <= 0 || queue->getPoint(points - 1, offset, value) != kResultOk || !std::isfinite(value)) continue;
+            if (presets_.count > 0 && queue->getParameterId() == programParamId_) {
+                const int32 program = program_index_of(value, presets_.count);
+                if (program < 0 || program >= static_cast<int32>(presets_.count) || !presets_.valid[static_cast<size_t>(program)]) continue;
+                if (program == currentProgram_.load(std::memory_order_relaxed)) continue;
+                const double* row = presets_.norms.data() + static_cast<size_t>(program) * count_;
+                for (uint32_t i = 0; i < count_; ++i) values_[i].store(row[i]);
+                currentProgram_.store(program, std::memory_order_relaxed);
+                lastProgram_.store(program, std::memory_order_relaxed);
+                presetSeq_.fetch_add(1, std::memory_order_release);
+                kept = true;
+                continue;
+            }
             value = std::clamp(value, 0.0, 1.0);
             if (queue->getParameterId() == kBypassId) {
                 bypass_.store(value >= 0.5);
@@ -1118,10 +1339,12 @@ public:
         const int32 numSamples = std::max<int32>(data.numSamples, 0);
         collect(data, numSamples);
         if (data.numSamples == 0) {
-            applyHeld(0, engine);
+            applyHeld(0, 0, engine);
+            noteProgramSeen();
             return kResultOk;
         }
-        if (data.symbolicSampleSize != kSample32 || data.numSamples < 0) return kResultFalse;
+        // The width of the activation (prepareBypass): a block of the other width is refused.
+        if (data.symbolicSampleSize != (wide_ ? kSample64 : kSample32) || data.numSamples < 0) return kResultFalse;
         // Start from the values held at the end of the previous block, then
         // record the values this block's points leave behind. The engine already
         // holds a value unless the main thread wrote the values or the engine
@@ -1150,12 +1373,13 @@ public:
         AudioBusBuffers* hostSide = nullptr;
         if (inCh_ > 0 && data.numInputs >= 1 && data.inputs && data.inputs[0].numChannels > 0) {
             hostIn = &data.inputs[0];
-            if (hostIn->numChannels < static_cast<int32>(inCh_) || !hostIn->channelBuffers32) return kResultFalse;
+            if (hostIn->numChannels < static_cast<int32>(inCh_) || !hostIn->channelBuffers32) return refuseBlock(data);
         }
         if (outCh_ > 0) {
             if (data.numOutputs < 1 || !data.outputs) return kResultFalse;
             hostOut = &data.outputs[0];
-            if (hostOut->numChannels < static_cast<int32>(outCh_) || !hostOut->channelBuffers32) return kResultFalse;
+            // Also a main output the host switched off (0 channels) while further outputs are on.
+            if (hostOut->numChannels < static_cast<int32>(outCh_) || !hostOut->channelBuffers32) return refuseBlock(data);
         }
         const int32 sideBus = hasIn_ ? 1 : 0;
         if (sideCh_ > 0 && hasSide_ && data.numInputs > sideBus && data.inputs && data.inputs[sideBus].numChannels >= static_cast<int32>(sideCh_) &&
@@ -1190,11 +1414,30 @@ public:
             op_shell_set_offline(engine, offline ? 1 : 0);
             offline_ = offline;
         }
-        for (uint32_t i = 0; i < nTagged_; ++i) {
-            const OpEvent& ev = tagged_[i].ev;
-            if (ev.kind != OP_EVENT_PARAM_NORMALIZED) continue;
-            values_[ev.index].store(ev.value);
-            repush_[ev.index] = 1;
+        // Record the values this block leaves behind: tagged_ and progPoints_ are
+        // each sorted by (offset, order); a later point of a parameter wins, and a
+        // program point writes every parameter at its place in that order. The
+        // engine gets each point at its sample offset in the loop below.
+        uint32_t ti = 0, pi = 0;
+        while (ti < nTagged_ || pi < nProg_) {
+            if (pi < nProg_ && (ti >= nTagged_ || progPoints_[pi].offset < static_cast<int32>(tagged_[ti].ev.offset) ||
+                                (progPoints_[pi].offset == static_cast<int32>(tagged_[ti].ev.offset) && progPoints_[pi].order < tagged_[ti].order))) {
+                const uint32_t program = progPoints_[pi++].program;
+                if (program < presets_.count) {
+                    const double* row = presets_.norms.data() + static_cast<size_t>(program) * count_;
+                    for (uint32_t p = 0; p < count_; ++p) {
+                        values_[p].store(row[p]);
+                        repush_[p] = 1;
+                    }
+                    programSeen_ = static_cast<int32>(program);
+                }
+            } else {
+                const OpEvent& ev = tagged_[ti++].ev;
+                if (ev.kind == OP_EVENT_PARAM_NORMALIZED) {
+                    values_[ev.index].store(ev.value);
+                    repush_[ev.index] = 1;
+                }
+            }
         }
         const bool haveTransport = data.processContext != nullptr;
         if (haveTransport) buildTransport(*data.processContext);
@@ -1206,10 +1449,21 @@ public:
         int32 start = 0;
         uint32_t next = 0;
         uint32_t nextBypass = 0;
+        uint32_t nextProg = 0;
         while (start < data.numSamples) {
             while (nextBypass < nBypass_ && bypassPoints_[nextBypass].offset <= start) bypass_.store(bypassPoints_[nextBypass++].on);
+            // Program points at or before this chunk's first sample go to the
+            // engine plane first; its parameter events follow in the block call.
+            while (nextProg < nProg_ && progPoints_[nextProg].offset <= start) {
+                const uint32_t program = progPoints_[nextProg++].program;
+                if (program < presets_.count) {
+                    const double* row = presets_.norms.data() + static_cast<size_t>(program) * count_;
+                    for (uint32_t i = 0; i < count_; ++i) op_shell_set_normalized(engine, i, static_cast<float>(row[i]));
+                }
+            }
             int32 end = std::min(data.numSamples, start + limit);
             if (nextBypass < nBypass_) end = std::min(end, bypassPoints_[nextBypass].offset);
+            if (nextProg < nProg_) end = std::min(end, progPoints_[nextProg].offset);
             uint32_t count = 0;
             while (next + count < nTagged_ && count < OP_MAX_EVENTS && static_cast<int32>(tagged_[next + count].ev.offset) < end) ++count;
             if (count == OP_MAX_EVENTS && next + count < nTagged_ && static_cast<int32>(tagged_[next + count].ev.offset) < end) {
@@ -1218,18 +1472,47 @@ public:
                 end = std::max(static_cast<int32>(tagged_[next + count].ev.offset), start + 1);
                 while (count > 0 && static_cast<int32>(tagged_[next + count - 1].ev.offset) >= end) --count;
             }
+            uint32_t nChunk = 0;
             for (uint32_t k = 0; k < count; ++k) {
-                chunk_[k] = tagged_[next + k].ev;
-                const int32 at = static_cast<int32>(chunk_[k].offset);
-                chunk_[k].offset = at > start ? static_cast<uint32_t>(at - start) : 0;
+                const OpEvent& src = tagged_[next + k].ev;
+                chunk_[nChunk] = src;
+                if (src.kind == OP_EVENT_MIDI_LONG) {
+                    // `index` is the event's place in the host's list: the bytes go to the
+                    // library now, for this chunk, and the event carries the handle. A
+                    // message the library refuses (over the cap, no room) is left out whole.
+                    Event e{};
+                    if (!data.inputEvents || data.inputEvents->getEvent(static_cast<int32>(src.index), e) != kResultOk) continue;
+                    const uint32_t handle = op_shell_midi_long_in(engine, e.data.bytes, e.data.size);
+                    if (handle == OP_MIDI_LONG_REFUSED) continue;
+                    chunk_[nChunk].index = handle;
+                }
+                const int32 at = static_cast<int32>(src.offset);
+                chunk_[nChunk].offset = at > start ? static_cast<uint32_t>(at - start) : 0;
+                ++nChunk;
             }
             const uint32_t frames = static_cast<uint32_t>(end - start);
-            if (hostIn)
+            if (hostIn && !wide_)
                 for (uint32_t i = 0; i < inCh_; ++i) inPtr_[i] = offsetChannel(hostIn->channelBuffers32[inMap_[i]], start);
-            if (hostOut)
+            if (hostOut && !wide_)
                 for (uint32_t i = 0; i < outCh_; ++i) outPtr_[i] = offsetChannel(hostOut->channelBuffers32[outMap_[i]], start);
-            if (hostSide)
+            if (hostSide && !wide_)
                 for (uint32_t i = 0; i < sideCh_; ++i) sidePtr_[i] = offsetChannel(hostSide->channelBuffers32[sideMap_[i]], start);
+            // The further buses: a bus the host left out or switched off is null channels
+            // (silent input, output not written).
+            if (hasList_) {
+                size_t at = 0;
+                for (size_t b = 0; b < auxIn_.size(); ++b) {
+                    const AudioBusBuffers* bus = hostBus(data.inputs, data.numInputs, (hasIn_ ? 1 : 0) + static_cast<int32>(b), auxIn_[b]);
+                    for (uint32_t c = 0; c < auxIn_[b].info.bus.channels; ++c)
+                        auxInPtr_[at++] = bus ? offsetChannel(bus->channelBuffers32[auxIn_[b].map[c]], start) : nullptr;
+                }
+                at = 0;
+                for (size_t b = 0; b < auxOut_.size(); ++b) {
+                    const AudioBusBuffers* bus = hostBus(data.outputs, data.numOutputs, (hasOut_ ? 1 : 0) + static_cast<int32>(b), auxOut_[b]);
+                    for (uint32_t c = 0; c < auxOut_[b].info.bus.channels; ++c)
+                        auxOutPtr_[at++] = bus ? offsetChannel(bus->channelBuffers32[auxOut_[b].map[c]], start) : nullptr;
+                }
+            }
             OpProcess args{};
             args.struct_size = sizeof(OpProcess);
             args.frames = frames;
@@ -1239,22 +1522,78 @@ public:
             args.outputs = hostOut ? outPtr_ : nullptr;
             args.sidechain = hostSide ? sidePtr_ : nullptr;
             args.sidechain_channels = hostSide ? sideCh_ : 0;
-            args.event_count = count;
-            args.events = count ? chunk_ : nullptr;
+            args.event_count = nChunk;
+            args.events = nChunk ? chunk_ : nullptr;
             args.transport = haveTransport ? &transport_ : nullptr;
+            // Every chunk of the block gets the block's extras, as it gets the block's transport.
+            if (haveTransport && extrasAbi_) op_shell_set_transport_extras(engine, &extras_);
             const float target = (bypass_.load() || araThrough) ? 1.0f : 0.0f;
             // The delayed dry signal is taken before the engine runs, because the
             // host may have given the same buffer for input and output.
-            if (hostOut) captureDry(hostIn, start, frames);
-            if (!op_shell_process_events(engine, &args)) return kResultFalse;
-            if (hostOut) applyBypass(*hostOut, start, frames, target);
+            if (wide_) {
+                // The same block on doubles (ABI 15): pointers, dry delay and crossfade all in double.
+                if (hostIn)
+                    for (uint32_t i = 0; i < inCh_; ++i) inPtr64_[i] = offsetChannel(hostIn->channelBuffers64[inMap_[i]], start);
+                if (hostOut)
+                    for (uint32_t i = 0; i < outCh_; ++i) outPtr64_[i] = offsetChannel(hostOut->channelBuffers64[outMap_[i]], start);
+                if (hostSide)
+                    for (uint32_t i = 0; i < sideCh_; ++i) sidePtr64_[i] = offsetChannel(hostSide->channelBuffers64[sideMap_[i]], start);
+                OpProcess64 wide{};
+                wide.struct_size = sizeof(OpProcess64);
+                wide.frames = frames;
+                wide.inputs = hostIn ? inPtr64_ : nullptr;
+                wide.input_channels = args.input_channels;
+                wide.output_channels = args.output_channels;
+                wide.outputs = hostOut ? outPtr64_ : nullptr;
+                wide.sidechain = hostSide ? sidePtr64_ : nullptr;
+                wide.sidechain_channels = args.sidechain_channels;
+                wide.event_count = args.event_count;
+                wide.events = args.events;
+                wide.transport = args.transport;
+                if (hostOut) captureDry<double>(hostIn, start, frames);
+                if (!op_shell_process_events_f64(engine, &wide)) return kResultFalse;
+                if (hostOut) applyBypass<double>(*hostOut, start, frames, target);
+            } else {
+                if (hostOut) captureDry<float>(hostIn, start, frames);
+                if (hasList_) {
+                    OpAux aux{};
+                    aux.struct_size = sizeof(OpAux);
+                    aux.input_channels = static_cast<uint32_t>(auxInPtr_.size());
+                    aux.inputs = auxInPtr_.data();
+                    aux.output_channels = static_cast<uint32_t>(auxOutPtr_.size());
+                    aux.outputs = auxOutPtr_.data();
+                    if (!op_shell_process_aux(engine, &args, &aux)) return refuseBlock(data);
+                    // Bypassed (or an ARA pass-through): the main output fades to the dry
+                    // signal; the further outputs have no dry signal and are silent at once.
+                    if (target != 0.0f)
+                        for (float* out : auxOutPtr_)
+                            if (out) std::memset(out, 0, frames * sizeof(float));
+                } else if (!op_shell_process_events(engine, &args)) {
+                    return kResultFalse;
+                }
+                if (hostOut) applyBypass<float>(*hostOut, start, frames, target);
+            }
             emitMidi(data.outputEvents, start, engine);
             next += count;
             start = end;
         }
         // Points at the very end of the block hold for the next one.
-        applyHeld(next, engine);
+        applyHeld(next, nextProg, engine);
+        // A program chosen through an input queue also goes out on the output
+        // parameter queues (hosts that mirror automation from output queues).
+        if (programSeen_ >= 0 && data.outputParameterChanges) {
+            for (uint32_t i = 0; i < count_; ++i) {
+                int32 index = 0;
+                IParamValueQueue* queue = data.outputParameterChanges->addParameterData(ids_.id(i), index);
+                if (queue) queue->addPoint(0, values_[i].load(), index);
+            }
+        }
+        noteProgramSeen();
         if (hostOut) hostOut->silenceFlags = 0;
+        for (size_t b = 0; b < auxOut_.size(); ++b) {
+            const int32 index = (hasOut_ ? 1 : 0) + static_cast<int32>(b);
+            if (hostBus(data.outputs, data.numOutputs, index, auxOut_[b])) data.outputs[index].silenceFlags = 0;
+        }
         return kResultOk;
     }
 
@@ -1386,6 +1725,8 @@ private:
         for (uint32_t i = 0; i < count_; ++i) op_shell_set_normalized(instance, i, static_cast<float>(values_[i].load()));
         generation_.fetch_add(1, std::memory_order_release);
     }
+    // Program 0 counts as current after a state load (none when the plug-in has no presets).
+    void setProgramZeroCurrent() { currentProgram_.store(presets_.count > 0 ? 0 : -1, std::memory_order_relaxed); }
     // Before the engine goes away, keep the plugin's state for the next one.
     void keepChunk() {
         if (engine_ && !save_blob(engine_, pendingBlob_)) pendingBlob_.clear();
@@ -1421,6 +1762,53 @@ private:
             hasOut_ = hasOut_ || entry.output != SpeakerArr::kEmpty;
             hasSide_ = hasSide_ || entry.sidechain != SpeakerArr::kEmpty;
         }
+    }
+    // The plugin's bus list (ABI 15). A bus VST3 cannot name (a discrete bus, ambisonics
+    // beyond 4th order) cannot be left out, because the list is the same for every layout:
+    // the component then refuses to initialize.
+    void loadAux() {
+        if (op_shell_abi_version() < kBusListMinAbi || !op_shell_has_bus_list()) return;
+        hasList_ = true;
+        for (uint32_t input = 0; input < 2; ++input) {
+            std::vector<AuxBus>& buses = input ? auxIn_ : auxOut_;
+            const uint32_t n = op_shell_aux_bus_count(input);
+            size_t channels = 0;
+            for (uint32_t i = 0; i < n; ++i) {
+                AuxBus bus;
+                if (!op_shell_aux_bus(input, i, &bus.info) || bus.info.bus.channels == 0 || !arrangement_of(bus.info.bus, bus.arrangement)) {
+                    listRefused_ = true;
+                    return;
+                }
+                channel_map(bus.info.bus, bus.arrangement, bus.map);
+                channels += bus.info.bus.channels;
+                buses.push_back(bus);
+            }
+            if (input) auxInPtr_.assign(channels, nullptr);
+            else auxOutPtr_.assign(channels, nullptr);
+        }
+    }
+    static const TChar* nameOf(const AuxBus& bus, String128 name) {
+        utf8_to_utf16(bus.info.name, strnlen(bus.info.name, sizeof(bus.info.name)), name, 128);
+        return name;
+    }
+    // A block the shell does not render never leaves old data on a further output: every
+    // one the host gave is silent, and says so.
+    tresult refuseBlock(ProcessData& data) const {
+        for (size_t b = 0; b < auxOut_.size(); ++b) {
+            const int32 index = (hasOut_ ? 1 : 0) + static_cast<int32>(b);
+            AudioBusBuffers* bus = hostBus(data.outputs, data.numOutputs, index, auxOut_[b]);
+            if (!bus) continue;
+            for (int32 c = 0; c < bus->numChannels; ++c)
+                if (bus->channelBuffers32[c]) std::memset(bus->channelBuffers32[c], 0, static_cast<size_t>(data.numSamples) * sizeof(float));
+            bus->silenceFlags = bus->numChannels >= 64 ? ~0ull : (1ull << bus->numChannels) - 1;
+        }
+        return kResultFalse;
+    }
+    // Host bus `index` when the host gave it with every channel of `bus`; else nullptr.
+    static AudioBusBuffers* hostBus(AudioBusBuffers* buses, int32 count, int32 index, const AuxBus& bus) {
+        if (!buses || index >= count) return nullptr;
+        AudioBusBuffers& host = buses[index];
+        return host.numChannels >= static_cast<int32>(bus.info.bus.channels) && host.channelBuffers32 ? &host : nullptr;
     }
     static Entry legacyEntry(uint32_t channels) {
         Entry entry;
@@ -1461,7 +1849,8 @@ private:
 
     // ---- events ------------------------------------------------------------
     bool relevant(ParamID id) const {
-        return ids_.index(id) >= 0 || id == kBypassId || (noteIn_ && id >= kMidiParamBase && id < kMidiParamBase + kMidiParamCount);
+        return ids_.index(id) >= 0 || id == kBypassId || (presets_.count > 0 && id == programParamId_) ||
+               (noteIn_ && id >= kMidiParamBase && id < kMidiParamBase + kMidiParamCount);
     }
     static uint8_t to_midi7(double normalized) {
         return static_cast<uint8_t>(std::lround(std::clamp(normalized, 0.0, 1.0) * 127.0));
@@ -1487,6 +1876,17 @@ private:
     // its offset), the bypass switch (kept apart: it cuts the block), or a
     // mapped MIDI controller (a MIDI message).
     void addPoint(ParamID id, int32 at, double value, int32 numSamples) {
+        if (presets_.count > 0 && id == programParamId_) {
+            if (!std::isfinite(value) || value < 0.0 || value > 1.0) return;
+            const int32 program = program_index_of(value, presets_.count);
+            if (program < 0 || program >= static_cast<int32>(presets_.count) || !presets_.valid[static_cast<size_t>(program)]) return;
+            if (program == collectProgram_) return;
+            if (nProg_ < progPoints_.size()) {
+                progPoints_[nProg_++] = ProgramPoint{std::clamp(at, 0, std::max(numSamples, 0)), order_++, static_cast<uint32_t>(program)};
+                collectProgram_ = program;
+            }
+            return;
+        }
         if (id == kBypassId) {
             if (nBypass_ < bypassPoints_.size())
                 bypassPoints_[nBypass_++] = BypassPoint{std::clamp(at, 0, numSamples), order_++, value >= 0.5};
@@ -1629,6 +2029,14 @@ private:
                 else if (number == kCtrlPolyPressure) addMidi(at, static_cast<uint8_t>(0xA0 | ch), v1, v2);
                 break;
             }
+            case Event::kDataEvent:
+                // A SysEx: placed here by its index in the host's list, handed to the
+                // library with the chunk it falls in (process).
+                if (e.data.type != DataEvent::kMidiSysEx || !longMidi_) break;
+                ev.kind = OP_EVENT_MIDI_LONG;
+                ev.index = static_cast<uint32_t>(i);
+                addEvent(ev);
+                break;
             default: break;
             }
             taken += nTagged_ - before;
@@ -1637,7 +2045,11 @@ private:
     void collect(ProcessData& data, int32 numSamples) {
         nTagged_ = 0;
         nBypass_ = 0;
+        nProg_ = 0;
         order_ = 0;
+        longUsed_ = 0;
+        programSeen_ = -1;
+        collectProgram_ = currentProgram_.load(std::memory_order_relaxed);
         collectParams(data.inputParameterChanges, numSamples);
         collectNotes(data.inputEvents, numSamples);
         auto before = [](const Tagged& a, const Tagged& b) { return a.ev.offset != b.ev.offset ? a.ev.offset < b.ev.offset : a.order < b.order; };
@@ -1645,6 +2057,9 @@ private:
         auto bypassBefore = [](const BypassPoint& a, const BypassPoint& b) { return a.offset != b.offset ? a.offset < b.offset : a.order < b.order; };
         if (!std::is_sorted(bypassPoints_.begin(), bypassPoints_.begin() + nBypass_, bypassBefore))
             std::sort(bypassPoints_.begin(), bypassPoints_.begin() + nBypass_, bypassBefore);
+        auto progBefore = [](const ProgramPoint& a, const ProgramPoint& b) { return a.offset != b.offset ? a.offset < b.offset : a.order < b.order; };
+        if (!std::is_sorted(progPoints_.begin(), progPoints_.begin() + nProg_, progBefore))
+            std::sort(progPoints_.begin(), progPoints_.begin() + nProg_, progBefore);
     }
     // ProcessContext to the ABI transport. Quarter notes, tempo and signature
     // are passed when the host marks them valid. VST3 has no bar number and
@@ -1681,6 +2096,30 @@ private:
             if (barLength > 0.0) t.bar_number = static_cast<int64_t>(std::floor(t.bar_start / barLength + 1e-6));
         }
         transport_ = t;
+        // What OpTransport has no room for (ABI 15). The loop only while the host cycles.
+        OpTransportExtras x{};
+        x.struct_size = sizeof(OpTransportExtras);
+        const uint32 cycling = ProcessContext::kCycleValid | ProcessContext::kCycleActive;
+        if ((ctx.state & cycling) == cycling) {
+            x.flags |= OP_EXTRA_LOOP;
+            x.loop_start = ctx.cycleStartMusic;
+            x.loop_end = ctx.cycleEndMusic;
+        }
+        if ((ctx.state & ProcessContext::kSmpteValid) && ctx.frameRate.framesPerSecond > 0) {
+            x.flags |= OP_EXTRA_TIMECODE | OP_EXTRA_EDIT_ORIGIN;
+            x.timecode_base = ctx.frameRate.framesPerSecond;
+            const bool pullDown = (ctx.frameRate.flags & FrameRate::kPullDownRate) != 0;
+            if (pullDown) x.timecode_flags |= OP_TIMECODE_PULL_DOWN;
+            if (ctx.frameRate.flags & FrameRate::kDropRate) x.timecode_flags |= OP_TIMECODE_DROP;
+            // The SMPTE offset is in 1/80 frames of the real rate (29.97, not 30).
+            const double fps = pullDown ? x.timecode_base * 1000.0 / 1001.0 : static_cast<double>(x.timecode_base);
+            x.edit_origin = ctx.smpteOffsetSubframes / 80.0 / fps;
+        }
+        if ((ctx.state & ProcessContext::kSystemTimeValid) && ctx.systemTime >= 0) {
+            x.flags |= OP_EXTRA_HOST_TIME;
+            x.host_time_ns = static_cast<uint64_t>(ctx.systemTime);
+        }
+        extras_ = x;
     }
     // MIDI the plugin wrote in the chunk just processed, as VST3 events on the
     // output bus: notes as note on and off, polyphonic pressure as its event,
@@ -1689,8 +2128,33 @@ private:
         if (!noteOut_) return;
         const uint32_t count = op_shell_midi_out(engine, midi_, OP_MAX_MIDI_OUT);
         if (!out) return;
+        // The chunk's SysEx, in time order with its three-byte messages; at one sample
+        // those come first. The host keeps the pointer, not the bytes, and the library's
+        // own copy ends with the next chunk: they are copied to longOut_, which lasts
+        // until the next process call. One process call sends at most
+        // OP_MIDI_LONG_BLOCK_BYTES; a message past that is dropped whole.
+        uint32_t next = 0;
+        const auto emitLong = [&](uint32_t until) {
+            for (; longMidi_; ++next) {
+                uint32_t offset = 0, size = 0;
+                const uint8_t* bytes = op_shell_midi_long_out(engine, next, &offset, &size);
+                if (!bytes || offset >= until) break;
+                if (size > longOut_.size() - longUsed_) continue;
+                std::memcpy(longOut_.data() + longUsed_, bytes, size);
+                Event e{};
+                e.busIndex = 0;
+                e.sampleOffset = chunkStart + static_cast<int32>(offset);
+                e.type = Event::kDataEvent;
+                e.data.type = DataEvent::kMidiSysEx;
+                e.data.size = size;
+                e.data.bytes = longOut_.data() + longUsed_;
+                longUsed_ += size;
+                out->addEvent(e);
+            }
+        };
         for (uint32_t i = 0; i < count; ++i) {
             const OpMidiEvent& m = midi_[i];
+            emitLong(m.offset);
             const uint8_t status = m.data[0];
             const uint8_t channel = status & 0x0F;
             Event e{};
@@ -1734,6 +2198,7 @@ private:
             }
             out->addEvent(e);
         }
+        emitLong(UINT32_MAX);
     }
     static void legacy(Event& e, uint8_t number, uint8_t channel, uint8_t v1, uint8_t v2) {
         e.type = Event::kLegacyMIDICCOutEvent;
@@ -1742,16 +2207,40 @@ private:
         e.midiCCOut.value = static_cast<int8>(v1);
         e.midiCCOut.value2 = static_cast<int8>(v2);
     }
-    // A block with no samples: the host only sets values. They reach the
-    // engine and are held for the next block.
-    void applyHeld(uint32_t from, void* const engine) {
-        for (uint32_t i = from; i < nTagged_; ++i) {
-            const OpEvent& ev = tagged_[i].ev;
-            if (ev.kind != OP_EVENT_PARAM_NORMALIZED) continue;
-            values_[ev.index].store(ev.value);
-            if (engine) op_shell_set_normalized(engine, ev.index, ev.value);
+    // Held parameter and program points (a 0-sample flush, or points at a block's end):
+    // applied in (offset, order) sequence into values_ and, when given, the engine.
+    void applyHeld(uint32_t from, uint32_t fromProg, void* const engine) {
+        uint32_t ti = from, pi = fromProg;
+        while (ti < nTagged_ || pi < nProg_) {
+            if (pi < nProg_ && (ti >= nTagged_ || progPoints_[pi].offset < static_cast<int32>(tagged_[ti].ev.offset) ||
+                                (progPoints_[pi].offset == static_cast<int32>(tagged_[ti].ev.offset) && progPoints_[pi].order < tagged_[ti].order))) {
+                const uint32_t program = progPoints_[pi++].program;
+                if (program < presets_.count) {
+                    const double* row = presets_.norms.data() + static_cast<size_t>(program) * count_;
+                    for (uint32_t i = 0; i < count_; ++i) {
+                        values_[i].store(row[i]);
+                        if (engine) op_shell_set_normalized(engine, i, static_cast<float>(row[i]));
+                    }
+                    programSeen_ = static_cast<int32>(program);
+                }
+            } else {
+                const OpEvent& ev = tagged_[ti++].ev;
+                if (ev.kind == OP_EVENT_PARAM_NORMALIZED) {
+                    values_[ev.index].store(ev.value);
+                    if (engine) op_shell_set_normalized(engine, ev.index, ev.value);
+                }
+            }
         }
         if (nBypass_ > 0) bypass_.store(bypassPoints_[nBypass_ - 1].on);
+    }
+    // Audio thread, after applying a block's events: records that a program from an
+    // input queue was applied, for the main-thread timer to tell the controller.
+    void noteProgramSeen() {
+        if (programSeen_ < 0) return;
+        currentProgram_.store(programSeen_, std::memory_order_relaxed);
+        lastProgram_.store(programSeen_, std::memory_order_relaxed);
+        presetSeq_.fetch_add(1, std::memory_order_release);
+        programSeen_ = -1;
     }
 
     // ---- bypass ------------------------------------------------------------
@@ -1764,25 +2253,39 @@ private:
     // the host leaves out (an unconnected sidechain, for example) is never read or written.
     template <typename T>
     static T* offsetChannel(T* channel, int32 offset) { return channel ? channel + offset : nullptr; }
-    void captureDry(const AudioBusBuffers* input, int32 offset, uint32_t frames) {
+    // The host's channel array, the dry buffers and the delay lines of sample type T (float, or
+    // double for a kSample64 activation).
+    template <typename T> static T** hostChannels(const AudioBusBuffers& bus) {
+        if constexpr (std::is_same_v<T, double>) return bus.channelBuffers64;
+        else return bus.channelBuffers32;
+    }
+    template <typename T> std::vector<std::vector<T>>& dryOf() {
+        if constexpr (std::is_same_v<T, double>) return dry64_;
+        else return dry_;
+    }
+    template <typename T> std::vector<std::vector<T>>& lineOf() {
+        if constexpr (std::is_same_v<T, double>) return line64_;
+        else return line_;
+    }
+    template <typename T> void captureDry(const AudioBusBuffers* input, int32 offset, uint32_t frames) {
         for (uint32_t h = 0; h < outCh_; ++h) {
-            float* dry = dry_[h].data();
+            T* dry = dryOf<T>()[h].data();
             if (!input || h >= inCh_) {
-                std::memset(dry, 0, frames * sizeof(float));
+                std::memset(dry, 0, frames * sizeof(T));
                 continue;
             }
             // A host may pass null for a channel it does not use: it reads as silence.
-            const float* in = offsetChannel(input->channelBuffers32[h], offset);
+            const T* in = offsetChannel(hostChannels<T>(*input)[h], offset);
             if (delay_ == 0) {
-                if (in) std::memcpy(dry, in, frames * sizeof(float));
-                else std::memset(dry, 0, frames * sizeof(float));
+                if (in) std::memcpy(dry, in, frames * sizeof(T));
+                else std::memset(dry, 0, frames * sizeof(T));
                 continue;
             }
-            float* line = line_[h].data();
+            T* line = lineOf<T>()[h].data();
             size_t pos = linePos_;
             for (uint32_t i = 0; i < frames; ++i) {
                 dry[i] = line[pos];
-                line[pos] = in ? in[i] : 0.0f;
+                line[pos] = in ? in[i] : T(0);
                 if (++pos == delay_) pos = 0;
             }
         }
@@ -1790,11 +2293,13 @@ private:
     }
     // Crossfades the engine output towards the dry signal (or back). Fully
     // bypassed output is the dry signal exactly.
-    void applyBypass(AudioBusBuffers& output, int32 offset, uint32_t frames, float target) {
+    template <typename T> void applyBypass(AudioBusBuffers& output, int32 offset, uint32_t frames, float target) {
+        T** channels = hostChannels<T>(output);
+        auto& dry = dryOf<T>();
         if (mix_ == target) {
             if (target == 0.0f) return;
             for (uint32_t h = 0; h < outCh_; ++h)
-                if (float* out = offsetChannel(output.channelBuffers32[h], offset)) std::memcpy(out, dry_[h].data(), frames * sizeof(float));
+                if (T* out = offsetChannel(channels[h], offset)) std::memcpy(out, dry[h].data(), frames * sizeof(T));
             return;
         }
         float mix = mix_;
@@ -1802,9 +2307,9 @@ private:
             if (mix < target) mix = std::min(target, mix + mixStep_);
             else if (mix > target) mix = std::max(target, mix - mixStep_);
             for (uint32_t h = 0; h < outCh_; ++h) {
-                if (!output.channelBuffers32[h]) continue;
-                float& sample = output.channelBuffers32[h][offset + i];
-                sample = mix >= 1.0f ? dry_[h][i] : sample + (dry_[h][i] - sample) * mix;
+                if (!channels[h]) continue;
+                T& sample = channels[h][offset + i];
+                sample = mix >= 1.0f ? dry[h][i] : sample + (dry[h][i] - sample) * mix;
             }
         }
         mix_ = mix;
@@ -1816,17 +2321,24 @@ private:
         activeBlock_ = static_cast<int32>(block);
         paramCapacity_ = static_cast<uint32_t>(std::max<size_t>(kMinChangeCapacity, static_cast<size_t>(count_) + 1));
         tagged_.assign(paramCapacity_ + kNoteCapacity, Tagged{});
+        longOut_.assign(OP_MIDI_LONG_BLOCK_BYTES, 0);
         repush_.assign(count_, 0);
         bypassPoints_.assign(paramCapacity_, BypassPoint{0, 0, false});
-        dry_.assign(outCh_, std::vector<float>(block, 0.0f));
+        progPoints_.assign(paramCapacity_, ProgramPoint{0, 0, 0});
+        // One width per activation: the buffers of the other width are empty.
+        wide_ = processSetup.symbolicSampleSize == kSample64 && wideOk();
+        dry_.assign(outCh_, std::vector<float>(wide_ ? 0 : block, 0.0f));
         line_.assign(outCh_, std::vector<float>());
-        for (uint32_t h = 0; h < outCh_ && h < inCh_; ++h) line_[h].assign(delay_, 0.0f);
+        dry64_.assign(outCh_, std::vector<double>(wide_ ? block : 0, 0.0));
+        line64_.assign(outCh_, std::vector<double>());
+        for (uint32_t h = 0; h < outCh_ && h < inCh_; ++h) (wide_ ? line64_[h].assign(delay_, 0.0) : line_[h].assign(delay_, 0.0f));
         linePos_ = 0;
         mixStep_ = static_cast<float>(1.0 / std::max(1.0, kBypassFadeSeconds * processSetup.sampleRate));
         mix_ = bypass_.load() ? 1.0f : 0.0f;
     }
     void clearBypassLine() {
         for (auto& line : line_) std::fill(line.begin(), line.end(), 0.0f);
+        for (auto& line : line64_) std::fill(line.begin(), line.end(), 0.0);
         linePos_ = 0;
     }
 public:
@@ -1839,23 +2351,38 @@ public:
     void pollChanges() {
         flushMain();
         uint32_t flags = 0;
+        int64 preset = -1;
+        std::vector<double> presetValues;
         {
             std::unique_lock<std::recursive_mutex> life(life_, std::try_to_lock);
             if (!life.owns_lock()) return;  // a lifecycle call runs: the next tick
             // Engines a flush could not bury after its notice (the lock was taken) go now.
             bury(false);
-            if (!engine_) {
+            if (engine_) {
+                flags = op_shell_take_changes(engine_) & (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO);
+                if (op_shell_session_data_take_changed(sessionData_)) flags |= kSessionChanged;
+            }
+            const uint32_t seq = presetSeq_.load(std::memory_order_acquire);
+            if (seq != presetSeqSeen_) {
+                presetSeqSeen_ = seq;
+                preset = static_cast<int64>(lastProgram_.load(std::memory_order_acquire));
+            }
+            if (!engine_ && preset < 0) {
                 // Inactive, and the controller told (flushMain): nothing left to poll for.
                 if (!announce_.load()) stopPolling();
                 return;
             }
-            flags = op_shell_take_changes(engine_) & (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO);
-            if (op_shell_session_data_take_changed(sessionData_)) flags |= kSessionChanged;
+            if (preset >= 0) {
+                presetValues.resize(count_);
+                for (uint32_t i = 0; i < count_; ++i) presetValues[i] = values_[i].load();
+            }
         }
-        if (flags == 0) return;
+        if (flags == 0 && preset < 0) return;
         if (IPtr<IMessage> message = owned(allocateMessage())) {
             message->setMessageID(kChangesMessage);
             message->getAttributes()->setInt("flags", static_cast<int64>(flags));
+            message->getAttributes()->setInt("preset", preset);
+            if (!presetValues.empty()) message->getAttributes()->setBinary("values", presetValues.data(), static_cast<uint32>(presetValues.size() * 8));
             sendMessage(message);
         }
     }
@@ -1977,6 +2504,13 @@ private:
     TrackState track_;
     uint32_t count_ = 0;
     ParamIds ids_;
+    uint32_t programParamId_ = 0;
+    const ShellPresetData& presets_;
+    std::atomic<uint32_t> presetSeq_{0};
+    std::atomic<int32> lastProgram_{-1};
+    // The program last applied or loaded; -1 on a new instance until one is chosen.
+    std::atomic<int32> currentProgram_{-1};
+    uint32_t presetSeqSeen_ = 0;
     // The normalized default of each parameter: what a state that does not name it leaves.
     std::vector<double> defaults_;
     uint32_t channels_ = 2;  // engine bus width given to op_shell_create (the legacy path)
@@ -1996,6 +2530,11 @@ private:
     
     std::vector<Entry> layouts_;
     bool hasIn_ = false, hasOut_ = false, hasSide_ = false;
+    // ABI 15: the plugin's bus list, and the channel pointers of one block (sized in loadAux).
+    bool hasList_ = false, listRefused_ = false;
+    std::vector<AuxBus> auxIn_, auxOut_;
+    std::vector<const float*> auxInPtr_;
+    std::vector<float*> auxOutPtr_;
     bool noteIn_ = false, noteOut_ = false;
     ShellExpressions expressions_;
     uint32_t layoutIndex_ = 0;
@@ -2018,26 +2557,46 @@ private:
         uint32_t order;
         bool on;
     };
+    struct ProgramPoint {
+        int32 offset;
+        uint32_t order;
+        uint32_t program;
+    };
     // Room for this many parameter points per block; a block never allocates.
     // One point per parameter always fits.
     static constexpr uint32_t kMinChangeCapacity = 4096;
     static constexpr uint32_t kNoteCapacity = OP_MAX_EVENTS;
     std::vector<Tagged> tagged_;
+    bool longMidi_ = false;        // the library has the ABI 15 long MIDI calls
+    std::vector<uint8_t> longOut_; // the SysEx sent in this process call, for the host to read
+    size_t longUsed_ = 0;
     std::vector<BypassPoint> bypassPoints_;
+    std::vector<ProgramPoint> progPoints_;
     uint32_t pushed_ = 0;          // the generation_ the engine last got every value of
     std::vector<uint8_t> repush_;  // per parameter: the last block carried a point for it
-    uint32_t paramCapacity_ = 0, nTagged_ = 0, nBypass_ = 0, order_ = 0;
+    uint32_t paramCapacity_ = 0, nTagged_ = 0, nBypass_ = 0, nProg_ = 0, order_ = 0;
+    int32 programSeen_ = -1;
+    int32 collectProgram_ = -1;
     OpEvent chunk_[OP_MAX_EVENTS] = {};
     OpMidiEvent midi_[OP_MAX_MIDI_OUT] = {};
     OpTransport transport_{};
+    OpTransportExtras extras_{};
+    const bool extrasAbi_ = op_shell_abi_version() >= kExtrasMinAbi;
     const float* inPtr_[OP_MAX_CHANNELS] = {};
     float* outPtr_[OP_MAX_CHANNELS] = {};
     const float* sidePtr_[OP_MAX_CHANNELS] = {};
+    // The same for a kSample64 activation (wide_, set in prepareBypass).
+    bool wide_ = false;
+    const double* inPtr64_[OP_MAX_CHANNELS] = {};
+    double* outPtr64_[OP_MAX_CHANNELS] = {};
+    const double* sidePtr64_[OP_MAX_CHANNELS] = {};
     bool offline_ = false;
     // The block size the engine and the dry buffers were made for (prepareBypass).
     int32 activeBlock_ = 0;
     std::vector<std::vector<float>> dry_;
     std::vector<std::vector<float>> line_;
+    std::vector<std::vector<double>> dry64_;
+    std::vector<std::vector<double>> line64_;
     size_t delay_ = 0;
     size_t linePos_ = 0;
     float mix_ = 0.0f;
@@ -2054,10 +2613,15 @@ public:
     static FUnknown* create(void*) { return static_cast<IEditController*>(new Controller); }
     // The units and the note expressions come from the library's static
     // description, so a host may ask for them before initialize.
-    Controller() {
+    Controller() : presets_(presets_for_library()) {
         OpShellInfo info{};
         if (load_info(info)) {
+            ids_.load(info.param_count);
+            programParamId_ = program_param_id(ids_);
             units_ = shell_units(info.param_count);
+            if (presets_.count > 0 && units_.units.empty()) units_.units.push_back({kRootUnitId, kNoParentUnitId, "Root", ""});
+            programListName_ = std::string(info.name, strnlen(info.name, sizeof(info.name)));
+            if (programListName_.empty()) programListName_ = "Factory Presets";
             if (op_shell_note_ports() & OP_NOTE_PORT_INPUT) expressions_.load();
         }
     }
@@ -2121,9 +2685,10 @@ public:
         }
         return kResultOk;
     }
-    // ---- IUnitInfo: one unit per group (see shell_units); offered only when
-    // the plugin has groups, so a plugin without them is what it was. No
-    // program lists.
+    // ---- IUnitInfo: one unit per group (see shell_units), plus the root unit
+    // alone when the plugin has factory presets but no groups; offered only when
+    // the plugin has groups or presets, so a plugin with neither is what it was.
+    // The factory preset program list (when any) sits on the root unit.
     int32 PLUGIN_API getUnitCount() SMTG_OVERRIDE { return static_cast<int32>(units_.units.size()); }
     tresult PLUGIN_API getUnitInfo(int32 unitIndex, UnitInfo& info) SMTG_OVERRIDE {
         if (unitIndex < 0 || unitIndex >= getUnitCount()) return kInvalidArgument;
@@ -2132,12 +2697,23 @@ public:
         info.parentUnitId = unit.parent;
         std::memset(info.name, 0, sizeof(info.name));
         utf8_to_utf16(unit.name.data(), unit.name.size(), info.name, 128);
-        info.programListId = kNoProgramListId;
+        info.programListId = unit.id == kRootUnitId && presets_.count > 0 ? programListId() : kNoProgramListId;
         return kResultOk;
     }
-    int32 PLUGIN_API getProgramListCount() SMTG_OVERRIDE { return 0; }
-    tresult PLUGIN_API getProgramListInfo(int32, ProgramListInfo&) SMTG_OVERRIDE { return kResultFalse; }
-    tresult PLUGIN_API getProgramName(ProgramListID, int32, String128) SMTG_OVERRIDE { return kResultFalse; }
+    int32 PLUGIN_API getProgramListCount() SMTG_OVERRIDE { return presets_.count > 0 ? 1 : 0; }
+    tresult PLUGIN_API getProgramListInfo(int32 listIndex, ProgramListInfo& info) SMTG_OVERRIDE {
+        if (presets_.count == 0 || listIndex != 0) return kResultFalse;
+        info.id = programListId();
+        utf8_to_utf16(programListName_.data(), programListName_.size(), info.name, 128);
+        info.programCount = static_cast<int32>(presets_.count);
+        return kResultOk;
+    }
+    tresult PLUGIN_API getProgramName(ProgramListID listId, int32 programIndex, String128 name) SMTG_OVERRIDE {
+        if (!name || presets_.count == 0 || listId != programListId() || programIndex < 0 || programIndex >= static_cast<int32>(presets_.count)) return kResultFalse;
+        const std::string& preset = presets_.names[static_cast<size_t>(programIndex)];
+        utf8_to_utf16(preset.data(), preset.size(), name, 128);
+        return kResultOk;
+    }
     tresult PLUGIN_API getProgramInfo(ProgramListID, int32, Steinberg::Vst::CString, String128) SMTG_OVERRIDE { return kResultFalse; }
     tresult PLUGIN_API hasProgramPitchNames(ProgramListID, int32) SMTG_OVERRIDE { return kResultFalse; }
     tresult PLUGIN_API getProgramPitchName(ProgramListID, int32, int16, String128) SMTG_OVERRIDE { return kResultFalse; }
@@ -2235,12 +2811,20 @@ public:
                 }
             }
         }
+        // The program-change parameter comes last, so every existing parameter
+        // keeps its position, its ParamID and its default.
+        if (presets_.count > 0) {
+            auto* program = new ProgramParameter(programParamId_, presets_);
+            program->setUnitID(kRootUnitId);
+            parameters.addParameter(program);
+        }
         return kResultOk;
     }
     // The controller's state is every parameter's current value. A host that does not process a
     // bypassed plug-in never carries a change made meanwhile to the processor, so the processor's
     // state can be old; the controller always has the current values, and loading this state
-    // applies them here and tells the processor.
+    // applies them here and tells the processor. Only with presets and a current program above 0,
+    // the 12-byte program record follows (component state never carries it).
     tresult PLUGIN_API getState(IBStream* state) SMTG_OVERRIDE {
         if (!state || count_ == 0) return kResultFalse;
         IBStreamer writer(state, kLittleEndian);
@@ -2248,7 +2832,11 @@ public:
         for (uint32_t i = 0; i < count_; ++i) {
             if (!writer.writeDouble(getParamNormalized(ids_.id(i)))) return kResultFalse;
         }
-        return writer.writeDouble(getParamNormalized(kBypassId)) ? kResultOk : kResultFalse;
+        if (!writer.writeDouble(getParamNormalized(kBypassId))) return kResultFalse;
+        if (presets_.count > 0 && currentProgram_ > 0) {
+            if (!writer.writeInt32(kControllerProgramTag) || !writer.writeInt32(kControllerProgramVersion) || !writer.writeInt32(currentProgram_)) return kResultFalse;
+        }
+        return kResultOk;
     }
     // A state this shell wrote is applied here and sent to the processor. Any other state goes to
     // the processor as the old plugin's controller state (ABI 10), which refuses what it does not read.
@@ -2262,7 +2850,19 @@ public:
             int32 version = 0, count = 0;
             std::memcpy(&version, raw.data() + 4, 4);
             std::memcpy(&count, raw.data() + 8, 4);
-            if (version != kControllerVersion || count < 0 || static_cast<uint32_t>(count) > count_ || raw.size() != 12 + (static_cast<size_t>(count) + 1) * 8) return kResultFalse;
+            if (version != kControllerVersion || count < 0 || static_cast<uint32_t>(count) > count_) return kResultFalse;
+            const size_t baseSize = 12 + (static_cast<size_t>(count) + 1) * 8;
+            int32 program = 0;
+            if (raw.size() == baseSize + 12) {
+                int32 tag = 0, recordVersion = 0;
+                std::memcpy(&tag, raw.data() + baseSize, 4);
+                std::memcpy(&recordVersion, raw.data() + baseSize + 4, 4);
+                std::memcpy(&program, raw.data() + baseSize + 8, 4);
+                if (tag != kControllerProgramTag || recordVersion != kControllerProgramVersion) return kResultFalse;
+                if (program < 0 || program >= static_cast<int32>(presets_.count)) program = 0;
+            } else if (raw.size() != baseSize) {
+                return kResultFalse;
+            }
             std::vector<double> loaded(static_cast<size_t>(count) + 1);
             std::memcpy(loaded.data(), raw.data() + 12, loaded.size() * 8);
             for (double v : loaded) if (!std::isfinite(v) || v < 0.0 || v > 1.0) return kResultFalse;
@@ -2271,21 +2871,39 @@ public:
             loading_ = true;
             for (int32 i = 0; i < count; ++i) setParamNormalized(ids_.id(static_cast<uint32_t>(i)), loaded[static_cast<size_t>(i)]);
             setParamNormalized(kBypassId, loaded[static_cast<size_t>(count)]);
+            if (presets_.count > 0) {
+                const auto* param = static_cast<const ProgramParameter*>(parameters.getParameter(programParamId_));
+                EditController::setParamNormalized(programParamId_, param ? param->indexToNormalized(program) : 0.0);
+            }
             loading_ = false;
+            currentProgram_ = presets_.count > 0 ? program : -1;
             if (IPtr<IMessage> message = owned(allocateMessage())) {
                 message->setMessageID(kValuesMessage);
                 message->getAttributes()->setBinary("values", loaded.data(), static_cast<uint32>(loaded.size() * 8));
+                message->getAttributes()->setInt("program", static_cast<int64>(presets_.count > 0 ? program : 0));
                 sendMessage(message);
             }
             return kResultOk;
         }
         if (!(foreignKinds_ & (1u << (OP_FOREIGN_VST3_CONTROLLER - 1)))) return kResultOk;
+        // A scratch plugin reads it first, as in setComponentState: its values are the controller's,
+        // and a state the plugin refuses fails here and changes nothing on either half.
+        std::vector<double> foreign(count_);
+        bool taken = false;
+        if (void* scratch = op_shell_create_unprepared(48000.0, 512, 2)) {
+            taken = op_shell_load_foreign_state(scratch, OP_FOREIGN_VST3_CONTROLLER, raw.data(), static_cast<uint32_t>(raw.size())) != 0;
+            for (uint32_t i = 0; taken && i < count_; ++i) foreign[i] = static_cast<double>(op_shell_get_normalized(scratch, i));
+            op_shell_destroy(scratch);
+        }
+        if (!taken) return kResultFalse;
+        applyValuesOnController(foreign.data(), -1);
         if (IPtr<IMessage> message = owned(allocateMessage())) {
             message->setMessageID(kForeignMessage);
             message->getAttributes()->setInt("kind", OP_FOREIGN_VST3_CONTROLLER);
             message->getAttributes()->setBinary("data", raw.data(), static_cast<uint32>(raw.size()));
             sendMessage(message);
         }
+        setProgramZeroCurrent();
         return kResultOk;
     }
     tresult PLUGIN_API setComponentState(IBStream* stream) SMTG_OVERRIDE {
@@ -2302,7 +2920,11 @@ public:
                     op_shell_destroy(scratch);
                 }
                 if (ok) {
+                    // The processor read the same state: nothing to send it back (sendEdit).
+                    loading_ = true;
                     for (uint32_t i = 0; i < count_; ++i) setParamNormalized(ids_.id(i), loaded[i]);
+                    setProgramZeroCurrent();
+                    loading_ = false;
                     return kResultOk;
                 }
             }
@@ -2322,6 +2944,7 @@ public:
         int32 bypass = 0;
         if (!reader.readInt32(bypass)) bypass = 0;
         setParamNormalized(kBypassId, bypass != 0 ? 1.0 : 0.0);
+        setProgramZeroCurrent();
         loading_ = false;
         return kResultOk;
     }
@@ -2332,6 +2955,28 @@ public:
             int64 flags = 0;
             if (!message->getAttributes() || message->getAttributes()->getInt("flags", flags) != kResultOk) return kInvalidArgument;
             tellHost(static_cast<uint32_t>(flags));
+            // Optional: a program chosen through the processor's parameter queue
+            // (a message from before it has no "preset" attribute). Applies the
+            // processor's exact end-of-block values and shows the chosen program.
+            int64 preset = -1;
+            if (message->getAttributes()->getInt("preset", preset) == kResultOk && preset >= 0 && preset < static_cast<int64>(presets_.count)) {
+                const void* data = nullptr;
+                uint32 size = 0;
+                const double* values = nullptr;
+                std::vector<double> fallback;
+                if (message->getAttributes()->getBinary("values", data, size) == kResultOk && data && size == count_ * sizeof(double)) {
+                    values = static_cast<const double*>(data);
+                } else {
+                    fallback.assign(presets_.norms.begin() + static_cast<size_t>(preset) * count_, presets_.norms.begin() + static_cast<size_t>(preset + 1) * count_);
+                    values = fallback.data();
+                }
+                const bool changed = applyValuesOnController(values, static_cast<int32>(preset));
+                currentProgram_ = static_cast<int32>(preset);
+                if (changed) {
+                    if (componentHandler) componentHandler->restartComponent(kParamValuesChanged);
+                    setDirty(true);
+                }
+            }
             return kResultOk;
         }
         if (id && std::strcmp(id, kEngineMessage) == 0) {
@@ -2368,7 +3013,26 @@ public:
         if (flags & kSessionChanged) setDirty(true);
     }
     // A value from the host: the editor shows it, and the processor hears it (kEditMessage).
+    // For the program-change parameter: a repeat of the current program does nothing and tells
+    // nobody. A new program sets every parameter here, sends an openplugin.edit for the program
+    // parameter (the processor applies it only while idle), and tells the host when a value changed.
     tresult PLUGIN_API setParamNormalized(ParamID tag, ParamValue value) SMTG_OVERRIDE {
+        if (presets_.count > 0 && tag == programParamId_) {
+            if (!std::isfinite(value) || value < 0.0 || value > 1.0) return kInvalidArgument;
+            const int32 index = program_index_of(value, presets_.count);
+            if (index < 0 || index >= static_cast<int32>(presets_.count) || !presets_.valid[static_cast<size_t>(index)]) return kResultFalse;
+            if (index == currentProgram_) return kResultOk;
+            const double* row = presets_.norms.data() + static_cast<size_t>(index) * count_;
+            const bool changed = applyValuesOnController(row, index);
+            currentProgram_ = index;
+            EditController::setParamNormalized(programParamId_, value);
+            sendEdit(programParamId_, value);
+            if (changed) {
+                if (componentHandler) componentHandler->restartComponent(kParamValuesChanged);
+                setDirty(true);
+            }
+            return kResultOk;
+        }
         const tresult result = EditController::setParamNormalized(tag, value);
 #if OP_HAS_EDITOR
         if (const int32 index = ids_.index(tag); editor_ && result == kResultOk && index >= 0) {
@@ -2462,6 +3126,39 @@ private:
 #endif
 
 private:
+    ProgramListID programListId() const { return static_cast<ProgramListID>(programParamId_); }
+    // Program 0 counts as current after a load and shows in the program parameter.
+    void setProgramZeroCurrent() {
+        currentProgram_ = presets_.count > 0 ? 0 : -1;
+        if (presets_.count > 0) {
+            const auto* param = static_cast<const ProgramParameter*>(parameters.getParameter(programParamId_));
+            EditController::setParamNormalized(programParamId_, param ? param->indexToNormalized(0) : 0.0);
+        }
+    }
+    // Applies normalized parameter values (and, when >= 0, program index `program`)
+    // to the controller's parameters and the open editor, under the loading guard
+    // so nothing is echoed to the processor one parameter at a time. True when any
+    // displayed value changed. Main thread.
+    bool applyValuesOnController(const double* values, int32 program) {
+        if (!values || count_ == 0) return false;
+        bool changed = false;
+        loading_ = true;
+        for (uint32_t i = 0; i < count_; ++i) {
+            if (!std::isfinite(values[i])) continue;
+            const double v = std::clamp(values[i], 0.0, 1.0);
+            const ParamID id = ids_.id(i);
+            if (getParamNormalized(id) != v) changed = true;
+            setParamNormalized(id, v);
+        }
+        if (program >= 0 && presets_.count > 0) {
+            const auto* param = static_cast<const ProgramParameter*>(parameters.getParameter(programParamId_));
+            const ParamValue programNorm = param ? param->indexToNormalized(program) : 0.0;
+            if (getParamNormalized(programParamId_) != programNorm) changed = true;
+            EditController::setParamNormalized(programParamId_, programNorm);
+        }
+        loading_ = false;
+        return changed;
+    }
     // kEditMessage to the processor. Not while a state is loaded: the processor has it.
     void sendEdit(ParamID id, ParamValue value) {
         if (loading_ || !peerConnection) return;
@@ -2501,6 +3198,10 @@ private:
     // setComponentState is setting the values it read (sendEdit stays quiet).
     bool loading_ = false;
     ShellUnits units_;
+    const ShellPresetData& presets_;
+    int32 currentProgram_ = -1;
+    ParamID programParamId_ = kProgramParamBase;
+    std::string programListName_ = "Factory Presets";
     UnitID selectedUnit_ = kRootUnitId;
     ShellExpressions expressions_;
 };
