@@ -7,14 +7,10 @@
 #include <cstdlib>
 #include <cstring>
 
-// A proof sets OP_STUB_ABI to make a stand-in report an older library. A shell that then
-// makes an ABI 15 call ends the proof.
-inline uint32_t stubAbi(uint32_t own) {
-    const char* set = std::getenv("OP_STUB_ABI");
-    return set ? static_cast<uint32_t>(std::atoi(set)) : own;
-}
-inline void stubLongCall(uint32_t own) {
-    if (stubAbi(own) >= 15) return;
+// A proof makes a stand-in report an older library (an exported setter of the stand-in).
+// A shell that then makes an ABI 15 call ends the proof.
+inline void stubLongCall(uint32_t reported) {
+    if (reported >= 15) return;
     std::fputs("an ABI 15 call reached a library that reports an older version\n", stderr);
     std::abort();
 }

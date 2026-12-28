@@ -25,6 +25,7 @@ struct Probe {
     AudioComponent component = nullptr;
     const ProbeReport* (*report)() = nullptr;
     void (*reset)() = nullptr;
+    void (*setAbi)(uint32_t) = nullptr;
 };
 
 Probe load(const char* path) {
@@ -32,7 +33,8 @@ Probe load(const char* path) {
     p.component = proof_register_component(path);
     p.report = reinterpret_cast<const ProbeReport* (*)()>(proof_bundle_symbol("op_probe_report"));
     p.reset = reinterpret_cast<void (*)()>(proof_bundle_symbol("op_probe_reset"));
-    CHECK(p.component && p.report && p.reset);
+    p.setAbi = reinterpret_cast<void (*)(uint32_t)>(proof_bundle_symbol("op_probe_set_abi"));
+    CHECK(p.component && p.report && p.reset && p.setAbi);
     return p;
 }
 
@@ -722,8 +724,8 @@ void effect_proof(const Probe& p, bool musicFx) {
 // A library of ABI 13 or 14 has no long MIDI calls: the shell refuses a SysEx at the call
 // and never makes them (the stand-in ends the proof if it does); the rest still passes.
 void old_library_proof(const Probe& p) {
-    for (const char* abi : {"13", "14"}) {
-        setenv("OP_STUB_ABI", abi, 1);
+    for (const uint32_t abi : {13u, 14u}) {
+        p.setAbi(abi);
         p.reset();
         AudioUnit u = make_unit(p, 0, 2);
         MidiCapture midi;
@@ -736,7 +738,7 @@ void old_library_proof(const Probe& p) {
         CHECK(render(u, 2, 512, 0, out) == noErr);
         CHECK(midi.calls == 1 && midi.packets.size() == 1);
         finish(u);
-        unsetenv("OP_STUB_ABI");
+        p.setAbi(OP_SHELL_ABI);
     }
     std::puts("AU ABI check: a library of ABI 13 or 14 gets no long MIDI call; a SysEx is refused at the call and a controller still passes");
 }

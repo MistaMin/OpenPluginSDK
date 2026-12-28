@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <new>
 #include <vector>
@@ -637,8 +638,11 @@ int main(int argc, char** argv) {
         CHECK(p.probe().input_channels == 0);
         // A library of ABI 13 or 14 has no long MIDI calls: the shell never makes them (the
         // stand-in ends the proof if it does), a SysEx is left out and the rest still passes.
-        for (const char* abi : {"13", "14"}) {
-            setenv("OP_STUB_ABI", abi, 1);
+        // The stand-in is told through its own exported function, before the shell asks it.
+        auto setAbi = reinterpret_cast<void (*)(uint32_t)>(CFBundleGetFunctionPointerForName(p.bundle, CFSTR("op_stub_set_abi")));
+        CHECK(setAbi);
+        for (const uint32_t abi : {13u, 14u}) {
+            setAbi(abi);
             Plug old(argv[2]);
             CHECK(old.arrange({}, {kStereo}) == kResultTrue);
             old.start({}, true);
@@ -657,8 +661,8 @@ int main(int argc, char** argv) {
             CHECK(events.addEvent(sysex) == kResultOk && events.addEvent(cc) == kResultOk);
             const Result r = process(old, kBlock, nullptr, nullptr, 2, false, nullptr, &events);
             CHECK(r.events.size() == 1 && r.events[0].type == Event::kLegacyMIDICCOutEvent && r.events[0].sampleOffset == 20);
-            unsetenv("OP_STUB_ABI");
         }
+        setAbi(OP_SHELL_ABI);
         std::puts("VST3 events: a library of ABI 13 or 14 gets no long MIDI call; its SysEx is left out and a controller still passes");
         std::printf("VST3 events: instrument category %s, no audio input bus, output stereo or 5.1, plays notes\n", p.category.c_str());
     }
