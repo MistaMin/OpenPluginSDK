@@ -529,12 +529,14 @@ fn rapid_preset_load_while_audio_runs_has_no_torn_blocks_or_stray_host_calls() {
         })
     };
 
-    let mut iters = 0u32;
-    for i in 0..3000u32 {
+    for i in 0u32.. {
+        // A busy machine may start the audio thread late: go on until it ran beside the loads.
+        if i >= 3000 && (blocks.load(Ordering::Relaxed) > 20 || audio_thread.is_finished()) {
+            break;
+        }
         let key = if i % 2 == 0 { c"0".as_ptr() } else { c"1".as_ptr() };
         assert!(unsafe { from_loc(p, PRESET_DISCOVERY_LOCATION_PLUGIN, std::ptr::null(), key) });
         assert!(!unsafe { from_loc(p, PRESET_DISCOVERY_LOCATION_PLUGIN, std::ptr::null(), c"-1".as_ptr()) });
-        iters += 2;
     }
     done.store(true, Ordering::Release);
     audio_thread.join().unwrap();
@@ -569,6 +571,5 @@ fn rapid_preset_load_while_audio_runs_has_no_torn_blocks_or_stray_host_calls() {
     for &s in &out_l {
         assert!((s - 0.25 * expected_g as f32).abs() < 1e-5, "final audio has a torn preset: {s}");
     }
-    assert_eq!(iters, 6000);
     unsafe { (*p).deactivate.unwrap()(p) };
 }
