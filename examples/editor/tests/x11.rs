@@ -1004,7 +1004,7 @@ mod linux {
             assert!(gui.get_resize_hints.unwrap()(plug.plugin, &mut hints));
             assert!(hints.can_resize_horizontally && hints.can_resize_vertically && hints.preserve_aspect_ratio);
             assert_eq!((hints.aspect_ratio_width, hints.aspect_ratio_height), (WIDTH, HEIGHT));
-            assert!(!gui.set_scale.unwrap()(plug.plugin, 2.0), "the view decides its scale");
+            assert!(!gui.set_scale.unwrap()(plug.plugin, 0.0), "zero is no scale");
         }
         assert_eq!(plug.adjust((50_000, 50_000)), px(MAX_SIZE));
         assert_eq!(plug.adjust((10, 10)), px(MIN_SIZE));

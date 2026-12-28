@@ -20,13 +20,12 @@
 //! size inside its [`SizeRange`]; mouse positions are in editor points; after
 //! each tick and input call only the editor's damage is presented.
 //!
-//! Scale: the view reads `Xft.dpi` from the root window's `RESOURCE_MANAGER`
-//! property once, when it is made (96 dpi is 1.0, clamped to 1.0..=3.0 as on
-//! macOS; 1.0 when the property or the entry is missing). The window is the
-//! editor's size times that scale in device pixels, [`Editor::render`] is
-//! asked for that scale, and mouse positions are divided back into points.
-//! `Xft.dpi` is what desktop settings daemons and toolkits (GTK, Qt) agree
-//! on under X11 and Xwayland; a per-monitor scale does not exist in core X11.
+//! Scale: the host's ([`EditorView::set_scale`]) or, when it gives none, what
+//! the display and the environment say when the view is made (`scale.rs` has
+//! the sources and their order). The window is the editor's size times that
+//! scale in device pixels, [`Editor::render`] is asked for that scale, and
+//! mouse positions are divided back into points. A per-monitor scale does not
+//! exist in core X11.
 //!
 //! Pixels: a [`Frame`](openplugin_core::Frame) pixel is a `0x00RRGGBB` word.
 //! The view draws on a TrueColor visual (the root's when it is one) and packs
@@ -137,6 +136,7 @@ use std::time::{Duration, Instant};
 pub use clipboard::CLIPBOARD_WAIT_MS;
 #[doc(hidden)]
 pub use menu::{MenuHook, PARAM_MENU_ITEMS};
+pub use scale::{display_scale, host_scale};
 pub use tooltip::TOOLTIP_DELAY_MS;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::xproto::{
@@ -367,31 +367,6 @@ fn lower(c: char) -> Key {
     Key::Char(c.to_lowercase().next().unwrap_or(c))
 }
 
-/// The scale `Xft.dpi` asks for in an X resource database, if it has one.
-fn scale_from_resources(resources: &[u8]) -> Option<f32> {
-    let text = String::from_utf8_lossy(resources);
-    let dpi = text.lines().find_map(|line| line.trim().strip_prefix("Xft.dpi:"))?.trim().parse::<f32>().ok()?;
-    (dpi.is_finite() && dpi > 0.0).then(|| (dpi / 96.0).clamp(1.0, 3.0))
-}
-
-/// The scale the root window's resources ask for (`Xft.dpi`), 1 without one.
-fn root_scale(conn: &RustConnection, root: Window) -> f32 {
-    conn.get_property(false, root, AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING, 0, 1 << 20)
-        .ok()
-        .and_then(|cookie| cookie.reply().ok())
-        .and_then(|reply| scale_from_resources(&reply.value))
-        .unwrap_or(1.0)
-}
-
-/// Device pixels per point that a new [`EditorView`] will use: the display's
-/// `Xft.dpi` over 96, or 1 when there is no X server or no such setting. For a
-/// host that asks for sizes in pixels before a view exists (a VST3 shell).
-pub fn display_scale() -> f32 {
-    let Ok((conn, screen)) = RustConnection::connect(None) else { return 1.0 };
-    let Some(root) = conn.setup().roots.get(screen).map(|s| s.root) else { return 1.0 };
-    root_scale(&conn, root)
-}
-
 /// An editor length in device pixels.
 fn device(points: u32, scale: f32) -> u32 {
     ((points as f32 * scale).round() as u32).clamp(1, 32767)
@@ -515,6 +490,7 @@ mod clipboard;
 mod menu;
 mod notice;
 mod popup;
+mod scale;
 mod text_field;
 mod tooltip;
 
@@ -565,7 +541,7 @@ impl EditorView {
             direct: (visual.red_mask, visual.green_mask, visual.blue_mask) == (0xff_0000, 0xff00, 0xff),
         };
 
-        let scale = root_scale(&conn, root);
+        let scale = scale::of_display(&conn, root, screen_index);
 
         let size = editor.size();
         let win = (device(size.0, scale), device(size.1, scale));
@@ -1615,16 +1591,6 @@ mod tests {
         assert_eq!(key_from_keysym(0xffe1), None);
         assert_eq!(key_from_keysym(0xffbe), None);
         assert_eq!(key_from_keysym(0), None);
-    }
-
-    #[test]
-    fn scale_comes_from_xft_dpi() {
-        assert_eq!(scale_from_resources(b"Xcursor.size:\t24\nXft.dpi:\t192\n"), Some(2.0));
-        assert_eq!(scale_from_resources(b"Xft.dpi: 96"), Some(1.0));
-        assert_eq!(scale_from_resources(b"Xft.dpi: 48"), Some(1.0));
-        assert_eq!(scale_from_resources(b"Xft.dpi: 960"), Some(3.0));
-        assert_eq!(scale_from_resources(b"Xft.dpi: lots"), None);
-        assert_eq!(scale_from_resources(b"Xft.antialias: 1"), None);
     }
 
     #[test]

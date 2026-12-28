@@ -66,6 +66,19 @@ fn resize(&mut self, w: u32, h: u32) {
 
 The view (`EditorView`) follows the editor. `EditorView::resize(w, h)` clamps, calls `Editor::resize`, and sets the view's frame to the editor's new size. If a host sets the view's frame itself (`setFrameSize:`), the view hands that size to the editor, and the frame stays as the host gave it. Mouse positions are always mapped to editor points, so a click lands on the control that is drawn there, even for the moment the frame and the editor differ. A resize that arrives while the editor is inside one of its own calls (a click that asked the host for a size, answered at once) is applied when that call returns. `run_window` makes the standalone window resizable, with minimum, maximum and aspect, when the editor's range is not fixed.
 
+### The scale on Linux
+
+An editor works in points; its X11 window is that many points times the scale in pixels. The first of these with a valid value gives the scale (`openplugin-dri/src/x11/scale.rs`):
+
+1. `OPENPLUGIN_EDITOR_SCALE`, an environment variable for a user whose editors open too small or too large: `OPENPLUGIN_EDITOR_SCALE=2 reaper`. It wins over the host too.
+2. The host: CLAP `set_scale`, VST3 `IPlugViewContentScaleSupport`. A 1 counts only from a host that has given another scale before. REAPER always gives a scale, and it is 1 on a desktop that sets nothing but `Xft.dpi`, which REAPER does not read: such a 1 leaves the choice to the sources below. A host that really wants 1 on a desktop at 2 therefore gets 2; `OPENPLUGIN_EDITOR_SCALE=1` corrects it.
+3. `Xft.dpi` in the X resources, over 96.
+4. XSETTINGS: the larger of `Xft/DPI` (over 96) and `Gdk/WindowScalingFactor`. They are not multiplied: a desktop that sets both has the factor in the DPI already.
+5. `GDK_SCALE`.
+6. 1.
+
+A value that is not a number, below 0.5 or above 8 is skipped (for a DPI: below 48 or above 768); the rest is brought into 1 to 3, as on macOS. The view reads the display and the environment when it is made, so a change shows the next time the editor opens. LV2's `ui:scaleFactor` is not read. Proof: `cargo test -p example-editor --test x11_scale`, on an Xvfb of its own.
+
 ## Keyboard and focus
 
 Five optional methods on `Editor`, all with defaults that change nothing, so an editor written before them behaves as it did: it never takes the keyboard, and every key stays with the host.

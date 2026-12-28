@@ -483,11 +483,18 @@ pub mod editor {
         }
     }
 
-    /// `op_editor_set_scale` on Linux (`op_editor_x11.h`): the X11 view takes
-    /// its scale from the display (`Xft.dpi`), not from the host. Always 0.
+    /// `op_editor_set_scale` on Linux (`op_editor_x11.h`): pixels per point,
+    /// from the host. 0 when the view keeps its own scale. With no editor:
+    /// whether an editor would take it.
+    ///
+    /// # Safety
+    /// `editor` is null or from [`create`].
     #[cfg(target_os = "linux")]
-    pub fn set_scale(_editor: *mut c_void, _scale: f64) -> u32 {
-        0
+    pub unsafe fn set_scale(editor: *mut c_void, scale: f64) -> u32 {
+        u32::from(match unsafe { view(editor) } {
+            Some(v) => v.set_scale(scale as f32),
+            None => openplugin_dri::x11::host_scale(scale as f32).is_some(),
+        })
     }
 
     /// `op_editor_scale` on Linux: device pixels per point of the view. 0 for no editor.
