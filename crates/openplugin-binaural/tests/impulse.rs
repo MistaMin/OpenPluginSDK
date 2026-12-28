@@ -121,27 +121,32 @@ fn every_layout_speaker_and_head_gives_the_stored_response() {
 }
 
 #[test]
-fn lfe_is_silent_by_default_and_unfiltered_at_zero_db() {
+fn lfe_is_silent_by_default_and_delayed_unfiltered_at_zero_db() {
+    const DELAY: usize = 76;
     for layout in [SpeakerLayout::Surround51, SpeakerLayout::Surround71, SpeakerLayout::Surround916] {
         let lfe = layout.index_of(SURROUND_LFE).unwrap();
         let channels = layout.channels().unwrap() as usize;
         for head in [Head::Ku100, Head::Kemar] {
             let mut b = Binaural::new(layout, head, 48_000.0).unwrap();
-            let mut inputs = vec![vec![0.0f32; 16]; channels];
+            let mut inputs = vec![vec![0.0f32; 128]; channels];
             inputs[lfe][0] = 1.0;
             let refs: Vec<&[f32]> = inputs.iter().map(Vec::as_slice).collect();
-            let mut left = [9.0f32; 16];
-            let mut right = [9.0f32; 16];
+            let mut left = [9.0f32; 128];
+            let mut right = [9.0f32; 128];
             b.process(&refs, &mut left, &mut right);
             assert!(left.iter().all(|&v| v == 0.0) && right.iter().all(|&v| v == 0.0));
             b.set_lfe_db(0.0);
+            b.reset(); // ends the 20 ms glide at once
             b.process(&refs, &mut left, &mut right);
-            assert_eq!((left[0], right[0]), (1.0, 1.0));
-            assert!(left[1..].iter().all(|&v| v == 0.0) && right[1..].iter().all(|&v| v == 0.0));
+            assert_eq!((left[DELAY], right[DELAY]), (1.0, 1.0));
+            assert!(left[..DELAY].iter().all(|&v| v == 0.0) && left[DELAY + 1..].iter().all(|&v| v == 0.0));
+            assert_eq!(left, right);
             b.set_lfe_db(-6.0);
+            b.reset();
             b.process(&refs, &mut left, &mut right);
-            assert!((left[0] - 10f32.powf(-6.0 / 20.0)).abs() < 1e-6);
-            assert_eq!(left[0], right[0]);
+            let want = 10f32.powf(-6.0 / 20.0);
+            assert!((left[DELAY] - want).abs() < 1e-6);
+            assert_eq!(left[DELAY], right[DELAY]);
         }
     }
 }

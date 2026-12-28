@@ -19,12 +19,17 @@
 //! `data/README.md` and the `NOTICE` file.
 //!
 //! Rendering is a direct FIR per speaker and ear with
-//! [`openplugin_dsp::simd::Kernels::fir`], zero latency, in fixed internal
-//! chunks so any host block length (including 0 and 1) works without
-//! allocation. Other sample rates resample the responses in
-//! [`Binaural::new`] with the SDK's `SincKernel`, keeping the level and the
-//! interaural delay. The LFE is silent by default, as in the SDK's downmix;
-//! [`Binaural::set_lfe_db`] sends it unfiltered and equally to both ears.
+//! [`openplugin_dsp::simd::Kernels::fir`], in fixed internal chunks so any
+//! host block length (including 0 and 1) works without allocation. No
+//! buffering latency is added, but the measured responses themselves hold the
+//! sound back by about 2 ms (the energy centre of FC is near sample 107 at
+//! 48 kHz), and the plugin does not report this to the host. Other sample
+//! rates resample the responses in [`Binaural::new`] with the SDK's
+//! `SincKernel`, keeping the level and the interaural delay. The LFE is silent
+//! by default, as in the SDK's downmix; [`Binaural::set_lfe_db`] glides its
+//! level over 20 ms and sends it unfiltered and equally to both ears, delayed
+//! by 76 samples at 48 kHz (the low-frequency group delay of the measured
+//! responses).
 //!
 //! # Example
 //!
@@ -62,8 +67,10 @@ use openplugin_dsp::simd::Kernels;
 const CHUNK: usize = 64;
 /// Rate of the measured responses.
 const SOURCE_RATE: f64 = 48_000.0;
-/// Head-change crossfade length.
+/// Head-change crossfade and LFE level glide length.
 const CROSSFADE_SECONDS: f32 = 0.020;
+/// LFE delay at 48 kHz, matching the measured low-frequency group delay.
+const LFE_DELAY_48K: f64 = 76.0;
 
 /// Which dummy head's measured responses to use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -144,7 +151,9 @@ fn clean(s: f32) -> f32 {
 /// [`Binaural::new`] allocates and prepares both heads; [`Self::process`],
 /// [`Self::set_head`], [`Self::set_lfe_db`] and [`Self::reset`] allocate
 /// nothing, take no locks and do not panic on short, missing or non-finite
-/// input. Latency is zero.
+/// input. No buffering latency is added, but the measured responses hold the
+/// sound back by about 2 ms (the energy centre of FC is near sample 107 at
+/// 48 kHz), which is not reported to the host.
 ///
 /// `process` writes `min(left.len(), right.len())` frames. Missing input
 /// channels and samples past the end of an input slice read as silence, and
@@ -161,7 +170,8 @@ pub struct Binaural {
     /// Which measured direction each channel uses; `None` for the LFE.
     channel_dirs: [Option<usize>; 16],
     lfe_channel: Option<usize>,
-    /// Per channel: `taps - 1` previous input samples.
+    /// Per channel: `taps - 1` previous input samples. The LFE uses the
+    /// first `lfe_delay` slots of its own slice as its delay ring.
     history: Vec<f32>,
     /// FIR input window: history then current chunk.
     x: Vec<f32>,
@@ -172,6 +182,11 @@ pub struct Binaural {
     fade_len: usize,
     lfe_db: f32,
     lfe_gain: f32,
+    lfe_from: f32,
+    lfe_to: f32,
+    lfe_pos: usize,
+    lfe_write: usize,
+    lfe_delay: usize,
 }
 
 impl Binaural {
@@ -212,7 +227,7 @@ impl Binaural {
         let ratio = (SOURCE_RATE / f64::from(sr)).clamp(MIN_RATIO, MAX_RATIO);
         let resample = (ratio - 1.0).abs() > 1e-12;
         let taps = if resample { (stored_taps as f64 / ratio).ceil() as usize } else { stored_taps };
-        if taps == 0 {
+        if taps < 2 {
             return Err(Error::Data);
         }
         let sinc = resample.then(|| SincKernel::new(Quality::Best));
@@ -249,6 +264,7 @@ impl Binaural {
         }
 
         let history_len = taps - 1;
+        let lfe_delay = ((LFE_DELAY_48K * f64::from(sr) / SOURCE_RATE).round() as usize).clamp(1, history_len);
         let head_index = head.index();
         let mut weights = [0.0f32; 2];
         weights[head_index] = 1.0;
@@ -272,6 +288,11 @@ impl Binaural {
             fade_len,
             lfe_db: f32::NEG_INFINITY,
             lfe_gain: 0.0,
+            lfe_from: 0.0,
+            lfe_to: 0.0,
+            lfe_pos: fade_len,
+            lfe_write: 0,
+            lfe_delay,
         })
     }
 
@@ -327,21 +348,43 @@ impl Binaural {
     /// Set the LFE level in dB. Levels at or below -120 dB (and NaN) are
     /// silent, and levels are clamped to +24 dB, as in the SDK's downmix.
     /// The default is silent; a non-silent LFE is sent unfiltered and equally
-    /// to both ears. Allocation-free.
+    /// to both ears, delayed by 76 samples at 48 kHz. The gain glides linearly
+    /// over 20 ms without allocating.
     pub fn set_lfe_db(&mut self, db: f32) {
         self.lfe_db = db;
-        self.lfe_gain = db_to_gain(db);
+        let target = db_to_gain(db);
+        if self.lfe_to == target && self.lfe_pos < self.fade_len {
+            return;
+        }
+        if self.lfe_gain == target && self.lfe_pos >= self.fade_len {
+            self.lfe_from = target;
+            self.lfe_to = target;
+            return;
+        }
+        self.lfe_from = self.lfe_gain;
+        self.lfe_to = target;
+        if self.lfe_from == self.lfe_to {
+            self.lfe_gain = self.lfe_to;
+            self.lfe_pos = self.fade_len;
+        } else {
+            self.lfe_pos = 0;
+        }
     }
 
-    /// Clear the filter history and finish any head crossfade immediately.
+    /// Clear the filter history, finish any head crossfade and end any LFE
+    /// level glide at once.
     pub fn reset(&mut self) {
         self.history.fill(0.0);
+        self.lfe_write = 0;
         let mut weights = [0.0f32; 2];
         weights[self.head.index()] = 1.0;
         self.weights = weights;
         self.fade_from = weights;
         self.fade_to = weights;
         self.fade_pos = self.fade_len;
+        self.lfe_gain = self.lfe_to;
+        self.lfe_from = self.lfe_to;
+        self.lfe_pos = self.fade_len;
     }
 
     /// Render `inputs` (one slice per layout channel, in the layout's channel
@@ -367,11 +410,17 @@ impl Binaural {
             fade_pos,
             fade_len,
             lfe_gain,
+            lfe_from,
+            lfe_to,
+            lfe_pos,
+            lfe_write,
+            lfe_delay,
             ..
         } = self;
         let history_len = taps.saturating_sub(1);
-        let lfe_input = lfe_channel.and_then(|c| inputs.get(c).copied()).unwrap_or(&[]);
-        let lfe_on = *lfe_gain != 0.0;
+        let lfe_ch = *lfe_channel;
+        let lfe_input = lfe_ch.and_then(|c| inputs.get(c).copied()).unwrap_or(&[]);
+        let lfe_base = lfe_ch.map(|ch| ch * history_len);
         let mut start = 0;
         while start < frames {
             let n = CHUNK.min(frames - start);
@@ -410,9 +459,16 @@ impl Binaural {
             for i in 0..n {
                 let mut l = weights[0] * acc[0][0][i] + weights[1] * acc[1][0][i];
                 let mut r = weights[0] * acc[0][1][i] + weights[1] * acc[1][1][i];
-                if lfe_on {
+                if let Some(base) = lfe_base {
                     let s = lfe_input.get(start + i).copied().map_or(0.0, clean);
-                    let v = *lfe_gain * s;
+                    let idx = base + *lfe_write;
+                    let delayed = history[idx];
+                    history[idx] = s;
+                    *lfe_write += 1;
+                    if *lfe_write == *lfe_delay {
+                        *lfe_write = 0;
+                    }
+                    let v = *lfe_gain * delayed;
                     l += v;
                     r += v;
                 }
@@ -426,6 +482,14 @@ impl Binaural {
                     }
                     if *fade_pos == *fade_len {
                         *weights = *fade_to;
+                    }
+                }
+                if *lfe_pos < *fade_len {
+                    *lfe_pos += 1;
+                    let t = *lfe_pos as f32 / *fade_len as f32;
+                    *lfe_gain = *lfe_from + (*lfe_to - *lfe_from) * t;
+                    if *lfe_pos == *fade_len {
+                        *lfe_gain = *lfe_to;
                     }
                 }
             }

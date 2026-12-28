@@ -15,7 +15,10 @@ categories.workspace = true
 
 [dependencies]
 openplugin-core = { workspace = true }
-openplugin-dsp = { path = "../openplugin-dsp", version = "1.0.0-beta.2", default-features = false, features = ["simd", "oversampling", "surround", "samples", "metering"] }
+openplugin-dsp = { path = "../openplugin-dsp", version = "1.0.0-beta.2", default-features = false, features = ["simd", "oversampling", "surround"] }
+
+[dev-dependencies]
+openplugin-dsp = { path = "../openplugin-dsp", version = "1.0.0-beta.2", default-features = false, features = ["samples", "metering"] }
 
 [lib]
 crate-type = ["rlib"]

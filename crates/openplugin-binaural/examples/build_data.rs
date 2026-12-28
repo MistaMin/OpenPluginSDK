@@ -1,8 +1,8 @@
 //! Rebuilds `data/ku100.bin` and `data/kemar.bin` from the SADIE II WAV files.
 //!
-//! Usage: `cargo run -p openplugin-binaural --example build_data -- [SADIE2_DIR]`
-//! (`SADIE2_DIR` may also come from the environment; the default is the
-//! harvest folder on this machine). Output is written beside `Cargo.toml`.
+//! Usage: `cargo run -p openplugin-binaural --example build_data -- <SADIE2_ROOT>`
+//! where `<SADIE2_ROOT>` holds `D1/` and `D2/` from SADIE II. Output is written
+//! beside `Cargo.toml`. Without an argument it prints this usage and exits.
 //!
 //! File layout (little endian): `OPB1` (4 bytes), `taps` (u16), `directions`
 //! (u16), then for each direction in `DIRECTIONS` order, left-ear taps then
@@ -50,10 +50,11 @@ fn magnitude_db(response: &[f32], hz: f64) -> f64 {
 }
 
 fn main() {
-    let root = env::args()
-        .nth(1)
-        .or_else(|| env::var("SADIE2_DIR").ok())
-        .unwrap_or_else(|| "/Volumes/Developer 2/Builds/sdk-harvest-sources/sadie2".to_string());
+    let Some(root) = env::args().nth(1) else {
+        eprintln!("usage: cargo run -p openplugin-binaural --example build_data -- <SADIE2_ROOT>");
+        eprintln!("  <SADIE2_ROOT> holds D1/ and D2/ from SADIE II");
+        std::process::exit(2);
+    };
     let root = PathBuf::from(root);
     let subjects = ["D1", "D2"];
     let mut responses: Vec<Vec<[Vec<f32>; 2]>> = Vec::new();
