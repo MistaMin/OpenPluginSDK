@@ -87,7 +87,7 @@ This is not a plugin host. Loading someone else's VST3 stays out of this milesto
 
 JUCE reads WAV, AIFF, FLAC, Ogg Vorbis, Opus, and CoreAudio formats, and plays them from `SamplerVoice`. This SDK has PCM helpers and wavetable oscillators, and no sample map.
 
-1. **Read WAV and AIFF off the audio thread.** A reader returns planar `f32` and the file's sample rate. It rejects a truncated file. It does not run on the audio thread. `decode` reads FLAC too (RFC 9639, all of it, checked against the `flac` program). Vorbis and Opus are a later task in this same milestone. Owns `crates/openplugin-dsp` (a `samples` module), `docs/DSP_COOKBOOK.md`. Proof: a known WAV and a known AIFF decode to the samples that were written, including a 24-bit file and an odd channel count.
+1. **Read WAV and AIFF off the audio thread.** A reader returns planar `f32` and the file's sample rate. It rejects a truncated file. It does not run on the audio thread. `decode` reads FLAC (RFC 9639, all of it, checked against the `flac` program) and Ogg Vorbis (1 to 8 channels, checked against libvorbis) too. Opus is a later task in this same milestone. Owns `crates/openplugin-dsp` (a `samples` module), `docs/DSP_COOKBOOK.md`. Proof: a known WAV and a known AIFF decode to the samples that were written, including a 24-bit file and an odd channel count.
 
 2. **A key-zoned sampler voice.** Zones map a key range and a velocity range onto a buffer from task 1. `VoiceAllocator` starts and steals voices as it does today. No SFZ in this task. Owns `crates/openplugin-dsp`, `examples/` (a small instrument). Proof: two notes play two zones; a note outside every zone is silent; the conformance kit passes with the allocator's existing rules.
 

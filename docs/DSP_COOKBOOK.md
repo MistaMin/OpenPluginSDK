@@ -587,7 +587,7 @@ tan(w_k / 2) = tan(pi f / fs) * tan((2k + 1) pi / (2N))      for 2k + 1 < N
 
 ## Samples
 
-`openplugin_dsp::samples` turns the bytes of a WAV, RF64, AIFF, AIFF-C or FLAC file into the file's sample rate and one planar `f32` buffer per channel. It does no file access, recognises the format from the bytes, and allocates in proportion to the audio bytes present, or for FLAC to the decoded audio (much larger than the file when it is mostly silence), so read and decode off the audio thread.
+`openplugin_dsp::samples` turns the bytes of a WAV, RF64, AIFF, AIFF-C, FLAC or Ogg Vorbis file into the file's sample rate and one planar `f32` buffer per channel. It does no file access, recognises the format from the bytes, and allocates in proportion to the audio bytes present, or for a packed format (FLAC, Ogg Vorbis) to the decoded audio (much larger than the file when it is mostly silence), so read and decode off the audio thread.
 
 ```rust
 use openplugin_dsp::samples::{decode, SampleError};
@@ -609,7 +609,8 @@ Supported formats:
 - WAV: PCM 8-bit unsigned, 16, 24 and 32-bit integer, 32 and 64-bit IEEE float, plain and `WAVE_FORMAT_EXTENSIBLE` (the whole SubFormat GUID and `cbSize` are checked; PCM valid bits from 1 to the container width, or 0, decode as the container, while nonzero float valid bits must equal the container), plus RF64 with a `ds64` chunk. Chunks may appear in any order, unknown chunks are skipped, and odd chunk sizes are padded.
 - AIFF and AIFF-C: 8-bit signed, 16, 24 and 32-bit big-endian PCM (`NONE`, `twos`), little-endian PCM (`sowt`), and 32/64-bit big-endian float (`fl32`/`FL32`, `fl64`/`FL64`). The 80-bit sample rate keeps its fraction in `f64`.
 - FLAC (RFC 9639), also after an ID3v2 tag: 4 to 32 bits, 1 to 8 channels, fixed and variable block size, inside and outside the streamable subset. FLAC in Ogg is not read.
-- Every channel count from 1 is returned in order.
+- Ogg Vorbis: everything in the Vorbis I specification that a decoder needs, with 1 to 8 channels. The number of frames is the number that was encoded: the granule positions cut the start and the end. Several streams in one file, at once or one after the other, and more than 8 channels are `UnsupportedCodec`; a wrong page checksum or a missing page is `DamagedHeader`, a file without its last page `Truncated`. Three minutes of 44.1 kHz stereo decode in about a second in a release build.
+- Every channel count from 1 is returned in order; for Ogg Vorbis that is the order of `SpeakerLayout` (`L R C LFE ...`), not the one in the file.
 
 Integer samples follow the full scale of `pcm` (the half-open range [-1, 1), so `-32768` is `-1.0` for 16-bit PCM and `-2048` for 12-bit FLAC). Non-finite float samples read as `0.0`; a finite 64-bit sample beyond the `f32` range saturates to the largest finite `f32`.
 

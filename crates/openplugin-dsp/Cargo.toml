@@ -33,7 +33,7 @@ synth = ["fft"]
 analog = ["filters"]
 physical = []
 neural = ["dep:serde_json"]
-samples = []
+samples = ["fft"]
 sampler = ["synth", "oversampling", "samples"]
 
 [dependencies]
