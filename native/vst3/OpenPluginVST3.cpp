@@ -1361,7 +1361,18 @@ public:
         pushed_ = generation;
         // The first block of a stream that setProcessing(true) started: reset here, on the
         // audio thread, before any of it runs (see setProcessing).
+        uint32_t startedProgs = 0;  // the programs at the first sample, given before the reset
         if (stream_.exchange(kStreamRunning, std::memory_order_acq_rel) == kStreamResetWanted) {
+            // The points at the first sample are where the stream starts: the engine and the bypass
+            // take them before the reset (a plug-in that smooths a value starts on it, not on the old one).
+            // In the order the chunk loop gives them at sample 0: the program, then the parameters and bypass.
+            uint32_t t0 = 0, p0 = 0, b0 = 0;
+            while (t0 < nTagged_ && tagged_[t0].ev.offset == 0) ++t0;
+            while (p0 < nProg_ && progPoints_[p0].offset == 0) ++p0;
+            while (b0 < nBypass_ && bypassPoints_[b0].offset == 0) ++b0;
+            applyHeld(0, 0, engine, 0, p0, 0);
+            applyHeld(0, 0, engine, t0, 0, b0);
+            startedProgs = p0;
             op_shell_reset(engine);
             clearBypassLine();
             // A fresh start has nothing to fade from.
@@ -1449,7 +1460,7 @@ public:
         int32 start = 0;
         uint32_t next = 0;
         uint32_t nextBypass = 0;
-        uint32_t nextProg = 0;
+        uint32_t nextProg = startedProgs;  // the programs before the reset are not given again
         while (start < data.numSamples) {
             while (nextBypass < nBypass_ && bypassPoints_[nextBypass].offset <= start) bypass_.store(bypassPoints_[nextBypass++].on);
             // Program points at or before this chunk's first sample go to the
@@ -2207,12 +2218,16 @@ private:
         e.midiCCOut.value = static_cast<int8>(v1);
         e.midiCCOut.value2 = static_cast<int8>(v2);
     }
-    // Held parameter and program points (a 0-sample flush, or points at a block's end):
-    // applied in (offset, order) sequence into values_ and, when given, the engine.
-    void applyHeld(uint32_t from, uint32_t fromProg, void* const engine) {
+    // Held parameter and program points (a 0-sample flush, points at a block's end, or the points
+    // at a stream's first sample): applied in (offset, order) sequence into values_ and, when given,
+    // the engine. The ends (default: all) bound the points taken.
+    void applyHeld(uint32_t from, uint32_t fromProg, void* const engine, uint32_t endTagged = ~0u, uint32_t endProg = ~0u, uint32_t endBypass = ~0u) {
+        endTagged = std::min(endTagged, nTagged_);
+        endProg = std::min(endProg, nProg_);
+        endBypass = std::min(endBypass, nBypass_);
         uint32_t ti = from, pi = fromProg;
-        while (ti < nTagged_ || pi < nProg_) {
-            if (pi < nProg_ && (ti >= nTagged_ || progPoints_[pi].offset < static_cast<int32>(tagged_[ti].ev.offset) ||
+        while (ti < endTagged || pi < endProg) {
+            if (pi < endProg && (ti >= endTagged || progPoints_[pi].offset < static_cast<int32>(tagged_[ti].ev.offset) ||
                                 (progPoints_[pi].offset == static_cast<int32>(tagged_[ti].ev.offset) && progPoints_[pi].order < tagged_[ti].order))) {
                 const uint32_t program = progPoints_[pi++].program;
                 if (program < presets_.count) {
@@ -2231,7 +2246,7 @@ private:
                 }
             }
         }
-        if (nBypass_ > 0) bypass_.store(bypassPoints_[nBypass_ - 1].on);
+        if (endBypass > 0) bypass_.store(bypassPoints_[endBypass - 1].on);
     }
     // Audio thread, after applying a block's events: records that a program from an
     // input queue was applied, for the main-thread timer to tell the controller.

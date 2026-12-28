@@ -159,7 +159,7 @@ The x86_64 slice ran under Rosetta (`arch -x86_64`), the arm64 slice natively:
 
 | Check | arm64 | x86_64 (Rosetta) |
 |---|---|---|
-| Native ctest proofs, 18 tests (`vst3_*` 5, `au_*` 5, `aax_*` 8; the Audio Unit proofs register the bundle in the test process and install nothing) | 18 of 18 pass | 18 of 18 pass |
+| Native ctest proofs, 19 tests (`vst3_*` 6, `au_*` 5, `aax_*` 8; the Audio Unit proofs register the bundle in the test process and install nothing; `vst3_render_start_proof` is the sixth `vst3_*`, added after these runs) | 18 of 18 pass before `vst3_render_start_proof` was added; the 19 not run yet | 18 of 18 pass before `vst3_render_start_proof` was added; the 19 not run yet |
 | Format parity (`scripts/format_parity/run.sh`, `--arch x86_64` for Intel): CLAP, LV2, VST3, Audio Unit and AAX match the reference with a maximum difference of 0; the three gain-error controls and the timing control fail as they must | pass | pass |
 | `clap-validator` (built from the pinned commit for each architecture) on the universal CLAP bundle | 44 run, 34 passed, 0 failed, 10 skipped | 44 run, 34 passed, 0 failed, 10 skipped |
 
@@ -252,7 +252,7 @@ The proofs are the macOS proof sources unchanged. `native/vst3/linux/compat` sta
 
 These checks ran on #21's first Linux shell; the shell in `native/vst3/linux` today is the one that came with #37, with #21's proofs, view sizing and CI job added, and CI repeats the proofs and the validator on it. On 16 November 2026, on Arch Linux (x86_64, GCC 16.2.1, Clang 23.1.3, CMake 4.4.4, Rust 1.100), with `examples/editor` as "Example Gain", against VST3 SDK 3.8.1_build_84 (Arch's `vst3sdk` package) and v3.8.0_build_66 (the one CI pins):
 
-- `ctest`, editor off: 12 of 12 with GCC against both SDK versions, and 12 of 12 with Clang. They are the 12 `vst3_*` proofs of the macOS build. `vst3_noalloc_events_proof` takes about 40 seconds, as on the other systems: it prepares a point per sample for 2081 parameters before it measures.
+- `ctest`, editor off: 12 of 12 with GCC against both SDK versions, and 12 of 12 with Clang. They are the 12 `vst3_*` proofs that the macOS build also runs. `vst3_render_start_proof` is registered only by the macOS part of `native/CMakeLists.txt`, so the Linux build does not run it. `vst3_noalloc_events_proof` takes about 40 seconds, as on the other systems: it prepares a point per sample for 2081 parameters before it measures.
 - `ctest`, editor on, on the desktop's X display (Xwayland under Hyprland, scale 1): 3 of 3. `vst3_editor_proof`: no attach without a run loop; the view opens at 240 x 160 pixels with one timer and one descriptor registered, and the window shows the editor's picture; right click, click, the resize range (180 x 120 to 480 x 320), an editor-initiated size (360 x 240) through `resizeView`, a refusing frame, two views on one controller, and teardown with the processor first.
 - The VST3 SDK's own `validator` (built from the same checkout, `cmake --build build-shell --target validator`): 47 tests passed, 0 failed on each of `Example Gain.vst3`, `Expression Synth.vst3` and `Role Tags.vst3`; with `-e` (extensive) on the packaged bundle, 537 passed, 0 failed.
 - `scripts/build_plugin_linux.sh --formats vst3 --editor --tail --strip`: the script's checks passed. The module needs only `libgcc_s.so.1`, `libm.so.6`, `libc.so.6` and the loader, exports the three entry points, and contains no build, SDK or home path.
@@ -336,7 +336,7 @@ The editor's sizes: the editor works in points, a Windows host in pixels. The VS
 
 On 16 November 2026, on Windows 11 x64 (Rust 1.100.0 MSVC, MSVC 14.51, CMake 4.4, VST3 SDK v3.8.0_build_66, AAX SDK 2.8.1), with `examples/editor` as "Example Gain":
 
-- `ctest -C Release`, editor off: 27 of 27, the 12 `vst3_*` proofs of the macOS build and the 15 `aax_*` proofs. `vst3_noalloc_events_proof` takes one to three minutes: it prepares a point per sample for 2081 parameters before it measures.
+- `ctest -C Release`, editor off: 27 of 27, the 12 `vst3_*` proofs that the macOS build also runs and the 15 `aax_*` proofs. `vst3_noalloc_events_proof` takes one to three minutes: it prepares a point per sample for 2081 parameters before it measures.
 - `ctest -C Release`, editor on, in the desktop session: 18 of 18. `vst3_editor_proof` ran on a display at 150 %: the view opened at 360 x 240 pixels for 240 x 160 points, resized through its range (270 x 180 to 720 x 480), opened at 480 x 320 after `setContentScaleFactor(2.0)` and went to 360 x 240, asking the frame, after `setContentScaleFactor(1.5)`.
 - pluginval 1.0.4, `--strictness-level 10`, on the VST3 bundle: `SUCCESS` without the editor (`--skip-gui-tests`, over SSH) and with the editor and pluginval's editor tests (in the desktop session).
 - `openplugin-port scan` and the port's VST3 fixture tests (`OPENPLUGIN_PORT_FIXTURES` at the build folder): the scan reproduces the example's parameters, buses and class ids; capture and null tests pass, the latency one against `Latency Stub.vst3`.
