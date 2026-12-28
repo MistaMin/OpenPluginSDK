@@ -32,10 +32,10 @@ Each crate must be on the registry, and visible in the index, before the next on
 | 4 | `openplugin-device`  | none                                                   | not run yet                                                |
 | 5 | `openplugin-dri`     | core, `goodlookindri`, `goodlookindri-shell`           | blocked: GoodLookin DRI and `openplugin-core` not published |
 | 6 | `openplugin-standalone` | core, host, device, dri                              | blocked: SDK crates above not published                    |
-| 7 | `openplugin-targets` | core, dri, host (dsp as a dev dependency)               | blocked: SDK crates above not published                    |
+| 7 | `openplugin-targets` | core, dsp, dri, host                                   | blocked: SDK crates above not published                    |
 | 8 | `openplugin`         | core, dsp, dri, targets, host                          | blocked: SDK crates above not published                    |
 
-`dsp` and `host` do not depend on each other and can swap places. `dsp` is also a dev dependency of `targets`, so it must be published before `targets`.
+`dsp` and `host` do not depend on each other and can swap places. `targets` depends on `dsp` (the ARA shells resample with its kernel), so `dsp` must be published before `targets`.
 
 Every blocker above is an unpublished dependency. Metadata, package contents and package size were checked and need nothing more: each package holds `Cargo.toml`, `README.md`, `src/` and, where present, `tests/` (6 to 38 files).
 

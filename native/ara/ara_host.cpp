@@ -62,6 +62,8 @@ const char* gFormat = "";
 // ---- one plug-in instance and its binary, per format -------------------------------------------
 
 struct Instance {
+    // The rate of the next activate.
+    double rate = kRate;
     virtual ~Instance() = default;
     virtual const ARA::ARAPlugInExtensionInstance* bind(ARA::ARADocumentControllerRef controller, ARA::ARAPlugInInstanceRoleFlags assigned) = 0;
     virtual void activate() = 0;
@@ -106,7 +108,7 @@ struct Vst3Instance final : Instance {
         return entry->bindToDocumentControllerWithRoles(controller, kAllRoles, assigned);
     }
     void activate() override {
-        Steinberg::Vst::ProcessSetup setup{Steinberg::Vst::kRealtime, Steinberg::Vst::kSample32, kBlock, kRate};
+        Steinberg::Vst::ProcessSetup setup{Steinberg::Vst::kRealtime, Steinberg::Vst::kSample32, kBlock, rate};
         CHECK(processor->setupProcessing(setup) == Steinberg::kResultOk);
         CHECK(component->setActive(true) == Steinberg::kResultOk);
         CHECK(processor->setProcessing(true) == Steinberg::kResultOk);
@@ -128,7 +130,7 @@ struct Vst3Instance final : Instance {
         output.channelBuffers32 = out;
         ProcessContext context{};
         context.state = ProcessContext::kPlaying;
-        context.sampleRate = kRate;
+        context.sampleRate = rate;
         context.projectTimeSamples = position;
         ProcessData data{};
         data.processMode = kRealtime;
@@ -218,7 +220,10 @@ struct AuInstance final : Instance {
         CHECK(AudioUnitGetProperty(unit, ARA::kAudioUnitProperty_ARAPlugInExtensionBindingWithRoles, kAudioUnitScope_Global, 0, &binding, &size) == noErr);
         return binding.outPlugInExtension;
     }
-    void activate() override { CHECK(AudioUnitInitialize(unit) == noErr); }
+    void activate() override {
+        for (AudioUnitScope scope : {kAudioUnitScope_Input, kAudioUnitScope_Output}) CHECK(AudioUnitSetProperty(unit, kAudioUnitProperty_SampleRate, scope, 0, &rate, sizeof(rate)) == noErr);
+        CHECK(AudioUnitInitialize(unit) == noErr);
+    }
     void deactivate() override { CHECK(AudioUnitUninitialize(unit) == noErr); }
     void render(int64_t at, int frames, float* left, float* right) override {
         position = at;
@@ -344,7 +349,7 @@ struct ClapInstance final : Instance {
         return ara->bind_to_document_controller(plugin, controller, kAllRoles, assigned);
     }
     void activate() override {
-        CHECK(plugin->activate(plugin, kRate, 1, kBlock));
+        CHECK(plugin->activate(plugin, rate, 1, kBlock));
         CHECK(plugin->start_processing(plugin));
     }
     void deactivate() override {
@@ -361,7 +366,7 @@ struct ClapInstance final : Instance {
         transport.header.size = sizeof(transport);
         transport.header.type = 9;  // CLAP_EVENT_TRANSPORT
         transport.flags = clap::kTransportPlaying | clap::kTransportHasSeconds;
-        transport.song_pos_seconds = std::llround(static_cast<double>(position) / kRate * static_cast<double>(int64_t{1} << 31));
+        transport.song_pos_seconds = std::llround(static_cast<double>(position) / rate * static_cast<double>(int64_t{1} << 31));
         const clap::InputEvents events{nullptr, &clapNoEvents, &clapNoEvent};
         const clap::OutputEvents sink{nullptr, &clapDropEvent};
         clap::Process process{steady, static_cast<uint32_t>(frames), &transport, &input, &output, 1, 1, &events, &sink};
@@ -399,7 +404,7 @@ struct ClapFormat final : Format {
 
 struct Source {
     std::string id;
-    std::vector<float> samples;  // mono
+    std::vector<float> samples;  // every channel the same
     bool failing = false;        // every read of it fails
     ARA::ARAAudioSourceRef ref = nullptr;
     ARA::ARAAudioModificationRef modification = nullptr;
@@ -506,7 +511,7 @@ struct Document {
     void begin() { dc->beginEditing(ref); }
     void end() { dc->endEditing(ref); }
     // Inside an edit.
-    Source* add(const char* id, std::vector<float> samples) {
+    Source* add(const char* id, std::vector<float> samples, double rate = kRate, int channels = 1) {
         auto source = std::make_unique<Source>();
         source->id = id;
         source->samples = std::move(samples);
@@ -515,8 +520,8 @@ struct Document {
         properties.name = id;
         properties.persistentID = id;
         properties.sampleCount = static_cast<ARA::ARASampleCount>(source->samples.size());
-        properties.sampleRate = kRate;
-        properties.channelCount = 1;
+        properties.sampleRate = rate;
+        properties.channelCount = channels;
         properties.merits64BitSamples = ARA::kARAFalse;
         source->ref = dc->createAudioSource(ref, reinterpret_cast<ARA::ARAAudioSourceHostRef>(source.get()), &properties);
         const std::string modificationId = source->id + "-edit";
@@ -568,9 +573,9 @@ struct Document {
 
 // ---- what the plugin must play, and what it says it knows ---------------------------------------
 
-std::vector<float> sine(float amplitude, double hz, size_t frames) {
+std::vector<float> sine(float amplitude, double hz, size_t frames, double rate = kRate) {
     std::vector<float> samples(frames);
-    for (size_t i = 0; i < frames; ++i) samples[i] = static_cast<float>(amplitude * std::sin(2.0 * M_PI * hz * static_cast<double>(i) / kRate));
+    for (size_t i = 0; i < frames; ++i) samples[i] = static_cast<float>(amplitude * std::sin(2.0 * M_PI * hz * static_cast<double>(i) / rate));
     return samples;
 }
 
@@ -606,21 +611,27 @@ std::vector<float> expected(const std::vector<Play>& plays) {
 
 // Plays the song through `instance` until its output is `want` on both channels (the plugin hands
 // its audio thread new tables through a worker), or ten seconds.
-void expectPlayback(Instance& instance, const std::vector<float>& want, const char* what) {
+// Song samples before `looseEnd` may differ by `loose` (a resampled source against the ideal one).
+void expectPlayback(Instance& instance, const std::vector<float>& want, const char* what, double loose = 1e-6, int64_t looseEnd = 0) {
     std::vector<float> left(kBlock), right(kBlock);
     const auto start = std::chrono::steady_clock::now();
     double worst = 0.0;
+    bool good = false;
     for (;;) {
         worst = 0.0;
-        for (int64_t at = 0; at < kSongFrames; at += kBlock) {
-            const int frames = static_cast<int>(std::min<int64_t>(kBlock, kSongFrames - at));
+        good = true;
+        const auto song = static_cast<int64_t>(want.size());
+        for (int64_t at = 0; at < song; at += kBlock) {
+            const int frames = static_cast<int>(std::min<int64_t>(kBlock, song - at));
             instance.render(at, frames, left.data(), right.data());
             for (int i = 0; i < frames; ++i) {
-                worst = std::max(worst, std::fabs(static_cast<double>(left[static_cast<size_t>(i)]) - want[static_cast<size_t>(at + i)]));
-                worst = std::max(worst, std::fabs(static_cast<double>(right[static_cast<size_t>(i)]) - want[static_cast<size_t>(at + i)]));
+                const double off = std::max(std::fabs(static_cast<double>(left[static_cast<size_t>(i)]) - want[static_cast<size_t>(at + i)]),
+                                            std::fabs(static_cast<double>(right[static_cast<size_t>(i)]) - want[static_cast<size_t>(at + i)]));
+                worst = std::max(worst, off);
+                if (!(off < (at + i < looseEnd ? loose : 1e-6))) good = false;
             }
         }
-        if (worst < 1e-6) break;
+        if (good) break;
         if (std::chrono::steady_clock::now() - start > std::chrono::seconds(10)) {
             std::fprintf(stderr, "ARA %s %s: the output is off by %.3g\n", gFormat, what, worst);
             std::exit(1);
@@ -662,6 +673,175 @@ bool holds(const Archive& archive, const char* text) {
 }
 
 // ---- the scenario -------------------------------------------------------------------------------
+
+// A source at another sample rate than the instance (1.7): a renderer-only instance passes the
+// shell's own playback through unprocessed, so its output is what the shell made of each source.
+// A 1 kHz sine recorded at 44.1 kHz must come out as the 1 kHz sine at 48 kHz, where its region
+// sits; a source at 48 kHz, in the same song, sample for sample as the host gave it.
+void rates(Format& format, const ARA::ARAFactory* factory) {
+    constexpr double kOther = 44100.0;
+    const auto slow = sine(0.5f, 1000.0, 44100, kOther);
+    const auto same = sine(0.25f, 660.0, 48000);
+    auto doc = std::make_unique<Document>(factory, "Rates");
+    doc->begin();
+    Source* sourceSlow = doc->add("take-441", slow, kOther);
+    Source* sourceSame = doc->add("take-48", same);
+    // 0.2501 s is a whole sample at neither rate.
+    ARA::ARAPlaybackRegionRef r1 = doc->region(sourceSlow, 0, 0.5, 0.2501, 0.5, "T1");
+    ARA::ARAPlaybackRegionRef r2 = doc->region(sourceSame, 1, 2.0, 0.5, 0.25, "T2");
+    doc->end();
+    doc->enable(sourceSlow);
+    doc->enable(sourceSame);
+
+    std::vector<float> want(kSongFrames, 0.0f);
+    const int64_t s0 = sampleAt(0.5), s1 = sampleAt(0.5 + 0.5), f0 = sampleAt(0.2501);
+    for (int64_t t = s0; t < s1; ++t) want[static_cast<size_t>(t)] = static_cast<float>(0.5 * std::sin(2.0 * M_PI * 1000.0 * static_cast<double>(t - s0 + f0) / kRate));
+    const int64_t u0 = sampleAt(2.0), u1 = sampleAt(2.25), g0 = sampleAt(0.5);
+    for (int64_t t = u0; t < u1; ++t) want[static_cast<size_t>(t)] = same[static_cast<size_t>(t - u0 + g0)];
+
+    // The region is assigned before the rate is known (activate), as CLAP binds.
+    auto early = format.make();
+    const ARA::ARAPlugInExtensionInstance* bound = early->bind(doc->ref, ARA::kARAPlaybackRendererRole);
+    CHECK(bound && bound->playbackRendererInterface && !bound->editorRendererInterface && !bound->editorViewInterface);
+    bound->playbackRendererInterface->addPlaybackRegion(bound->playbackRendererRef, r1);
+    bound->playbackRendererInterface->addPlaybackRegion(bound->playbackRendererRef, r2);
+    early->activate();
+    expectPlayback(*early, want, "44.1 kHz source in a 48 kHz instance", 2e-5, u0);
+    early->deactivate();
+    early.reset();
+
+    // And after it: an active renderer is given the region.
+    auto late = format.make();
+    bound = late->bind(doc->ref, ARA::kARAPlaybackRendererRole);
+    CHECK(bound && bound->playbackRendererInterface);
+    late->activate();
+    bound->playbackRendererInterface->addPlaybackRegion(bound->playbackRendererRef, r1);
+    bound->playbackRendererInterface->addPlaybackRegion(bound->playbackRendererRef, r2);
+    expectPlayback(*late, want, "44.1 kHz source assigned to an active instance", 2e-5, u0);
+
+    // The host changes the samples: the copy at 48 kHz follows (2 kHz now, not the old 1 kHz).
+    sourceSlow->samples = sine(0.5f, 2000.0, 44100, kOther);
+    doc->dc->updateAudioSourceContent(doc->ref, sourceSlow->ref, nullptr, ARA::kARAContentUpdateEverythingChanged);
+    for (int64_t t = s0; t < s1; ++t) want[static_cast<size_t>(t)] = static_cast<float>(0.5 * std::sin(2.0 * M_PI * 2000.0 * static_cast<double>(t - s0 + f0) / kRate));
+    expectPlayback(*late, want, "44.1 kHz source with new samples", 2e-5, u0);
+    late->deactivate();
+    late.reset();
+    doc.reset();
+
+    // One 44.1 kHz source, one region (0.5 s into the song, from 0.25 s, 0.5 s long), and the
+    // instance's rate changed with the source enabled: each rate hears the 1 kHz at that rate, so
+    // no copy made for another rate is played; at 44.1 kHz the source itself.
+    auto tone = [](double rate, double hz) {
+        const auto at = [rate](double seconds) { return static_cast<int64_t>(std::floor(seconds * rate + 0.5)); };
+        std::vector<float> w(static_cast<size_t>(at(1.5)), 0.0f);
+        for (int64_t t = at(0.5); t < at(1.0); ++t) w[static_cast<size_t>(t)] = static_cast<float>(0.5 * std::sin(2.0 * M_PI * hz * static_cast<double>(t - at(0.5) + at(0.25)) / rate));
+        return w;
+    };
+    auto give = [](Instance& instance, Document& d, ARA::ARAPlaybackRegionRef region) {
+        const ARA::ARAPlugInExtensionInstance* b = instance.bind(d.ref, ARA::kARAPlaybackRendererRole);
+        CHECK(b && b->playbackRendererInterface);
+        b->playbackRendererInterface->addPlaybackRegion(b->playbackRendererRef, region);
+    };
+    const int64_t all = int64_t{1} << 40;
+    {
+        Document d(factory, "Rate changes");
+        d.begin();
+        Source* s = d.add("take-441", slow, kOther);
+        ARA::ARAPlaybackRegionRef r = d.region(s, 0, 0.5, 0.25, 0.5, "T3");
+        d.end();
+        d.enable(s);
+        auto x = format.make();
+        give(*x, d, r);
+        for (double rate : {48000.0, 96000.0, 48000.0, 44100.0, 48000.0}) {
+            x->rate = rate;
+            x->activate();
+            expectPlayback(*x, tone(rate, 1000.0), rate == 96000.0 ? "44.1 kHz source at 96 kHz" : rate == 44100.0 ? "44.1 kHz source at its own rate" : "44.1 kHz source at 48 kHz again", rate == kOther ? 1e-6 : 2e-5, all);
+            x->deactivate();
+        }
+        // Two instances at two rates on the one source, each its own copy; then one alone.
+        auto y = format.make();
+        give(*y, d, r);
+        y->rate = 96000.0;
+        x->activate();
+        y->activate();
+        expectPlayback(*x, tone(48000.0, 1000.0), "two instances, the one at 48 kHz", 2e-5, all);
+        expectPlayback(*y, tone(96000.0, 1000.0), "two instances, the one at 96 kHz", 2e-5, all);
+        expectPlayback(*x, tone(48000.0, 1000.0), "two instances, the one at 48 kHz again", 2e-5, all);
+        y->deactivate();
+        y.reset();
+        expectPlayback(*x, tone(48000.0, 1000.0), "the instance at 48 kHz alone", 2e-5, all);
+        x->deactivate();
+    }
+    // A source without channels is silent (not a division by nothing), at the instance's rate
+    // and at another.
+    for (double rate : {kRate, kOther}) {
+        Document d(factory, "No channels");
+        d.begin();
+        Source* s = d.add("take-0", same, rate, 0);
+        ARA::ARAPlaybackRegionRef r = d.region(s, 0, 0.5, 0.25, 0.5, "T4");
+        d.end();
+        d.enable(s);
+        auto x = format.make();
+        give(*x, d, r);
+        x->activate();
+        expectPlayback(*x, std::vector<float>(72000, 0.0f), rate == kRate ? "source without channels" : "source without channels at another rate");
+        x->deactivate();
+    }
+    // The end of an edit that changed a long 44.1 kHz source: while its copy is made, an instance
+    // on another source goes on playing, and the long one plays nothing or its new samples.
+    {
+        Document d(factory, "Edit end");
+        d.begin();
+        Source* near = d.add("take-near", std::vector<float>(4 * 48000, 0.25f));
+        Source* far = d.add("take-far", std::vector<float>(120 * 44100, 0.3f), kOther);
+        ARA::ARAPlaybackRegionRef rn = d.region(near, 0, 0.0, 0.0, 4.0, "T5");
+        // From 1 s in: the step at the source's start rings, as any band-limited step does.
+        ARA::ARAPlaybackRegionRef rf = d.region(far, 1, 0.0, 1.0, 100.0, "T6");
+        d.end();
+        d.enable(near);
+        d.enable(far);
+        auto x = format.make(), y = format.make();
+        give(*x, d, rn);
+        give(*y, d, rf);
+        x->activate();
+        y->activate();
+        expectPlayback(*x, std::vector<float>(48000, 0.25f), "the near source");
+        expectPlayback(*y, std::vector<float>(48000, 0.3f), "the far source", 1e-4, all);
+        std::atomic<bool> stop{false}, edited{false}, ending{false};
+        std::atomic<int> heard{0}, blocks{0}, wrong{0};
+        std::thread audio([&] {
+            std::vector<float> l(kBlock), r(kBlock);
+            // An Audio Unit renders a time stamp once: the position moves on, inside both regions.
+            for (int64_t at = 48000; !stop.load(); at = at < 96000 ? at + kBlock : 48000) {
+                const bool wasEdited = edited.load(), wasEnding = ending.load();
+                x->render(at, kBlock, l.data(), r.data());
+                if (wasEnding && ending.load()) (l[kBlock - 1] != 0.0f ? heard : blocks).fetch_add(1);
+                y->render(at, kBlock, l.data(), r.data());
+                // The passthrough fades in over the first blocks, so only the last sample counts.
+                if (wasEdited && l[kBlock - 1] != 0.0f && std::fabs(l[kBlock - 1] - 0.1f) > 1e-4f) wrong.fetch_add(1);
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+        });
+        d.begin();
+        far->samples.assign(far->samples.size(), 0.1f);
+        d.dc->updateAudioSourceContent(d.ref, far->ref, nullptr, ARA::kARAContentUpdateEverythingChanged);
+        edited.store(true);
+        ending.store(true);
+        d.end();
+        ending.store(false);
+        stop.store(true);
+        audio.join();
+        // Held off only while a copy is put in: nine blocks in ten at the least are heard.
+        if (heard.load() < 9 * blocks.load() || heard.load() == 0 || wrong.load() != 0) {
+            std::fprintf(stderr, "ARA %s edit end: the near source was heard in %d blocks and silent in %d while the copy was made, the far one played %d wrong blocks\n", gFormat, heard.load(), blocks.load(), wrong.load());
+            std::exit(1);
+        }
+        std::printf("ARA %s edit end: the near source played on (%d blocks, %d silent) while the far one was resampled\n", gFormat, heard.load(), blocks.load());
+        expectPlayback(*y, std::vector<float>(48000, 0.1f), "the far source with new samples", 1e-4, all);
+        x->deactivate();
+        y->deactivate();
+    }
+}
 
 void run(Format& format) {
     const ARA::ARAFactory* factory = format.factory();
@@ -821,6 +1001,7 @@ void run(Format& format) {
     reopened->deactivate();
     reopened.reset();
     again.reset();
+    rates(format, factory);
     factory->uninitializeARA();
 }
 

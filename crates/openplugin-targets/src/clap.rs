@@ -2679,6 +2679,11 @@ mod ara {
         link_assign: Option<unsafe extern "C" fn(u64, u32, *const u64, usize, *const u64, usize)>,
         archive_store: Option<unsafe extern "C" fn(u64, u32, *const u64, usize, Option<abi::OpAraWrite>, *mut c_void) -> u32>,
         archive_restore: Option<unsafe extern "C" fn(u64, u32, *const u8, usize, Option<abi::OpAraMap>, *mut c_void) -> u32>,
+        /// Fourth version (ABI 15): a source at another sample rate.
+        resample: Option<unsafe extern "C" fn(*const f32, u64, f64, f64, *mut f32, u64) -> u64>,
+    }
+    unsafe extern "C" fn resample(input: *const f32, frames: u64, from: f64, to: f64, out: *mut f32, capacity: u64) -> u64 {
+        unsafe { crate::shell::ara_resample_raw(input, frames, from, to, out, capacity) }
     }
 
     pub struct Lib {
@@ -2755,6 +2760,7 @@ mod ara {
             link_assign: Some(abi::link_assign),
             archive_store: Some(abi::archive_store),
             archive_restore: Some(abi::archive_restore),
+            resample: Some(resample),
         };
         // The library copies the strings.
         if unsafe { init(&data) } == 0 {

@@ -64,6 +64,7 @@ Class IDs are 16 bytes from a 128-bit mix of the plugin id. VST3 prints them wit
 | `op_shell_session_data_new`, `_free`, `_attach`, `_compose` (ABI 12) | message | yes |
 | `op_shell_session_data_take_changed` (ABI 12) | message (the shells poll on their main thread) | no |
 | `op_shell_create_unprepared`, `op_shell_prepare` (ABI 13) | message | yes |
+| `op_shell_ara_resample` (ABI 15) | the host's ARA model thread | yes, on its first call |
 | `op_shell_process_events` | audio | no |
 | `op_shell_midi_out`, `op_shell_midi_dropped` | audio thread, after the block | no |
 
@@ -290,6 +291,12 @@ What each shell does:
 Where the data travels in each format, presets and older builds: [FORMATS.md](FORMATS.md#session-data). The record: [VERSIONING.md](VERSIONING.md#3-saved-state-formats).
 
 Proofs: `vst3_session_data_proof`, `au_session_data_proof` and `aax_session_data_proof` over `examples/session_data`, built when `libexample_session_data.a` is next to `OP_RUST_LIB` (or given as `-DOP_SESSION_LIB`): every engine has the data before its first block, the data set while inactive included; saves and loads with changing data beside a running audio thread (400 rounds) lose no block; the state carries the data and a new instance that loads it has it; a state without data leaves the data empty; VST3 and the Audio Unit tell the host on the main thread, once per change; a class info the Audio Unit's base class refuses changes nothing, with and without an engine. On the Rust side `crates/openplugin-host/tests/session_data.rs`. The C++ stand-in plugins answer the calls with a holder that keeps nothing (`native/vst3/stub_session.h`).
+
+### An ARA source at another sample rate (ABI 15)
+
+- `uint64_t op_shell_ara_resample(const float* input, uint64_t frames, double from_rate, double to_rate, float* out, uint64_t capacity)` resamples one channel of an ARA audio source for a playback renderer at another rate ([ARA.md](ARA.md#a-source-at-another-sample-rate)): `out[i]` is the source at position `i * from_rate / to_rate`, by `openplugin_dsp::SincKernel` (`Quality::High`), with no delay. It returns the samples written, at most `capacity`; with a NULL `out`, the length of the whole result, `ceil(frames * to_rate / from_rate)`. 0 for a NULL input, a rate that is not finite and positive, `from_rate / to_rate` outside 1/64..16, more than 2^40 frames, or a panic. In Rust: `openplugin_targets::shell::ara_resample` and `ara_resampled_len`.
+
+The ARA glue (`native/ara/ara_glue.cpp`) is the only caller. The CLAP entry passes the call in the fourth version of `OpAraClapInit`; the ARA library takes the ABI 11 calls from a third-version entry as before and then leaves a source at another rate silent. 14 is the factory programs. Proofs: `crates/openplugin-targets/tests/ara_resample.rs` and the three ARA proofs.
 
 ### One prepare, with the state and the values (ABI 13)
 
