@@ -157,6 +157,9 @@ struct Audio {
     inner: Box<dyn Plugin>,
     buffers: Vec<Vec<f32>>,
     sidechain: Vec<Vec<f32>>,
+    /// With a `Plugin::bus_list`: `sidechain` holds every further input and this every further output.
+    aux_out: Vec<Vec<f32>>,
+    bus_list: Option<&'static openplugin_core::BusList>,
     /// f64 scratch for the 64-bit calls, allocated in `new`/`prepare` so the
     /// f64 path never allocates on the audio thread.
     buffers64: Vec<Vec<f64>>,
@@ -351,7 +354,9 @@ impl HostSession {
         let plane_snapshot = ParamPlane::new(info);
         let max_block = max_block.clamp(1, 65_536);
         let channels = channels.clamp(1, MAX_AUDIO_CHANNELS);
-        let side_channels = plugin.supported_layouts().iter().map(|layout| layout.sidechain_channels()).max().unwrap_or(0).min(MAX_AUDIO_CHANNELS);
+        let side_channels = side_width(plugin.as_ref());
+        let bus_list = plugin.bus_list();
+        let aux_out_channels = bus_list.map_or(0, |list| list.output_channels().min(MAX_AUDIO_CHANNELS));
         let rate = sample_rate as f32;
         let mut cursor = ParamCursor::new(plane.len());
         if prepare {
@@ -368,6 +373,8 @@ impl HostSession {
                 inner: plugin,
                 buffers: (0..channels).map(|_| vec![0.0; max_block]).collect(),
                 sidechain: (0..side_channels).map(|_| vec![0.0; max_block]).collect(),
+                aux_out: (0..aux_out_channels).map(|_| vec![0.0; max_block]).collect(),
+                bus_list,
                 buffers64: (0..channels).map(|_| vec![0.0; max_block]).collect(),
                 sidechain64: (0..side_channels).map(|_| vec![0.0; max_block]).collect(),
                 cursor,
@@ -855,10 +862,11 @@ impl HostSession {
         if !audio.inner.accepts_sample_rate(rate) {
             return false;
         }
-        let side_channels = audio.inner.supported_layouts().iter().map(|layout| layout.sidechain_channels()).max().unwrap_or(0).min(MAX_AUDIO_CHANNELS);
+        let side_channels = side_width(audio.inner.as_ref());
         audio.inner.prepare(rate, max_block, channels);
         audio.buffers = (0..channels).map(|_| vec![0.0; max_block]).collect();
         audio.sidechain = (0..side_channels).map(|_| vec![0.0; max_block]).collect();
+        audio.aux_out = (0..audio.aux_out.len()).map(|_| vec![0.0; max_block]).collect();
         audio.buffers64 = (0..channels).map(|_| vec![0.0; max_block]).collect();
         audio.sidechain64 = (0..side_channels).map(|_| vec![0.0; max_block]).collect();
         audio.channels = channels;
@@ -1308,19 +1316,27 @@ impl HostSession {
     /// (the sidechain width is the widest of [`Plugin::supported_layouts`]), or more frames
     /// than the prepared `max_block`. Audio thread; never blocks, never allocates.
     pub fn process_with_sidechain(&self, main: &mut [&mut [f32]], sidechain: &[&[f32]]) -> bool {
+        self.process_listed(main, sidechain, &mut [])
+    }
+
+    fn process_listed(&self, main: &mut [&mut [f32]], sidechain: &[&[f32]], aux_out: &mut [&mut [f32]]) -> bool {
         if main.is_empty() || main.iter().any(|channel| channel.len() != main[0].len()) {
             return false;
         }
-        if sidechain.iter().any(|channel| channel.len() != main[0].len()) {
+        if sidechain.iter().any(|channel| channel.len() != main[0].len()) || aux_out.iter().any(|channel| channel.len() != main[0].len()) {
             return false;
         }
         let frames = main[0].len();
         let count = main.len();
         let Some(_gate) = self.enter_block() else {
+            // A dry block: nothing was rendered for the further outputs.
+            for channel in aux_out.iter_mut() {
+                channel.fill(0.0);
+            }
             return true;
         };
         let audio = unsafe { &mut *self.audio.get() };
-        if count > audio.channels || sidechain.len() > audio.side_channels || frames > audio.max_block {
+        if count > audio.channels || sidechain.len() > audio.side_channels || aux_out.len() > audio.aux_out.len() || frames > audio.max_block {
             return false;
         }
         if frames == 0 {
@@ -1340,7 +1356,19 @@ impl HostSession {
         for (index, channel) in main.iter_mut().enumerate() {
             channel.copy_from_slice(&audio.buffers[index][..frames]);
         }
+        for (dst, src) in aux_out.iter_mut().zip(&audio.aux_out) {
+            dst.copy_from_slice(&src[..frames]);
+        }
         true
+    }
+
+    /// Main bus plus the further buses of [`Plugin::bus_list`]: `aux_in` and `aux_out` hold the
+    /// channels of all further inputs and outputs one after the other, in list order. Input
+    /// channels the caller does not pass are silent; output channels it does not pass are
+    /// thrown away. Refuses what [`HostSession::process_with_sidechain`] refuses, and an
+    /// `aux_out` channel of another length or past the list. Audio thread; never allocates.
+    pub fn process_with_aux(&self, main: &mut [&mut [f32]], aux_in: &[&[f32]], aux_out: &mut [&mut [f32]]) -> bool {
+        self.process_listed(main, aux_in, aux_out)
     }
 
     fn apply_offline(&self, audio: &mut Audio) {
@@ -1388,10 +1416,7 @@ impl HostSession {
         self.apply_offline(audio);
         self.pull_plane(audio);
         {
-            let Audio { inner, buffers, sidechain, .. } = audio;
-            let side = Channels::new(sidechain);
-            let side = (with_sidechain && !side.is_empty()).then_some(&*side);
-            inner.process_buses(&mut ChannelsMut::new(&mut buffers[..channels]), side, frames);
+            run_buses(audio, channels, frames, with_sidechain);
         }
         self.publish(audio);
     }
@@ -1404,7 +1429,8 @@ impl HostSession {
     fn render_f64(&self, audio: &mut Audio, channels: usize, frames: usize, with_sidechain: bool) {
         self.apply_offline(audio);
         self.pull_plane(audio);
-        if audio.inner.supports_f64() {
+        // shortcut: a plugin with a bus list runs in f32, an f64 aux call when 64-bit aux audio is asked for.
+        if audio.inner.supports_f64() && audio.bus_list.is_none() {
             let Audio { inner, buffers64, sidechain64, .. } = audio;
             let mut main: [&mut [f64]; MAX_AUDIO_CHANNELS] = std::array::from_fn(|_| Default::default());
             for (slot, buffer) in main.iter_mut().zip(buffers64.iter_mut()).take(channels) {
@@ -1418,24 +1444,53 @@ impl HostSession {
             let side = (side_len > 0).then_some(&side[..side_len]);
             inner.process_buses_f64(&mut main[..channels], side, frames);
         } else {
-            let Audio { inner, buffers, sidechain, buffers64, sidechain64, .. } = audio;
+            let Audio { buffers, sidechain, buffers64, sidechain64, .. } = audio;
             for (dst, src) in buffers.iter_mut().zip(buffers64.iter()).take(channels) {
                 f64_to_f32(&src[..frames], &mut dst[..frames]);
             }
-            if with_sidechain {
-                for (dst, src) in sidechain.iter_mut().zip(sidechain64.iter()) {
+            for (dst, src) in sidechain.iter_mut().zip(sidechain64.iter()) {
+                if with_sidechain {
                     f64_to_f32(&src[..frames], &mut dst[..frames]);
+                } else {
+                    dst[..frames].fill(0.0);
                 }
             }
-            let side = Channels::new(sidechain);
-            let side = (with_sidechain && !side.is_empty()).then_some(&*side);
-            inner.process_buses(&mut ChannelsMut::new(&mut buffers[..channels]), side, frames);
+            run_buses(audio, channels, frames, with_sidechain);
+            let Audio { buffers, buffers64, .. } = audio;
             for (dst, src) in buffers64.iter_mut().zip(buffers.iter()).take(channels) {
                 f32_to_f64(&src[..frames], &mut dst[..frames]);
             }
         }
         self.publish(audio);
     }
+}
+
+/// Sidechain scratch width: every further input of the bus list, else the widest sidechain.
+fn side_width(plugin: &dyn Plugin) -> usize {
+    let side = match plugin.bus_list() {
+        Some(list) => list.input_channels(),
+        None => plugin.supported_layouts().iter().map(|layout| layout.sidechain_channels()).max().unwrap_or(0),
+    };
+    side.min(MAX_AUDIO_CHANNELS)
+}
+
+/// The plugin's block from the scratch: `process_aux` with a bus list (further outputs land in
+/// `aux_out`), else `process_buses`.
+fn run_buses(audio: &mut Audio, channels: usize, frames: usize, with_sidechain: bool) {
+    let Audio { inner, buffers, sidechain, aux_out, bus_list, .. } = audio;
+    let mut main = ChannelsMut::new(&mut buffers[..channels]);
+    if let Some(list) = *bus_list {
+        if !with_sidechain {
+            for channel in sidechain.iter_mut() {
+                channel[..frames].fill(0.0);
+            }
+        }
+        openplugin_core::AuxIo::run(inner.as_mut(), list, &mut main, sidechain, aux_out, frames);
+        return;
+    }
+    let side = Channels::new(sidechain);
+    let side = (with_sidechain && !side.is_empty()).then_some(&*side);
+    inner.process_buses(&mut main, side, frames);
 }
 
 fn copy_in(src: &[f32], dst: &mut [f32]) {

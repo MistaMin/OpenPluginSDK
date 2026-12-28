@@ -177,6 +177,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-aux-outputs"
+version = "1.0.0-beta.2"
+dependencies = [
+ "openplugin",
+]
+
+[[package]]
 name = "example-compressor"
 version = "1.0.0-beta.2"
 dependencies = [
@@ -306,6 +313,13 @@ dependencies = [
 
 [[package]]
 name = "example-session-data"
+version = "1.0.0-beta.2"
+dependencies = [
+ "openplugin",
+]
+
+[[package]]
+name = "example-two-sidechains"
 version = "1.0.0-beta.2"
 dependencies = [
  "openplugin",

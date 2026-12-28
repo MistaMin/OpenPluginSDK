@@ -15,7 +15,7 @@ L0: Core Contracts (openplugin-core)
     - Seqlock meter snapshots, SPSC gesture queue, one-pole smoother
     - Versioned OPST parameter snapshot, OPCH session chunk, and A/B compare
     - Identity pins (`identity`): the ids a host stores, set explicitly; a pinned table is saved by parameter id ([PORTING.md](PORTING.md#identity-pinning))
-    - Speaker layouts from mono through 7.1.4 and seventh-order ambisonics, plus an optional sidechain
+    - Speaker layouts from mono through 7.1.4 and seventh-order ambisonics, plus an optional sidechain, or a list of further buses ([SURROUND.md](SURROUND.md#several-buses))
 L1: Algorithms & DSP (openplugin-dsp)
     - Biquad filters, Dynamics (Compressor/Limiter/Gate), Saturation, Metering
     - BlockConvolver: overlap-save of a real impulse, at most 1024 taps, 2048-point rustfft, no allocation in process

@@ -352,6 +352,17 @@ int main() {
         require(newer.added.size() == 1, "a newer library is described");
         op_stub_set_abi(OP_SHELL_ABI);
     }
+    {   // A bus list with a further bus cannot be described: refused, not run without the bus.
+        configure(OP_KIND_EFFECT, 0, {stereo});
+        op_stub_set_aux_buses(1);
+        Collection listed;
+        describeOne("a further bus", AAX_ERROR_INVALID_ARGUMENT, listed);
+        require(listed.added.empty(), "a plugin with a further bus describes nothing");
+        op_stub_set_aux_buses(0);
+        Collection plain;
+        describeOne("no further bus", AAX_SUCCESS, plain);
+        require(plain.added.size() == 1, "without the bus it is described again");
+    }
     {   // Offline: the host's bounce notifications reach the engine through the data model.
         configure(OP_KIND_EFFECT, 0, {stereo});
         std::unique_ptr<AAX_CEffectParameters> parameters(createParameters());

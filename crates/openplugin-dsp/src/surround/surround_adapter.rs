@@ -622,6 +622,20 @@ impl<P: Plugin, F: Fn() -> P + Send + 'static> Plugin for SurroundAdapter<P, F> 
         }
     }
 
+    fn bus_list(&self) -> Option<&'static openplugin_core::BusList> {
+        self.engines[0].plugin.bus_list()
+    }
+
+    /// In native mode the inner plugin gets its further buses. A layout the
+    /// adapter folds or runs per channel has the main bus only: the further
+    /// inputs are not read and the further outputs stay silent.
+    fn process_aux(&mut self, io: &mut [&mut [f32]], aux: &mut openplugin_core::AuxIo<'_, '_>, frames: usize) {
+        match self.mode {
+            Mode::Native => self.engines[0].plugin.process_aux(io, aux, frames),
+            _ => self.process(io, frames),
+        }
+    }
+
     fn supports_f64(&self) -> bool {
         self.engines[0].plugin.supports_f64()
     }

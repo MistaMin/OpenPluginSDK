@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 enum {
-    OP_SHELL_ABI = 14,
+    OP_SHELL_ABI = 15,
     OP_PARAM_LOG = 1,
     OP_PARAM_DISCRETE = 2,
     OP_PARAM_AUTOMATABLE = 4,
@@ -108,7 +108,8 @@ uint32_t op_shell_foreign_kinds(void);
 // may also accept libraries below N down to the oldest ABI whose functions it
 // calls unconditionally (its floor), calling each newer function only after
 // checking op_shell_abi_version() >= the ABI that added it; the VST3 and Audio
-// Unit shells have floor 13 and gate ABI 14's preset calls on >= 14. A shell must
+// Unit shells have floor 13 and gate ABI 14's preset calls on >= 14 and ABI 15's
+// bus list calls on >= 15. A shell must
 // refuse a library below its floor. A change that cannot be additive gets new
 // symbol names instead. Channel order on every bus is the SDK's canonical order
 // (the CLAP surround ids); the shell reorders from the host's order.
@@ -629,6 +630,43 @@ uint32_t op_shell_apply_preset(void* instance, uint32_t index);
 // does not clear it. Any thread; never blocks, never allocates.
 int32_t op_shell_preset_index(const void* instance);
 // ---- end of ABI 14 ----------------------------------------------------------
+
+// ---- ABI 15: several further buses -------------------------------------------
+// A plugin with a bus list (Plugin::bus_list) has, besides the main input and
+// output of its layouts, the further inputs (sidechains, aux inputs) and further
+// outputs (aux outputs) of that list, the same for every layout. Its layouts
+// report no sidechain. The queries need no instance and allocate (main thread).
+// A shell offers the host these buses and no others, and refuses a plugin whose
+// list its format cannot express (docs/SHELL.md, Several buses).
+enum { OP_AUX_ROLE_SIDECHAIN = 1, OP_AUX_ROLE_AUX = 2 };
+typedef struct OpAuxBus {
+    OpBus bus;
+    uint32_t role;   // OP_AUX_ROLE_*; an output is always OP_AUX_ROLE_AUX
+    char name[64];   // UTF-8, NUL-terminated
+} OpAuxBus;
+// 1 when the plugin has a bus list, also an empty one; 0 for a plugin without.
+uint32_t op_shell_has_bus_list(void);
+// How many further inputs (input != 0) or further outputs the list has. Buses
+// past 64 channels in total on one side are left out.
+uint32_t op_shell_aux_bus_count(uint32_t input);
+// Fills *out with further bus `index`; 0 for NULL or an index past the count.
+uint32_t op_shell_aux_bus(uint32_t input, uint32_t index, OpAuxBus* out);
+// The channels of every further bus, one after the other in list order. A NULL
+// channel pointer is a bus the host switched off: an input reads as silence, an
+// output is not written. Outputs the plugin does not write come back silent.
+typedef struct OpAux {
+    uint32_t struct_size;            // sizeof(OpAux)
+    uint32_t input_channels;         // must be the total of the listed inputs
+    const float* const* inputs;
+    uint32_t output_channels;        // must be the total of the listed outputs
+    float* const* outputs;
+} OpAux;
+// op_shell_process_events with the further buses; args->sidechain is not read.
+// Returns 0 with nothing touched, besides the cases of op_shell_process_events,
+// for a plugin without a list or channel counts that are not the list's totals.
+// Every input is read before an output is written. Audio thread.
+uint32_t op_shell_process_aux(void* instance, const OpProcess* args, const OpAux* aux);
+// ---- end of ABI 15 ----------------------------------------------------------
 
 #if OP_HAS_TAIL
 // Optional, with -DOP_TAIL=ON: how long the output rings after the input

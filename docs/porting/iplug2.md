@@ -81,7 +81,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `PLUG_CHANNEL_IO "1-1 2-2"` | `supported_layouts() -> &'static [IoConfig]` | One `IoConfig` per configuration. The default is stereo in, stereo out |
 | A sidechain input bus in the channel string | `IoConfig { sidechain: Some(layout), .. }` and `process_buses(io, sidechain, frames)` | One optional sidechain |
 | `NInChansConnected()`, `NOutChansConnected()`, `IsChannelConnected` | `set_layout`, `prepare_layout` | The host picks one layout while the plugin is deactivated |
-| More than one output bus | Not available | See the list at the end |
+| More than one output bus, more than one sidechain | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | CLAP, LV2 and VST3 |
 
 ### MIDI
 
@@ -428,7 +428,7 @@ The differences that matter in a port:
 
 - **Power-curve and custom parameter shapes.** `Taper` is linear or logarithmic. A parameter shaped with `ShapePowCurve` keeps its range and plain values, but a host knob travels differently from the old plugin's.
 - **Custom display text.** A parameter prints by its `Unit` and its choice names. A `SetDisplayFunc` that prints something else (note names, a ratio table) has no equivalent.
-- **More than one output bus, or more than one sidechain.** An `IoConfig` is one main input, one main output and one optional sidechain.
+- **More than one output bus or sidechain in an Audio Unit or in AAX.** CLAP, LV2 and VST3 have them through `Plugin::bus_list` ([Several buses](../SURROUND.md#several-buses)); the Audio Unit and AAX shells refuse a plugin whose list has a further bus.
 - **SysEx.** MIDI reaches the plugin as messages of up to three bytes.
 - **64-bit audio buffers.** `process` is `f32`.
 - **Web view editors.** The editor contract is a frame of pixels.

@@ -4,7 +4,7 @@ use crate::editor::EditorState;
 use crate::expression::{Expression, ExpressionSet, NoteRef, VoiceInfo};
 use crate::foreign_state;
 use crate::identity::{AuIds, Vst3Ids};
-use crate::layout::{BusMeters, IoConfig, NotePorts, ParamFlags, Tail, MAX_AUDIO_CHANNELS, STEREO_LAYOUTS};
+use crate::layout::{AuxIo, BusList, BusMeters, IoConfig, NotePorts, ParamFlags, Tail, MAX_AUDIO_CHANNELS, STEREO_LAYOUTS};
 use crate::mpe::MpeZones;
 use crate::notify::HostNotifier;
 use crate::{ara, AaxIds, MeterFrame, PluginInfo, SessionData, TrackInfo, Transport};
@@ -242,6 +242,24 @@ pub trait Plugin: Send + 'static {
     fn process_buses(&mut self, io: &mut [&mut [f32]], sidechain: Option<&[&[f32]]>, frames: usize) {
         let _ = sidechain;
         self.process(io, frames);
+    }
+
+    /// The buses besides the main input and output: several sidechains, aux
+    /// inputs and aux outputs. The default is `None`: the buses are the ones
+    /// of [`Self::supported_layouts`], a main pair and at most one sidechain.
+    /// With a list the host can enable those buses and no others, and audio
+    /// arrives through [`Self::process_aux`].
+    fn bus_list(&self) -> Option<&'static BusList> {
+        None
+    }
+
+    /// Main bus plus every bus of [`Self::bus_list`]. Called in place of
+    /// [`Self::process_buses`] when the plugin has a list. The default passes
+    /// the first further input on as the sidechain and leaves the further
+    /// outputs silent.
+    fn process_aux(&mut self, io: &mut [&mut [f32]], aux: &mut AuxIo<'_, '_>, frames: usize) {
+        let side = aux.input(0);
+        self.process_buses(io, (!side.is_empty()).then_some(side), frames);
     }
 
     /// Note ports. The default keeps a MIDI input so existing instruments and

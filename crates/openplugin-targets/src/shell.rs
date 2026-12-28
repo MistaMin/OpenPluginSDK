@@ -91,6 +91,13 @@ pub use openplugin_host::shell::{
     // ABI 13: an engine prepared once, with its state and values.
     create_unprepared,
     prepare,
+    // ABI 15: several further buses.
+    aux_bus_count,
+    has_bus_list,
+    process_aux,
+    write_aux_bus,
+    OpAux,
+    OpAuxBus,
     // ABI 14: factory presets.
     apply_preset,
     preset_count,
@@ -1148,6 +1155,27 @@ macro_rules! export_shell {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn op_shell_prepare(instance: *mut ::std::ffi::c_void) -> u32 {
             unsafe { $crate::shell::prepare(instance as *mut $crate::shell::ShellInstance) }
+        }
+
+        // ABI 15: several further buses.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn op_shell_has_bus_list() -> u32 {
+            $crate::shell::has_bus_list::<$plugin>()
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn op_shell_aux_bus_count(input: u32) -> u32 {
+            $crate::shell::aux_bus_count::<$plugin>(input)
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_aux_bus(input: u32, index: u32, out: *mut $crate::shell::OpAuxBus) -> u32 {
+            unsafe { $crate::shell::write_aux_bus::<$plugin>(input, index, out) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn op_shell_process_aux(instance: *mut ::std::ffi::c_void, args: *const $crate::shell::OpProcess, aux: *const $crate::shell::OpAux) -> u32 {
+            unsafe { $crate::shell::process_aux(instance as *mut $crate::shell::ShellInstance, args, aux) }
         }
 
         // ABI 14: factory presets.

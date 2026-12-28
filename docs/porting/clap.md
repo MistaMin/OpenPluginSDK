@@ -89,7 +89,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `clap_plugin_audio_ports_config`: `count`, `get`, `select` | The list itself, and `set_layout` | A config's id is the layout's index in the list |
 | `clap_plugin_surround::get_channel_map` | `SpeakerLayout::Surround51` and the others; `SpeakerLayout::index_of(role)` | The SDK's order is the CLAP order. See [SURROUND.md](../SURROUND.md) |
 | `clap_plugin_ambisonic` | `SpeakerLayout::Ambisonic(order)` | ACN, SN3D |
-| More than one output port | Not available | See the list at the end |
+| More than one output port, more than one sidechain | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | CLAP, LV2 and VST3 |
 
 ### Notes and MIDI
 
@@ -342,7 +342,7 @@ When `preset_count() > 0`, the CLAP entry publishes `clap.preset-load/2` (plus d
 - **Custom value text.** A parameter prints and parses by its `Unit` and its choice names.
 - **`mark_dirty`.** A change to state that is not a parameter cannot be reported to the host.
 - **64-bit audio buffers** (`data64`).
-- **More than one output port, or more than one sidechain.** An `IoConfig` is one main input, one main output and one optional sidechain.
+- **More than one output bus or sidechain in an Audio Unit or in AAX.** CLAP, LV2 and VST3 have them through `Plugin::bus_list` ([Several buses](../SURROUND.md#several-buses)); the Audio Unit and AAX shells refuse a plugin whose list has a further bus.
 - **SysEx and MIDI 2.** MIDI reaches the plugin as messages of up to three bytes.
 - **The host's thread pool** (`clap_plugin_thread_pool`).
 - **Other extensions** such as `remote-controls`, `param-indication`, `state-context` and `voice-info`.

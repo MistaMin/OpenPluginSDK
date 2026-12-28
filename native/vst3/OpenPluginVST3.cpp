@@ -59,6 +59,9 @@ namespace openplugin_vst {
 // ABI 13 still runs in a shell built for header ABI 14 (with no preset list), and
 // any newer library runs as well (docs/SHELL.md, Versioning).
 constexpr uint32_t kShellMinAbi = 13;
+// The further buses of a plugin with a bus list (ABI 15) are asked for from this ABI on; an
+// older library has none and runs as before.
+constexpr uint32_t kBusListMinAbi = 15;
 bool load_info(OpShellInfo& info) {
     std::memset(&info, 0, sizeof(info));
     if (op_shell_abi_version() < kShellMinAbi) return false;
@@ -153,6 +156,13 @@ void channel_map(const OpBus& bus, SpeakerArrangement arrangement, uint8_t* map)
         }
     }
 }
+
+// One further bus of the plugin's bus list (ABI 15) as a VST3 aux bus.
+struct AuxBus {
+    OpAuxBus info{};
+    SpeakerArrangement arrangement = 0;
+    uint8_t map[OP_MAX_CHANNELS] = {};
+};
 
 // One layout of the plugin as VST3 arrangements.
 struct LayoutEntry {
@@ -816,6 +826,7 @@ public:
             values_[i].store(defaults_[i]);
         }
         loadLayouts();
+        loadAux();
         const uint32_t ports = op_shell_note_ports();
         noteIn_ = (ports & OP_NOTE_PORT_INPUT) != 0;
         noteOut_ = (ports & OP_NOTE_PORT_OUTPUT) != 0;
@@ -834,7 +845,7 @@ public:
     static FUnknown* create(void*) { return static_cast<IAudioProcessor*>(new Processor); }
 
     tresult PLUGIN_API initialize(FUnknown* context) SMTG_OVERRIDE {
-        if (count_ == 0) return kResultFalse;
+        if (count_ == 0 || listRefused_) return kResultFalse;
         main_ = std::this_thread::get_id();
         tresult result = AudioEffect::initialize(context);
         if (result != kResultOk) return result;
@@ -844,6 +855,11 @@ public:
         if (hasIn_) addAudioInput(STR16("Input"), firstArrangement(&LayoutEntry::input));
         if (hasSide_) addAudioInput(STR16("Sidechain"), firstArrangement(&LayoutEntry::sidechain), kAux, 0);
         if (hasOut_) addAudioOutput(STR16("Output"), firstArrangement(&LayoutEntry::output));
+        // The further buses of a bus list, after the main ones: aux buses, inactive until
+        // the host activates them, as the single sidechain is.
+        String128 auxName{};
+        for (const AuxBus& bus : auxIn_) addAudioInput(nameOf(bus, auxName), bus.arrangement, kAux, 0);
+        for (const AuxBus& bus : auxOut_) addAudioOutput(nameOf(bus, auxName), bus.arrangement, kAux, 0);
         if (noteIn_) addEventInput(STR16("MIDI In"), 16);
         if (noteOut_) addEventOutput(STR16("MIDI Out"), 16);
         select(0);
@@ -871,6 +887,25 @@ public:
         const int32 fullIn = mainIn + (hasSide_ ? 1 : 0);
         const int32 fullOut = hasOut_ ? 1 : 0;
         if (inputCount < 0 || outputCount < 0 || (inputCount && !inputs) || (outputCount && !outputs)) return kInvalidArgument;
+        if (hasList_) {
+            // The listed buses and no others: the host names the main buses alone, or every
+            // bus of a side, and each further bus keeps the arrangement the plugin listed.
+            const int32 listIn = mainIn + static_cast<int32>(auxIn_.size());
+            const int32 listOut = fullOut + static_cast<int32>(auxOut_.size());
+            if ((inputCount != listIn && inputCount != mainIn) || (outputCount != listOut && outputCount != fullOut)) return kResultFalse;
+            for (int32 i = mainIn; i < inputCount; ++i)
+                if (inputs[i] != auxIn_[static_cast<size_t>(i - mainIn)].arrangement) return kResultFalse;
+            for (int32 i = fullOut; i < outputCount; ++i)
+                if (outputs[i] != auxOut_[static_cast<size_t>(i - fullOut)].arrangement) return kResultFalse;
+            const SpeakerArrangement wantIn = hasIn_ ? inputs[0] : SpeakerArr::kEmpty;
+            const SpeakerArrangement wantOut = hasOut_ ? outputs[0] : SpeakerArr::kEmpty;
+            for (size_t i = 0; i < layouts_.size(); ++i) {
+                if (layouts_[i].input != wantIn || layouts_[i].output != wantOut) continue;
+                select(i);
+                return AudioEffect::setBusArrangements(inputs, inputCount, outputs, outputCount);
+            }
+            return kResultFalse;
+        }
         if ((inputCount != fullIn && inputCount != mainIn) || outputCount != fullOut) return kResultFalse;
         SpeakerArrangement in = SpeakerArr::kEmpty, out = SpeakerArr::kEmpty, side = SpeakerArr::kEmpty;
         if (hasIn_) in = inputs[0];
@@ -1432,6 +1467,22 @@ public:
                 for (uint32_t i = 0; i < outCh_; ++i) outPtr_[i] = offsetChannel(hostOut->channelBuffers32[outMap_[i]], start);
             if (hostSide)
                 for (uint32_t i = 0; i < sideCh_; ++i) sidePtr_[i] = offsetChannel(hostSide->channelBuffers32[sideMap_[i]], start);
+            // The further buses: a bus the host left out or switched off is null channels
+            // (silent input, output not written).
+            if (hasList_) {
+                size_t at = 0;
+                for (size_t b = 0; b < auxIn_.size(); ++b) {
+                    const AudioBusBuffers* bus = hostBus(data.inputs, data.numInputs, (hasIn_ ? 1 : 0) + static_cast<int32>(b), auxIn_[b]);
+                    for (uint32_t c = 0; c < auxIn_[b].info.bus.channels; ++c)
+                        auxInPtr_[at++] = bus ? offsetChannel(bus->channelBuffers32[auxIn_[b].map[c]], start) : nullptr;
+                }
+                at = 0;
+                for (size_t b = 0; b < auxOut_.size(); ++b) {
+                    const AudioBusBuffers* bus = hostBus(data.outputs, data.numOutputs, (hasOut_ ? 1 : 0) + static_cast<int32>(b), auxOut_[b]);
+                    for (uint32_t c = 0; c < auxOut_[b].info.bus.channels; ++c)
+                        auxOutPtr_[at++] = bus ? offsetChannel(bus->channelBuffers32[auxOut_[b].map[c]], start) : nullptr;
+                }
+            }
             OpProcess args{};
             args.struct_size = sizeof(OpProcess);
             args.frames = frames;
@@ -1448,7 +1499,22 @@ public:
             // The delayed dry signal is taken before the engine runs, because the
             // host may have given the same buffer for input and output.
             if (hostOut) captureDry(hostIn, start, frames);
-            if (!op_shell_process_events(engine, &args)) return kResultFalse;
+            if (hasList_) {
+                OpAux aux{};
+                aux.struct_size = sizeof(OpAux);
+                aux.input_channels = static_cast<uint32_t>(auxInPtr_.size());
+                aux.inputs = auxInPtr_.data();
+                aux.output_channels = static_cast<uint32_t>(auxOutPtr_.size());
+                aux.outputs = auxOutPtr_.data();
+                if (!op_shell_process_aux(engine, &args, &aux)) return kResultFalse;
+                // Bypassed (or an ARA pass-through): the main output fades to the dry
+                // signal; the further outputs have no dry signal and are silent at once.
+                if (target != 0.0f)
+                    for (float* out : auxOutPtr_)
+                        if (out) std::memset(out, 0, frames * sizeof(float));
+            } else if (!op_shell_process_events(engine, &args)) {
+                return kResultFalse;
+            }
             if (hostOut) applyBypass(*hostOut, start, frames, target);
             emitMidi(data.outputEvents, start, engine);
             next += count;
@@ -1467,6 +1533,10 @@ public:
         }
         noteProgramSeen();
         if (hostOut) hostOut->silenceFlags = 0;
+        for (size_t b = 0; b < auxOut_.size(); ++b) {
+            const int32 index = (hasOut_ ? 1 : 0) + static_cast<int32>(b);
+            if (hostBus(data.outputs, data.numOutputs, index, auxOut_[b])) data.outputs[index].silenceFlags = 0;
+        }
         return kResultOk;
     }
 
@@ -1635,6 +1705,40 @@ private:
             hasOut_ = hasOut_ || entry.output != SpeakerArr::kEmpty;
             hasSide_ = hasSide_ || entry.sidechain != SpeakerArr::kEmpty;
         }
+    }
+    // The plugin's bus list (ABI 15). A bus VST3 cannot name (a discrete bus, ambisonics
+    // beyond 4th order) cannot be left out, because the list is the same for every layout:
+    // the component then refuses to initialize.
+    void loadAux() {
+        if (op_shell_abi_version() < kBusListMinAbi || !op_shell_has_bus_list()) return;
+        hasList_ = true;
+        for (uint32_t input = 0; input < 2; ++input) {
+            std::vector<AuxBus>& buses = input ? auxIn_ : auxOut_;
+            const uint32_t n = op_shell_aux_bus_count(input);
+            size_t channels = 0;
+            for (uint32_t i = 0; i < n; ++i) {
+                AuxBus bus;
+                if (!op_shell_aux_bus(input, i, &bus.info) || bus.info.bus.channels == 0 || !arrangement_of(bus.info.bus, bus.arrangement)) {
+                    listRefused_ = true;
+                    return;
+                }
+                channel_map(bus.info.bus, bus.arrangement, bus.map);
+                channels += bus.info.bus.channels;
+                buses.push_back(bus);
+            }
+            if (input) auxInPtr_.assign(channels, nullptr);
+            else auxOutPtr_.assign(channels, nullptr);
+        }
+    }
+    static const TChar* nameOf(const AuxBus& bus, String128 name) {
+        utf8_to_utf16(bus.info.name, strnlen(bus.info.name, sizeof(bus.info.name)), name, 128);
+        return name;
+    }
+    // Host bus `index` when the host gave it with every channel of `bus`; else nullptr.
+    static AudioBusBuffers* hostBus(AudioBusBuffers* buses, int32 count, int32 index, const AuxBus& bus) {
+        if (!buses || index >= count) return nullptr;
+        AudioBusBuffers& host = buses[index];
+        return host.numChannels >= static_cast<int32>(bus.info.bus.channels) && host.channelBuffers32 ? &host : nullptr;
     }
     static Entry legacyEntry(uint32_t channels) {
         Entry entry;
@@ -2275,6 +2379,11 @@ private:
     
     std::vector<Entry> layouts_;
     bool hasIn_ = false, hasOut_ = false, hasSide_ = false;
+    // ABI 15: the plugin's bus list, and the channel pointers of one block (sized in loadAux).
+    bool hasList_ = false, listRefused_ = false;
+    std::vector<AuxBus> auxIn_, auxOut_;
+    std::vector<const float*> auxInPtr_;
+    std::vector<float*> auxOutPtr_;
     bool noteIn_ = false, noteOut_ = false;
     ShellExpressions expressions_;
     uint32_t layoutIndex_ = 0;

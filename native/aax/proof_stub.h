@@ -34,6 +34,8 @@ typedef struct StubSeen {
 void op_stub_configure(uint32_t kind, uint32_t ports, uint32_t layoutCount, const OpLayout* layouts);
 // The version op_shell_abi_version reports (default OP_SHELL_ABI).
 void op_stub_set_abi(uint32_t version);
+// Further outputs the stand-in's bus list reports (ABI 15; default 0, no list).
+void op_stub_set_aux_buses(uint32_t n);
 // Output = input * gain + 100 * (canonical channel + 1) when on: shows which canonical channel each AAX channel reached.
 void op_stub_tag(uint32_t on);
 // OpShellInfo.category (default "Fx").

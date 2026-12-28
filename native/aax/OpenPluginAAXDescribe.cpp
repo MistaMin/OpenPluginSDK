@@ -62,6 +62,10 @@ AAX_Result GetEffectDescriptions(AAX_ICollection* collection) {
     // The library must be at least as new as this shell (ABI 2); a newer one is fine.
     if (!openplugin_aax::abiOk() || !op_shell_info(&info) || info.param_count == 0 || info.param_count > openplugin_aax::kMaxParams)
         return AAX_ERROR_INVALID_ARGUMENT;
+    // A plugin whose bus list (ABI 15) has further buses is refused: this shell describes one
+    // output stem and one mono side chain, and running the plugin without its other buses would
+    // drop them silently (docs/SHELL.md, Several buses).
+    if (op_shell_abi_version() >= 15 && op_shell_aux_bus_count(1) + op_shell_aux_bus_count(0) > 0) return AAX_ERROR_INVALID_ARGUMENT;
     const auto configs = openplugin_aax::buildConfigs(info);
     if (configs.empty()) return AAX_ERROR_INVALID_ARGUMENT;
     const uint32_t kind = op_shell_kind();

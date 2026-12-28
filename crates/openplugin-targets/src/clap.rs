@@ -28,10 +28,10 @@ use openplugin_core::DenormalGuard;
 #[cfg(feature = "editor")]
 use openplugin_core::EditorFactory;
 use openplugin_core::{
-    Channels, ChannelsMut, decode_session, encode_params, encode_session, has_state_chunk, identity::clap_id_valid, mpe, release_momentary, sample_rate_supported,
-    BusMeters, EditorState, Expression, ExpressionSet, Gesture, GestureQueue, HostNotifier, HostSpace, IoConfig, MpeReceiver, NoteRef, MeterFrame, MeterRelay,
-    ParamCursor, ParamFlags, ParamIdMap, ParamInfo, ParamPlane, PinFormat, Plugin, PluginGate, PluginInfo, PortKind, Seqlock, SessionData, SpeakerLayout, Tail,
-    TrackInfo, Transport, MAX_AUDIO_CHANNELS,
+    AuxIo, BusList, Channels, ChannelsMut, decode_session, encode_params, encode_session, has_state_chunk, identity::clap_id_valid, mpe, release_momentary,
+    sample_rate_supported, BusMeters, EditorState, Expression, ExpressionSet, Gesture, GestureQueue, HostNotifier, HostSpace, IoConfig, MpeReceiver, NoteRef, MeterFrame,
+    MeterRelay, ParamCursor, ParamFlags, ParamIdMap, ParamInfo, ParamPlane, PinFormat, Plugin, PluginGate, PluginInfo, PortKind, Seqlock, SessionData, SpeakerLayout,
+    Tail, TrackInfo, Transport, MAX_AUDIO_CHANNELS,
 };
 use openplugin_core::session_data::decode_record;
 
@@ -264,6 +264,11 @@ struct Instance {
     mpe: Option<MpeReceiver>,
     buffers: Vec<Vec<f32>>,
     sidechain: Vec<Vec<f32>>,
+    /// [`Plugin::bus_list`], read once. With a list `sidechain` holds every further input,
+    /// `aux_out` every further output, and `aux_ports` the host's ports of the block in flight.
+    bus_list: Option<&'static BusList>,
+    aux_out: Vec<Vec<f32>>,
+    aux_ports: AuxPorts,
     sample_rate: f32,
     max_block: usize,
     host: *const clap_host,
@@ -751,12 +756,93 @@ fn copy_bus(buffers: &mut [Vec<f32>], input: &clap_audio_buffer, start: usize, f
     }
 }
 
+/// The host's ports after the main ones, for one block of a plugin with a bus list.
+#[derive(Clone, Copy)]
+struct AuxPorts {
+    inputs: *const clap_audio_buffer,
+    input_count: usize,
+    outputs: *mut clap_audio_buffer,
+    output_count: usize,
+}
+
+impl AuxPorts {
+    const NONE: Self = Self { inputs: std::ptr::null(), input_count: 0, outputs: std::ptr::null_mut(), output_count: 0 };
+
+    /// Further input `bus`, if the host passed that port.
+    fn input<'a>(self, bus: usize) -> Option<&'a clap_audio_buffer> {
+        (bus < self.input_count).then(|| unsafe { &*self.inputs.add(bus) })
+    }
+
+    /// Further output `bus`, if the host passed that port.
+    fn output<'a>(self, bus: usize) -> Option<&'a mut clap_audio_buffer> {
+        (bus < self.output_count).then(|| unsafe { &mut *self.outputs.add(bus) })
+    }
+}
+
+/// Scratch channels to the host's port, from `start`; channels the port has beyond the
+/// scratch get silence, null channels are skipped.
+fn write_bus(buffers: &[Vec<f32>], output: &mut clap_audio_buffer, start: usize, n: usize) {
+    if output.data32.is_null() {
+        return;
+    }
+    for channel in 0..output.channel_count as usize {
+        let dst = unsafe { *output.data32.add(channel) };
+        if dst.is_null() {
+            continue;
+        }
+        let out = unsafe { std::slice::from_raw_parts_mut(dst.add(start), n) };
+        match buffers.get(channel) {
+            Some(buffer) => out.copy_from_slice(&buffer[..n]),
+            None => out.fill(0.0),
+        }
+    }
+}
+
+/// Silence on every output port after the first: the further outputs of a block that was
+/// not rendered.
+fn silence_aux_outputs(process: &clap_process) {
+    if process.audio_outputs.is_null() {
+        return;
+    }
+    for port in 1..process.audio_outputs_count as usize {
+        let buffer = unsafe { &mut *process.audio_outputs.add(port) };
+        write_bus(&[], buffer, 0, process.frames_count as usize);
+    }
+}
+
 fn process_span(instance: &mut Instance, input: &clap_audio_buffer, sidechain: Option<&clap_audio_buffer>, output: &mut clap_audio_buffer, start: usize, end: usize) {
     let n = end.saturating_sub(start);
     if n == 0 || instance.buffers.is_empty() || instance.buffers[0].len() < n {
         return;
     }
     copy_bus(&mut instance.buffers, input, start, n);
+    if let Some(list) = instance.bus_list {
+        // Every input is in scratch before an output is written: the host may share buffers.
+        let ports = instance.aux_ports;
+        let mut first = 0;
+        for (bus, info) in list.inputs().iter().enumerate() {
+            let end = (first + info.channels()).min(instance.sidechain.len());
+            let scratch = &mut instance.sidechain[first.min(end)..end];
+            match ports.input(bus) {
+                Some(port) => copy_bus(scratch, port, start, n),
+                None => scratch.iter_mut().for_each(|channel| channel[..n].fill(0.0)),
+            }
+            first = end;
+        }
+        let Instance { inner, buffers, sidechain, aux_out, .. } = instance;
+        AuxIo::run(inner.as_mut(), list, &mut ChannelsMut::new(buffers), sidechain, aux_out, n);
+        write_bus(buffers, output, start, n);
+        let mut first = 0;
+        for (bus, info) in list.outputs().iter().enumerate() {
+            let end = (first + info.channels()).min(aux_out.len());
+            if let Some(port) = ports.output(bus) {
+                write_bus(&aux_out[first.min(end)..end], port, start, n);
+                port.constant_mask = 0;
+            }
+            first = end;
+        }
+        return;
+    }
     if let Some(side) = sidechain {
         if !instance.sidechain.is_empty() && instance.sidechain[0].len() >= n {
             copy_bus(&mut instance.sidechain, side, start, n);
@@ -887,6 +973,9 @@ unsafe extern "C" fn plugin_activate(plugin: *const clap_plugin, sample_rate: f6
             instance.max_block = max_block;
             instance.buffers = vec![vec![0.0; max_block]; main];
             instance.sidechain = vec![vec![0.0; max_block]; side];
+            if let Some(list) = instance.bus_list {
+                (instance.sidechain, instance.aux_out) = list.scratch(max_block);
+            }
             // Stays `None` when `prepare_layout` panics.
             instance.prepared = None;
             instance.inner.prepare_layout(rate, max_block, layout);
@@ -1092,7 +1181,9 @@ unsafe extern "C" fn plugin_process(plugin: *const clap_plugin, process: *const 
     // be inside the plugin object, and it never touches the rest.
     let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
     let Some(_held) = gate.enter_block() else {
-        return unsafe { skipped_block(raw, &*process) };
+        let result = unsafe { skipped_block(raw, &*process) };
+        silence_aux_outputs(unsafe { &*process });
+        return result;
     };
     // Flush-to-zero for the plugin, the host's mode back when this drops: after the block,
     // and after a panic, which `guarded` catches inside.
@@ -1152,6 +1243,7 @@ fn process_block(instance: &mut Instance, process: *const clap_process) -> i32 {
         AraBlock::Host => input,
         AraBlock::Through => {
             ara_pass_through(instance, output, frames);
+            silence_aux_outputs(process);
             drain_note_ends(instance, process.out_events, process.frames_count.saturating_sub(1));
             return PROCESS_CONTINUE;
         }
@@ -1166,6 +1258,18 @@ fn process_block(instance: &mut Instance, process: *const clap_process) -> i32 {
             Some(&ara_input)
         }
     };
+    if instance.bus_list.is_some() {
+        let main_in = usize::from(layout.input != SpeakerLayout::Absent);
+        let host_in = if process.audio_inputs.is_null() { 0 } else { process.audio_inputs_count as usize };
+        instance.aux_ports = AuxPorts {
+            inputs: if host_in > main_in { unsafe { process.audio_inputs.add(main_in) } } else { std::ptr::null() },
+            input_count: host_in.saturating_sub(main_in),
+            outputs: unsafe { process.audio_outputs.add(1) },
+            output_count: (process.audio_outputs_count as usize).saturating_sub(1),
+        };
+    }
+    // An instrument's first input port is its first further input, not a main input.
+    let input = input.filter(|_| layout.input != SpeakerLayout::Absent || instance.bus_list.is_none());
     if let Some(input) = input {
         if input.data32.is_null() && layout.input_channels() > 0 {
             return PROCESS_ERROR;
@@ -1217,7 +1321,29 @@ fn main_pair_exists(layout: IoConfig, is_input: bool) -> bool {
     }
 }
 
-fn layout_port(layout: IoConfig, is_input: bool, index: u32) -> Option<(u32, &'static str, SpeakerLayout, bool)> {
+/// Ports on one side: the main one if the layout has it, then the further buses (the bus
+/// list's, else the layout's sidechain).
+fn port_count(layout: IoConfig, list: Option<&'static BusList>, is_input: bool) -> u32 {
+    let main = if is_input { layout.input } else { layout.output };
+    let further = match list {
+        Some(list) => (if is_input { list.inputs() } else { list.outputs() }).len() as u32,
+        None => u32::from(is_input && layout.sidechain_channels() > 0),
+    };
+    u32::from(main != SpeakerLayout::Absent) + further
+}
+
+fn layout_port(layout: IoConfig, list: Option<&'static BusList>, is_input: bool, index: u32) -> Option<(u32, &'static str, SpeakerLayout, bool)> {
+    if let Some(list) = list {
+        let main = if is_input { layout.input } else { layout.output };
+        let has_main = main != SpeakerLayout::Absent;
+        if has_main && index == 0 {
+            return Some((0, if is_input { "Audio In" } else { "Audio Out" }, main, true));
+        }
+        // Ids are stable whether or not there is a main port: further bus `n` is port id `n + 1`.
+        let bus = index.checked_sub(u32::from(has_main))?;
+        let info = (if is_input { list.inputs() } else { list.outputs() }).get(bus as usize)?;
+        return Some((bus + 1, info.name, info.layout, false));
+    }
     if is_input {
         if layout.input != SpeakerLayout::Absent && index == 0 {
             return Some((0, "Audio In", layout.input, true));
@@ -1241,16 +1367,7 @@ fn layout_port(layout: IoConfig, is_input: bool, index: u32) -> Option<(u32, &'s
 unsafe extern "C" fn audio_ports_count(plugin: *const clap_plugin, is_input: bool) -> u32 {
     guarded(std::ptr::null(), 0, || {
         let Some(instance) = instance(plugin) else { return 0 };
-        let layout = selected_layout(instance);
-        if is_input {
-            let main = if layout.input == SpeakerLayout::Absent { 0 } else { 1 };
-            let side = if layout.sidechain_channels() > 0 { 1 } else { 0 };
-            main + side
-        } else if layout.output == SpeakerLayout::Absent {
-            0
-        } else {
-            1
-        }
+        port_count(selected_layout(instance), instance.bus_list, is_input)
     })
 }
 
@@ -1261,7 +1378,7 @@ unsafe extern "C" fn audio_ports_get(plugin: *const clap_plugin, index: u32, is_
             return false;
         }
         let selected = selected_layout(instance);
-        let Some((id, name, layout, main)) = layout_port(selected, is_input, index) else {
+        let Some((id, name, layout, main)) = layout_port(selected, instance.bus_list, is_input, index) else {
             return false;
         };
         unsafe {
@@ -1989,8 +2106,8 @@ unsafe extern "C" fn config_get(plugin: *const clap_plugin, index: u32, config: 
             let config = &mut *config;
             config.id = id;
             copy_cstr(&mut config.name, &layout.name());
-            config.input_port_count = if layout.input == SpeakerLayout::Absent { 0 } else { 1 } + u32::from(layout.sidechain_channels() > 0);
-            config.output_port_count = u32::from(layout.output != SpeakerLayout::Absent);
+            config.input_port_count = port_count(layout, instance.bus_list, true);
+            config.output_port_count = port_count(layout, instance.bus_list, false);
             config.has_main_input = layout.input != SpeakerLayout::Absent;
             config.main_input_channel_count = layout.input_channels() as u32;
             config.main_input_port_type = port_type_ptr(layout.input);
@@ -2035,7 +2152,7 @@ unsafe extern "C" fn config_info_get(plugin: *const clap_plugin, config_id: u32,
         if info.is_null() {
             return false;
         }
-        let Some((id, name, speakers, main)) = layout_port(layout, is_input, port_index) else {
+        let Some((id, name, speakers, main)) = layout_port(layout, instance.bus_list, is_input, port_index) else {
             return false;
         };
         unsafe {
@@ -2064,7 +2181,7 @@ unsafe extern "C" fn surround_supported(plugin: *const clap_plugin, channel_mask
 unsafe extern "C" fn surround_map(plugin: *const clap_plugin, is_input: bool, port_index: u32, channel_map: *mut u8, channel_map_capacity: u32) -> u32 {
     guarded(std::ptr::null(), 0, || {
         let Some(instance) = instance(plugin) else { return 0 };
-        let Some((_, _, layout, _)) = layout_port(selected_layout(instance), is_input, port_index) else {
+        let Some((_, _, layout, _)) = layout_port(selected_layout(instance), instance.bus_list, is_input, port_index) else {
             return 0;
         };
         let Some(map) = layout.clap_map() else { return 0 };
@@ -2093,7 +2210,7 @@ unsafe extern "C" fn ambisonic_supported(_plugin: *const clap_plugin, config: *c
 unsafe extern "C" fn ambisonic_get(plugin: *const clap_plugin, is_input: bool, port_index: u32, config: *mut clap_ambisonic_config) -> bool {
     guarded(std::ptr::null(), false, || {
         let Some(instance) = instance(plugin) else { return false };
-        let Some((_, _, layout, _)) = layout_port(selected_layout(instance), is_input, port_index) else {
+        let Some((_, _, layout, _)) = layout_port(selected_layout(instance), instance.bus_list, is_input, port_index) else {
             return false;
         };
         if layout.kind() != PortKind::Ambisonic || config.is_null() {
@@ -2609,6 +2726,16 @@ struct HostPtr(*const clap_host);
 unsafe impl Send for HostPtr {}
 
 fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plugin {
+    let bus_list = inner.bus_list();
+    // A list is the same for every layout, so a bus CLAP cannot describe (a surround bed with
+    // channels that have no CLAP id) or more than 64 channels on one side leaves nothing to
+    // offer: no instance, where a layout alone would only be left out of the configs.
+    if let Some(list) = bus_list {
+        let ok = |bus: &openplugin_core::BusInfo| bus.channels() > 0 && (bus.layout.kind() != PortKind::Surround || bus.layout.clap_expressible());
+        if !list.inputs().iter().chain(list.outputs()).all(ok) || list.input_channels() > MAX_AUDIO_CHANNELS || list.output_channels() > MAX_AUDIO_CHANNELS {
+            return std::ptr::null();
+        }
+    }
     let notifier = HostNotifier::new();
     inner.set_host_notifier(notifier.clone());
     let info = inner.info();
@@ -2719,6 +2846,9 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
         mpe,
         buffers: Vec::new(),
         sidechain: Vec::new(),
+        bus_list,
+        aux_out: Vec::new(),
+        aux_ports: AuxPorts::NONE,
         sample_rate: 48_000.0,
         max_block: 0,
         host,

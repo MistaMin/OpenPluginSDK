@@ -81,7 +81,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | Input element 1 used as a sidechain | A second input bus in `inputBusses` | `IoConfig { sidechain: Some(layout), .. }` and `process_buses(io, sidechain, frames)` | One optional sidechain |
 | `kAudioUnitProperty_SupportedChannelLayoutTags`, `AudioChannelLayout` | `supportedChannelLayoutTags` on the bus | `SpeakerLayout::Surround51` and the others | The plugin always sees the SDK's channel order; the shell reorders by role. Find a channel with `SpeakerLayout::index_of`. See [SURROUND.md](../SURROUND.md) |
 | `kAudioUnitProperty_InPlaceProcessing` | `canProcessInPlace` | Always in place | |
-| More than one output element | More than one output bus | Not available | See the list at the end |
+| More than one output element | More than one output bus | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | Not in the Audio Unit shell yet: see the list at the end |
 
 ### MIDI
 
@@ -336,6 +336,6 @@ That holds for a unit whose state was only its parameters. If the old unit added
 - **Custom keys in the class info dictionary.** The old unit's own keys do not reach `load_state` through the Audio Unit shell. Same task.
 - **True parameter ramps.** A ramped event arrives as steps 16 frames apart.
 - **Custom value text.** A parameter prints and parses by its `Unit` and its choice names.
-- **More than one output element, or more than one sidechain.**
+- **More than one output element, or more than one sidechain, in the Audio Unit itself.** A plugin lists them with `Plugin::bus_list` and gets them in CLAP, LV2 and VST3 ([Several buses](../SURROUND.md#several-buses)); the Audio Unit and AAX shells refuse a plugin whose list has a further bus.
 - **SysEx and MIDI 2 event lists.** MIDI reaches the plugin as messages of up to three bytes.
 - **Custom properties.** A host or a view cannot read a property the plugin defines; the editor shares state through `Plugin::editor_state`.

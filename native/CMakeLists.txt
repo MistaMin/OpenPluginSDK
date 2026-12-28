@@ -112,6 +112,28 @@ else()
   message(STATUS "Role proofs not built: no libexample_role_tags.a (cargo build --release --lib -p example-role-tags)")
 endif()
 
+# The several-buses proof (road map 1.2, ABI 15) links Drum Outs (examples/aux_outputs) and Two
+# Keys (examples/two_sidechains): build them with `cargo build --release --lib -p
+# example-aux-outputs -p example-two-sidechains`. As for the role proofs, the two archives next
+# to OP_RUST_LIB are used when OP_AUX_LIB and OP_KEYS_LIB are not given; without them the proof
+# is not built (and says so).
+set(OP_AUX_LIB "" CACHE FILEPATH "Rust static library of examples/aux_outputs, for the buses proof")
+set(OP_KEYS_LIB "" CACHE FILEPATH "Rust static library of examples/two_sidechains, for the buses proof")
+get_filename_component(OP_RUST_LIB_DIR "${OP_RUST_LIB}" DIRECTORY)
+if(NOT OP_AUX_LIB AND EXISTS "${OP_RUST_LIB_DIR}/libexample_aux_outputs.a")
+  set(OP_AUX_LIB "${OP_RUST_LIB_DIR}/libexample_aux_outputs.a")
+endif()
+if(NOT OP_KEYS_LIB AND EXISTS "${OP_RUST_LIB_DIR}/libexample_two_sidechains.a")
+  set(OP_KEYS_LIB "${OP_RUST_LIB_DIR}/libexample_two_sidechains.a")
+endif()
+if(OP_AUX_LIB AND EXISTS "${OP_AUX_LIB}" AND OP_KEYS_LIB AND EXISTS "${OP_KEYS_LIB}")
+  set(OP_BUSES_PROOFS ON)
+  message(STATUS "Buses proof over ${OP_AUX_LIB} and ${OP_KEYS_LIB}")
+else()
+  set(OP_BUSES_PROOFS OFF)
+  message(STATUS "Buses proof not built: no libexample_aux_outputs.a and libexample_two_sidechains.a (cargo build --release --lib -p example-aux-outputs -p example-two-sidechains)")
+endif()
+
 # The session data proofs (ABI 12) link examples/session_data: build it with `cargo build --release
 # --lib -p example-session-data`. As for the role proofs, libexample_session_data.a next to
 # OP_RUST_LIB is used when OP_SESSION_LIB is not given; without it the proofs are not built (and
@@ -508,7 +530,38 @@ if(OP_BUILD_VST3)
       add_dependencies(VST3RolesProof OpenPluginVST3Roles)
       add_test(NAME vst3_roles_proof COMMAND VST3RolesProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Roles>")
     endif()
-    # Session data (ABI 12): the shell over examples/session_data. Every engine has the data before
+    # Several buses (ABI 15): the shell over Drum Outs and Two Keys, and over the example,
+    # which has no bus list.
+    if(OP_BUSES_PROOFS)
+      set(OP_PRODUCT_SAVED "${OP_PRODUCT}")
+      foreach(buses_case "Drums|Drum Outs|${OP_AUX_LIB}" "Keys|Two Keys|${OP_KEYS_LIB}")
+        string(REPLACE "|" ";" buses_case "${buses_case}")
+        list(GET buses_case 0 buses_tag)
+        list(GET buses_case 1 OP_PRODUCT)
+        list(GET buses_case 2 buses_lib)
+        configure_file(vst3/Info.plist.in "${CMAKE_BINARY_DIR}/vst3-buses-${buses_tag}-Info.plist" @ONLY)
+        add_library(OpenPluginVST3${buses_tag} MODULE
+          vst3/OpenPluginVST3.cpp
+          "${OP_VST3_SDK}/public.sdk/source/main/macmain.cpp")
+        target_include_directories(OpenPluginVST3${buses_tag} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        set_target_properties(OpenPluginVST3${buses_tag} PROPERTIES
+          OUTPUT_NAME "${OP_PRODUCT}"
+          BUNDLE TRUE
+          BUNDLE_EXTENSION vst3
+          PREFIX ""
+          MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/vst3-buses-${buses_tag}-Info.plist")
+        target_link_libraries(OpenPluginVST3${buses_tag} PRIVATE sdk)
+        op_link_rust(OpenPluginVST3${buses_tag} "${buses_lib}")
+      endforeach()
+      set(OP_PRODUCT "${OP_PRODUCT_SAVED}")
+      add_executable(VST3BusesProof vst3/buses_host.cpp
+        "${OP_VST3_SDK}/public.sdk/source/vst/hosting/parameterchanges.cpp")
+      target_include_directories(VST3BusesProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+      target_link_libraries(VST3BusesProof PRIVATE sdk "-framework CoreFoundation")
+      add_dependencies(VST3BusesProof OpenPluginVST3Drums OpenPluginVST3Keys OpenPluginVST3)
+      add_test(NAME vst3_buses_proof COMMAND VST3BusesProof "$<TARGET_BUNDLE_DIR:OpenPluginVST3Drums>" "$<TARGET_BUNDLE_DIR:OpenPluginVST3Keys>" "$<TARGET_BUNDLE_DIR:OpenPluginVST3>")
+    endif()
+    # Session data (ABI 12): the shell over examples/session_data. Every engine has the data before    # Session data (ABI 12): the shell over examples/session_data. Every engine has the data before
     # its first block, setDirty on the main thread, no block lost to a save or load.
     if(OP_SESSION_PROOFS)
       set(OP_PRODUCT_SAVED "${OP_PRODUCT}")

@@ -250,6 +250,10 @@ public:
         // preset calls below are made only when op_shell_abi_version() >= 14, so a
         // library of ABI 13 still runs with no preset list (docs/SHELL.md, Versioning).
         abiOk_ = op_shell_abi_version() >= 13 && op_shell_info(&info) && info.abi >= 13;
+        // A plugin whose bus list (ABI 15) has further buses is refused: this shell has one
+        // output element and at most one sidechain element, and running the plugin without
+        // its other buses would drop them silently (docs/SHELL.md, Several buses).
+        if (abiOk_ && op_shell_abi_version() >= 15 && op_shell_aux_bus_count(1) + op_shell_aux_bus_count(0) > 0) abiOk_ = false;
         if (abiOk_) {
             params_.resize(info.param_count);
             loadParameterIds(info.param_count);

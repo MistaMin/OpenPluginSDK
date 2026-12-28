@@ -86,7 +86,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `addAudioInput(..., kAux)`, `data.inputs[1]` | `IoConfig { sidechain: Some(layout), .. }` and `process_buses(io, sidechain, frames)` | One optional sidechain |
 | `SpeakerArr::kMono`, `kStereo`, `k51`, `k71Music`, `k71_4` | `SpeakerLayout::Mono`, `Stereo`, `Surround51`, `Surround71`, `Surround714` | The plugin always sees the SDK's channel order; the shell reorders. Find a channel with `SpeakerLayout::index_of`. See [SURROUND.md](../SURROUND.md) |
 | `addEventInput`, `addEventOutput` | `note_ports() -> NotePorts { input, output }` | |
-| More than one output bus | Not available | See the list at the end |
+| More than one output bus, more than one aux input | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | CLAP, LV2 and VST3 |
 
 ### MIDI
 
@@ -304,6 +304,6 @@ What moved where:
 - **Custom curves between normalised and plain values.** `Taper` is linear or logarithmic.
 - **Custom value text.** A parameter prints and parses by its `Unit` and its choice names.
 - **64-bit processing** (`kSample64`).
-- **More than one output bus, or more than one aux input.**
+- **More than one output bus or sidechain in an Audio Unit or in AAX.** CLAP, LV2 and VST3 have them through `Plugin::bus_list` ([Several buses](../SURROUND.md#several-buses)); the Audio Unit and AAX shells refuse a plugin whose list has a further bus.
 - **SysEx and other data events.** MIDI reaches the plugin as messages of up to three bytes.
 - **Messages between controller and processor.** Use the shared editor state.
