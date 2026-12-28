@@ -1228,6 +1228,48 @@ if(OP_BUILD_AU)
       add_dependencies(AURolesProof OpenPluginAURoles)
       add_test(NAME au_roles_proof COMMAND AURolesProof "$<TARGET_BUNDLE_DIR:OpenPluginAURoles>")
     endif()
+    # Several buses (ABI 15): the shell over Drum Outs and Two Keys, over examples/gain or the
+    # example (no bus list), and over the probe with a 5.1 input and output of its own.
+    if(OP_BUSES_PROOFS)
+      function(op_au_buses_bundle target product subtype type lib)
+        set(OP_PRODUCT "${product}")
+        set(OP_BUNDLE_ID "com.opengrid.test.${subtype}")
+        set(OP_VERSION "1")
+        set(OP_MANUFACTURER "OpenPlugin")
+        set(OP_AU_SUBTYPE "${subtype}")
+        set(OP_AU_MANUFACTURER "OpTs")
+        set(OP_AU_TYPE "${type}")
+        configure_file(au/Info.plist.in "${CMAKE_BINARY_DIR}/${target}-Info.plist" @ONLY)
+        add_library(${target} MODULE au/OpenPluginAU.cpp)
+        op_au_set_type(${target} ${type})
+        target_compile_features(${target} PRIVATE cxx_std_23)
+        target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${OP_AU_SDK}/include")
+        set_target_properties(${target} PROPERTIES
+          OUTPUT_NAME "${product}"
+          BUNDLE TRUE
+          BUNDLE_EXTENSION component
+          PREFIX ""
+          MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/${target}-Info.plist")
+        target_link_libraries(${target} PRIVATE openplugin_au_sdk)
+        op_link_rust(${target} "${lib}")
+      endfunction()
+      op_au_buses_bundle(OpenPluginAUDrums "Drum Outs" "DrOu" aumu "${OP_AUX_LIB}")
+      op_au_buses_bundle(OpenPluginAUKeys "Two Keys" "TwKe" aufx "${OP_KEYS_LIB}")
+      # The plugin without a list: examples/gain when its archive is there, else the example.
+      set(OP_AU_PLAIN OpenPluginAU)
+      if(EXISTS "${OP_RUST_LIB_DIR}/libexample_gain.a")
+        op_au_buses_bundle(OpenPluginAUGain "Gain" "Gain" aufx "${OP_RUST_LIB_DIR}/libexample_gain.a")
+        set(OP_AU_PLAIN OpenPluginAUGain)
+      endif()
+      op_au_probe_bundle(OpenPluginAUProbeBuses "ProbeBuses" "PrBu" aumf 2 OP_SHELL_ABI)
+      target_compile_definitions(OpenPluginAUProbeBuses PRIVATE OP_PROBE_BUSES=1)
+      add_executable(AUBusesProof au/buses_host.cpp)
+      target_compile_features(AUBusesProof PRIVATE cxx_std_23)
+      target_include_directories(AUBusesProof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/au")
+      target_link_libraries(AUBusesProof PRIVATE OpenPluginAllocHook "-framework AudioToolbox" "-framework CoreFoundation" "-framework CoreMIDI")
+      add_dependencies(AUBusesProof OpenPluginAUDrums OpenPluginAUKeys OpenPluginAUProbeBuses ${OP_AU_PLAIN})
+      add_test(NAME au_buses_proof COMMAND AUBusesProof "$<TARGET_BUNDLE_DIR:OpenPluginAUDrums>" "$<TARGET_BUNDLE_DIR:OpenPluginAUKeys>" "$<TARGET_BUNDLE_DIR:OpenPluginAUProbeBuses>" "$<TARGET_BUNDLE_DIR:${OP_AU_PLAIN}>")
+    endif()
     # Session data (ABI 12): the shell over examples/session_data. Every engine has the data before
     # its first render, the ClassInfo notice, no render lost to a save or restore, refusals.
     if(OP_SESSION_PROOFS)

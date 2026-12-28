@@ -85,7 +85,7 @@ A gain parameter in nih-plug is often stored as linear gain with a skewed range 
 | `AUDIO_IO_LAYOUTS: &[AudioIOLayout { main_input_channels, main_output_channels, .. }]` | `supported_layouts() -> &'static [IoConfig]` | The first is the default. The plain default is stereo in, stereo out |
 | `aux_input_ports: &[new_nonzero_u32(2)]`, `aux.inputs[0]` | `IoConfig { sidechain: Some(SpeakerLayout::Stereo), .. }`, the `sidechain` argument of `process_buses` | One optional sidechain |
 | The layout passed to `initialize` | `set_layout`, `prepare_layout` | |
-| `aux_output_ports`, more than one aux input | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | CLAP, LV2 and VST3 |
+| `aux_output_ports`, more than one aux input | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | CLAP, LV2, VST3 and Audio Unit; AAX carries mono and stereo outputs and one sidechain |
 
 ### MIDI
 

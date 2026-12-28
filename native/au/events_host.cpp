@@ -808,8 +808,8 @@ void abi_proof(const Probe& newer, const Probe& older) {
     set_source(u, 0, &s);
     CHECK(AudioUnitInitialize(u) == kAudioUnitErr_FailedInitialization);
     CHECK(AudioComponentInstanceDispose(u) == noErr);
-    // A bus list with a further bus (ABI 15): the unit refuses to initialize, where running
-    // it would drop the bus. The same library without the bus initializes.
+    // A bus list with a further bus the library does not describe (ABI 15): the unit refuses to
+    // initialize, where running it would drop the bus (buses_host.cpp has the buses it carries). The same library without the bus initializes.
     CHECK(newer.setAuxBuses);
     newer.setAuxBuses(1);
     u = make_unit(newer, 2, 2);
@@ -820,7 +820,7 @@ void abi_proof(const Probe& newer, const Probe& older) {
     set_source(u, 0, &s);
     CHECK(AudioUnitInitialize(u) == noErr);
     finish(u);
-    std::puts("AU buses: a plugin whose bus list has a further bus is refused at Initialize");
+    std::puts("AU buses: a bus list with a bus the library does not describe is refused at Initialize");
     std::printf("AU ABI check: a library of version %d works with a shell built for %d; a library of version 2 is refused at Initialize\n", OP_SHELL_ABI + 1, OP_SHELL_ABI);
 }
 }  // namespace

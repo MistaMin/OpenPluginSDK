@@ -95,7 +95,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | `isBusesLayoutSupported` | The list itself, and `set_layout` | A list of accepted layouts, not a predicate. The first is the default |
 | A second input bus used as a sidechain, `getBusBuffer` | `IoConfig { sidechain: Some(layout), .. }` and `process_buses(io, sidechain, frames)` | One optional sidechain |
 | `AudioChannelSet::mono()`, `stereo()`, `create5point1()`, `create7point1point4()` | `SpeakerLayout::Mono`, `Stereo`, `Surround51`, `Surround714` | The plugin always sees one channel order; find a channel with `SpeakerLayout::index_of`. See [SURROUND.md](../SURROUND.md) |
-| More than one output bus, more than one sidechain | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | CLAP, LV2 and VST3 |
+| More than one output bus, more than one sidechain | `Plugin::bus_list` and `process_aux` ([Several buses](../SURROUND.md#several-buses)) | CLAP, LV2, VST3 and Audio Unit; AAX carries mono and stereo outputs and one sidechain |
 
 ### MIDI
 
@@ -458,6 +458,5 @@ Keep the captured blobs in the port's repository and load each one in a test, co
 
 ## What has no counterpart yet
 
-- **More than one output bus or sidechain in an Audio Unit.** CLAP, LV2 and VST3 have them through `Plugin::bus_list` ([Several buses](../SURROUND.md#several-buses)); the Audio Unit shell refuses a plugin whose list has a further bus.
 - **More than one sidechain, an aux input, or a further output wider than stereo in AAX.** AAX has none of these, so the shell refuses such a list. It carries mono and stereo further outputs and one sidechain, as mono.
 - **OpenGL and web view editors.** The editor contract is a frame of pixels.
