@@ -1898,6 +1898,24 @@ impl PortGroups {
     }
 }
 
+/// Factory presets with `preset_values` for every parameter (name, plain values) in
+/// declaration order. A preset missing values is left out rather than published as a
+/// partial port list a host would half-apply; `openplugin-host` likewise refuses to
+/// apply it. NaN and out-of-range values are clamped per parameter at emit time, as
+/// `ParamPlane::store` clamps them. Empty when the plugin has no usable presets.
+fn preset_entries(plugin: &dyn Plugin) -> Vec<(&'static str, &'static [f32])> {
+    let param_count = plugin.info().params.len();
+    let mut out = Vec::new();
+    for index in 0..plugin.preset_count() {
+        if let Some(values) = plugin.preset_values(index) {
+            if values.len() == param_count {
+                out.push((plugin.preset_name(index), values));
+            }
+        }
+    }
+    out
+}
+
 fn class_of(category: Category, instrument: bool) -> &'static str {
     if instrument {
         return "lv2:InstrumentPlugin";
@@ -1932,8 +1950,13 @@ fn lv2_version(version: &str) -> (u32, u32) {
 pub fn manifest_ttl(plugin: &dyn Plugin, binary_stem: &str, with_ui: bool) -> String {
     let uri = plugin_uri(plugin);
     let binary = binary_file(binary_stem);
+    let info = plugin.info();
+    let presets = preset_entries(plugin);
     let mut out = String::new();
     out.push_str("@prefix lv2:  <http://lv2plug.in/ns/lv2core#> .\n");
+    if !presets.is_empty() {
+        out.push_str("@prefix pset: <http://lv2plug.in/ns/ext/presets#> .\n");
+    }
     out.push_str("@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n");
     out.push_str("@prefix ui:   <http://lv2plug.in/ns/extensions/ui#> .\n\n");
     let _ = writeln!(out, "<{uri}>\n    a lv2:Plugin ;\n    lv2:binary <{binary}> ;\n    rdfs:seeAlso <{binary_stem}.ttl> .");
@@ -1950,6 +1973,31 @@ pub fn manifest_ttl(plugin: &dyn Plugin, binary_stem: &str, with_ui: bool) -> St
     #[cfg(all(feature = "editor", not(any(target_os = "linux", windows))))]
     if with_ui {
         let _ = writeln!(out, "\n<{uri}#ui>\n    a ui:CocoaUI ;\n    ui:binary <{binary}> ;\n    rdfs:seeAlso <{binary_stem}.ttl> .");
+    }
+    // Factory presets, the way LV2 presets describes them in manifest.ttl so a
+    // host finds them as soon as it reads the manifest: one pset:Preset per
+    // preset with rdfs:label, lv2:appliesTo this plugin and one lv2:port per
+    // parameter carrying the control port's lv2:symbol and pset:value. Hosts
+    // apply a preset by writing those port values themselves. No presets: no
+    // pset prefix and no preset subjects, so the bytes are what they were before.
+    for (index, (name, values)) in presets.iter().enumerate() {
+        let _ = writeln!(out, "\n<{uri}#preset_{index}>");
+        out.push_str("    a pset:Preset ;\n");
+        let _ = writeln!(out, "    lv2:appliesTo <{uri}> ;");
+        let items: Vec<String> = info
+            .params
+            .iter()
+            .zip(values.iter())
+            .map(|(param, value)| format!("    [ lv2:symbol \"{}\" ; pset:value {} ]", symbol(param.id), number(param.clamp(*value))))
+            .collect();
+        if items.is_empty() {
+            let _ = writeln!(out, "    rdfs:label {} .", quoted(name));
+        } else {
+            let _ = writeln!(out, "    rdfs:label {} ;", quoted(name));
+            out.push_str("    lv2:port\n");
+            out.push_str(&items.join(" ,\n"));
+            out.push_str(" .\n");
+        }
     }
     out
 }
