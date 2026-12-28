@@ -128,7 +128,7 @@ public:
     // rates (or is from before ABI 15) or there is no memory: the source then plays as silence.
     bool resample(double rate, Copy& out) const noexcept {
         const double from = getSampleRate();
-        const uint64_t frames = frames_ ? op_shell_ara_resample(nullptr, frames_, from, rate, nullptr, 0) : 0;
+        const uint64_t frames = frames_ && channels_ ? op_shell_ara_resample(nullptr, frames_, from, rate, nullptr, 0) : 0;
         if (!frames || frames > SIZE_MAX / sizeof(float) / channels_) return false;
         try {
             out.data.assign(static_cast<size_t>(frames) * channels_, 0.0f);
@@ -318,11 +318,11 @@ public:
 
     // Makes, for each source a playback renderer plays at another rate than the source's, the copy
     // at that rate, and frees the copies nothing plays any more. On the ARA model thread only (a
-    // call from another thread does nothing: the next call here catches up); the renderers' gate
+    // call from another thread does nothing: the next call here catches up), and not while the
+    // gate is closed (inside an edit: didEndEditing does it, with the gate open again). The gate
     // is closed only to swap a copy in or out, not while one is computed, so what plays goes on.
     void prepare() noexcept {
-        if (std::this_thread::get_id() != thread_ || !getDocument()) return;
-        const bool wasOpen = open_.load(std::memory_order_seq_cst);
+        if (std::this_thread::get_id() != thread_ || !getDocument() || !open_.load(std::memory_order_seq_cst)) return;
         std::vector<double> wanted;
         try {
             for (auto* source : getDocument()->getAudioSources<Source>()) {
@@ -337,18 +337,18 @@ public:
                     }
                 }
                 if (source->hasStale(wanted)) {
-                    if (wasOpen) close();
+                    close();
                     source->dropStale(wanted);
-                    if (wasOpen) open();
+                    open();
                 }
                 if (!source->isSampleAccessEnabled() || !source->frames()) continue;
                 for (double rate : wanted) {
                     if (source->copy(rate)) continue;
                     Source::Copy made;
                     if (!source->resample(rate, made)) continue;
-                    if (wasOpen) close();
+                    close();
                     source->keep(std::move(made));
-                    if (wasOpen) open();
+                    open();
                 }
             }
         } catch (...) {
@@ -368,8 +368,8 @@ protected:
         op_ara_document(key_, OP_ARA_EDIT_BEGIN, nullptr);
     }
     void didEndEditing() noexcept override {
-        prepare();
         open();
+        prepare();
         // Before the edit's end is told: a listener that acts on it reads the views' regions as
         // they are now.
         for (auto* view : getEditorViews<View>()) view->refresh();
@@ -602,6 +602,7 @@ void Renderer::render(float* const* out, int64_t position, int64_t frames, bool 
         const int64_t to = std::min({regionEnd, end, sourceLast - offset});
         if (to <= from) continue;
         const size_t inChannels = source->channels();
+        if (!inChannels) continue;
         for (int64_t song = from; song < to; ++song) {
             const auto i = static_cast<size_t>(song - position);
             const auto s = static_cast<size_t>(song + offset);

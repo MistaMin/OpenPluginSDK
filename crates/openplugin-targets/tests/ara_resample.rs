@@ -100,3 +100,25 @@ fn ten_seconds_take_well_under_ten() {
     println!("10 s mono 44.1 -> 48 kHz: {took:?} for {} samples", out.len());
     assert!(took.as_secs() < 10);
 }
+
+/// The length is the kernel's own count: every `i` with `i * from / to < frames`.
+/// `ceil(frames * to / from)` alone is one too many where the division rounds up.
+#[test]
+fn the_length_is_what_the_kernel_writes() {
+    // Seen in a host: 21 * 5507 samples at 44056 Hz for 48 kHz are 126000, not 126001.
+    assert_eq!(ara_resampled_len(115_647, 44_056.0, 48_000.0), 126_000);
+    assert_eq!(resampled(&vec![0.25; 115_647], 44_056.0, 48_000.0).len(), 126_000);
+    for (from, step) in [(44_056.0, 5507u64), (47_952.0, 999), (48_048.0, 1001), (44_100.0, 147)] {
+        let ratio = from / 48_000.0;
+        // Around every length that gives a whole number of samples, and all the short ones.
+        let lengths = (1..=400u64).flat_map(|m| [m * step - 1, m * step, m * step + 1]).chain(1..=3000);
+        for frames in lengths {
+            let len = ara_resampled_len(frames, from, 48_000.0);
+            assert!(len >= 1 && (len - 1) as f64 * ratio < frames as f64 && len as f64 * ratio >= frames as f64, "{from} Hz, {frames} samples: {len}");
+        }
+        for m in 1..=6 {
+            let input = vec![0.25f32; (m * step) as usize];
+            resampled(&input, from, 48_000.0); // asserts the kernel wrote that many
+        }
+    }
+}
