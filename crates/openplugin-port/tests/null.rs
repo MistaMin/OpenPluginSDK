@@ -249,6 +249,33 @@ fn param_map_connects_differently_named_parameters() {
 }
 
 #[test]
+fn a_skipped_start_is_not_compared_and_is_named_in_the_report() {
+    let (a, b) = clap_pair();
+    let dir = scratch("clap-skip");
+    // Silence shows no gain error: with this input the changed port differs only in its first 1000 frames.
+    let render = |skip: usize, late: f32| {
+        let mut x: Vec<f32> = (0..2000).map(|i| if i < 1000 { 0.5 } else { 0.0 }).collect();
+        x[1500] = late;
+        let file = dir.join("start.wav");
+        wav::write(&file, &wav::Audio { rate: 48_000, channels: vec![x.clone(), x] }).unwrap();
+        let mut o = opts(&a, &b, Some("clap"));
+        o.input = file.to_str().unwrap().into();
+        o.env_port = vec![(GAIN_ENV.into(), "1.001".into())];
+        o.skip = skip;
+        run_null(&o)
+    };
+    let all = render(0, 0.0).unwrap();
+    assert!(!all.pass && all.frames == 2000 && all.notes.is_empty(), "{}", all.to_text());
+    let settled = render(1000, 0.0).unwrap();
+    assert!(settled.pass && settled.frames == 1000, "{}", settled.to_text());
+    assert!(settled.to_text().contains("note: the first 1000 frames were not compared"), "{}", settled.to_text());
+    let late = render(1000, 0.5).unwrap();
+    let c = &late.channels[0];
+    assert_eq!((c.first_over_tolerance.as_ref().unwrap().index, c.max_at, c.samples_over_tolerance), (1500, 1500, 1));
+    assert!(render(2000, 0.0).unwrap_err().contains("--skip 2000"));
+}
+
+#[test]
 fn cli_exit_codes() {
     let (a, b) = clap_pair();
     let dir = scratch("cli");
@@ -278,6 +305,10 @@ fn cli_exit_codes() {
     let bad = run(&["--automation", "0:Gain=6", "--param-map", map.to_str().unwrap()]);
     assert_eq!(bad.status.code(), Some(1), "{}", String::from_utf8_lossy(&bad.stdout));
     assert!(String::from_utf8_lossy(&bad.stdout).contains("FAIL"));
+    // A skipped start reaches the comparison.
+    let skipped = run(&["--skip", "100", "--rate", "48000"]);
+    assert_eq!(skipped.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&skipped.stdout).contains("14300 frames compared"), "{}", String::from_utf8_lossy(&skipped.stdout));
     // A missing port: exit 3.
     let missing = std::process::Command::new(helper())
         .args(["null"])

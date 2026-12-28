@@ -45,6 +45,9 @@ pub struct NullOptions {
     pub block: u32,
     /// Largest absolute sample difference that still nulls. Default `1e-6` (about -120 dBFS).
     pub tolerance: f64,
+    /// Frames at the start of the input that are rendered but not compared, for plugins that settle
+    /// at different speeds. Default 0. The report says so in a note.
+    pub skip: usize,
     /// JSON object mapping original parameter ids or names to port ids or names.
     pub param_map: Option<PathBuf>,
     /// How long each child may run before it is killed. Default 120 s.
@@ -74,6 +77,7 @@ impl NullOptions {
             rate: None,
             block: 512,
             tolerance: 1e-6,
+            skip: 0,
             param_map: None,
             timeout: Duration::from_secs(120),
             work_dir: None,
@@ -142,7 +146,7 @@ pub struct NullReport {
     pub rate: u32,
     /// Block size, in frames.
     pub block: u32,
-    /// Frames compared (the input's length).
+    /// Frames compared (the input's length less [`NullOptions::skip`]).
     pub frames: usize,
     /// The tolerance used.
     pub tolerance: f64,
@@ -389,17 +393,22 @@ fn render_side(
 /// assert_eq!(report.first_differing.as_ref().unwrap().index, 2);
 /// ```
 pub fn compare(a: &[Vec<f32>], b: &[Vec<f32>], tolerance: f64) -> Vec<ChannelReport> {
+    compare_from(a, b, tolerance, 0)
+}
+
+/// [`compare`] from frame `skip` on; the indices still count from the start.
+fn compare_from(a: &[Vec<f32>], b: &[Vec<f32>], tolerance: f64, skip: usize) -> Vec<ChannelReport> {
     a.iter()
         .zip(b)
         .enumerate()
         .map(|(channel, (x, y))| {
             let mut max = 0f64;
-            let mut max_at = 0;
+            let mut max_at = skip;
             let mut sum_sq = 0f64;
             let mut first_differing = None;
             let mut first_over = None;
             let mut over = 0;
-            for (i, (p, q)) in x.iter().zip(y).enumerate() {
+            for (i, (p, q)) in x.iter().zip(y).enumerate().skip(skip) {
                 let d = (f64::from(*p) - f64::from(*q)).abs();
                 let differs = p.to_bits() != q.to_bits() && !(p.is_nan() && q.is_nan());
                 // A NaN or an infinity on one side only is a difference of any size.
@@ -419,7 +428,7 @@ pub fn compare(a: &[Vec<f32>], b: &[Vec<f32>], tolerance: f64) -> Vec<ChannelRep
                     }
                 }
             }
-            let rms = (sum_sq / x.len().max(1) as f64).sqrt();
+            let rms = (sum_sq / x.len().saturating_sub(skip).max(1) as f64).sqrt();
             ChannelReport {
                 channel,
                 max_abs_diff: max,
@@ -440,7 +449,7 @@ fn latency_aligned(out: &[Vec<f32>], latency: usize, frames: usize) -> Vec<Vec<f
 /// Run the whole null test: scan both plugins, render each in its own child process through the
 /// same input and automation, align by reported latency and [`compare`]. Blocks for up to
 /// `opts.timeout` per child. `Err` with a message for a block of 0, a scan or render that
-/// failed, an empty input, an automation entry naming a parameter either side lacks, or
+/// failed, an empty input, a `skip` past its end, an automation entry naming a parameter either side lacks, or
 /// different output channel counts. A port that does not null is `Ok` with `pass == false`.
 pub fn run_null(opts: &NullOptions) -> Result<NullReport, String> {
     if opts.block == 0 {
@@ -461,6 +470,12 @@ pub fn run_null(opts: &NullOptions) -> Result<NullReport, String> {
     let frames = input.frames();
     if frames == 0 {
         return Err("the input has no samples".into());
+    }
+    if opts.skip >= frames {
+        return Err(format!("--skip {} leaves nothing to compare: the input has {frames} frames", opts.skip));
+    }
+    if opts.skip > 0 {
+        notes.push(format!("the first {} frames were not compared", opts.skip));
     }
 
     // Automation, resolved to each plugin's own parameter ids.
@@ -520,7 +535,7 @@ pub fn run_null(opts: &NullOptions) -> Result<NullReport, String> {
     }
     let a = latency_aligned(&out_o, info_o.latency as usize, frames);
     let b = latency_aligned(&out_p, info_p.latency as usize, frames);
-    let channels = compare(&a, &b, opts.tolerance);
+    let channels = compare_from(&a, &b, opts.tolerance, opts.skip);
     let pass = channels.iter().all(|c| c.samples_over_tolerance == 0);
 
     if let Some(dir) = &opts.save_dir {
@@ -545,7 +560,7 @@ pub fn run_null(opts: &NullOptions) -> Result<NullReport, String> {
         port: side(&port_m, &info_p),
         rate,
         block: opts.block,
-        frames,
+        frames: frames - opts.skip,
         tolerance: opts.tolerance,
         latency_differs: info_o.latency != info_p.latency,
         channels,
