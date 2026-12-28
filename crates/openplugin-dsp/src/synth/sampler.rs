@@ -1134,7 +1134,8 @@ impl<const N: usize> Sampler<N> {
     }
 
     /// Marks offline rendering. While offline, `process` waits (bounded, 500 ms)
-    /// for submitted maps through `Slot::poll_held`; otherwise it only polls.
+    /// for submitted maps through `Slot::pause_offline`; otherwise it only polls.
+    /// With a `worker::Executor` (LV2) it never waits: the host runs the jobs.
     pub fn set_offline(&mut self, offline: bool) {
         self.offline = offline;
     }
@@ -1282,18 +1283,12 @@ impl<const N: usize> Sampler<N> {
     /// 0 channels or `frames == 0` do not panic; queued events stay pending if
     /// no sample is produced.
     pub fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
+        self.poll_maps();
         if self.offline {
             let start = std::time::Instant::now();
-            let timeout = Duration::from_millis(500);
-            loop {
+            while self.slot.pause_offline(start, Duration::from_millis(500)) {
                 self.poll_maps();
-                if self.slot.all_applied() || start.elapsed() >= timeout {
-                    break;
-                }
-                std::thread::sleep(Duration::from_micros(200));
             }
-        } else {
-            self.poll_maps();
         }
         if frames == 0 {
             return;

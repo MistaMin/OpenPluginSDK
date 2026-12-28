@@ -476,6 +476,22 @@ impl<T: Send + 'static> Slot<T> {
         }
     }
 
+    /// One step of an offline wait for a caller that applies the results itself
+    /// through [`poll_held`](Self::poll_held). Returns false when the wait is
+    /// over: every result is live ([`all_applied`](Self::all_applied)), an
+    /// [`Executor`] runs the jobs (see [`wait_offline`](Self::wait_offline)) or
+    /// `timeout` has passed since `start`. Otherwise it sleeps a moment and
+    /// returns true: apply what has arrived and call it again.
+    ///
+    /// **Only for an offline render, never in real time: it sleeps.**
+    pub fn pause_offline(&self, start: Instant, timeout: Duration) -> bool {
+        if self.all_applied() || self.waker.is_some() || start.elapsed() >= timeout {
+            return false;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+        true
+    }
+
     /// Asks an executor-run task to free what was just retired. A no-op when
     /// the loader has its own thread (it polls on a timer).
     fn wake(&self) {
@@ -644,6 +660,7 @@ mod tests {
         // Waiting for it would wait for ever: the host may run the task on this very thread.
         let start = Instant::now();
         assert!(!slot.wait_offline(WAIT));
+        assert!(!slot.pause_offline(start, WAIT));
         assert!(start.elapsed() < WAIT / 2);
         assert_eq!(tasks.lock().unwrap()[0].work(), Step::Done);
         assert!(slot.wait_offline(WAIT));

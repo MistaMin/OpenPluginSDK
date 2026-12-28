@@ -1715,7 +1715,7 @@ fn one_note_off_for_all_keys_ends_every_voice() {
     }
 }
 
-// ---- note-offs by id, resumes on a voice that is ending or has ended ----
+// ---- note-offs by id, resumes on a voice that is ending or has ended, offline wait ----
 
 fn id_only(id: i32) -> NoteRef {
     NoteRef { id, port: -1, channel: -1, key: -1 }
@@ -1802,4 +1802,39 @@ fn legato_resume_on_an_ended_voice_starts_no_layer_that_pins_a_map() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(weak.upgrade().is_none(), "no voice sounds, but the old map is still held");
+}
+
+#[test]
+fn offline_process_does_not_wait_when_an_executor_runs_the_jobs() {
+    use openplugin_core::worker::{loader, with_executor, Executor, Task, Waker};
+    use std::sync::Mutex;
+
+    type Kept = Arc<Mutex<Option<Box<dyn Task>>>>;
+    struct Manual(Kept);
+    struct Wake(Kept);
+    impl Waker for Wake {
+        fn wake(&self) {}
+        fn detach(&self) {
+            *self.0.lock().unwrap() = None;
+        }
+    }
+    impl Executor for Manual {
+        fn spawn(&self, task: Box<dyn Task>) -> Result<Arc<dyn Waker>, Box<dyn Task>> {
+            *self.0.lock().unwrap() = Some(task);
+            Ok(Arc::new(Wake(self.0.clone())))
+        }
+    }
+
+    let map = ZoneMap::new(vec![key_tone_zone(100.0, 60, 0.5)]).unwrap();
+    let next = map.clone();
+    // The host runs the jobs in its own time, perhaps on this very thread: here, never.
+    let (mut maps, slot) = with_executor(Arc::new(Manual(Kept::default())), || loader(map, 4));
+    let mut s: Sampler<4> = Sampler::new(48_000.0, slot);
+    s.set_offline(true);
+    maps.submit(move || next).unwrap();
+    let start = std::time::Instant::now();
+    let _ = run_blocks(&mut s, 256, 64);
+    let took = start.elapsed();
+    println!("4 offline blocks with a pending map under an executor took {took:?}");
+    assert!(took < Duration::from_millis(250), "offline process waited {took:?} for a job only the host can run");
 }
