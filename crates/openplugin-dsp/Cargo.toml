@@ -15,7 +15,7 @@ categories.workspace = true
 
 [features]
 default = ["full"]
-full = ["simd", "filters", "oversampling", "fir", "surround", "metering", "dynamics", "modulation", "reverb", "convolution", "spectral", "repair", "synth", "analog", "physical", "neural", "samples"]
+full = ["simd", "filters", "oversampling", "fir", "surround", "metering", "dynamics", "modulation", "reverb", "convolution", "spectral", "repair", "synth", "analog", "physical", "neural", "samples", "sampler"]
 fft = ["dep:rustfft"]
 simd = []
 filters = []
@@ -34,6 +34,7 @@ analog = ["filters"]
 physical = []
 neural = ["dep:serde_json"]
 samples = []
+sampler = ["synth", "oversampling", "samples"]
 
 [dependencies]
 openplugin-core = { workspace = true }
@@ -251,6 +252,14 @@ required-features = ["reverb"]
 [[test]]
 name = "samples"
 required-features = ["samples"]
+
+[[test]]
+name = "sampler"
+required-features = ["sampler"]
+
+[[test]]
+name = "sampler_bench"
+required-features = ["sampler"]
 
 [[test]]
 name = "simd_no_alloc"

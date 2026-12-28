@@ -14,7 +14,7 @@ use x11rb::protocol::xproto::{self, EventMask};
 pub const TOOLTIP_DELAY_MS: u64 = 600;
 
 // The tip's measures, in points.
-const PAD_X: f32 = 8.0;
+pub(super) const PAD_X: f32 = 8.0;
 const PAD_Y: f32 = 5.0;
 const MAX_TEXT_WIDTH: f32 = 280.0;
 /// From the pointer to the tip, so the pointer is never inside it.
@@ -57,21 +57,19 @@ fn inside(rect: &DamageRect, at: (f32, f32)) -> bool {
     rect.is_finite() && !rect.is_empty() && at.0 >= rect.x && at.0 < rect.x + rect.w && at.1 >= rect.y && at.1 < rect.y + rect.h
 }
 
-/// The tip's lines and its size in points.
-fn tip_layout(tip: &str) -> (Vec<String>, (f32, f32)) {
-    let lines = text::wrap(tip.trim(), FONT, MAX_TEXT_WIDTH);
+/// The tip's lines, none wider than `max` points, and its size in points.
+pub(super) fn tip_layout(tip: &str, max: f32) -> (Vec<String>, (f32, f32)) {
+    let lines = text::wrap(tip.trim(), FONT, max);
     let widest = lines.iter().map(|l| text::width(l, FONT)).fold(0.0, f32::max);
     let height = text::line_height(FONT) * lines.len() as f32;
     (lines, ((widest + 2.0 * PAD_X).ceil(), (height + 2.0 * PAD_Y).ceil()))
 }
 
-impl Tip {
-    fn draw(&self, scene: &mut Scene, w: f32, h: f32) {
-        popup::panel(scene, w, h, EDGE);
-        let line = text::line_height(FONT);
-        for (i, text) in self.lines.iter().enumerate() {
-            scene.text(Point::new(PAD_X, PAD_Y + line * (i as f32 + 0.5)), text.as_str(), TEXT_BRIGHT, FONT, false);
-        }
+pub(super) fn draw_tip(lines: &[String], scene: &mut Scene, w: f32, h: f32) {
+    popup::panel(scene, w, h, EDGE);
+    let line = text::line_height(FONT);
+    for (i, text) in lines.iter().enumerate() {
+        scene.text(Point::new(PAD_X, PAD_Y + line * (i as f32 + 0.5)), text.as_str(), TEXT_BRIGHT, FONT, false);
     }
 }
 
@@ -134,7 +132,7 @@ impl EditorView {
         let at = self.tips.at;
         // The text is asked now, so a value that changed since is current.
         let Some(tip) = self.editor.tooltips().into_iter().find(|t| inside(&t.rect, at)) else { return };
-        let (lines, (w, h)) = tip_layout(&tip.text);
+        let (lines, (w, h)) = tip_layout(&tip.text, MAX_TEXT_WIDTH);
         if lines.iter().all(|l| l.is_empty()) {
             return;
         }
@@ -161,7 +159,7 @@ impl EditorView {
     pub(super) fn paint_tip(&mut self) {
         let Some(tip) = self.tips.shown.take() else { return };
         let scale = self.scale;
-        self.blit(tip.window, tip.size, |scene| tip.draw(scene, tip.size.0 as f32 / scale, tip.size.1 as f32 / scale));
+        self.blit(tip.window, tip.size, |scene| draw_tip(&tip.lines, scene, tip.size.0 as f32 / scale, tip.size.1 as f32 / scale));
         self.tips.shown = Some(tip);
     }
 }
@@ -172,10 +170,10 @@ mod tests {
 
     #[test]
     fn tips_wrap_and_rectangles_hold_the_pointer() {
-        let (lines, (w, h)) = tip_layout("Gain: 3.0 dB");
+        let (lines, (w, h)) = tip_layout("Gain: 3.0 dB", MAX_TEXT_WIDTH);
         assert_eq!(lines, ["Gain: 3.0 dB"]);
         assert!(w > 2.0 * PAD_X && h > 2.0 * PAD_Y);
-        let (lines, (wide, tall)) = tip_layout(&"a long explanation of what this control does ".repeat(4));
+        let (lines, (wide, tall)) = tip_layout(&"a long explanation of what this control does ".repeat(4), MAX_TEXT_WIDTH);
         assert!(lines.len() > 1 && wide <= MAX_TEXT_WIDTH + 2.0 * PAD_X + 1.0 && tall > h);
         let r = DamageRect::new(10.0, 10.0, 20.0, 5.0);
         assert!(inside(&r, (10.0, 10.0)) && inside(&r, (29.9, 14.9)));

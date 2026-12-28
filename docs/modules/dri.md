@@ -129,6 +129,6 @@ The Linux view that hosts an `Editor`: an X11 child window, a 30 Hz tick, and a 
 - `Window` (type) — An X11 window id (an XID), as hosts hand it over
 - `Poll` (type) — Called before every tick with the editor, so a format bridge can pass it the values that changed…
 - `EditorView` (struct) — An `Editor` in an X11 window
-- Functions: `display_scale`, `run_window`
+- Functions: `run_window`, `display_scale`, `host_scale`
 - Constants: `TICK_INTERVAL_MS`, `DOUBLE_CLICK_MS`, `CLIPBOARD_WAIT_MS`, `TOOLTIP_DELAY_MS`
 <!-- END:GENERATED -->

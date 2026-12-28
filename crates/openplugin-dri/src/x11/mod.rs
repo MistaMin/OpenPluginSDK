@@ -20,13 +20,12 @@
 //! size inside its [`SizeRange`]; mouse positions are in editor points; after
 //! each tick and input call only the editor's damage is presented.
 //!
-//! Scale: the view reads `Xft.dpi` from the root window's `RESOURCE_MANAGER`
-//! property once, when it is made (96 dpi is 1.0, clamped to 1.0..=3.0 as on
-//! macOS; 1.0 when the property or the entry is missing). The window is the
-//! editor's size times that scale in device pixels, [`Editor::render`] is
-//! asked for that scale, and mouse positions are divided back into points.
-//! `Xft.dpi` is what desktop settings daemons and toolkits (GTK, Qt) agree
-//! on under X11 and Xwayland; a per-monitor scale does not exist in core X11.
+//! Scale: the host's ([`EditorView::set_scale`]) or, when it gives none, what
+//! the display and the environment say when the view is made (`scale.rs` has
+//! the sources and their order). The window is the editor's size times that
+//! scale in device pixels, [`Editor::render`] is asked for that scale, and
+//! mouse positions are divided back into points. A per-monitor scale does not
+//! exist in core X11.
 //!
 //! Pixels: a [`Frame`](openplugin_core::Frame) pixel is a `0x00RRGGBB` word.
 //! The view draws on a TrueColor visual (the root's when it is one) and packs
@@ -119,7 +118,8 @@
 //!   [`Editor::take_folder_dialog`], `dialog_helper.rs`): a helper program the
 //!   view starts and does not wait on, `zenity`, else `kdialog`; the answer
 //!   reaches the editor on a later tick. With neither there, the request is
-//!   answered as cancelled.
+//!   answered as cancelled, and a notice at the bottom of the view (`notice.rs`)
+//!   says what to install; the log says it once.
 //!
 //! Not served here (the view never calls these [`Editor`] hooks):
 //! `wants_drops`/`files_dropped` (no XDND), and the accessibility nodes (no
@@ -136,6 +136,7 @@ use std::time::{Duration, Instant};
 pub use clipboard::CLIPBOARD_WAIT_MS;
 #[doc(hidden)]
 pub use menu::{MenuHook, PARAM_MENU_ITEMS};
+pub use scale::{display_scale, host_scale};
 pub use tooltip::TOOLTIP_DELAY_MS;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::xproto::{
@@ -366,31 +367,6 @@ fn lower(c: char) -> Key {
     Key::Char(c.to_lowercase().next().unwrap_or(c))
 }
 
-/// The scale `Xft.dpi` asks for in an X resource database, if it has one.
-fn scale_from_resources(resources: &[u8]) -> Option<f32> {
-    let text = String::from_utf8_lossy(resources);
-    let dpi = text.lines().find_map(|line| line.trim().strip_prefix("Xft.dpi:"))?.trim().parse::<f32>().ok()?;
-    (dpi.is_finite() && dpi > 0.0).then(|| (dpi / 96.0).clamp(1.0, 3.0))
-}
-
-/// The scale the root window's resources ask for (`Xft.dpi`), 1 without one.
-fn root_scale(conn: &RustConnection, root: Window) -> f32 {
-    conn.get_property(false, root, AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING, 0, 1 << 20)
-        .ok()
-        .and_then(|cookie| cookie.reply().ok())
-        .and_then(|reply| scale_from_resources(&reply.value))
-        .unwrap_or(1.0)
-}
-
-/// Device pixels per point that a new [`EditorView`] will use: the display's
-/// `Xft.dpi` over 96, or 1 when there is no X server or no such setting. For a
-/// host that asks for sizes in pixels before a view exists (a VST3 shell).
-pub fn display_scale() -> f32 {
-    let Ok((conn, screen)) = RustConnection::connect(None) else { return 1.0 };
-    let Some(root) = conn.setup().roots.get(screen).map(|s| s.root) else { return 1.0 };
-    root_scale(&conn, root)
-}
-
 /// An editor length in device pixels.
 fn device(points: u32, scale: f32) -> u32 {
     ((points as f32 * scale).round() as u32).clamp(1, 32767)
@@ -491,6 +467,8 @@ pub struct EditorView {
     menu_hook: Option<MenuHook>,
     clip: clipboard::Clipboard,
     tips: tooltip::Tips,
+    /// What the user is being told, if anything.
+    notice: Option<notice::Notice>,
     /// File and folder dialogs whose helper has not answered yet.
     dialogs: Vec<Running>,
     /// Answers to give the editor at the next tick (a request no helper could show).
@@ -510,7 +488,9 @@ macro_rules! x {
 
 mod clipboard;
 mod menu;
+mod notice;
 mod popup;
+mod scale;
 mod text_field;
 mod tooltip;
 
@@ -561,7 +541,7 @@ impl EditorView {
             direct: (visual.red_mask, visual.green_mask, visual.blue_mask) == (0xff_0000, 0xff00, 0xff),
         };
 
-        let scale = root_scale(&conn, root);
+        let scale = scale::of_display(&conn, root, screen_index);
 
         let size = editor.size();
         let win = (device(size.0, scale), device(size.1, scale));
@@ -629,6 +609,7 @@ impl EditorView {
             menu_hook: None,
             clip,
             tips: tooltip::Tips::default(),
+            notice: None,
             dialogs: Vec::new(),
             dialog_answers: Vec::new(),
             dialog_helpers: dialog_helper::HELPERS.iter().map(|h| h.to_string()).collect(),
@@ -1248,7 +1229,10 @@ impl EditorView {
             let helpers: Vec<&str> = self.dialog_helpers.iter().map(String::as_str).collect();
             match Running::start(request.clone(), &helpers) {
                 Some(running) => self.dialogs.push(running),
-                None => self.dialog_answers.push(request.answer(None)),
+                None => {
+                    self.dialog_answers.push(request.answer(None));
+                    self.no_dialog_helper();
+                }
             }
         }
     }
@@ -1261,13 +1245,14 @@ impl EditorView {
     }
 
     /// What waits on time, not on events: an unanswered clipboard request, a
-    /// pointer at rest, a menu whose view is no longer on screen.
+    /// pointer at rest, a menu whose view is no longer on screen, a notice that has been up long enough.
     fn service_timers(&mut self) {
         self.clipboard_timeout();
         if self.menu.is_some() && !self.shown() {
             self.close_menu();
         }
         self.tip_check();
+        self.notice_check();
     }
 
     /// The view goes off screen (hidden, unmapped, moved, destroyed): the
@@ -1292,12 +1277,15 @@ impl EditorView {
                         self.paint_menu();
                     } else if is(tip, e.window) {
                         self.paint_tip();
+                    } else if is(self.notice.as_ref().map(|n| n.window), e.window) {
+                        self.paint_notice();
                     }
                 }
                 true
             }
             Event::ButtonPress(e) => {
                 self.hide_tip();
+                self.hide_notice();
                 if is(field, e.event) {
                     self.field_click(e);
                     true
@@ -1603,16 +1591,6 @@ mod tests {
         assert_eq!(key_from_keysym(0xffe1), None);
         assert_eq!(key_from_keysym(0xffbe), None);
         assert_eq!(key_from_keysym(0), None);
-    }
-
-    #[test]
-    fn scale_comes_from_xft_dpi() {
-        assert_eq!(scale_from_resources(b"Xcursor.size:\t24\nXft.dpi:\t192\n"), Some(2.0));
-        assert_eq!(scale_from_resources(b"Xft.dpi: 96"), Some(1.0));
-        assert_eq!(scale_from_resources(b"Xft.dpi: 48"), Some(1.0));
-        assert_eq!(scale_from_resources(b"Xft.dpi: 960"), Some(3.0));
-        assert_eq!(scale_from_resources(b"Xft.dpi: lots"), None);
-        assert_eq!(scale_from_resources(b"Xft.antialias: 1"), None);
     }
 
     #[test]

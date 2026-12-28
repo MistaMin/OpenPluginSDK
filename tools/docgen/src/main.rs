@@ -184,9 +184,9 @@ const PAGES: &[PageSpec] = &[
     PageSpec {
         page: "dsp-synth",
         crate_dir: "openplugin-dsp",
-        summary: "ADSR/AHDSR, PolyBLEP, wavetables, voice allocation and glide",
+        summary: "ADSR/AHDSR, PolyBLEP, wavetables, voice allocation, sampler",
         include_root: false,
-        modules: &["adsr", "blosc", "wavetable", "voice", "voice_alloc", "oscillator"],
+        modules: &["adsr", "blosc", "wavetable", "voice", "voice_alloc", "oscillator", "sampler"],
         include_all_pub_mods: false,
         extract_macro_exports: false,
     },
