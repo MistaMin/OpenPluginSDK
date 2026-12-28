@@ -1417,23 +1417,31 @@ private:
         const UInt32 limit = maxFrames_ > 0 ? maxFrames_ : frames;
         for (UInt32 base = 0; base < frames;) {
             const uint32_t count = static_cast<uint32_t>(std::min(limit, frames - base));
-            // With Float64 streams (wide_) these point at doubles: one sample is two floats wide,
-            // and the pointers are only ever read as double (delayDry, crossfade, OpProcess64).
-            const UInt32 at = base * (wide_ ? 2 : 1);
             const float* hostIn[OP_MAX_CHANNELS];
             float* hostOut[OP_MAX_CHANNELS];
             const float* canIn[OP_MAX_CHANNELS];
             float* canOut[OP_MAX_CHANNELS];
             const float* canSc[OP_MAX_CHANNELS];
             for (uint32_t j = 0; j < nIn; ++j) {
-                hostIn[j] = static_cast<const float*>(inList->mBuffers[j].mData) + at;
+                hostIn[j] = wide_ ? nullptr : static_cast<const float*>(inList->mBuffers[j].mData) + base;
                 canIn[plan_.inPerm[j]] = hostIn[j];
             }
             for (uint32_t j = 0; j < nOut; ++j) {
-                hostOut[j] = static_cast<float*>(outList.mBuffers[j].mData) + at;
+                hostOut[j] = wide_ ? nullptr : static_cast<float*>(outList.mBuffers[j].mData) + base;
                 canOut[plan_.outPerm[j]] = hostOut[j];
             }
-            for (uint32_t j = 0; j < nSc; ++j) canSc[plan_.scPerm[j]] = static_cast<const float*>(scList->mBuffers[j].mData) + at;
+            for (uint32_t j = 0; j < nSc; ++j) canSc[plan_.scPerm[j]] = wide_ ? nullptr : static_cast<const float*>(scList->mBuffers[j].mData) + base;
+            // The same pointers for Float64 streams (wide_), in arrays of their own.
+            const double* hostIn64[OP_MAX_CHANNELS];
+            double* hostOut64[OP_MAX_CHANNELS];
+            const double* canIn64[OP_MAX_CHANNELS];
+            double* canOut64[OP_MAX_CHANNELS];
+            const double* canSc64[OP_MAX_CHANNELS];
+            if (wide_) {
+                for (uint32_t j = 0; j < nIn; ++j) canIn64[plan_.inPerm[j]] = hostIn64[j] = static_cast<const double*>(inList->mBuffers[j].mData) + base;
+                for (uint32_t j = 0; j < nOut; ++j) canOut64[plan_.outPerm[j]] = hostOut64[j] = static_cast<double*>(outList.mBuffers[j].mData) + base;
+                for (uint32_t j = 0; j < nSc; ++j) canSc64[plan_.scPerm[j]] = static_cast<const double*>(scList->mBuffers[j].mData) + base;
+            }
 
 #if OP_HAS_ARA
             const bool araThrough = openplugin_ara::renderer_only(ara_);
@@ -1446,7 +1454,7 @@ private:
             // delay sized at Initialize.
             latency_ = std::min(op_shell_latency_now(engine_), delayCap_);
             // The dry copy is taken before the plugin runs: the host may pass the same buffer for both.
-            if (!settledWet && wide_) delayDry(nIn, nOut, reinterpret_cast<const double* const*>(hostIn), count);
+            if (!settledWet && wide_) delayDry(nIn, nOut, hostIn64, count);
             else if (!settledWet) delayDry(nIn, nOut, hostIn, count);
 
             // Events in this piece, offsets counted from its start.
@@ -1477,11 +1485,20 @@ private:
             args.event_count = pieceCount;
             args.events = pieceCount ? pieceEvents : nullptr;
             args.transport = haveTransport ? &pieceTransport : nullptr;
-            // OpProcess64 is OpProcess with double pointers in the same places (op_shell.h).
-            static_assert(sizeof(OpProcess64) == sizeof(OpProcess));
-            if (wide_ ? !op_shell_process_events_f64(engine_, reinterpret_cast<const OpProcess64*>(&args)) : !op_shell_process_events(engine_, &args))
-                return kAudioUnitErr_FailedInitialization;
-            if (!settledWet && wide_) crossfade(nOut, target, reinterpret_cast<double* const*>(hostOut), count);
+            OpProcess64 wide{};
+            wide.struct_size = sizeof(OpProcess64);
+            wide.frames = count;
+            wide.inputs = nIn ? canIn64 : nullptr;
+            wide.input_channels = nIn;
+            wide.output_channels = nOut;
+            wide.outputs = canOut64;
+            wide.sidechain = nSc ? canSc64 : nullptr;
+            wide.sidechain_channels = nSc;
+            wide.event_count = args.event_count;
+            wide.events = args.events;
+            wide.transport = args.transport;
+            if (wide_ ? !op_shell_process_events_f64(engine_, &wide) : !op_shell_process_events(engine_, &args)) return kAudioUnitErr_FailedInitialization;
+            if (!settledWet && wide_) crossfade(nOut, target, hostOut64, count);
             else if (!settledWet) crossfade(nOut, target, hostOut, count);
             if (hasMidiOut_) sendMidi(time, base);
             base += count;

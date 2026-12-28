@@ -612,6 +612,29 @@ void test_abi_mix(const char* presetAbiBundlePath) {
         CHECK(presetCalls() == 0);
         CHECK(AudioComponentInstanceDispose(u) == noErr);
     }
+    // ABI 15 (64-bit audio): a library of ABI 13 or 14 is never asked and takes Float32 only; one of 15 is asked.
+    auto f64Calls = reinterpret_cast<uint32_t (*)()>(proof_bundle_symbol("op_stub_f64_calls"));
+    auto resetF64Calls = reinterpret_cast<void (*)()>(proof_bundle_symbol("op_stub_reset_f64_calls"));
+    CHECK(f64Calls && resetF64Calls);
+    for (uint32_t abi : {13u, 14u, static_cast<uint32_t>(OP_SHELL_ABI)}) {
+        setAbi(abi);
+        resetF64Calls();
+        AudioUnit u = proof_make_unit(comp, 2);
+        AudioStreamBasicDescription wide{};
+        UInt32 size = sizeof(wide);
+        CHECK(AudioUnitGetProperty(u, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &wide, &size) == noErr);
+        wide.mBitsPerChannel = 64;
+        wide.mBytesPerFrame = wide.mBytesPerPacket = sizeof(double);
+        const OSStatus status = AudioUnitSetProperty(u, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &wide, sizeof(wide));
+        CHECK(status == (abi >= 15 ? noErr : kAudioUnitErr_FormatNotSupported));
+        if (abi < 15) {
+            CHECK(AudioUnitInitialize(u) == noErr);
+            check_stub_audio(u, 1.0, 0.5, 0.0);
+            CHECK(AudioUnitUninitialize(u) == noErr);
+        }
+        CHECK(abi >= 15 ? f64Calls() > 0 : f64Calls() == 0);
+        CHECK(AudioComponentInstanceDispose(u) == noErr);
+    }
     setAbi(OP_SHELL_ABI);
     std::puts("AU ABI mix: new shell works with ABI 15 and ABI 13 libraries (13 has no list and 0 preset calls), refuses ABI 12 at Initialize, ABI 14 presets work: PASS");
 }

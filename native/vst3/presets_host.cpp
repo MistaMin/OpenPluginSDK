@@ -965,6 +965,27 @@ void test_abi_mix(const std::string& stubBundlePath) {
         }
         CHECK(presetCalls() == 0);
     }
+    // ABI 15 (64-bit audio): a library of ABI 13 or 14 is never asked and is 32-bit only; one of 15 is asked.
+    auto f64Calls = reinterpret_cast<uint32_t (*)()>(b.symbol("op_stub_f64_calls"));
+    auto resetF64Calls = reinterpret_cast<void (*)()>(b.symbol("op_stub_reset_f64_calls"));
+    CHECK(f64Calls && resetF64Calls);
+    for (uint32_t abi : {13u, 14u, static_cast<uint32_t>(OP_SHELL_ABI)}) {
+        setAbi(abi);
+        resetF64Calls();
+        VstHost h(b.factory, b.effect.cid);
+        IAudioProcessor* processor = nullptr;
+        CHECK(h.component->queryInterface(IAudioProcessor::iid, reinterpret_cast<void**>(&processor)) == kResultOk && processor);
+        ProcessSetup wide{kRealtime, kSample64, 256, 48000.0};
+        const bool offered = processor->canProcessSampleSize(kSample64) == kResultTrue;
+        CHECK((processor->setupProcessing(wide) == kResultOk) == offered);
+        ProcessSetup narrow{kRealtime, kSample32, 512, 48000.0};
+        CHECK(processor->setupProcessing(narrow) == kResultOk);
+        processor->release();
+        h.activate();
+        h.render_sine();
+        CHECK(offered == (abi >= 15));
+        CHECK(abi >= 15 ? f64Calls() > 0 : f64Calls() == 0);
+    }
     setAbi(OP_SHELL_ABI);
     std::puts("VST3 ABI mix: new shell with ABI 15 and ABI 13 libraries works (13 gets no presets, 0 preset calls); library 12 refused cleanly; stub ABI 14 presets work: PASS");
 }

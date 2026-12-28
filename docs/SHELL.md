@@ -356,10 +356,11 @@ Limits:
 
 - An ARA build of the VST3 or Audio Unit shell (`-DOP_ARA_SDK`), and a CLAP bundle that carries the ARA library, stay `f32`: the ARA renderer reads float.
 - A plugin that overrides `process_f64` but not `process_buses_f64` gets no sidechain in 64-bit blocks (the trait's default).
-- `SurroundAdapter` reports the inner plugin's `supports_f64`, but only its native mode is 64-bit; its surround and fold modes convert through `f32`.
-- A CLAP block with a `data32` output and an input that has only `data64` returns `CLAP_PROCESS_ERROR`.
+- `SurroundAdapter` returns true from `supports_f64` only when the inner plugin does and the adapter offers no surround and no fold layout (`surround_layouts(&[])`, no `fold_layouts`). Those two modes run the inner plugin on `f32` scratch, and a host asks before it picks a layout, so an adapter with its default surround layouts is `f32`.
+- A CLAP block with a `data32` output and an input or a sidechain that has only `data64` returns `CLAP_PROCESS_ERROR` and writes nothing.
+- A CLAP block that is skipped for a state call follows the same rules as one that runs: a `data32` input is widened into a `data64` output, and a `data64` block for a plugin that did not opt in returns `CLAP_PROCESS_ERROR`.
 
-Proofs: `vst3_f64_proof` (`native/vst3/f64_host.cpp`) and `au_f64_proof` (`native/au/f64_host.cpp`) over the latency stand-ins built with `OP_STUB_F64`: 1 + 2^-40 comes back bit-equal processed, fully bypassed (the input 37 samples earlier), in place, and after a change of width between activations; `vst3_proof` and `au_f64_proof` show `Example Gain` refusing 64 bits. `crates/openplugin-host/tests/shell_f64.rs` (the engine: main bus, sidechain, a block cut by an event) and `crates/openplugin-targets/tests/clap_f64.rs` (CLAP).
+Proofs: `vst3_f64_proof` (`native/vst3/f64_host.cpp`) and `au_f64_proof` (`native/au/f64_host.cpp`) over the latency stand-ins built with `OP_STUB_F64`: 1 + 2^-40 comes back bit-equal processed, fully bypassed (the input 37 samples earlier), in place, on the sidechain (a mono sidechain copied to the right output, in a block longer than the prepared size) and after a change of width between activations; `vst3_presets_proof` and `au_presets_proof` count the two ABI 15 calls a library of ABI 13 or 14 gets (none, and 64 bits is refused); `vst3_noalloc_f64_proof` and `au_alloc_f64_proof` count 0 allocations on doubles, processing and with bypass on and off; `vst3_proof` and `au_f64_proof` show `Example Gain` refusing 64 bits. `crates/openplugin-host/tests/shell_f64.rs` (the engine: main bus, sidechain, a block cut by an event) and `crates/openplugin-targets/tests/clap_f64.rs` (CLAP).
 
 ### Channel order
 

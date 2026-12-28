@@ -122,7 +122,9 @@ uint32_t op_shell_process_events_f64(void* instance, const OpProcess64* args) {
     for (uint32_t c = 0; c < args->output_channels; ++c) {
         const double* in = c < args->input_channels ? args->inputs[c] : nullptr;
         if (!args->outputs[c]) continue;
-        for (uint32_t i = 0; i < args->frames; ++i) args->outputs[c][i] = in ? in[i] * level : 0.0;
+        // The 64-bit build's layout has a mono sidechain: when the host feeds it, it is the right output, untouched.
+        if (c == 1 && args->sidechain && args->sidechain_channels > 0 && args->sidechain[0]) in = nullptr;
+        for (uint32_t i = 0; i < args->frames; ++i) args->outputs[c][i] = in ? in[i] * level : c == 1 && args->sidechain && args->sidechain_channels > 0 && args->sidechain[0] ? args->sidechain[0][i] : 0.0;
     }
     return 1;
 }

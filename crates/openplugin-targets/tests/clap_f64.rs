@@ -135,6 +135,13 @@ fn data64_reaches_an_opted_in_plugin_unchanged() {
     assert_eq!(unsafe { (*plugin).process.unwrap()(plugin, &block(&inputs, &mut output32)) }, PROCESS_CONTINUE);
     assert_eq!(out32, [[0.25f32; FRAMES]; 2]);
 
+    // A 32-bit block with a sidechain in `data64` only: refused, nothing written.
+    let inputs = [narrow(&mut in32_ptrs), wide64(&mut side_ptrs)];
+    out32 = [[9.0f32; FRAMES]; 2];
+    assert_eq!(unsafe { (*plugin).process.unwrap()(plugin, &block(&inputs, &mut output32)) }, PROCESS_ERROR);
+    assert_eq!(out32, [[9.0f32; FRAMES]; 2]);
+    let inputs = [narrow(&mut in32_ptrs)];
+
     // Neither pointer: refused, nothing read.
     let mut neither = clap_audio_buffer { data32: std::ptr::null_mut(), data64: std::ptr::null_mut(), channel_count: 2, latency: 0, constant_mask: 0 };
     assert_eq!(unsafe { (*plugin).process.unwrap()(plugin, &block(&inputs, &mut neither)) }, PROCESS_ERROR);

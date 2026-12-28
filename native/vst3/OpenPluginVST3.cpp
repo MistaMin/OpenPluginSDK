@@ -904,8 +904,7 @@ public:
 #if OP_HAS_ARA
         return false;
 #else
-        static const bool ok = op_shell_abi_version() >= 15 && op_shell_supports_f64() != 0;
-        return ok;
+        return op_shell_abi_version() >= 15 && op_shell_supports_f64() != 0;
 #endif
     }
     tresult PLUGIN_API canProcessSampleSize(int32 size) SMTG_OVERRIDE { return size == kSample32 || (size == kSample64 && wideOk()) ? kResultTrue : kResultFalse; }

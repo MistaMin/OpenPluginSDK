@@ -206,9 +206,63 @@ int main(int argc, char** argv) {
         CHECK(component->terminate() == kResultOk);
         component->release();
     }
+    // The sidechain (the stand-in's mono aux bus): its doubles reach the plugin, which copies them
+    // to the right output. 1300 frames against a prepared 512, so each piece reads its own offset.
+    {
+        IComponent* component = nullptr;
+        CHECK(factory->createInstance(effectId, IComponent::iid, reinterpret_cast<void**>(&component)) == kResultOk && component);
+        CHECK(component->initialize(nullptr) == kResultOk);
+        IAudioProcessor* processor = nullptr;
+        CHECK(component->queryInterface(IAudioProcessor::iid, reinterpret_cast<void**>(&processor)) == kResultOk && processor);
+        CHECK(component->getBusCount(kAudio, kInput) == 2);
+        SpeakerArrangement ins[] = {SpeakerArr::kStereo, SpeakerArr::kMono}, outArr = SpeakerArr::kStereo;
+        CHECK(processor->setBusArrangements(ins, 2, &outArr, 1) == kResultOk);
+        CHECK(component->activateBus(kAudio, kInput, 0, true) == kResultOk);
+        CHECK(component->activateBus(kAudio, kInput, 1, true) == kResultOk);
+        CHECK(component->activateBus(kAudio, kOutput, 0, true) == kResultOk);
+        ProcessSetup setup{kRealtime, kSample64, 512, 48000.0};
+        CHECK(processor->setupProcessing(setup) == kResultOk);
+        CHECK(component->setActive(true) == kResultOk);
+        CHECK(processor->setProcessing(true) == kResultOk);
+        const int frames = 1300;
+        std::vector<double> inL(frames), inR(frames), side(frames), outL(frames), outR(frames);
+        for (int i = 0; i < frames; ++i) {
+            inL[i] = inR[i] = inputAt(i);
+            side[i] = kX * 3.0 + i;
+        }
+        double* inPtrs[] = {inL.data(), inR.data()};
+        double* sidePtrs[] = {side.data()};
+        double* outPtrs[] = {outL.data(), outR.data()};
+        AudioBusBuffers inputs[2]{};
+        inputs[0].numChannels = 2;
+        inputs[0].channelBuffers64 = inPtrs;
+        inputs[1].numChannels = 1;
+        inputs[1].channelBuffers64 = sidePtrs;
+        AudioBusBuffers output{};
+        output.numChannels = 2;
+        output.channelBuffers64 = outPtrs;
+        ProcessData data{};
+        data.processMode = kRealtime;
+        data.symbolicSampleSize = kSample64;
+        data.numSamples = frames;
+        data.numInputs = 2;
+        data.numOutputs = 1;
+        data.inputs = inputs;
+        data.outputs = &output;
+        CHECK(processor->process(data) == kResultOk);
+        for (int i = 0; i < frames; ++i) {
+            CHECK(same(outL[i], inputAt(i) * 0.5));
+            CHECK(same(outR[i], side[i]));
+        }
+        CHECK(processor->setProcessing(false) == kResultOk);
+        CHECK(component->setActive(false) == kResultOk);
+        processor->release();
+        CHECK(component->terminate() == kResultOk);
+        component->release();
+    }
     factory->release();
     CHECK(exitFn());
     CFRelease(bundle);
-    std::puts("VST3 f64 proof: kSample64 accepted for a plugin that opted in; 1 + 2^-40 comes back bit-equal processed, bypassed (delayed by the latency) and across cut blocks; 32-bit activation still runs; a block of the other width is refused: PASS");
+    std::puts("VST3 f64 proof: kSample64 accepted for a plugin that opted in; 1 + 2^-40 comes back bit-equal processed, bypassed (delayed by the latency), on the sidechain and across cut blocks; 32-bit activation still runs; a block of the other width is refused: PASS");
     return 0;
 }

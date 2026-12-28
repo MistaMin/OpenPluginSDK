@@ -1128,20 +1128,28 @@ unsafe fn skipped_block(raw: *mut Instance, process: &clap_process) -> i32 {
         Some(unsafe { &*process.audio_inputs })
     };
     if output.data32.is_null() {
-        if output.data64.is_null() {
+        // As a block that runs: refused, with nothing written, unless the plugin opted in
+        // (both fields are set once, at creation and at the ARA binding, never by a state call).
+        let wide = unsafe { *std::ptr::addr_of!((*raw).wide) && (*std::ptr::addr_of!((*raw).ara.ext)).is_null() };
+        if output.data64.is_null() || !wide {
             return PROCESS_ERROR;
         }
-        // A 64-bit block: the same dry copy on doubles (an input in `data32` only reads as silence).
+        // A 64-bit block: the same dry copy on doubles; an input in `data32` only is widened.
         for channel in 0..output.channel_count as usize {
             let dst = unsafe { *output.data64.add(channel) };
             if dst.is_null() {
                 continue;
             }
-            let src = match input {
-                Some(input) if channel < input.channel_count as usize && !input.data64.is_null() => unsafe { *input.data64.add(channel) },
-                _ => std::ptr::null_mut(),
+            let (src, narrow) = match input {
+                Some(input) if channel < input.channel_count as usize && !input.data64.is_null() => (unsafe { *input.data64.add(channel) }, std::ptr::null_mut()),
+                Some(input) if channel < input.channel_count as usize && !input.data32.is_null() => (std::ptr::null_mut(), unsafe { *input.data32.add(channel) }),
+                _ => (std::ptr::null_mut(), std::ptr::null_mut()),
             };
-            if src.is_null() {
+            if !narrow.is_null() {
+                for i in 0..frames {
+                    unsafe { *dst.add(i) = f64::from(*narrow.add(i)) };
+                }
+            } else if src.is_null() {
                 unsafe { std::ptr::write_bytes(dst, 0, frames) };
             } else if src != dst {
                 unsafe { std::ptr::copy(src, dst, frames) };
@@ -1234,6 +1242,10 @@ fn process_block(instance: &mut Instance, process: *const clap_process) -> i32 {
         (Some(input), side)
     };
     if instance.buffers.is_empty() {
+        return PROCESS_ERROR;
+    }
+    // A 32-bit block cannot read a sidechain the host gave in `data64` only.
+    if sidechain.is_some_and(|side| !output.data32.is_null() && side.data32.is_null() && !side.data64.is_null()) {
         return PROCESS_ERROR;
     }
     // ARA playback renderer: the input is the host's regions at the song position.
@@ -4977,6 +4989,87 @@ mod tests {
         assert_overflow_value(unsafe { overflow_host_value(plugin, 31) } as f32, 0.75, "get_value p31");
         assert_overflow_value(unsafe { overflow_inner_param(plugin, 31) }, 0.75, "inner p31");
         assert_eq!(unique.plane().unwrap().load(31), Some(0.75));
+    }
+
+    /// Opted in to 64-bit audio; the audio itself is left alone.
+    struct WidePlugin;
+    impl Plugin for WidePlugin {
+        fn info(&self) -> &'static PluginInfo {
+            &OVERFLOW_INFO
+        }
+        fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+        fn reset(&mut self) {}
+        fn set_param(&mut self, _: &str, _: f32) -> bool {
+            true
+        }
+        fn param(&self, _: &str) -> Option<f32> {
+            Some(0.0)
+        }
+        fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
+        fn supports_f64(&self) -> bool {
+            true
+        }
+        fn process_f64(&mut self, _: &mut [&mut [f64]], _: usize) {}
+    }
+
+    /// One stereo block of 8 frames: `data64` out, the input in `data64` or `data32`.
+    unsafe fn wide_block(plugin: *const clap_plugin, narrow_input: bool) -> (i32, [[f64; 8]; 2]) {
+        let x = 1.0 + 1.0 / (1u64 << 40) as f64;
+        let mut in64 = [[x; 8]; 2];
+        let mut in32 = [[0.375f32; 8]; 2];
+        let mut out = [[9.0f64; 8]; 2];
+        let mut in64_ptrs = in64.each_mut().map(|c| c.as_mut_ptr());
+        let mut in32_ptrs = in32.each_mut().map(|c| c.as_mut_ptr());
+        let mut out_ptrs = out.each_mut().map(|c| c.as_mut_ptr());
+        let input = clap_audio_buffer {
+            data32: if narrow_input { in32_ptrs.as_mut_ptr() } else { std::ptr::null_mut() },
+            data64: if narrow_input { std::ptr::null_mut() } else { in64_ptrs.as_mut_ptr() },
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let mut output = clap_audio_buffer { data32: std::ptr::null_mut(), data64: out_ptrs.as_mut_ptr(), channel_count: 2, latency: 0, constant_mask: 0 };
+        let process = clap_process {
+            steady_time: 0,
+            frames_count: 8,
+            transport: std::ptr::null(),
+            audio_inputs: &input,
+            audio_outputs: &mut output,
+            audio_inputs_count: 1,
+            audio_outputs_count: 1,
+            in_events: std::ptr::null(),
+            out_events: std::ptr::null(),
+        };
+        let result = unsafe { (*plugin).process.unwrap()(plugin, &process) };
+        (result, out)
+    }
+
+    #[test]
+    fn a_skipped_64_bit_block_is_the_dry_input_as_a_block_that_runs() {
+        let x = 1.0 + 1.0 / (1u64 << 40) as f64;
+        let mut adapter = ClapAdapter::new(WidePlugin);
+        let plugin = adapter.as_plugin();
+        assert!(adapter.activate(48_000.0, 1, 64));
+        let raw = unsafe { (*plugin).plugin_data as *mut Instance };
+        // What a block that runs gives, then the same block skipped by a state call.
+        let ran = [unsafe { wide_block(plugin, false) }, unsafe { wide_block(plugin, true) }];
+        let held = unsafe { &*std::ptr::addr_of!((*raw).gate) }.enter_state(Duration::from_secs(1)).expect("the idle gate is free");
+        let skipped = [unsafe { wide_block(plugin, false) }, unsafe { wide_block(plugin, true) }];
+        assert!(adapter.dry_blocks() >= 2, "the blocks must be skipped, not processed");
+        drop(held);
+        assert_eq!(ran[0], (PROCESS_CONTINUE, [[x; 8]; 2]));
+        assert_eq!(ran[1], (PROCESS_CONTINUE, [[0.375; 8]; 2]), "a data32 input is widened");
+        assert_eq!(skipped, ran);
+
+        // A plugin that did not opt in refuses the block and writes nothing, skipped or not.
+        let mut adapter = ClapAdapter::new(OverflowPlugin::new(Arc::new(OverflowLog::default())));
+        let plugin = adapter.as_plugin();
+        assert!(adapter.activate(48_000.0, 1, 64));
+        let raw = unsafe { (*plugin).plugin_data as *mut Instance };
+        assert_eq!(unsafe { wide_block(plugin, false) }, (PROCESS_ERROR, [[9.0; 8]; 2]));
+        let held = unsafe { &*std::ptr::addr_of!((*raw).gate) }.enter_state(Duration::from_secs(1)).expect("the idle gate is free");
+        assert_eq!(unsafe { wide_block(plugin, false) }, (PROCESS_ERROR, [[9.0; 8]; 2]));
+        drop(held);
     }
 
     #[test]
