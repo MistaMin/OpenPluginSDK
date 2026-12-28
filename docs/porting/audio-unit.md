@@ -58,7 +58,7 @@ Read [PORTING.md](../PORTING.md) first: it has the order of work and the tools (
 | The base class's `SaveState` and `RestoreState`: the `kAudioUnitProperty_ClassInfo` dictionary with the parameter values under `data` | The default `fullState` | Nothing to write | When parameters are the whole state, return `true` from `state_is_parameters_only`. The shell keeps every key the base class writes |
 | `SaveState`, `RestoreState` overridden to add keys | `fullState` overridden | `save_state() -> Option<Vec<u8>>`, `load_state(&[u8]) -> bool` | The shell stores the bytes under one more key, `OpenPluginState`. Put the parameter values in the bytes too: the CLAP entry stores this chunk alone when there is one. Change nothing when you return `false` |
 | A dictionary saved by the old unit | The same | The base class's restore | A dictionary without the shell's key is restored by the base class, which reads the parameters from `data`. See below |
-| `GetPresets`, `NewFactoryPresetSet`, `kAudioUnitProperty_FactoryPresets` | `factoryPresets`, `currentPreset` | `preset_count`, `preset_name`, `preset_values` | Not published to the host yet; see the list at the end |
+| `GetPresets`, `NewFactoryPresetSet`, `kAudioUnitProperty_FactoryPresets` | `factoryPresets`, `currentPreset` | `preset_count`, `preset_name`, `preset_values` | `GetPresets` and `NewFactoryPresetSet` are implemented on the shell; `kAudioUnitProperty_FactoryPresets` and `kAudioUnitProperty_PresentPreset` are offered when presets exist (base class handles both when none). `NewCustomPresetSet` refuses custom presets: user presets go through `ClassInfo` as before |
 | An old dictionary read outside the Audio Unit | | `openplugin::core::foreign_state::plist` | Reads XML and binary property lists. See [Foreign state import](../PORTING.md#foreign-state-import) |
 
 ### Editor
@@ -334,7 +334,6 @@ That holds for a unit whose state was only its parameters. If the old unit added
 - **A version 3 app extension.** The shell is a version 2 component. An iOS or sandboxed extension target is not built.
 - **Parameters outside the global scope.** Parameter ids that are not `0..n` in table order are kept with `ParamInfo::with_au_id` (see [Identity pinning](../PORTING.md#identity-pinning)).
 - **Custom keys in the class info dictionary.** The old unit's own keys do not reach `load_state` through the Audio Unit shell. Same task.
-- **Factory presets in the host.** `preset_count`, `preset_name` and `preset_values` reach a Rust host through `openplugin-host`; the shell does not publish `kAudioUnitProperty_FactoryPresets`.
 - **True parameter ramps.** A ramped event arrives as steps 16 frames apart.
 - **Custom value text.** A parameter prints and parses by its `Unit` and its choice names.
 - **More than one output element, or more than one sidechain.**

@@ -47,8 +47,8 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 | [dsp-synth](modules/dsp-synth.md) | ADSR/AHDSR, PolyBLEP, wavetables, voice allocation and glide | ~1337t |
 | [dsp-analog-phys-neural](modules/dsp-analog-phys-neural.md) | ADAA, saturation, ladder/Korg35, WDF, tape, pluck/waveguide/modal, neural | ~1919t |
 | [dri](modules/dri.md) | Panel, GUI checker, SceneCanvas, controls, DesignEditor, Cocoa/Win32/X11 views | ~1953t |
-| [targets](modules/targets.md) | export_clap!, export_lv2!, export_shell!, export_ara!, LV2 TTL generation | ~1047t |
-| [host](modules/host.md) | In-process HostSession, parameter plane, gated state, rendering | ~865t |
+| [targets](modules/targets.md) | export_clap!, export_lv2!, export_shell!, export_ara!, LV2 TTL generation | ~1212t |
+| [host](modules/host.md) | In-process HostSession, parameter plane, gated state, rendering | ~939t |
 | [standalone](modules/standalone.md) | Standalone Player, MIDI queue, stand-in | ~790t |
 | [testing](modules/testing.md) | Conformance suite, allocation check, RNG, benchmarks | ~1741t |
 | [port](modules/port.md) | Plugin scanner, state capture, null-tester, and project scaffolder | ~1977t |

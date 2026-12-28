@@ -332,12 +332,15 @@ What moved where:
 - `state.save` and `state.load` are gone, because the three parameters are the whole state. The parameter ids `0`, `1`, `2` are the table positions, so automation saved for the old plugin still points at the right parameters.
 - The test drives the notes the way the entry does, then runs the conformance kit, which sends notes, MIDI and `all_notes_off` at random offsets.
 
+## Factory presets
+
+When `preset_count() > 0`, the CLAP entry publishes `clap.preset-load/2` (plus draft `clap.preset-load.draft/2`) and the preset-discovery factory `clap.preset-discovery-factory/2` (plus draft): one provider with one `CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN` location (`location` NULL, factory flag) and one entry per listed preset (`rdfs`-free names, decimal index `load_key`, `add_plugin_id` for the plugin's CLAP id). Loading through `from_location` sets every parameter on the parameter plane, clamps NaN and out-of-range values like `openplugin-host`, tells the host (`params.rescan(CLAP_PARAM_RESCAN_VALUES)`, `loaded`, `state.mark_dirty` on main thread) and is safe while audio runs. Invalid keys, negative keys, wrong `location_kind`/location and wrong value counts return `false` and call host `on_error` with nothing changed. With `preset_count() == 0` neither extension nor factory is exported. See [FORMATS.md](../FORMATS.md#factory-presets).
+
 ## What has no counterpart yet
 
 - **Nothing for parameter ids.** A plugin that used ids other than `0..n` in table order (hashes, sparse numbers) keeps them with `ParamInfo::with_clap_id`, and its automation links with them (see [Identity pinning](../PORTING.md#identity-pinning)).
 - **Custom value text.** A parameter prints and parses by its `Unit` and its choice names.
 - **`mark_dirty`.** A change to state that is not a parameter cannot be reported to the host.
-- **Presets in the host.** `preset_count`, `preset_name` and `preset_values` reach a Rust host through `openplugin-host`; the CLAP entry has no `preset-load` and no preset discovery.
 - **64-bit audio buffers** (`data64`).
 - **More than one output port, or more than one sidechain.** An `IoConfig` is one main input, one main output and one optional sidechain.
 - **SysEx and MIDI 2.** MIDI reaches the plugin as messages of up to three bytes.

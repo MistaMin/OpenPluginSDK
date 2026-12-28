@@ -28,7 +28,7 @@ assert_eq!(session.load_param(0), -6.0);
 - **Parameters:** `param_count`, `param_info`, `store_param`/`load_param` (plain units), `store_normalized`/`load_normalized` (0..1 taper), `store_host`/`load_host` (`HostSpace::SHELLS`).
 - **Rendering (audio thread):** `process_stereo`, `process_planar`, `process_interleaved`, `process_with_sidechain`, plus `reset` and `set_offline`.
 - **Meters:** `meters` (`MeterFrame`) and `bus_meters` (`BusMeters`) via seqlock reads.
-- **Presets:** `preset_count`, `preset_name`, `preset_index`, `apply_preset`.
+- **Presets:** `preset_count` (listed presets with `Some` values), `preset_name`, `preset_index`, `apply_preset` (publishes all values in one versioned plane window; audio thread pulls a consistent snapshot whole on a later block without locks or allocations; `false` with nothing changed for an unknown index or wrong value count; NaN becomes default, out-of-range clamps).
 - **State:** `save_bytes`, `load_bytes`, `load_foreign` (OPCH envelope; bare OPST still loads).
 - **Changes & latency:** `take_changes` (`HostNotifier` bits), `latency`, `latency_now`, `max_latency`, `tail_seconds`, `current_info`.
 - **Track & editor:** `set_track_info`, `editor_state`, `name`.

@@ -58,7 +58,7 @@ Each guide lists what its SDK has that this one lacks. The ones that matter for 
 - **The old plugin's identity** is no longer on this list: every id a host stores can be pinned ([Identity pinning](#identity-pinning)).
 - **The old plugin's saved state through the shells** is no longer on this list: a plugin that implements `Plugin::foreign_state_kinds` and `Plugin::load_foreign_state` reads the old plugin's VST3, Audio Unit and AAX states ([Foreign state through the shells](#foreign-state-through-the-shells)).
 - **Parameter values in a plugin's own chunk.** A plugin whose `save_state` returns a chunk has that chunk stored alone by the CLAP entry, and stored beside the parameter values by the shells. Until the entries agree, a chunk must hold the parameter values too.
-- **Factory presets in the host.** `preset_count`, `preset_name` and `preset_values` reach a Rust host through `openplugin-host`; no format entry publishes a program list yet.
+- **Factory presets in the host.** `preset_count`, `preset_name` and `preset_values` reach the host's preset menu or list in CLAP (`clap.preset-load/2` and preset discovery at `PLUGIN` location), VST3 (root-unit `IUnitInfo` program list plus appended program-change parameter), Audio Unit (`kAudioUnitProperty_FactoryPresets` / `PresentPreset`) and LV2 (`pset:Preset` in `manifest.ttl`), and a Rust host through `openplugin-host`. Only AAX still has no counterpart: AAX SDK 2.8.1 has no call to publish a factory preset list (see [FORMATS.md](FORMATS.md#factory-presets)).
 - **More than one output bus or sidechain, 64-bit audio buffers, and SysEx.**
 
 ## The scanner

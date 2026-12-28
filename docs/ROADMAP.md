@@ -32,7 +32,7 @@ CLAP stays. JUCE does not ship it. Nothing in this plan removes a format the SDK
 | Area | State |
 |---|---|
 | Formats | CLAP, LV2, VST3, Audio Unit, AAX. Standalone opens the editor and does not run audio. |
-| Parameters and state | `ParamInfo`, groups, tapers, OPST/OPCH, identity pins, foreign-state readers. Factory presets work in `openplugin-host` and in the plugin's own editor. No format entry publishes a program list. |
+| Parameters and state | `ParamInfo`, groups, tapers, OPST/OPCH, identity pins, foreign-state readers. Factory presets work in `openplugin-host`, the plugin's own editor, CLAP (`preset-load` and discovery), VST3 (program list), Audio Unit (`FactoryPresets`) and LV2 (`manifest.ttl`). AAX SDK 2.8.1 has no call to publish a factory preset list. |
 | MIDI | MIDI 1.0 messages of three bytes, MPE, per-note expression. SysEx is parsed in `openplugin-core` and dropped before the plugin. LV2 skips `Message::SysEx`. |
 | Buses | One main bus and one optional sidechain. Layouts run from mono through 9.1.6, ambisonics through 7th order, and discrete channels. |
 | 64-bit audio | `Plugin::process_f64` exists. The default converts to `f32` in place. The VST3 shell returns failure for `kSample64`. CLAP, LV2, the Audio Unit, and AAX never call the `f64` path. |
