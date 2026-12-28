@@ -38,7 +38,7 @@ Start here. Open only the 1–2 module or recipe pages relevant to your task; op
 | [core-plugin](modules/core-plugin.md) | Plugin trait, descriptors, layouts, identity, state, session data, presets, foreign state | ~2950t |
 | [core-rt-midi](modules/core-rt-midi.md) | Plane/seqlock/SPSC/worker, smoothers, channels, MIDI/MPE/expression, MIDI files, ARA | ~2445t |
 | [core-editor](modules/core-editor.md) | Editor trait, EditorHost, damage, accessibility, gestures, keys | ~1414t |
-| [dsp-base-util](modules/dsp-base-util.md) | Rate, gain, PCM, samples, dither, bypass, dry/wet, lookup table, delay, windows, SIMD, surround | ~2630t |
+| [dsp-base-util](modules/dsp-base-util.md) | Rate, gain, PCM, samples, dither, bypass, dry/wet, lookup table, delay, windows, SIMD, surround | ~2649t |
 | [dsp-filters](modules/dsp-filters.md) | Biquad, SVF, matched EQ, Butterworth, crossover, FIR, resample, oversample | ~1772t |
 | [dsp-dynamics](modules/dsp-dynamics.md) | Envelopes, compressor/gate, limiter, clipper, de-esser, dyn EQ, multiband | ~1529t |
 | [dsp-metering](modules/dsp-metering.md) | True-peak, peak/RMS/VU, PPM, K-meter, scope, BS.1770/R128 loudness | ~1412t |

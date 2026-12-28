@@ -1,4 +1,4 @@
-//! Reading WAV, RF64, AIFF and AIFF-C files into planar `f32` samples.
+//! Reading WAV, RF64, AIFF, AIFF-C and Ogg Vorbis files into planar `f32` samples.
 //!
 //! [`decode`] takes the whole file as bytes and returns the sample rate and
 //! one `Vec<f32>` per channel. The format is recognised from the bytes, not a
@@ -13,6 +13,10 @@
 //! - AIFF and AIFF-C: 8-bit signed, 16, 24 and 32-bit big-endian PCM (`NONE`,
 //!   `twos`), little-endian PCM (`sowt`), and 32/64-bit big-endian float
 //!   (`fl32`/`FL32`, `fl64`/`FL64`). The sample rate is an 80-bit float.
+//! - Ogg Vorbis: Vorbis I with 1 to 8 channels, in the channel order of
+//!   `openplugin_core::SpeakerLayout`, cut to the exact number of frames that
+//!   was encoded. A file with several streams, at once or one after the other,
+//!   is an unsupported codec, and a wrong page checksum a damaged header.
 //!
 //! Integer samples use the full scale of [`crate::pcm`]: the half-open range
 //! [-1, 1), so `-32768` is `-1.0` for 16-bit PCM. Float samples that are not
@@ -28,12 +32,14 @@ use crate::pcm::{i16_to_f32, i24_to_f32, i32_to_f32};
 
 #[path = "samples/ogg.rs"]
 mod ogg;
+#[path = "samples/vorbis.rs"]
+mod vorbis;
 
 /// Why [`decode`] refused a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SampleError {
-    /// The bytes are not a WAV, RF64, AIFF or AIFF-C file.
+    /// The bytes are not a WAV, RF64, AIFF, AIFF-C or Ogg Vorbis file.
     UnknownFormat,
     /// The header chunk or the sound data runs past the end of the bytes given.
     Truncated,
@@ -46,7 +52,7 @@ pub enum SampleError {
 impl std::fmt::Display for SampleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::UnknownFormat => "not a WAV, RF64, AIFF or AIFF-C file",
+            Self::UnknownFormat => "not a WAV, RF64, AIFF, AIFF-C or Ogg Vorbis file",
             Self::Truncated => "audio file is truncated",
             Self::UnsupportedCodec => "unsupported audio codec",
             Self::DamagedHeader => "damaged audio file header",
@@ -65,13 +71,15 @@ pub struct Samples {
     pub channels: Vec<Vec<f32>>,
 }
 
-/// Decodes WAV, RF64, AIFF or AIFF-C bytes into planar `f32` channels.
+/// Decodes WAV, RF64, AIFF, AIFF-C or Ogg Vorbis bytes into planar `f32` channels.
 ///
 /// The format is recognised from the bytes, not a file name. A file whose
 /// header chunk or sound data is cut off, and a damaged header, are errors;
 /// bytes after the header chunk and sound data have been read completely are
-/// ignored. Memory is allocated only in proportion to the audio bytes present:
-/// call off the audio thread.
+/// ignored. Memory is allocated only in proportion to the audio bytes present,
+/// never because a header claims a size: call off the audio thread. In a packed
+/// format that proportion can be large: an Ogg Vorbis packet of two bytes can
+/// stand for 4096 silent frames of every channel.
 ///
 /// # Example
 ///

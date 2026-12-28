@@ -47,7 +47,7 @@
 //! - `PluckedString`, `WaveguideString`, `WaveguideBore`, `ModalBank`: physical models (Karplus-Strong with the Jaffe-Smith extensions, digital waveguides, modal resonators with bar, plate and membrane presets).
 //! - `TimeStretch`, `PitchShifter` (phase vocoder with identity phase locking and onset phase reset), `DelayPitchShifter` (low-latency modulated-delay taps), `YinDetector`, `MpmDetector` (pitch detection with confidence).
 //! - `BandlimitedOsc`, `WavetableOsc`, `Adsr`, [`PinkNoise`], `VoiceAllocator`, `SincKernel`: synthesis (PolyBLEP/BLAMP oscillators with hard sync, mip-mapped wavetables, envelopes, noise, voice stealing and glide, a windowed-sinc resampler).
-//! - `samples::decode`: WAV, RF64, AIFF and AIFF-C bytes to planar `f32` channels and a sample rate, off the audio thread.
+//! - `samples::decode`: WAV, RF64, AIFF, AIFF-C and Ogg Vorbis bytes to planar `f32` channels and a sample rate, off the audio thread.
 //! - `sampler::Sampler`: key- and velocity-zoned sample playback on `VoiceAllocator`, with forward loops, band-limited pitch and ADSR (feature `sampler`).
 //!
 //! # Denormals

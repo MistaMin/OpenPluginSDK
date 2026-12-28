@@ -2,11 +2,10 @@
 
 use std::borrow::Cow;
 
-use super::{SampleError, Samples};
+use super::{vorbis, SampleError, Samples};
 
 /// One packet of the stream, in file order.
 #[derive(Debug, PartialEq)]
-#[allow(dead_code)] // read by the codecs
 pub(crate) struct Packet<'a> {
     /// The bytes; borrowed from the file unless the packet lies in several pieces.
     pub data: Cow<'a, [u8]>,
@@ -20,8 +19,7 @@ pub(crate) struct Packet<'a> {
 pub(super) fn decode(bytes: &[u8]) -> Result<Samples, SampleError> {
     let packets = packets(bytes)?;
     match &packets[0].data[..] {
-        // Decoded in the next commit.
-        first if first.starts_with(b"\x01vorbis") => Err(SampleError::UnsupportedCodec),
+        first if first.starts_with(b"\x01vorbis") => vorbis::decode(&packets),
         _ => Err(SampleError::UnsupportedCodec),
     }
 }
