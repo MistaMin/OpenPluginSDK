@@ -175,6 +175,17 @@ Not covered: installing the package, a signed or notarised package (shown with `
 
 `scripts/build_plugin_linux.sh` builds a plugin crate into the formats that work on Linux: CLAP, LV2, VST3 and a standalone executable. It is plain bash over `cargo` and binutils, takes the same option names and environment variables as `build_plugin.sh` where they mean the same thing (`--manifest-path`, `--package`, `--lib-name`, `--name`, `--version`, `--ttl-bin`, `--standalone-bin`, `--features`, `--formats`, `--out`, `--work-dir`, `--jobs`, `--dry-run`, `--no-verify`), and refuses `au` and `aax`, which do not exist on Linux. `vst3` needs `--vst3-sdk` and CMake, and takes `--editor`, `--tail` and `--manufacturer` as on macOS. `--formats all` is `clap,lv2,standalone`, as on macOS, and so needs `--standalone-bin`. The macOS-only options (`--bundle-id`, `--archs` and so on) are refused by name. It runs only on Linux and never installs anything.
 
+Besides Rust, a build needs these system packages:
+
+| For | Debian, Ubuntu | Fedora | Arch |
+|---|---|---|---|
+| Every format: a C compiler to link with, and the tools of the checks (`strings`, `nm`, `readelf`, `file`; `ldd` comes with glibc) | `build-essential file` | `gcc binutils file` | `base-devel` |
+| VST3: CMake, make and a C++ compiler with the static C++ runtime | `cmake` | `gcc-c++ libstdc++-static cmake make` | `cmake` |
+| VST3 with `--editor` (`OP_EDITOR=ON`): pkg-config and libxcb's headers | `pkg-config libxcb1-dev` | `pkgconf-pkg-config libxcb-devel` | `libxcb` |
+| Not for the build: the editor's file and folder dialogs, on the user's system | `zenity` or `kdialog` | `zenity` or `kdialog` | `zenity` or `kdialog` |
+
+A cell that names fewer packages gets the rest from the rows above it. The X11 view is Rust alone and needs no X11 library. The Arch names were checked on an Arch machine and `libxcb1-dev` is what CI installs; the other names were looked up in the package databases of Debian 13, Ubuntu 24.04 and Fedora 44 and 45, and no build was run on those systems with this list.
+
 ```bash
 scripts/build_plugin_linux.sh \
   --manifest-path examples/editor/Cargo.toml --version 0.4.0 \
