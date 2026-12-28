@@ -73,6 +73,79 @@ impl Channel {
 /// Pitch bend center, per the MIDI 1.0 specification.
 pub const PITCH_BEND_CENTER: u16 = 8192;
 
+/// Most bytes in one long message ([`Plugin::midi_long`],
+/// [`Plugin::pull_midi_long`]), `F0` and `F7` included. A longer message is
+/// refused whole, never cut.
+pub const LONG_MAX: usize = 8192;
+/// Bytes a [`LongQueue`] holds: what one block carries in one direction.
+pub const LONG_QUEUE_BYTES: usize = 2 * LONG_MAX;
+/// Messages a [`LongQueue`] holds.
+pub const LONG_QUEUE_MESSAGES: usize = 64;
+
+/// True for a whole SysEx a format entry carries: `F0`, data bytes below
+/// `0x80`, `F7`, and no more than [`LONG_MAX`] bytes.
+pub fn is_long(msg: &[u8]) -> bool {
+    match msg {
+        [0xF0, data @ .., 0xF7] => msg.len() <= LONG_MAX && data.iter().all(|byte| *byte < 0x80),
+        _ => false,
+    }
+}
+
+/// Long messages with their block offsets, in a buffer made once: `push`,
+/// `get` and `clear` never allocate. The format entries keep a block's long
+/// MIDI in these; a plugin may queue its output in one.
+pub struct LongQueue {
+    bytes: Vec<u8>,
+    /// Offset, and the message's start and length in `bytes`.
+    index: Vec<(u32, u32, u32)>,
+}
+
+impl Default for LongQueue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LongQueue {
+    /// Allocates [`LONG_QUEUE_BYTES`] and [`LONG_QUEUE_MESSAGES`] entries; not for the audio thread.
+    pub fn new() -> Self {
+        Self { bytes: Vec::with_capacity(LONG_QUEUE_BYTES), index: Vec::with_capacity(LONG_QUEUE_MESSAGES) }
+    }
+
+    /// Copy `msg` in. False, and nothing kept, when it is not [`is_long`] or
+    /// the queue has no room for all of it.
+    pub fn push(&mut self, offset: u32, msg: &[u8]) -> bool {
+        if !is_long(msg) || self.index.len() >= LONG_QUEUE_MESSAGES || self.bytes.len() + msg.len() > LONG_QUEUE_BYTES {
+            return false;
+        }
+        self.index.push((offset, self.bytes.len() as u32, msg.len() as u32));
+        self.bytes.extend_from_slice(msg);
+        true
+    }
+
+    /// Messages held.
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    /// True with no message held.
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
+    /// Message `at`, in push order, with its offset.
+    pub fn get(&self, at: usize) -> Option<(u32, &[u8])> {
+        let (offset, start, len) = *self.index.get(at)?;
+        Some((offset, &self.bytes[start as usize..(start + len) as usize]))
+    }
+
+    /// Forget every message; the buffer stays.
+    pub fn clear(&mut self) {
+        self.bytes.clear();
+        self.index.clear();
+    }
+}
+
 /// One decoded message. `SysEx` borrows the payload between `F0` and `F7`.
 ///
 /// Data fields are 0..=127 when the [`Parser`] made the message (14-bit
@@ -395,12 +468,14 @@ fn wire_len(message: Message<'_>) -> usize {
 }
 
 /// Send note-on and note-off through the trait. Every other message that fits
-/// in three bytes goes to [`Plugin::midi`]. Release velocity stays on the
+/// in three bytes goes to [`Plugin::midi`]; a SysEx goes nowhere here, since
+/// it belongs to [`Plugin::midi_long`] with its `F0` and `F7`. Release velocity stays on the
 /// [`Message::NoteOff`] value because `note_off` has no velocity argument.
 pub fn deliver(plugin: &mut dyn Plugin, sample: usize, message: Message<'_>) {
     match message {
         Message::NoteOn { note, velocity, .. } => plugin.note_on(sample, note, velocity),
         Message::NoteOff { note, .. } => plugin.note_off(sample, note),
+        Message::SysEx(_) => {}
         other => {
             let mut bytes = [0u8; 3];
             if other.write_bytes(&mut bytes).is_some() {
@@ -430,6 +505,59 @@ mod tests {
         assert_eq!(parser.running_status(), Some(0x90));
         let (third, _) = parser.pull(&bytes[6..]).unwrap().unwrap();
         assert_eq!(third, Message::NoteOn { channel: Channel(0), note: 64, velocity: 40 });
+    }
+
+    #[test]
+    fn long_queue_takes_whole_messages_up_to_the_cap() {
+        let mut at_cap = vec![0x01u8; LONG_MAX];
+        at_cap[0] = 0xF0;
+        at_cap[LONG_MAX - 1] = 0xF7;
+        let mut over = vec![0x01u8; LONG_MAX + 1];
+        over[0] = 0xF0;
+        over[LONG_MAX] = 0xF7;
+        assert!(is_long(&at_cap) && is_long(&[0xF0, 0xF7]) && is_long(&[0xF0, 1, 0xF7]));
+        for bad in [&over[..], &[], &[0xF7], &[0xF0], &[0xF0, 1, 2], &[0xF0, 0x90, 0xF7], &[0x90, 1, 0xF7]] {
+            assert!(!is_long(bad), "{:?}", &bad[..bad.len().min(4)]);
+        }
+        let mut queue = LongQueue::new();
+        let room = queue.bytes.capacity();
+        assert!(!queue.push(0, &over) && queue.is_empty());
+        assert!(queue.push(3, &at_cap) && queue.push(5, &at_cap));
+        assert!(!queue.push(6, &[0xF0, 0xF7]), "full by bytes: refused whole");
+        assert_eq!(queue.get(1), Some((5, &at_cap[..])));
+        assert_eq!((queue.len(), queue.get(2)), (2, None));
+        queue.clear();
+        for i in 0..LONG_QUEUE_MESSAGES as u32 {
+            assert!(queue.push(i, &[0xF0, 0xF7]));
+        }
+        assert!(!queue.push(0, &[0xF0, 0xF7]), "full by count");
+        assert_eq!(queue.bytes.capacity(), room, "never grows");
+    }
+
+    #[test]
+    fn deliver_keeps_sysex_away_from_midi() {
+        #[derive(Default)]
+        struct Short(u32);
+        impl Plugin for Short {
+            fn info(&self) -> &'static crate::PluginInfo {
+                unimplemented!()
+            }
+            fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+            fn reset(&mut self) {}
+            fn set_param(&mut self, _: &str, _: f32) -> bool {
+                false
+            }
+            fn param(&self, _: &str) -> Option<f32> {
+                None
+            }
+            fn process(&mut self, _: &mut [&mut [f32]], _: usize) {}
+            fn midi(&mut self, _: usize, _: [u8; 3]) {
+                self.0 += 1;
+            }
+        }
+        let mut plugin = Short::default();
+        deliver(&mut plugin, 0, Message::SysEx(&[1]));
+        assert_eq!(plugin.0, 0);
     }
 
     #[test]

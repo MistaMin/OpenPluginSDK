@@ -57,7 +57,8 @@ namespace openplugin_vst {
 // (op_shell_create_unprepared, op_shell_prepare) unconditionally. ABI 14's preset
 // entry points are only called when op_shell_abi_version() >= 14, so a library of
 // ABI 13 still runs in a shell built for header ABI 14 (with no preset list), and
-// any newer library runs as well (docs/SHELL.md, Versioning).
+// any newer library runs as well (docs/SHELL.md, Versioning). ABI 15's long MIDI
+// calls are made only when op_shell_abi_version() >= 15: an older library gets no SysEx.
 constexpr uint32_t kShellMinAbi = 13;
 bool load_info(OpShellInfo& info) {
     std::memset(&info, 0, sizeof(info));
@@ -819,6 +820,8 @@ public:
         const uint32_t ports = op_shell_note_ports();
         noteIn_ = (ports & OP_NOTE_PORT_INPUT) != 0;
         noteOut_ = (ports & OP_NOTE_PORT_OUTPUT) != 0;
+        // Long MIDI (ABI 15) only with a library that has it; an older one gets no SysEx.
+        longMidi_ = op_shell_abi_version() >= 15;
         expressions_.load();
     }
     ~Processor() override {
@@ -1421,6 +1424,16 @@ public:
             for (uint32_t k = 0; k < count; ++k) {
                 const OpEvent& src = tagged_[next + k].ev;
                 chunk_[nChunk] = src;
+                if (src.kind == OP_EVENT_MIDI_LONG) {
+                    // `index` is the event's place in the host's list: the bytes go to the
+                    // library now, for this chunk, and the event carries the handle. A
+                    // message the library refuses (over the cap, no room) is left out whole.
+                    Event e{};
+                    if (!data.inputEvents || data.inputEvents->getEvent(static_cast<int32>(src.index), e) != kResultOk) continue;
+                    const uint32_t handle = op_shell_midi_long_in(engine, e.data.bytes, e.data.size);
+                    if (handle == OP_MIDI_LONG_REFUSED) continue;
+                    chunk_[nChunk].index = handle;
+                }
                 const int32 at = static_cast<int32>(src.offset);
                 chunk_[nChunk].offset = at > start ? static_cast<uint32_t>(at - start) : 0;
                 ++nChunk;
@@ -1855,6 +1868,14 @@ private:
                 else if (number == kCtrlPolyPressure) addMidi(at, static_cast<uint8_t>(0xA0 | ch), v1, v2);
                 break;
             }
+            case Event::kDataEvent:
+                // A SysEx: placed here by its index in the host's list, handed to the
+                // library with the chunk it falls in (process).
+                if (e.data.type != DataEvent::kMidiSysEx || !longMidi_) break;
+                ev.kind = OP_EVENT_MIDI_LONG;
+                ev.index = static_cast<uint32_t>(i);
+                addEvent(ev);
+                break;
             default: break;
             }
             taken += nTagged_ - before;
@@ -1865,6 +1886,7 @@ private:
         nBypass_ = 0;
         nProg_ = 0;
         order_ = 0;
+        longUsed_ = 0;
         programSeen_ = -1;
         collectProgram_ = currentProgram_.load(std::memory_order_relaxed);
         collectParams(data.inputParameterChanges, numSamples);
@@ -1964,6 +1986,27 @@ private:
             case 0xE0: legacy(e, kPitchBend, channel, m.data[1], m.data[2]); break;
             default: continue;
             }
+            out->addEvent(e);
+        }
+        // The chunk's SysEx after its three-byte messages. The host keeps the pointer, not
+        // the bytes, and the library's own copy ends with the next chunk: they are copied
+        // to longOut_, which lasts until the next process call. One process call sends at
+        // most OP_MIDI_LONG_BLOCK_BYTES; a message past that is dropped whole.
+        if (!longMidi_) return;
+        for (uint32_t i = 0;; ++i) {
+            uint32_t offset = 0, size = 0;
+            const uint8_t* bytes = op_shell_midi_long_out(engine, i, &offset, &size);
+            if (!bytes) break;
+            if (size > longOut_.size() - longUsed_) continue;
+            std::memcpy(longOut_.data() + longUsed_, bytes, size);
+            Event e{};
+            e.busIndex = 0;
+            e.sampleOffset = chunkStart + static_cast<int32>(offset);
+            e.type = Event::kDataEvent;
+            e.data.type = DataEvent::kMidiSysEx;
+            e.data.size = size;
+            e.data.bytes = longOut_.data() + longUsed_;
+            longUsed_ += size;
             out->addEvent(e);
         }
     }
@@ -2072,6 +2115,7 @@ private:
         activeBlock_ = static_cast<int32>(block);
         paramCapacity_ = static_cast<uint32_t>(std::max<size_t>(kMinChangeCapacity, static_cast<size_t>(count_) + 1));
         tagged_.assign(paramCapacity_ + kNoteCapacity, Tagged{});
+        longOut_.assign(OP_MIDI_LONG_BLOCK_BYTES, 0);
         repush_.assign(count_, 0);
         bypassPoints_.assign(paramCapacity_, BypassPoint{0, 0, false});
         progPoints_.assign(paramCapacity_, ProgramPoint{0, 0, 0});
@@ -2307,6 +2351,9 @@ private:
     static constexpr uint32_t kMinChangeCapacity = 4096;
     static constexpr uint32_t kNoteCapacity = OP_MAX_EVENTS;
     std::vector<Tagged> tagged_;
+    bool longMidi_ = false;        // the library has the ABI 15 long MIDI calls
+    std::vector<uint8_t> longOut_; // the SysEx sent in this process call, for the host to read
+    size_t longUsed_ = 0;
     std::vector<BypassPoint> bypassPoints_;
     std::vector<ProgramPoint> progPoints_;
     uint32_t pushed_ = 0;          // the generation_ the engine last got every value of

@@ -657,6 +657,10 @@ impl<P: Plugin, F: Fn() -> P + Send + 'static> Plugin for SurroundAdapter<P, F> 
         self.engines[0].plugin.pull_midi()
     }
 
+    fn pull_midi_long(&mut self) -> Option<(u32, &[u8])> {
+        self.engines[0].plugin.pull_midi_long()
+    }
+
     fn set_host_bypass(&mut self, bypassed: bool) {
         for e in &mut self.engines {
             e.plugin.set_host_bypass(bypassed);
@@ -692,6 +696,12 @@ impl<P: Plugin, F: Fn() -> P + Send + 'static> Plugin for SurroundAdapter<P, F> 
     fn midi(&mut self, offset: usize, msg: [u8; 3]) {
         for e in &mut self.engines {
             e.plugin.midi(offset, msg);
+        }
+    }
+
+    fn midi_long(&mut self, offset: usize, msg: &[u8]) {
+        for e in &mut self.engines {
+            e.plugin.midi_long(offset, msg);
         }
     }
 

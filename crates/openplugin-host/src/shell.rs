@@ -16,12 +16,14 @@ use openplugin_core::{
 use crate::{HostSession, Plugin};
 
 /// Version of the whole `op_shell_*` ABI. Additions raise it; see docs/SHELL.md.
-pub const ABI: u32 = 14;
+pub const ABI: u32 = 15;
 pub use crate::block::{
     OpEvent, OpMidiEvent, OpProcess, OpTransport, EVENT_MIDI, EVENT_NOTE_OFF, EVENT_NOTE_ON, EVENT_NOTE_EXPRESSION, EVENT_NOTE_OFF_ID, EVENT_NOTE_ON_ID, NOTE_ANY,
     EVENT_PARAM_NORMALIZED, EVENT_PARAM_PLAIN, MAX_EVENTS, MAX_MIDI_OUT, TRANSPORT_HAS_BEATS, TRANSPORT_HAS_SECONDS, TRANSPORT_HAS_SIGNATURE, TRANSPORT_HAS_TEMPO,
     TRANSPORT_PLAYING, TRANSPORT_RECORDING,
 };
+
+pub use crate::block::{EVENT_MIDI_LONG, MIDI_LONG_REFUSED};
 
 /// [`track_info_from_abi`] flags: the track is a return, a bus, the master.
 pub const TRACK_RETURN: u32 = 1;
@@ -666,6 +668,42 @@ pub unsafe fn midi_out(ptr: *mut ShellInstance, out: *mut OpMidiEvent, capacity:
     }
     let got = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe { (*ptr).ffi.pull_midi_out(out, capacity) }));
     got.unwrap_or(0)
+}
+
+/// One long MIDI message for the next block ([`HostSession::push_midi_long`]):
+/// its handle, or [`crate::block::MIDI_LONG_REFUSED`]. ABI 15.
+///
+/// # Safety
+/// `ptr` is null or a live [`ShellInstance`]; `bytes` is null or readable for `size` bytes;
+/// the caller is the audio thread, between blocks.
+pub unsafe fn midi_long_in(ptr: *mut ShellInstance, bytes: *const u8, size: u32) -> u32 {
+    // The size is checked before the bytes are looked at: a wrong one never becomes a slice.
+    if ptr.is_null() || bytes.is_null() || size as usize > openplugin_core::midi::LONG_MAX {
+        return MIDI_LONG_REFUSED;
+    }
+    let msg = unsafe { std::slice::from_raw_parts(bytes, size as usize) };
+    unsafe { (*ptr).ffi.push_midi_long(msg) }.unwrap_or(MIDI_LONG_REFUSED)
+}
+
+/// Long MIDI message `index` of the last block ([`HostSession::midi_long_out`]),
+/// or null. ABI 15.
+///
+/// # Safety
+/// `ptr` is null or a live [`ShellInstance`]; `offset` and `size` are null or writable.
+pub unsafe fn midi_long_out(ptr: *mut ShellInstance, index: u32, offset: *mut u32, size: *mut u32) -> *const u8 {
+    if ptr.is_null() || offset.is_null() || size.is_null() {
+        return std::ptr::null();
+    }
+    match unsafe { (*ptr).ffi.midi_long_out(index) } {
+        Some((at, bytes, len)) => {
+            unsafe {
+                *offset = at;
+                *size = len;
+            }
+            bytes
+        }
+        None => std::ptr::null(),
+    }
 }
 
 /// # Safety

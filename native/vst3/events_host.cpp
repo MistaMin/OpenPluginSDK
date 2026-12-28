@@ -260,6 +260,7 @@ static ParamID mapped(IMidiMapping* mapping, int16 channel, int16 controller) {
     return id;
 }
 
+static void check_long_midi(Plug& p, int outputs, bool hasInput);
 static void check_notes_and_midi(Plug& p, IMidiMapping* mapping, int outputs, bool hasInput) {
     CHECK(near(1.0f, 1.0f));
     ParameterChanges params;
@@ -293,6 +294,50 @@ static void check_notes_and_midi(Plug& p, IMidiMapping* mapping, int outputs, bo
     CHECK(r.events[3].sampleOffset == 250 && r.events[3].type == Event::kLegacyMIDICCOutEvent && r.events[3].midiCCOut.controlNumber == kAfterTouch &&
           r.events[3].midiCCOut.value == 40);
     CHECK(r.events[4].sampleOffset == 300 && r.events[4].type == Event::kNoteOffEvent && r.events[4].noteOff.pitch == 72);
+    check_long_midi(p, outputs, hasInput);
+}
+
+// Long MIDI (shell ABI 15): a SysEx goes in as a kMidiSysEx data event and comes back
+// byte for byte at its sample offset, in a block the shell cuts in two chunks (twice
+// the activated size); the bytes of the first chunk are still whole after the second.
+// At the cap it passes; one byte over, cut short, or not a SysEx data event, it is
+// left out whole and the next one still passes.
+static void check_long_midi(Plug& p, int outputs, bool hasInput) {
+    std::vector<uint8_t> atCap(OP_MIDI_LONG_MAX, 0x11), over(OP_MIDI_LONG_MAX + 1, 0x11);
+    atCap.front() = over.front() = 0xF0;
+    atCap.back() = over.back() = 0xF7;
+    const uint8_t small[] = {0xF0, 0x7E, 0x01, 0x02, 0xF7};
+    const uint8_t cut[] = {0xF0, 0x01, 0x02};
+    auto sysex = [](int32 at, const uint8_t* bytes, size_t size, uint32 type = DataEvent::kMidiSysEx) {
+        Event e{};
+        e.type = Event::kDataEvent;
+        e.sampleOffset = at;
+        e.data.type = type;
+        e.data.size = static_cast<uint32>(size);
+        e.data.bytes = bytes;
+        return e;
+    };
+    Event cc{};
+    cc.type = Event::kLegacyMIDICCOutEvent;
+    cc.sampleOffset = 600;
+    cc.midiCCOut.controlNumber = 1;
+    cc.midiCCOut.value = 5;
+    EventList events(16);
+    Event in[] = {sysex(10, atCap.data(), atCap.size()), sysex(20, over.data(), over.size()), sysex(30, cut, sizeof(cut)),
+                  sysex(40, small, sizeof(small), 99), sysex(600, small, sizeof(small)), cc};
+    for (Event& e : in) CHECK(events.addEvent(e) == kResultOk);
+    const Audio silence = constant(outputs ? static_cast<size_t>(outputs) : 0, 2 * kBlock, 0.0f);
+    const Result r = process(p, 2 * kBlock, hasInput ? &silence : nullptr, nullptr, outputs, false, nullptr, &events);
+    auto is = [&](size_t i, int32 at, const uint8_t* bytes, size_t size) {
+        const Event& e = r.events[i];
+        return e.type == Event::kDataEvent && e.sampleOffset == at && e.data.type == DataEvent::kMidiSysEx && e.data.size == size &&
+               std::memcmp(e.data.bytes, bytes, size) == 0;
+    };
+    CHECK(r.events.size() == 3);
+    CHECK(is(0, 10, atCap.data(), atCap.size()));
+    // In one chunk the three-byte messages come first.
+    CHECK(r.events[1].sampleOffset == 600 && r.events[1].type == Event::kLegacyMIDICCOutEvent && r.events[1].midiCCOut.value == 5);
+    CHECK(is(2, 600, small, sizeof(small)));
 }
 
 int main(int argc, char** argv) {
@@ -593,6 +638,7 @@ int main(int argc, char** argv) {
         CHECK(probe.input_channels == 0 && probe.output_channels == 0);
         std::printf("VST3 events: note effect category %s, no audio buses, notes in and out\n", p.category.c_str());
     }
+    std::printf("VST3 events: SysEx (long MIDI) in and out byte for byte at its offset over two chunks, at the cap of %d bytes; over the cap, cut short or not a SysEx left out whole; no allocation\n", OP_MIDI_LONG_MAX);
     std::printf("VST3 events proof: ok\n");
     return 0;
 }

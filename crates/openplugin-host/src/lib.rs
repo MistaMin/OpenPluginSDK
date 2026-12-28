@@ -178,6 +178,8 @@ struct Audio {
     midi_out: Vec<block::OpMidiEvent>,
     /// Entries of `midi_out` already handed to the host.
     midi_read: usize,
+    /// Long MIDI the plugin produced in the last block. Made at creation.
+    long_out: openplugin_core::midi::LongQueue,
     /// Index into `supported_layouts` last selected.
     layout_index: u32,
     /// The layout selected before the session was prepared ([`HostSession::prepare_held`]).
@@ -303,6 +305,9 @@ pub struct HostSession {
     /// Notes and MIDI of blocks a state call made the audio thread skip, for
     /// the next block. Audio thread only; capacity fixed at creation.
     carry: UnsafeCell<Vec<block::OpEvent>>,
+    /// Long MIDI the shell handed in for the next block that runs, addressed
+    /// by `EVENT_MIDI_LONG` events. Audio thread only; made at creation.
+    long_in: UnsafeCell<openplugin_core::midi::LongQueue>,
     /// Serialises state calls with each other (message thread only).
     state_lock: Mutex<()>,
     /// A `reset` that found the gate busy; the next block performs it.
@@ -382,6 +387,7 @@ impl HostSession {
                 events: Vec::with_capacity(2 * block::MAX_EVENTS),
                 midi_out: Vec::with_capacity(block::MAX_MIDI_OUT),
                 midi_read: 0,
+                long_out: openplugin_core::midi::LongQueue::new(),
                 layout_index: 0,
                 layout: None,
                 chunk: Vec::new(),
@@ -411,6 +417,7 @@ impl HostSession {
             tail: AtomicU64::new(tail.to_bits()),
             gate: PluginGate::new(),
             carry: UnsafeCell::new(Vec::with_capacity(block::MAX_EVENTS)),
+            long_in: UnsafeCell::new(openplugin_core::midi::LongQueue::new()),
             state_lock: Mutex::new(()),
             reset_pending: AtomicBool::new(false),
             midi_dropped: AtomicU32::new(0),

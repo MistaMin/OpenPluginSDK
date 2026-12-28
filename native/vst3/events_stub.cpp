@@ -15,6 +15,7 @@
 #include "events_probe.h"
 #include "stub_text.h"
 #include "stub_session.h"
+#include "stub_long_midi.h"
 #include <cmath>
 #include <cstring>
 #include <new>
@@ -34,6 +35,7 @@ struct Stub {
     EventsProbe probe{};
     OpMidiEvent midi[OP_MAX_MIDI_OUT];
     uint32_t midi_count = 0;
+    LongStore long_in, long_out;  // every SysEx is echoed at its offset
 };
 
 void put(char* dst, size_t size, const char* src) {
@@ -203,6 +205,17 @@ uint32_t op_shell_midi_out(void* instance, OpMidiEvent* out, uint32_t capacity) 
     return n;
 }
 uint32_t op_shell_midi_dropped(const void*) { return 0; }
+uint32_t op_shell_midi_long_in(void* instance, const uint8_t* bytes, uint32_t size) {
+    return instance ? static_cast<Stub*>(instance)->long_in.push(0, bytes, size) : OP_MIDI_LONG_REFUSED;
+}
+const uint8_t* op_shell_midi_long_out(void* instance, uint32_t index, uint32_t* offset, uint32_t* size) {
+    if (!instance || !offset || !size) return nullptr;
+    const LongStore& out = static_cast<Stub*>(instance)->long_out;
+    if (index >= out.count) return nullptr;
+    *offset = out.offset[index];
+    *size = out.size[index];
+    return out.bytes + out.start[index];
+}
 
 uint32_t op_shell_process_events(void* instance, const OpProcess* a) {
     if (!instance || !a || a->struct_size < sizeof(OpProcess)) return 0;
@@ -211,6 +224,7 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* a) {
     const Spec* table = specs(n);
     const Spec& spec = table[s.selected];
     s.midi_count = 0;
+    s.long_out.clear();
     EventsProbe& p = s.probe;
     p.magic = kEventsProbeMagic;
     p.offline = s.pending_offline ? 1 : 0;
@@ -237,6 +251,8 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* a) {
                 echo(s, e.offset, static_cast<uint8_t>(0x80 | e.channel), static_cast<uint8_t>(e.note + 12), e.velocity);
             } else if (e.kind == OP_EVENT_MIDI) {
                 echo(s, e.offset, e.midi[0], e.midi[1], e.midi[2]);
+            } else if (e.kind == OP_EVENT_MIDI_LONG) {
+                if (e.index < s.long_in.count) s.long_out.push(e.offset, s.long_in.bytes + s.long_in.start[e.index], s.long_in.size[e.index]);
             } else if (e.kind == OP_EVENT_PARAM_NORMALIZED || e.kind == OP_EVENT_PARAM_PLAIN) {
                 if (e.index == 0) s.mode = e.value;
             }
@@ -254,6 +270,7 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* a) {
             a->outputs[c][i] = v;
         }
     }
+    s.long_in.clear();
     return 1;
 }
 

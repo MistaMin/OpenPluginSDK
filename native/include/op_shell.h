@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 enum {
-    OP_SHELL_ABI = 14,
+    OP_SHELL_ABI = 15,
     OP_PARAM_LOG = 1,
     OP_PARAM_DISCRETE = 2,
     OP_PARAM_AUTOMATABLE = 4,
@@ -108,7 +108,8 @@ uint32_t op_shell_foreign_kinds(void);
 // may also accept libraries below N down to the oldest ABI whose functions it
 // calls unconditionally (its floor), calling each newer function only after
 // checking op_shell_abi_version() >= the ABI that added it; the VST3 and Audio
-// Unit shells have floor 13 and gate ABI 14's preset calls on >= 14. A shell must
+// Unit shells have floor 13 and gate ABI 14's preset calls on >= 14 and ABI 15's
+// long MIDI calls on >= 15. A shell must
 // refuse a library below its floor. A change that cannot be additive gets new
 // symbol names instead. Channel order on every bus is the SDK's canonical order
 // (the CLAP surround ids); the shell reorders from the host's order.
@@ -629,6 +630,37 @@ uint32_t op_shell_apply_preset(void* instance, uint32_t index);
 // does not clear it. Any thread; never blocks, never allocates.
 int32_t op_shell_preset_index(const void* instance);
 // ---- end of ABI 14 ----------------------------------------------------------
+
+// ---- ABI 15: long MIDI -------------------------------------------------------
+// A long message is one whole SysEx: 0xF0, data bytes below 0x80, 0xF7, at most
+// OP_MIDI_LONG_MAX bytes with both ends counted. Every SysEx goes this way, also
+// one of two or three bytes; OP_EVENT_MIDI never carries one. One block holds
+// at most OP_MIDI_LONG_BLOCK_BYTES and OP_MIDI_LONG_BLOCK_MESSAGES in each
+// direction. What does not fit is refused whole, never cut. No allocation.
+enum {
+    OP_EVENT_MIDI_LONG = 9,  // `index`: the handle op_shell_midi_long_in returned
+    OP_MIDI_LONG_MAX = 8192,
+    OP_MIDI_LONG_BLOCK_BYTES = 16384,
+    OP_MIDI_LONG_BLOCK_MESSAGES = 64
+};
+#define OP_MIDI_LONG_REFUSED 0xFFFFFFFFu
+// In: copies `size` bytes and returns a handle, or OP_MIDI_LONG_REFUSED with
+// nothing kept (NULL, not a whole SysEx, over the cap, the block's storage
+// full). Audio thread, before the op_shell_process_events call whose event list
+// names the handle in an OP_EVENT_MIDI_LONG at the message's offset: the place
+// in that list gives the order among events of one offset. `bytes` may be freed
+// when the call returns. Handles end with the next block that runs; a block
+// skipped by a state call keeps its messages for the block after it.
+// Plugin::midi_long gets the message, also when the plugin asked for MPE.
+uint32_t op_shell_midi_long_in(void* instance, const uint8_t* bytes, uint32_t size);
+// Out: long message `index` (0, 1, ...) of the last block, after
+// op_shell_process_events, on the same thread: its bytes, with the block offset
+// in `*offset` and the length in `*size`. NULL past the last one, for a NULL
+// argument, and during a state call. The bytes stay valid until the next
+// op_shell_process_events. Offsets rise with the index. A message the plugin
+// gave that was refused counts in op_shell_midi_dropped.
+const uint8_t* op_shell_midi_long_out(void* instance, uint32_t index, uint32_t* offset, uint32_t* size);
+// ---- end of ABI 15 ----------------------------------------------------------
 
 #if OP_HAS_TAIL
 // Optional, with -DOP_TAIL=ON: how long the output rings after the input

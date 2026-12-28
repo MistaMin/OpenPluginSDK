@@ -265,6 +265,17 @@ pub trait Plugin: Send + 'static {
         None
     }
 
+    /// One queued long MIDI output message (a whole SysEx, `F0` to `F7`
+    /// included), in block-sample order. `None` ends the drain. The bytes are
+    /// copied before the next call into the plugin. A message that is not a
+    /// whole SysEx, or is longer than [`crate::midi::LONG_MAX`], is dropped
+    /// whole. At one offset a host gets the three-byte messages of
+    /// [`Self::pull_midi`] first. Audio thread: return bytes the plugin
+    /// already holds ([`crate::midi::LongQueue`] is one way).
+    fn pull_midi_long(&mut self) -> Option<(u32, &[u8])> {
+        None
+    }
+
     /// Host bypass, separate from a power parameter inside the processor.
     fn set_host_bypass(&mut self, _bypassed: bool) {}
 
@@ -297,6 +308,13 @@ pub trait Plugin: Send + 'static {
 
     /// Raw MIDI 1.0 message (CC, pitch bend, etc.).
     fn midi(&mut self, _offset: usize, _msg: [u8; 3]) {}
+
+    /// A whole SysEx at block sample offset: `F0`, data bytes below `0x80`,
+    /// `F7`, at most [`crate::midi::LONG_MAX`] bytes in all. Every SysEx
+    /// comes here, also one of two or three bytes, and never to
+    /// [`Self::midi`]. A longer or malformed one is dropped whole by the
+    /// format entry. `msg` is only valid during the call.
+    fn midi_long(&mut self, _offset: usize, _msg: &[u8]) {}
 
     /// Panic / All Notes Off.
     fn all_notes_off(&mut self) {}

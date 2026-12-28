@@ -16,6 +16,7 @@ use std::sync::atomic::Ordering;
 use openplugin_core::{mpe, Expression, IoConfig, NoteRef, Transport, MAX_AUDIO_CHANNELS};
 
 use crate::{Audio, HostSession};
+use openplugin_core::midi::LONG_QUEUE_MESSAGES;
 
 /// Most events one block may carry. A longer list is refused whole.
 pub const MAX_EVENTS: usize = 1024;
@@ -42,6 +43,12 @@ pub const EVENT_NOTE_OFF_ID: u32 = 7;
 /// ([`Expression::range`]). Delivered to `Plugin::note_expression` when the
 /// plugin lists the expression, clamped; NaN is skipped.
 pub const EVENT_NOTE_EXPRESSION: u32 = 8;
+// ---- ABI 15: long MIDI ----
+/// A whole SysEx: `index` is what [`HostSession::push_midi_long`] returned
+/// for it since the last block that ran. Delivered to `Plugin::midi_long`.
+pub const EVENT_MIDI_LONG: u32 = 9;
+/// `op_shell_midi_long_in` refused the message.
+pub const MIDI_LONG_REFUSED: u32 = u32::MAX;
 /// `channel` or `note` of an [`EVENT_NOTE_EXPRESSION`]: any.
 pub const NOTE_ANY: u8 = 0xFF;
 
@@ -208,6 +215,8 @@ fn valid_event(event: &OpEvent, frames: usize) -> bool {
         }
         EVENT_MIDI => event.midi[0] & 0x80 != 0 && event.midi[1] < 0x80 && event.midi[2] < 0x80,
         EVENT_PARAM_PLAIN | EVENT_PARAM_NORMALIZED => event.value.is_finite(),
+        // A handle that names no message is skipped at delivery.
+        EVENT_MIDI_LONG => true,
         _ => false,
     }
 }
@@ -302,6 +311,11 @@ impl HostSession {
                     0x80 => audio.inner.note_off(0, event.midi[1]),
                     _ => audio.inner.midi(0, [event.midi[0], event.midi[1], event.midi[2]]),
                 },
+                EVENT_MIDI_LONG => {
+                    if let Some((_, msg)) = unsafe { &*self.long_in.get() }.get(event.index as usize) {
+                        audio.inner.midi_long(0, msg);
+                    }
+                }
                 EVENT_PARAM_PLAIN => {
                     self.store_host(event.index as usize, event.value);
                 }
@@ -351,6 +365,15 @@ impl HostSession {
                 let offset = (start as u32).saturating_add(time.min(n.saturating_sub(1) as u32));
                 audio.midi_out.push(OpMidiEvent { offset, data: [data[0], data[1], data[2], 0] });
             } else {
+                self.midi_dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let mut budget = LONG_QUEUE_MESSAGES * 2;
+        while budget > 0 {
+            budget -= 1;
+            let Some((time, msg)) = audio.inner.pull_midi_long() else { break };
+            let offset = (start as u32).saturating_add(time.min(n.saturating_sub(1) as u32));
+            if !audio.long_out.push(offset, msg) {
                 self.midi_dropped.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -439,6 +462,7 @@ impl HostSession {
         self.apply_offline(audio);
         audio.midi_out.clear();
         audio.midi_read = 0;
+        audio.long_out.clear();
 
         // What skipped blocks left (offset 0), then this block's valid events,
         // stably sorted by offset, in the list made at creation.
@@ -472,8 +496,34 @@ impl HostSession {
             next = group_end;
         }
         unsafe { self.run_span(audio, args, cursor, frames, side) };
+        // Every handle of this block and of the skipped ones before it is used up.
+        unsafe { &mut *self.long_in.get() }.clear();
         self.publish(audio);
         true
+    }
+
+    /// Copy one long MIDI message in for the next block: the handle an
+    /// [`EVENT_MIDI_LONG`] event of that block carries in `index`. `None`,
+    /// with nothing kept, for a message that is not a whole SysEx of at most
+    /// `midi::LONG_MAX` bytes, or when the block's storage is full. No
+    /// allocation.
+    ///
+    /// # Safety
+    /// The caller is the audio thread, between blocks.
+    #[doc(hidden)] // `op_shell_midi_long_in` is the contract
+    pub unsafe fn push_midi_long(&self, msg: &[u8]) -> Option<u32> {
+        let queue = unsafe { &mut *self.long_in.get() };
+        queue.push(0, msg).then(|| queue.len() as u32 - 1)
+    }
+
+    /// Long MIDI message `index` of the last block: its offset, bytes and
+    /// length. The bytes stay until the next block. `None` past the last one
+    /// and while a state call holds the gate.
+    #[doc(hidden)] // `op_shell_midi_long_out` is the contract
+    pub fn midi_long_out(&self, index: u32) -> Option<(u32, *const u8, u32)> {
+        let _gate = self.enter_audio()?;
+        let audio = unsafe { &*self.audio.get() };
+        audio.long_out.get(index as usize).map(|(offset, msg)| (offset, msg.as_ptr(), msg.len() as u32))
     }
 
     /// Copy up to `capacity` pending MIDI output events to `out`; later calls

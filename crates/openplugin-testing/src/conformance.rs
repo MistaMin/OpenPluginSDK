@@ -809,6 +809,7 @@ impl<'s, P: Plugin> Session<'s, P> {
         }
         if self.note_ports.output {
             self.drain_midi(frames);
+            self.drain_midi_long();
         }
         self.frames_done += frames as u64;
         self.blocks += 1;
@@ -830,6 +831,16 @@ impl<'s, P: Plugin> Session<'s, P> {
             }
         }
         self.fail(Check::NoPanic, "pull_midi never returned None in 4096 calls".to_string());
+    }
+
+    /// A host always empties the long output too; the call is measured like the others.
+    fn drain_midi_long(&mut self) {
+        for _ in 0..4096 {
+            if !matches!(self.guarded("pull_midi_long", |p| p.pull_midi_long().is_some()), Some(true)) {
+                return;
+            }
+        }
+        self.fail(Check::NoPanic, "pull_midi_long never returned None in 4096 calls".to_string());
     }
 
     fn check_latency(&mut self, had_params: bool, frames: usize) {
