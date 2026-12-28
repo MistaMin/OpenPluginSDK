@@ -113,7 +113,7 @@ A surround mix on headphones. The measurements are the owner's choice: SADIE II 
 
 1. **Speaker layouts to two ears.** Every speaker layout from mono to 9.1.6 is filtered with the measured response of each speaker's direction. The head can be changed while audio runs. The crate carries only the directions the layouts need, and a plugin that does not depend on it carries none of the data. Owns `crates/openplugin-binaural`, `examples/binaural`, `NOTICE`. Proof: an impulse on each speaker gives that direction's measured response at both ears for both heads; a left speaker is louder and earlier at the left ear; a head change does not click; the audio path does not allocate; the conformance kit passes on the example.
 
-2. **Ambisonic layouts.** After task 1, and only if the owner asks. Decode to virtual speakers and use the same responses.
+2. **Ambisonic layouts.** Orders 1 to 7 from the same responses: decoded at virtual speakers once, off the audio thread, so the audio path runs one filter pair per ambisonic channel. Proof: a source encoded at the left is louder and earlier at the left ear; a source encoded at the front is as loud as on FC; the ear signals below 700 Hz match the measured response of the direction.
 
 ## Later, only if the owner asks
 

@@ -61,6 +61,8 @@ Each guide lists what its SDK has that this one lacks. The ones that matter for 
 - **Factory presets in the host.** `preset_count`, `preset_name` and `preset_values` reach the host's preset menu or list in CLAP (`clap.preset-load/2` and preset discovery at `PLUGIN` location), VST3 (root-unit `IUnitInfo` program list plus appended program-change parameter), Audio Unit (`kAudioUnitProperty_FactoryPresets` / `PresentPreset`) and LV2 (`pset:Preset` in `manifest.ttl`), and a Rust host through `openplugin-host`. Only AAX still has no counterpart: AAX SDK 2.8.1 has no call to publish a factory preset list (see [FORMATS.md](FORMATS.md#factory-presets)).
 - **More than one sidechain, an aux input, or a further output wider than stereo in AAX.** AAX has none of these, so the shell refuses such a list. It carries mono and stereo further outputs and one sidechain, as mono.
 
+A port that renders surround or ambisonics to headphones can use the separate [`openplugin-binaural`](modules/binaural.md) crate (speaker layouts mono to 9.1.6 and ambisonic orders 1–7 in ACN/SN3D to stereo). Its bundled SADIE II data is Apache-2.0 only and no other SDK crate depends on it, so a port that does not use it carries none of the data.
+
 ## The scanner
 
 ```bash

@@ -15,8 +15,8 @@ const fn to_stereo(layout: SpeakerLayout) -> IoConfig {
     IoConfig { input: layout, output: SpeakerLayout::Stereo, sidechain: None }
 }
 
-/// Every speaker layout from mono to 9.1.6, rendered to stereo headphones.
-pub static LAYOUTS: [IoConfig; 13] = [
+/// Every speaker layout from mono to 9.1.6 and ambisonic inputs of orders 1 to 7 (ACN, SN3D), rendered to stereo headphones.
+pub static LAYOUTS: [IoConfig; 20] = [
     to_stereo(SpeakerLayout::Stereo),
     to_stereo(SpeakerLayout::Mono),
     to_stereo(SpeakerLayout::Lcr),
@@ -30,6 +30,13 @@ pub static LAYOUTS: [IoConfig; 13] = [
     to_stereo(SpeakerLayout::Surround514),
     to_stereo(SpeakerLayout::Surround712),
     to_stereo(SpeakerLayout::Surround916),
+    to_stereo(SpeakerLayout::Ambisonic(1)),
+    to_stereo(SpeakerLayout::Ambisonic(2)),
+    to_stereo(SpeakerLayout::Ambisonic(3)),
+    to_stereo(SpeakerLayout::Ambisonic(4)),
+    to_stereo(SpeakerLayout::Ambisonic(5)),
+    to_stereo(SpeakerLayout::Ambisonic(6)),
+    to_stereo(SpeakerLayout::Ambisonic(7)),
 ];
 
 pub struct BinauralPlugin {
@@ -195,5 +202,24 @@ mod tests {
         plugin.process(&mut ChannelsMut::new(&mut buffer), 64);
         assert!(buffer[0].iter().all(|&s| s == 0.0));
         assert!(buffer[1].iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn offered_ambisonic_layouts_render_to_stereo() {
+        for order in 1..=7u8 {
+            let layout = to_stereo(SpeakerLayout::Ambisonic(order));
+            assert!(LAYOUTS.contains(&layout));
+            let mut plugin = BinauralPlugin::default();
+            assert!(plugin.set_layout(layout));
+            plugin.prepare_layout(48_000.0, 64, layout);
+            let channels = (usize::from(order) + 1).pow(2);
+            let mut buffer: Vec<Vec<f32>> = (0..channels).map(|c| (0..64).map(|i| ((i * 3 + c * 11) as f32 * 0.07).sin() * 0.25).collect()).collect();
+            plugin.process(&mut ChannelsMut::new(&mut buffer), 64);
+            assert!(buffer[0].iter().any(|&s| s != 0.0), "order {order} left silent");
+            assert!(buffer[1].iter().any(|&s| s != 0.0), "order {order} right silent");
+            assert!(buffer[0].iter().all(|s| s.is_finite()) && buffer[1].iter().all(|s| s.is_finite()));
+            assert!(buffer.iter().skip(2).all(|ch| ch.iter().all(|&s| s == 0.0)));
+        }
+        assert_eq!(LAYOUTS.len(), 20);
     }
 }
