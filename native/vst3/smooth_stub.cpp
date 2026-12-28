@@ -3,7 +3,9 @@
 // never shipped. Its level moves towards the value the host set through a one-pole smoother, as a
 // plugin that smooths its parameters does: a reset starts the smoother on the value it holds, and
 // process moves it a fraction per sample. So a stream whose reset comes before the host's value
-// reaches the plugin starts on the old value and glides to the new one.
+// reaches the plugin starts on the old value and glides to the new one. Two factory presets set
+// the level too (Quiet, Loud); the proof counts how often the engine is given Loud's level.
+#define OP_STUB_OWN_PRESETS 1
 #include "op_shell.h"
 #include <cstring>
 #include <new>
@@ -11,9 +13,15 @@
 namespace {
 // The fraction of the distance to the target covered per sample (about 10 ms at 48 kHz).
 constexpr float kSmoothing = 0.002f;
+constexpr uint32_t kPresetCount = 2;
+constexpr const char* kPresetNames[kPresetCount] = {"Quiet", "Loud"};
+constexpr float kPresetLevels[kPresetCount] = {0.25f, 0.8f};
+// The times the engine was given Loud's level, over every instance (the proof takes differences).
+uint32_t gLoudSets = 0;
 struct Stub {
     float target = 0.5f;   // the value the host set
     float current = 0.5f;  // the value the audio uses
+    int32_t preset = -1;   // the preset last applied with op_shell_apply_preset
 };
 void put(char* dst, size_t size, const char* src) {
     std::memset(dst, 0, size);
@@ -63,6 +71,7 @@ void op_shell_reset(void* instance) {
 uint32_t op_shell_latency(void*) { return 0; }
 uint32_t op_shell_set_plain(void* instance, uint32_t index, float plain) {
     if (!instance || index != 0) return 0;
+    if (plain == kPresetLevels[1]) ++gLoudSets;
     static_cast<Stub*>(instance)->target = plain;
     return 1;
 }
@@ -95,6 +104,27 @@ uint32_t op_shell_load_state(void* instance, const uint8_t* data, uint32_t lengt
     static_cast<Stub*>(instance)->target = level;
     return 1;
 }
+uint32_t op_shell_preset_count(void) { return kPresetCount; }
+size_t op_shell_preset_name(uint32_t index, char* buf, size_t cap) {
+    const char* name = index < kPresetCount ? kPresetNames[index] : "";
+    const size_t length = std::strlen(name);
+    if (buf && cap > 0) {
+        const size_t count = length < cap - 1 ? length : cap - 1;
+        std::memcpy(buf, name, count);
+        buf[count] = '\0';
+    }
+    return length;
+}
+uint32_t op_shell_apply_preset(void* instance, uint32_t index) {
+    if (!instance || index >= kPresetCount) return 0;
+    auto& s = *static_cast<Stub*>(instance);
+    s.target = kPresetLevels[index];
+    s.preset = static_cast<int32_t>(index);
+    return 1;
+}
+int32_t op_shell_preset_index(const void* instance) { return instance ? static_cast<const Stub*>(instance)->preset : -1; }
+// For the proof: how many times the engine was given Loud's level so far.
+uint32_t smooth_stub_loud_sets(void) { return gLoudSets; }
 #if OP_HAS_TAIL
 double op_shell_tail_seconds(void*) { return 0.0; }
 #endif

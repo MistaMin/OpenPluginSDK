@@ -5,7 +5,8 @@
 // values from the start, however the values reach the plug-in:
 //   - written while the plug-in is inactive, on the instance the host keeps, render after render;
 //   - written after processing started, before the first block;
-//   - sent as a parameter point at the first sample of the first block (bypass too).
+//   - sent as a parameter point at the first sample of the first block (bypass too), or as a
+//     program point there (a factory preset), which gives the level once and the output once.
 // A point in the middle of the block still takes effect at its own sample.
 //
 //   ctest --test-dir build-shell -R vst3_render_start_proof --output-on-failure
@@ -58,6 +59,10 @@ public:
             ParameterInfo info{};
             CHECK(controller_->getParameterInfo(i, info) == kResultOk);
             if (info.flags & ParameterInfo::kIsBypass) bypass_ = info.id;
+            if (info.flags & ParameterInfo::kIsProgramChange) {
+                program_ = info.id;
+                hasProgram_ = true;
+            }
         }
         CHECK(bypass_ != 0);
         SpeakerArrangement stereo = SpeakerArr::kStereo;
@@ -89,10 +94,13 @@ public:
     void stop() { CHECK(processor_->setProcessing(false) == kResultOk); }
     void deactivate() { CHECK(component_->setActive(false) == kResultOk); }
     ParamID bypass() const { return bypass_; }
+    bool hasProgram() const { return hasProgram_; }
+    ParamID program() const { return program_; }
 
     // One block of kFrames with a constant input of 1, so the output is the smoothed level.
-    // `points` are parameter changes inside the block; none sends no parameter queue.
-    std::vector<float> block(const std::vector<Point>& points) {
+    // `points` are parameter changes inside the block; none sends no parameter queue. `out`, when
+    // given, is the output parameter queues the plug-in fills.
+    std::vector<float> block(const std::vector<Point>& points, ParameterChanges* out = nullptr) {
         std::vector<float> inL(kFrames, 1.0f), inR(kFrames, 1.0f), outL(kFrames, 0.0f), outR(kFrames, 0.0f);
         float* inPtrs[] = {inL.data(), inR.data()};
         float* outPtrs[] = {outL.data(), outR.data()};
@@ -117,6 +125,7 @@ public:
         data.inputs = &input;
         data.outputs = &output;
         data.inputParameterChanges = points.empty() ? nullptr : &changes;
+        data.outputParameterChanges = out;
         CHECK(processor_->process(data) == kResultOk);
         return outL;
     }
@@ -129,6 +138,8 @@ private:
     IConnectionPoint* fromComponent_ = nullptr;
     IConnectionPoint* fromController_ = nullptr;
     ParamID bypass_ = 0;
+    ParamID program_ = 0;
+    bool hasProgram_ = false;
 };
 
 // The first block of a render made the usual way: the value written while inactive, then the render.
@@ -201,6 +212,9 @@ int main(int argc, char** argv) {
     }
     CHECK(found);
 
+    // The stand-in's count of Loud's level being given (smooth_stub.cpp), found by name in the bundle.
+    auto loudSets = reinterpret_cast<uint32_t (*)()>(CFBundleGetFunctionPointerForName(bundle, CFSTR("smooth_stub_loud_sets")));
+    CHECK(loudSets);
     constexpr double kLow = 0.25;
     constexpr double kHigh = 0.8;
     // 1. Written while inactive on the instance the host keeps: every render starts on the value.
@@ -278,6 +292,26 @@ int main(int argc, char** argv) {
         plug.stop();
         plug.deactivate();
         expect_same("bypass point at the first sample of the first block", got, want);
+    }
+    // 6. A program point at the first sample of the first block (Loud, the level kHigh): the level is
+    // given once in that block, and the output parameter queues get each value once.
+    {
+        const std::vector<float> want = reference_level(factory, effectId, kHigh);
+        Plug plug(factory, effectId);
+        CHECK(plug.hasProgram());
+        plug.activate();
+        plug.start();
+        const uint32_t before = loudSets();
+        ParameterChanges out;
+        const std::vector<float> got = plug.block({{plug.program(), 0, 1.0}}, &out);
+        const uint32_t given = loudSets() - before;
+        plug.stop();
+        plug.deactivate();
+        expect_same("program point at the first sample of the first block (Loud)", got, want);
+        bool once = out.getParameterCount() > 0;
+        for (int32 i = 0; i < out.getParameterCount(); ++i) once = once && out.getParameterData(i)->getPointCount() == 1;
+        std::printf("program point at the first sample: Loud's level given %u time(s) in that block, output values %s\n", given, once ? "once" : "more than once");
+        if (given != 1 || !once) ++failures;
     }
     // 5. A point in the middle of the first block: the samples before it keep the old value, and
     // the level moves to the new one from its own sample (the guard the fix must not change).

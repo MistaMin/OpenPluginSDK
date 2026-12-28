@@ -1361,14 +1361,18 @@ public:
         pushed_ = generation;
         // The first block of a stream that setProcessing(true) started: reset here, on the
         // audio thread, before any of it runs (see setProcessing).
+        uint32_t startedProgs = 0;  // the programs at the first sample, given before the reset
         if (stream_.exchange(kStreamRunning, std::memory_order_acq_rel) == kStreamResetWanted) {
             // The points at the first sample are where the stream starts: the engine and the bypass
             // take them before the reset (a plug-in that smooths a value starts on it, not on the old one).
+            // In the order the chunk loop gives them at sample 0: the program, then the parameters and bypass.
             uint32_t t0 = 0, p0 = 0, b0 = 0;
             while (t0 < nTagged_ && tagged_[t0].ev.offset == 0) ++t0;
             while (p0 < nProg_ && progPoints_[p0].offset == 0) ++p0;
             while (b0 < nBypass_ && bypassPoints_[b0].offset == 0) ++b0;
-            applyHeld(0, 0, engine, t0, p0, b0);
+            applyHeld(0, 0, engine, 0, p0, 0);
+            applyHeld(0, 0, engine, t0, 0, b0);
+            startedProgs = p0;
             op_shell_reset(engine);
             clearBypassLine();
             // A fresh start has nothing to fade from.
@@ -1456,7 +1460,7 @@ public:
         int32 start = 0;
         uint32_t next = 0;
         uint32_t nextBypass = 0;
-        uint32_t nextProg = 0;
+        uint32_t nextProg = startedProgs;  // the programs before the reset are not given again
         while (start < data.numSamples) {
             while (nextBypass < nBypass_ && bypassPoints_[nextBypass].offset <= start) bypass_.store(bypassPoints_[nextBypass++].on);
             // Program points at or before this chunk's first sample go to the
