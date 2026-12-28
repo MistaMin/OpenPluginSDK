@@ -445,12 +445,12 @@ impl HostSession {
         }
     }
 
-    /// Process `[start, end)` of the block from the caller's buffers.
+    /// Process `span` of the block from the caller's buffers.
     ///
     /// # Safety
     /// Pointers in `args` are valid for `frames` floats per channel.
-    unsafe fn run_span(&self, audio: &mut Audio, args: &OpProcess, aux: Option<&OpAux>, start: usize, end: usize, side: bool, wide: bool) {
-        let n = end - start;
+    unsafe fn run_span(&self, audio: &mut Audio, args: &OpProcess, aux: Option<&OpAux>, span: std::ops::Range<usize>, side: bool, wide: bool) {
+        let (start, n) = (span.start, span.len());
         if n == 0 {
             return;
         }
@@ -756,13 +756,13 @@ impl HostSession {
                 group_end += 1;
             }
             if at > cursor {
-                unsafe { self.run_span(audio, args, aux, cursor, at, side, wide) };
+                unsafe { self.run_span(audio, args, aux, cursor..at, side, wide) };
                 cursor = at;
             }
             self.apply_events(audio, next, group_end);
             next = group_end;
         }
-        unsafe { self.run_span(audio, args, aux, cursor, frames, side, wide) };
+        unsafe { self.run_span(audio, args, aux, cursor..frames, side, wide) };
         // Every handle of this block and of the skipped ones before it is used up.
         unsafe { &mut *self.long_in.get() }.clear();
         self.publish(audio);
