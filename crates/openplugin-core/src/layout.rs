@@ -522,6 +522,189 @@ impl IoConfig {
     }
 }
 
+/// Sidechain or aux.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BusRole {
+    /// A detector input: hosts show it as a sidechain or key input.
+    Sidechain,
+    /// Any other further input, and every further output.
+    Aux,
+}
+
+/// One further bus: name, channels, role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct BusInfo {
+    /// Name the host shows, such as `"Kick"`.
+    pub name: &'static str,
+    /// Channels of the bus, in the SDK's order.
+    pub layout: SpeakerLayout,
+    /// Sidechain or aux. Output buses are always aux.
+    pub role: BusRole,
+}
+
+impl BusInfo {
+    /// A sidechain input.
+    pub const fn sidechain(name: &'static str, layout: SpeakerLayout) -> Self {
+        Self { name, layout, role: BusRole::Sidechain }
+    }
+
+    /// An aux input or an aux output.
+    pub const fn aux(name: &'static str, layout: SpeakerLayout) -> Self {
+        Self { name, layout, role: BusRole::Aux }
+    }
+
+    /// Channels of the bus; 0 for an absent or invalid layout.
+    pub const fn channels(&self) -> usize {
+        match self.layout.channels() {
+            Some(n) => n as usize,
+            None => 0,
+        }
+    }
+}
+
+/// A plugin's buses besides the main pair.
+///
+/// For [`crate::Plugin::bus_list`]. The list is fixed for the life of the plugin
+/// and is the same for every [`IoConfig`]; with a list, the further inputs
+/// are the list's and [`IoConfig::sidechain`] is not read.
+///
+/// All further inputs together, and all further outputs together, may have at
+/// most [`MAX_AUDIO_CHANNELS`] channels: [`BusList::new`] refuses a longer
+/// list, at compile time for a `static`.
+///
+/// ```
+/// use openplugin_core::{BusInfo, BusList, SpeakerLayout};
+/// static BUSES: BusList = BusList::new(
+///     &[BusInfo::sidechain("Key", SpeakerLayout::Stereo)],
+///     &[BusInfo::aux("Kick", SpeakerLayout::Mono), BusInfo::aux("Snare", SpeakerLayout::Mono)],
+/// );
+/// assert_eq!(BUSES.outputs().len(), 2);
+/// assert_eq!(BUSES.input_channels(), 2);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BusList {
+    inputs: &'static [BusInfo],
+    outputs: &'static [BusInfo],
+}
+
+impl BusList {
+    /// Further inputs (sidechains, aux inputs) and further outputs, each in
+    /// the order the host shows them after the main bus.
+    ///
+    /// # Panics
+    /// When one side has more than [`MAX_AUDIO_CHANNELS`] channels in total.
+    /// In a `static` or `const` that is a compile error, so no format ever
+    /// sees such a list.
+    ///
+    /// ```compile_fail
+    /// use openplugin_core::{BusInfo, BusList, SpeakerLayout};
+    /// // One mono and 32 stereo outputs: 65 channels.
+    /// static OUTS: [BusInfo; 33] = {
+    ///     let mut outs = [BusInfo::aux("s", SpeakerLayout::Stereo); 33];
+    ///     outs[0] = BusInfo::aux("m", SpeakerLayout::Mono);
+    ///     outs
+    /// };
+    /// static BUSES: BusList = BusList::new(&[], &OUTS);
+    /// ```
+    pub const fn new(inputs: &'static [BusInfo], outputs: &'static [BusInfo]) -> Self {
+        assert!(total(inputs) <= MAX_AUDIO_CHANNELS, "BusList: the further inputs have more than 64 channels");
+        assert!(total(outputs) <= MAX_AUDIO_CHANNELS, "BusList: the further outputs have more than 64 channels");
+        Self { inputs, outputs }
+    }
+
+    /// The further inputs.
+    pub const fn inputs(&self) -> &'static [BusInfo] {
+        self.inputs
+    }
+
+    /// The further outputs.
+    pub const fn outputs(&self) -> &'static [BusInfo] {
+        self.outputs
+    }
+
+    /// Channels of all further inputs together.
+    pub fn input_channels(&self) -> usize {
+        total(self.inputs)
+    }
+
+    /// Channels of all further outputs together.
+    pub fn output_channels(&self) -> usize {
+        total(self.outputs)
+    }
+
+    /// Scratch for [`AuxIo::run`]: one buffer of `max_block` samples per
+    /// channel, inputs then outputs.
+    /// Allocates: not for the audio thread.
+    pub fn scratch(&self, max_block: usize) -> (Vec<Vec<f32>>, Vec<Vec<f32>>) {
+        let make = |channels: usize| vec![vec![0.0; max_block]; channels];
+        (make(self.input_channels()), make(self.output_channels()))
+    }
+}
+
+/// One block's audio of the further buses.
+///
+/// For [`crate::Plugin::process_aux`]. Every bus of the [`BusList`] is there: an
+/// input the host did not connect is silent, an output it did not connect is
+/// thrown away. Outputs arrive silent.
+pub struct AuxIo<'a, 'b> {
+    list: &'static BusList,
+    inputs: &'a [&'b [f32]],
+    outputs: &'a mut [&'b mut [f32]],
+}
+
+impl<'a, 'b> AuxIo<'a, 'b> {
+    /// `inputs` and `outputs` hold the channels of all buses of `list` one
+    /// after the other, in list order. Does not allocate.
+    pub fn new(list: &'static BusList, inputs: &'a [&'b [f32]], outputs: &'a mut [&'b mut [f32]]) -> Self {
+        Self { list, inputs, outputs }
+    }
+
+    /// One block for a plugin with a list, from scratch buffers that hold the
+    /// channels of all further buses one after the other: clears the first
+    /// `frames` samples of `outputs`, then calls
+    /// [`crate::Plugin::process_aux`]. The slices the plugin gets may be
+    /// longer than `frames`. Does not allocate.
+    pub fn run(plugin: &mut dyn crate::Plugin, list: &'static BusList, io: &mut [&mut [f32]], inputs: &[Vec<f32>], outputs: &mut [Vec<f32>], frames: usize) {
+        for channel in outputs.iter_mut() {
+            let n = frames.min(channel.len());
+            channel[..n].fill(0.0);
+        }
+        let inputs = crate::Channels::new(inputs);
+        let mut outputs = crate::ChannelsMut::new(outputs);
+        plugin.process_aux(io, &mut AuxIo::new(list, &inputs, &mut outputs), frames);
+    }
+
+    /// The channels of further input `bus`; empty when there is no such bus.
+    pub fn input(&self, bus: usize) -> &[&'b [f32]] {
+        let (start, len) = span(self.list.inputs, bus);
+        self.inputs.get(start..start + len).unwrap_or(&[])
+    }
+
+    /// The channels of further output `bus`; empty when there is no such bus.
+    pub fn output(&mut self, bus: usize) -> &mut [&'b mut [f32]] {
+        let (start, len) = span(self.list.outputs, bus);
+        self.outputs.get_mut(start..start + len).unwrap_or(&mut [])
+    }
+}
+
+/// Channels of all `buses` together.
+const fn total(buses: &[BusInfo]) -> usize {
+    let (mut sum, mut i) = (0, 0);
+    while i < buses.len() {
+        sum += buses[i].channels();
+        i += 1;
+    }
+    sum
+}
+
+/// First channel and width of bus `bus` in the flat channel list.
+fn span(buses: &[BusInfo], bus: usize) -> (usize, usize) {
+    let start = buses.iter().take(bus).map(BusInfo::channels).sum();
+    (start, buses.get(bus).map_or(0, BusInfo::channels))
+}
+
 /// Decay after the input stops. This is not the delay-compensation latency.
 ///
 /// ```

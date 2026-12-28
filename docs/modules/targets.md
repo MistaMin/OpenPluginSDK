@@ -73,6 +73,6 @@ Then copy the built `cdylib` into `dir.join(openplugin_targets::lv2::binary_file
 LV2 `lv2_descriptor` for one stereo insert, its editor, and the two description files a host reads
 
 - `PortMap` (struct) — Where each port is
-- Functions: `plugin_uri`, `binary_file`, `manifest_ttl`, `plugin_ttl`, `plugin_ttl_sized`, `write_bundle`, `write_bundle_for_editor`
+- Functions: `aux_outputs`, `plugin_uri`, `binary_file`, `manifest_ttl`, `plugin_ttl`, `plugin_ttl_sized`, `write_bundle`, `write_bundle_for_editor`
 - Constants: `AUDIO_PORTS`
 <!-- END:GENERATED -->

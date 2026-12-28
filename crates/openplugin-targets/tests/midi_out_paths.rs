@@ -1,12 +1,13 @@
 //! A plugin's MIDI output, three-byte and long, leaves every kind of block at the sample it was
-//! sent: 32-bit and 64-bit, through the CLAP entry and through the shell ABI.
+//! sent: 32-bit, 64-bit, and with a bus list, through the CLAP entry and through the shell ABI.
+//! A plugin with a bus list is offered as 32-bit: its further buses have no 64-bit call.
 
 use std::ffi::c_void;
 
 use openplugin_core::midi::LongQueue;
-use openplugin_core::{Category, NotePorts, Plugin, PluginInfo};
+use openplugin_core::{BusInfo, BusList, Category, NotePorts, Plugin, PluginInfo, SpeakerLayout};
 use openplugin_targets::clap_abi::*;
-use openplugin_host::shell::{self, OpEvent, OpMidiEvent, OpProcess, OpProcess64};
+use openplugin_host::shell::{self, OpAux, OpEvent, OpMidiEvent, OpProcess, OpProcess64};
 use openplugin_targets::ClapAdapter;
 
 const FRAMES: usize = 64;
@@ -14,16 +15,17 @@ const CC: [u8; 3] = [0xB0, 1, 2];
 const SYSEX: [u8; 5] = [0xF0, 0x7E, 0x01, 0x02, 0xF7];
 
 static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.midi-out-paths", "Echo", "Test", "1.0.0", Category::Utility, &[]);
+static LIST: BusList = BusList::new(&[], &[BusInfo::aux("aux", SpeakerLayout::Mono)]);
 
 /// Sends every message back at the offset of the call it came in.
 #[derive(Default)]
-struct Echo<const WIDE: bool> {
+struct Echo<const WIDE: bool, const LISTED: bool> {
     short: Option<(u32, [u8; 3])>,
     long: LongQueue,
     read: usize,
 }
 
-impl<const WIDE: bool> Plugin for Echo<WIDE> {
+impl<const WIDE: bool, const LISTED: bool> Plugin for Echo<WIDE, LISTED> {
     fn info(&self) -> &'static PluginInfo {
         &INFO
     }
@@ -40,6 +42,9 @@ impl<const WIDE: bool> Plugin for Echo<WIDE> {
     }
     fn supports_f64(&self) -> bool {
         WIDE
+    }
+    fn bus_list(&self) -> Option<&'static BusList> {
+        LISTED.then_some(&LIST)
     }
     fn midi(&mut self, offset: usize, msg: [u8; 3]) {
         self.short = Some((offset as u32, msg));
@@ -90,8 +95,8 @@ unsafe extern "C" fn try_push(list: *const clap_output_events, event: *const cla
 }
 
 /// One CLAP block on `f32` or `f64` buffers: the status and what came out.
-fn clap_block<const WIDE: bool>(wide: bool) -> (i32, Vec<(u32, u8)>) {
-    let mut adapter = ClapAdapter::new(Echo::<WIDE>::default());
+fn clap_block<const WIDE: bool, const LISTED: bool>(wide: bool) -> (i32, Vec<(u32, u8)>) {
+    let mut adapter = ClapAdapter::new(Echo::<WIDE, LISTED>::default());
     let plugin = adapter.as_plugin();
     assert!(adapter.activate(48_000.0, 1, FRAMES as u32));
     let header = |time, type_, size: usize| clap_event_header { size: size as u32, time, space_id: 0, type_, flags: 0 };
@@ -132,21 +137,22 @@ fn clap_block<const WIDE: bool>(wide: bool) -> (i32, Vec<(u32, u8)>) {
     (status, sent)
 }
 
-/// The same block through the shell ABI: `f32` or `f64`.
+/// The same block through the shell ABI: `f32`, `f64`, or `f32` with the further output.
 #[derive(Clone, Copy, PartialEq)]
 enum Call {
     Narrow,
     Wide,
+    Aux,
 }
 
-fn shell_block<const WIDE: bool>(call: Call) -> Vec<(u32, u8)> {
-    let instance = shell::create::<Echo<WIDE>>(48_000.0, FRAMES as u32, 2);
+fn shell_block<const WIDE: bool, const LISTED: bool>(call: Call) -> Vec<(u32, u8)> {
+    let instance = shell::create::<Echo<WIDE, LISTED>>(48_000.0, FRAMES as u32, 2);
     let handle = unsafe { shell::midi_long_in(instance, SYSEX.as_ptr(), SYSEX.len() as u32) };
     let events = [
         OpEvent { offset: 10, kind: shell::EVENT_MIDI, midi: [CC[0], CC[1], CC[2], 0], ..OpEvent::default() },
         OpEvent { offset: 40, kind: shell::EVENT_MIDI_LONG, index: handle, ..OpEvent::default() },
     ];
-    let (mut narrow, mut doubles) = ([[0.0_f32; FRAMES]; 2], [[0.0_f64; FRAMES]; 2]);
+    let (mut narrow, mut doubles) = ([[0.0_f32; FRAMES]; 3], [[0.0_f64; FRAMES]; 2]);
     let ptr32 = narrow.each_mut().map(|channel| channel.as_mut_ptr());
     let ptr64 = doubles.each_mut().map(|channel| channel.as_mut_ptr());
     let args = OpProcess {
@@ -180,6 +186,11 @@ fn shell_block<const WIDE: bool>(call: Call) -> Vec<(u32, u8)> {
             };
             unsafe { shell::process_events_f64(instance, &wide) }
         }
+        Call::Aux => {
+            let further = [ptr32[2]];
+            let aux = OpAux { struct_size: size_of::<OpAux>() as u32, input_channels: 0, inputs: std::ptr::null(), output_channels: 1, outputs: further.as_ptr() };
+            unsafe { shell::process_aux(instance, &args, &aux) }
+        }
     };
     assert_eq!(ran, 1);
     let mut short = [OpMidiEvent::default(); 8];
@@ -199,14 +210,24 @@ const SENT: [(u32, u8); 2] = [(10, 0xB0), (40, 0xF0)];
 
 #[test]
 fn clap_sends_midi_from_every_kind_of_block() {
-    assert_eq!(clap_block::<false>(false), (PROCESS_CONTINUE, SENT.to_vec()));
-    assert_eq!(clap_block::<true>(false), (PROCESS_CONTINUE, SENT.to_vec()));
-    assert_eq!(clap_block::<true>(true), (PROCESS_CONTINUE, SENT.to_vec()));
+    assert_eq!(clap_block::<false, false>(false), (PROCESS_CONTINUE, SENT.to_vec()));
+    assert_eq!(clap_block::<true, false>(false), (PROCESS_CONTINUE, SENT.to_vec()));
+    assert_eq!(clap_block::<true, false>(true), (PROCESS_CONTINUE, SENT.to_vec()));
+    assert_eq!(clap_block::<false, true>(false), (PROCESS_CONTINUE, SENT.to_vec()));
 }
 
 #[test]
 fn the_shell_sends_midi_from_every_kind_of_block() {
-    assert_eq!(shell_block::<false>(Call::Narrow), SENT);
-    assert_eq!(shell_block::<true>(Call::Wide), SENT);
-    assert_eq!(shell_block::<false>(Call::Wide), SENT);
+    assert_eq!(shell_block::<false, false>(Call::Narrow), SENT);
+    assert_eq!(shell_block::<true, false>(Call::Wide), SENT);
+    assert_eq!(shell_block::<false, false>(Call::Wide), SENT);
+    assert_eq!(shell_block::<true, true>(Call::Aux), SENT);
+    assert_eq!(shell_block::<true, true>(Call::Wide), SENT);
+}
+
+#[test]
+fn a_plugin_with_a_bus_list_is_offered_as_32_bit() {
+    assert_eq!((shell::supports_f64::<Echo<true, false>>(), shell::supports_f64::<Echo<true, true>>()), (1, 0));
+    assert_eq!(clap_block::<true, true>(true), (PROCESS_ERROR, Vec::new()));
+    assert_eq!(clap_block::<true, true>(false), (PROCESS_CONTINUE, SENT.to_vec()));
 }

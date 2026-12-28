@@ -30,6 +30,8 @@ members = [
     "examples/pinned/builds/plain_a",
     "examples/pinned/builds/plain_b",
     "examples/recipes",
+    "examples/aux_outputs",
+    "examples/two_sidechains",
     "tools/docgen",
 ]
 exclude = ["crates/goodlookindri"]

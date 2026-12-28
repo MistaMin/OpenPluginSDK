@@ -18,9 +18,10 @@ use crate::{HostSession, Plugin};
 /// Version of the whole `op_shell_*` ABI. Additions raise it; see docs/SHELL.md.
 pub const ABI: u32 = 15;
 pub use crate::block::{
-    OpEvent, OpMidiEvent, OpProcess, OpProcess64, OpTransport, OpTransportExtras, EVENT_MIDI, EVENT_NOTE_OFF, EVENT_NOTE_ON, EVENT_NOTE_EXPRESSION, EVENT_NOTE_OFF_ID,
-    EVENT_NOTE_ON_ID, NOTE_ANY, EVENT_PARAM_NORMALIZED, EVENT_PARAM_PLAIN, MAX_EVENTS, MAX_MIDI_OUT, TRANSPORT_HAS_BEATS, TRANSPORT_HAS_SECONDS, TRANSPORT_HAS_SIGNATURE,
-    TRANSPORT_HAS_TEMPO, TRANSPORT_PLAYING, TRANSPORT_RECORDING, EXTRA_EDIT_ORIGIN, EXTRA_HOST_TIME, EXTRA_LOOP, EXTRA_TIMECODE, TIMECODE_DROP, TIMECODE_PULL_DOWN,
+    OpAux, OpEvent, OpMidiEvent, OpProcess, OpProcess64, OpTransport, OpTransportExtras, EVENT_MIDI, EVENT_NOTE_OFF, EVENT_NOTE_ON, EVENT_NOTE_EXPRESSION,
+    EVENT_NOTE_OFF_ID, EVENT_NOTE_ON_ID, NOTE_ANY, EVENT_PARAM_NORMALIZED, EVENT_PARAM_PLAIN, MAX_EVENTS, MAX_MIDI_OUT, TRANSPORT_HAS_BEATS, TRANSPORT_HAS_SECONDS,
+    TRANSPORT_HAS_SIGNATURE, TRANSPORT_HAS_TEMPO, TRANSPORT_PLAYING, TRANSPORT_RECORDING, EXTRA_EDIT_ORIGIN, EXTRA_HOST_TIME, EXTRA_LOOP, EXTRA_TIMECODE, TIMECODE_DROP,
+    TIMECODE_PULL_DOWN,
 };
 
 pub use crate::block::{EVENT_MIDI_LONG, MIDI_LONG_REFUSED};
@@ -458,9 +459,90 @@ pub unsafe fn write_layout<P: Plugin + Default>(index: u32, out: *mut OpLayout) 
         sidechain: bus_of(config.sidechain.unwrap_or(SpeakerLayout::Absent)),
         name: [0; 64],
     };
+    // With a bus list the further inputs are the list's (`aux_bus`), so no layout has a sidechain.
+    if P::default().bus_list().is_some() {
+        layout.sidechain = bus_of(SpeakerLayout::Absent);
+    }
     put(&mut layout.name, &config.name());
     unsafe { out.write(layout) };
     1
+}
+
+// ---- ABI 15: several further buses ----
+pub const AUX_ROLE_SIDECHAIN: u32 = 1;
+pub const AUX_ROLE_AUX: u32 = 2;
+
+/// One further bus of `Plugin::bus_list`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct OpAuxBus {
+    pub bus: OpBus,
+    /// [`AUX_ROLE_SIDECHAIN`] or [`AUX_ROLE_AUX`].
+    pub role: u32,
+    /// UTF-8, NUL-terminated, cut to fit.
+    pub name: [u8; 64],
+}
+
+fn aux_buses<P: Plugin + Default>(input: u32) -> &'static [openplugin_core::BusInfo] {
+    let list = std::panic::catch_unwind(|| P::default().bus_list()).ok().flatten();
+    list.map_or(&[][..], |list| if input != 0 { list.inputs() } else { list.outputs() })
+}
+
+/// 1 when the plugin has a bus list (ABI 15), also an empty one: the shell
+/// then offers the list's buses and calls [`process_aux`].
+pub fn has_bus_list<P: Plugin + Default>() -> u32 {
+    u32::from(std::panic::catch_unwind(|| P::default().bus_list().is_some()).unwrap_or(false))
+}
+
+/// Further inputs (`input` non-zero) or further outputs of the plugin's bus
+/// list; 0 without a list. Needs no instance. Allocates.
+pub fn aux_bus_count<P: Plugin + Default>(input: u32) -> u32 {
+    aux_buses::<P>(input).len() as u32
+}
+
+/// Fill `out` with further bus `index`. 0 for a null `out` or an index past the end.
+///
+/// # Safety
+/// `out` is null or writable for one [`OpAuxBus`].
+pub unsafe fn write_aux_bus<P: Plugin + Default>(input: u32, index: u32, out: *mut OpAuxBus) -> u32 {
+    let Some(info) = aux_buses::<P>(input).get(index as usize) else { return 0 };
+    if out.is_null() {
+        return 0;
+    }
+    let role = if info.role == openplugin_core::BusRole::Sidechain && input != 0 {
+        AUX_ROLE_SIDECHAIN
+    } else {
+        AUX_ROLE_AUX
+    };
+    let mut bus = OpAuxBus { bus: bus_of(info.layout), role, name: [0; 64] };
+    put(&mut bus.name, info.name);
+    unsafe { out.write(bus) };
+    1
+}
+
+/// [`process_events`] with the further buses. 0, with nothing touched, when
+/// the counts in `aux` are not the totals of the plugin's list.
+///
+/// # Safety
+/// As [`process_events`]; `aux` is null or a valid [`OpAux`].
+pub unsafe fn process_aux(ptr: *mut ShellInstance, args: *const OpProcess, aux: *const OpAux) -> u32 {
+    if ptr.is_null() || args.is_null() || aux.is_null() {
+        return 0;
+    }
+    let ran = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe { (*ptr).ffi.process_block_aux(&*args, Some(&*aux)) }));
+    if ran.is_err() {
+        unsafe {
+            silence_outputs(&*args);
+            let aux = &*aux;
+            for channel in 0..(aux.output_channels as usize).min(64) {
+                let dst = if aux.outputs.is_null() { std::ptr::null_mut() } else { *aux.outputs.add(channel) };
+                if !dst.is_null() {
+                    std::ptr::write_bytes(dst, 0, (*args).frames as usize);
+                }
+            }
+        }
+    }
+    u32::from(matches!(ran, Ok(true)))
 }
 
 /// Select layout `index` on an instance, before the host starts blocks.
@@ -643,9 +725,11 @@ pub unsafe fn process_events(ptr: *mut ShellInstance, args: *const OpProcess) ->
 }
 
 /// 1 when the plugin processes 64-bit samples itself (`Plugin::supports_f64`), else 0 (ABI 15).
+/// Also 0 with a `Plugin::bus_list`: its further buses have no 64-bit call.
 /// A shell offers its host 64-bit buffers only then.
 pub fn supports_f64<P: Plugin + Default>() -> u32 {
-    u32::from(P::default().supports_f64())
+    let plugin = P::default();
+    u32::from(plugin.supports_f64() && plugin.bus_list().is_none())
 }
 
 /// [`process_events`] on 64-bit samples (ABI 15).

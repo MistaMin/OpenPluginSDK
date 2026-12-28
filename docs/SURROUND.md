@@ -66,6 +66,47 @@ Limits: the link lags by one chunk, so a transient on one pair reaches the other
 
 A fold layout is surround in, stereo out (`IoConfig { input: Surround51, output: Stereo, .. }`). Per block the adapter computes `stereo = Downmix(input)` (BS.775 by default; `fold_settings` changes the levels, and the LFE is dropped unless `lfe_db` is set), runs one inner engine on `stereo`, and writes the result to channels 0 and 1. The other channels are zeroed. So `out = inner(Downmix(in))`, with no added latency. The roles come from the layout, so every SDK layout with a speaker map folds.
 
+## Several buses
+
+A plugin has one main input and one main output, described by `IoConfig`, and by default at most one sidechain. A plugin that needs more (a drum instrument with an output per drum, a dynamics plugin with two keys) returns a `BusList` from `Plugin::bus_list`:
+
+```rust
+use openplugin::core::{AuxIo, BusInfo, BusList};
+
+static BUSES: BusList = BusList::new(
+    &[BusInfo::sidechain("Key A", SpeakerLayout::Stereo), BusInfo::sidechain("Key B", SpeakerLayout::Mono)], // further inputs
+    &[BusInfo::aux("Kick", SpeakerLayout::Mono)],                                                           // further outputs
+);
+
+fn bus_list(&self) -> Option<&'static BusList> { Some(&BUSES) }
+
+fn process_aux(&mut self, io: &mut [&mut [f32]], aux: &mut AuxIo<'_, '_>, frames: usize) {
+    let key_b: &[&[f32]] = aux.input(1);          // empty if there is no such bus
+    let kick: &mut [&mut [f32]] = aux.output(0);  // arrives silent
+}
+```
+
+- The list is fixed: it is the same for every `IoConfig` and for the life of the plugin. The main bus stays what `supported_layouts` says. With a list, `IoConfig::sidechain` is not read: the further inputs are the list's.
+- `process_aux` is called in place of `process_buses`. Every listed bus is there on every block: an input the host did not connect or switched off is silent, an output it did not connect is thrown away. A slice may be longer than `frames`. The default `process_aux` hands the first further input to `process_buses` and leaves the further outputs silent.
+- Channels of every bus are in the SDK's order, as for the main bus; each format entry reorders a surround aux bus with that bus's own map.
+- The host can use listed buses only. Asking for another bus, or another width of a listed bus, is refused and changes nothing.
+- All further inputs together, and all further outputs together, have at most 64 channels (`MAX_AUDIO_CHANNELS`). `BusList::new` refuses a longer list in every format alike: a `static` list does not compile, so no bus is ever cut or left out.
+- Audio is `f32`: a plugin with a list is not given the 64-bit calls.
+- Host bypass in the VST3 shell fades the main output to the dry signal; the further outputs have no dry signal and are silent from the first bypassed block. In CLAP and LV2 bypass is the plugin's own.
+- `SurroundAdapter` passes the list and `process_aux` through in native mode; in its per-pair and fold modes the further inputs are not read and the further outputs are silent.
+
+| Format | Further buses | What is refused |
+|---|---|---|
+| CLAP | One audio port per bus after the main port, named after the bus; port id is the bus index plus 1. No port is `IS_MAIN`. | No instance for a list with a surround bus CLAP has no channel ids for (5.1.2, 7.1.2, 9.1.6) or an empty bus. In a layout without a main output the host's first output port is the first further output, as on the input side. |
+| LV2 | One audio port per channel. Inputs sit where the sidechain ports are (`PortMap::sidechain_first`), symbols `aux_in_<bus>_<channel>`, `lv2:isSideChain` for a sidechain. Outputs follow the latency port (`PortMap::aux_out_first`), symbols `aux_out_<bus>_<channel>`. All `lv2:connectionOptional`. The main bus stays stereo. | No instance for an empty bus. LV2 has no channel roles, so a surround aux bus is its channels in the SDK's order. |
+| VST3 | One `kAux` bus per bus after the main bus, not active by default. `setBusArrangements` takes the main buses alone, or with the further buses at their listed arrangements. | The component does not initialize when a bus has no VST3 arrangement (discrete, ambisonics above 4th order). An arrangement set with another bus count or another width returns `kResultFalse`. |
+| Audio Unit | None. | The unit does not initialize (`kAudioUnitErr_FailedInitialization`) for a list with any further bus. |
+| AAX | None. | `GetEffectDescriptions` fails for a list with any further bus, so the plugin is not offered. |
+
+The Audio Unit and AAX shells still carry one sidechain from `IoConfig`. The Audio Unit could carry further elements and AAX aux output stems and one mono side chain; neither is written yet, and the shells refuse the plugin where running it would drop a bus without saying so.
+
+Proof: `examples/aux_outputs` (Drum Outs: a stereo main and two mono outputs) and `examples/two_sidechains` (Two Keys) each have `tests/buses.rs`, which drives CLAP, LV2 and the shell ABI through their own entry points: a click on the second aux output is there at its sample, after an earlier event split the block, and every other bus is silent; two sidechains reach two meters, swapped inputs swap them, and a missing input is silent. `examples/gain/tests/buses.rs` shows a plugin without a list is one stereo bus each way. `vst3_buses_proof` (`native/vst3/buses_host.cpp`) repeats all three through built VST3 bundles.
+
 ## Proof
 
 `crates/openplugin-dsp/tests/surround_adapter.rs`, with a gain plus compressor test plugin:

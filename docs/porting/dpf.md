@@ -319,5 +319,5 @@ What moved where:
 - **A parameter change requested by the plugin** (`requestParameterValueChange`). Only the host and the editor change parameters.
 - **Notes sent from the UI** (`sendNote`).
 - **OpenGL, Cairo or NanoVG drawing.** The editor contract is a frame of pixels; drawing code is rewritten against `openplugin::dri` or your own rasteriser.
-- **More than one output bus, or more than one sidechain.**
+- **More than one output bus or sidechain in an Audio Unit or in AAX.** CLAP, LV2 and VST3 have them through `Plugin::bus_list` ([Several buses](../SURROUND.md#several-buses)); the Audio Unit and AAX shells refuse a plugin whose list has a further bus.
 - **Keeping the old plugin's saved state outside CLAP and LV2.** The identity itself carries over: the CLAP id, the LV2 URI, the VST3 class ids and the parameter ids are pinned in the plugin (see [Identity pinning](../PORTING.md#identity-pinning)). The VST3, Audio Unit and AAX shells still accept only state they wrote themselves, so state saved by the old plugin reaches `load_state` only through CLAP; that part is open.

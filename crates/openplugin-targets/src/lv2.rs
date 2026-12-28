@@ -69,8 +69,8 @@ use openplugin_core::midi::{self, Message, Parser};
 use openplugin_core::mpe::{self, MpeReceiver};
 use openplugin_core::DenormalGuard;
 use openplugin_core::{
-    Channels, ChannelsMut, sample_rate_supported, Category, EditorFactory, IoConfig, MeterFrame, MeterRelay, ParamCursor, ParamInfo, ParamPlane, Plugin, PluginGate,
-    Seqlock, Taper, Transport, Unit,
+    AuxIo, BusList, BusRole, Channels, ChannelsMut, sample_rate_supported, Category, EditorFactory, IoConfig, MeterFrame, MeterRelay, ParamCursor, ParamInfo, ParamPlane,
+    Plugin, PluginGate, Seqlock, Taper, Transport, Unit,
 };
 
 use openplugin_core::EditorState;
@@ -113,6 +113,19 @@ pub fn layout_of(plugin: &dyn Plugin) -> IoConfig {
         .or_else(|| layouts.iter().find(fits))
         .copied()
         .unwrap_or(IoConfig::STEREO)
+}
+
+/// Channels of all further outputs of the plugin's [`Plugin::bus_list`]: the
+/// audio output ports from [`PortMap::aux_out_first`] on. 0 without a list.
+pub fn aux_outputs(plugin: &dyn Plugin) -> u32 {
+    plugin.bus_list().map_or(0, |list| list.output_channels() as u32)
+}
+
+/// Whether the LV2 entry can run the plugin's bus list: every bus has
+/// channels ([`BusList::new`] holds a side to 64 in total). A plugin whose list
+/// does not fit gets no instance; no bus is cut or left out.
+fn list_fits(list: &BusList) -> bool {
+    list.inputs().iter().chain(list.outputs()).all(|bus| bus.channels() > 0)
 }
 
 /// Where each port is. Computed from the plugin alone, so the instance, the
@@ -179,7 +192,10 @@ impl PortMap {
             params: info.params.len() as u32,
             notes_in: ports.input,
             notes_out: ports.output,
-            sidechain: layout_of(plugin).sidechain_channels().min(MAX_SIDECHAIN) as u32,
+            sidechain: match plugin.bus_list() {
+                Some(list) => list.input_channels() as u32,
+                None => layout_of(plugin).sidechain_channels().min(MAX_SIDECHAIN) as u32,
+            },
         }
     }
 
@@ -212,6 +228,13 @@ impl PortMap {
     /// The latency control output, after every other port.
     pub fn latency(self) -> u32 {
         self.sidechain_first() + self.sidechain
+    }
+
+    /// The first further output of a plugin with a [`Plugin::bus_list`], one
+    /// port per channel in list order: right after the latency port, so no
+    /// port of a plugin without a list moves. ([`aux_outputs`] is how many.)
+    pub fn aux_out_first(self) -> u32 {
+        self.latency() + 1
     }
 
     /// Slot in the four-entry audio table (in L, in R, out L, out R) of an
@@ -823,6 +846,11 @@ struct Instance {
     atom_out: *mut u8,
     side_ports: Vec<*const f32>,
     side: Vec<Vec<f32>>,
+    /// With a [`Plugin::bus_list`]: `side` holds every further input, and these the host's
+    /// ports and the scratch of every further output.
+    bus_list: Option<&'static BusList>,
+    aux_out_ports: Vec<*mut f32>,
+    aux_out: Vec<Vec<f32>>,
     transport: Transport,
     has_position: bool,
     scratch: [Vec<f32>; 2],
@@ -918,6 +946,11 @@ fn new_instance(sample_rate: f64, features: *const *const Lv2Feature) -> Option<
     if !inner.accepts_sample_rate(rate) {
         return None;
     }
+    let bus_list = inner.bus_list();
+    if bus_list.is_some_and(|list| !list_fits(list)) {
+        return None;
+    }
+    let aux_out = aux_outputs(inner.as_ref()) as usize;
     let map = PortMap::of(inner.as_ref());
     let layout = layout_of(inner.as_ref());
     let prepare = |inner: &mut Box<dyn Plugin>| {
@@ -962,6 +995,9 @@ fn new_instance(sample_rate: f64, features: *const *const Lv2Feature) -> Option<
         atom_out: std::ptr::null_mut(),
         side_ports: vec![std::ptr::null(); sidechain],
         side: vec![vec![0.0; PREPARED]; sidechain],
+        bus_list,
+        aux_out_ports: vec![std::ptr::null_mut(); aux_out],
+        aux_out: vec![vec![0.0; PREPARED]; aux_out],
         transport: Transport::default(),
         has_position: false,
         scratch: [vec![0.0; PREPARED], vec![0.0; PREPARED]],
@@ -1045,9 +1081,13 @@ fn render(instance: &mut Instance, offset: usize, frames: usize) {
             crate::clap::copy_in(samples, &mut buffer[..frames]);
         }
     }
-    let side = Channels::new(&instance.side);
-    let side = (!side.is_empty()).then_some(&*side);
-    instance.inner.process_buses(&mut ChannelsMut::new(&mut instance.scratch), side, frames);
+    if let Some(list) = instance.bus_list {
+        AuxIo::run(instance.inner.as_mut(), list, &mut ChannelsMut::new(&mut instance.scratch), &instance.side, &mut instance.aux_out, frames);
+    } else {
+        let side = Channels::new(&instance.side);
+        let side = (!side.is_empty()).then_some(&*side);
+        instance.inner.process_buses(&mut ChannelsMut::new(&mut instance.scratch), side, frames);
+    }
     if instance.map.notes_out {
         crate::clap::collect_midi(instance.inner.as_mut(), &mut instance.midi_out, &mut instance.long_out, offset, frames);
     }
@@ -1056,6 +1096,12 @@ fn render(instance: &mut Instance, offset: usize, frames: usize) {
         if !dst.is_null() {
             let out = unsafe { std::slice::from_raw_parts_mut(dst.add(offset), frames) };
             out.copy_from_slice(&instance.scratch[channel][..frames]);
+        }
+    }
+    for (dst, buffer) in instance.aux_out_ports.iter().zip(&instance.aux_out) {
+        if !dst.is_null() {
+            let out = unsafe { std::slice::from_raw_parts_mut(dst.add(offset), frames) };
+            out.copy_from_slice(&buffer[..frames]);
         }
     }
     instance.levels.push(instance.inner.meters());
@@ -1220,6 +1266,10 @@ extern "C" fn lv2_connect(instance: *mut c_void, port: u32, data: *mut c_void) {
         } else if port == map.latency() {
             instance.latency_port = data as *mut f32;
             write_latency(instance);
+        } else if port >= map.aux_out_first() {
+            if let Some(slot) = instance.aux_out_ports.get_mut((port - map.aux_out_first()) as usize) {
+                *slot = data as *mut f32;
+            }
         } else if port >= map.sidechain_first() {
             if let Some(slot) = instance.side_ports.get_mut((port - map.sidechain_first()) as usize) {
                 *slot = data as *const f32;
@@ -1301,6 +1351,17 @@ fn dry_block(instance: *const Instance, frames: usize) {
             unsafe { std::ptr::copy(*src, *dst, frames) };
         }
     }
+    silence_aux(instance, frames);
+}
+
+/// Zero the host's further output buffers: nothing was rendered for them.
+fn silence_aux(instance: *const Instance, frames: usize) {
+    // Only the port table is read, which `connect_port` alone writes: a state call may be
+    // inside the plugin object.
+    let ports = unsafe { &*std::ptr::addr_of!((*instance).aux_out_ports) };
+    for dst in ports.iter().filter(|dst| !dst.is_null()) {
+        unsafe { std::ptr::write_bytes(*dst, 0, frames) };
+    }
 }
 
 /// Zero the host's output audio buffers for `frames` frames.
@@ -1311,6 +1372,7 @@ fn silence_outputs(instance: *mut Instance, frames: usize) {
             unsafe { std::ptr::write_bytes(*dst, 0, frames) };
         }
     }
+    silence_aux(instance, frames);
 }
 
 fn run_block(instance: *mut Instance, frames: usize) {
@@ -2175,18 +2237,49 @@ pub fn plugin_ttl_sized(plugin: &dyn Plugin, ui: Option<bool>) -> String {
             "    [ a atom:AtomPort , lv2:OutputPort ;\n      atom:bufferType atom:Sequence ;\n      atom:supports midi:MidiEvent ;\n      <http://lv2plug.in/ns/ext/resize-port#minimumSize> {ATOM_PORT_BYTES} ;\n      lv2:index {index} ; lv2:symbol \"events_out\" ; lv2:name \"Events Out\" ;\n      lv2:portProperty lv2:connectionOptional ]"
         ));
     }
-    for channel in 0..map.sidechain {
-        ports.push(format!(
-            "    [ a lv2:AudioPort , lv2:InputPort ;\n      lv2:index {} ; lv2:symbol \"sidechain_{}\" ; lv2:name \"Sidechain {}\" ;\n      lv2:portProperty lv2:isSideChain , lv2:connectionOptional ]",
-            map.sidechain_first() + channel,
-            channel + 1,
-            channel + 1
-        ));
+    if let Some(list) = plugin.bus_list() {
+        // One port per channel of every further input, named after its bus.
+        let mut index = map.sidechain_first();
+        for (bus, info) in list.inputs().iter().enumerate() {
+            let side = if info.role == BusRole::Sidechain { "lv2:isSideChain , " } else { "" };
+            for channel in 0..info.channels() {
+                ports.push(format!(
+                    "    [ a lv2:AudioPort , lv2:InputPort ;\n      lv2:index {index} ; lv2:symbol \"aux_in_{}_{}\" ; lv2:name {} ;\n      lv2:portProperty {side}lv2:connectionOptional ]",
+                    bus + 1,
+                    channel + 1,
+                    quoted(&format!("{} {}", info.name, channel + 1))
+                ));
+                index += 1;
+            }
+        }
+    } else {
+        for channel in 0..map.sidechain {
+            ports.push(format!(
+                "    [ a lv2:AudioPort , lv2:InputPort ;\n      lv2:index {} ; lv2:symbol \"sidechain_{}\" ; lv2:name \"Sidechain {}\" ;\n      lv2:portProperty lv2:isSideChain , lv2:connectionOptional ]",
+                map.sidechain_first() + channel,
+                channel + 1,
+                channel + 1
+            ));
+        }
     }
     ports.push(format!(
         "    [ a lv2:ControlPort , lv2:OutputPort ;\n      lv2:index {} ; lv2:symbol \"latency\" ; lv2:name \"Latency\" ;\n      lv2:minimum 0 ; units:unit units:frame ;\n      lv2:designation lv2:latency ;\n      lv2:portProperty lv2:reportsLatency , lv2:integer , lv2:connectionOptional ]",
         map.latency()
     ));
+    if let Some(list) = plugin.bus_list() {
+        let mut index = map.aux_out_first();
+        for (bus, info) in list.outputs().iter().enumerate() {
+            for channel in 0..info.channels() {
+                ports.push(format!(
+                    "    [ a lv2:AudioPort , lv2:OutputPort ;\n      lv2:index {index} ; lv2:symbol \"aux_out_{}_{}\" ; lv2:name {} ;\n      lv2:portProperty lv2:connectionOptional ]",
+                    bus + 1,
+                    channel + 1,
+                    quoted(&format!("{} {}", info.name, channel + 1))
+                ));
+                index += 1;
+            }
+        }
+    }
     out.push_str(&ports.join(" ,\n"));
     out.push_str(" .\n");
     // One pg:Group per group path, parents included: the last name is its

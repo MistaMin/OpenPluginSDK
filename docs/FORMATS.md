@@ -220,8 +220,9 @@ Port order, computed from the plugin by `lv2::PortMap::of` so the instance, the 
 | next | `freewheel`, `lv2:designation lv2:freeWheeling`; above 0.5 calls `Plugin::set_offline(true)` |
 | next, if `note_ports().input` | `events_in`, `atom:Sequence` supporting `midi:MidiEvent` and `time:Position` |
 | next, if `note_ports().output` | `events_out`, `atom:Sequence` with `midi:MidiEvent` from `Plugin::pull_midi` and `pull_midi_long` |
-| next | one `lv2:isSideChain` audio input per sidechain channel of the chosen layout (`lv2::layout_of`) |
-| last | `latency`, a control output with `lv2:designation lv2:latency` and `lv2:reportsLatency` (`PortMap::latency`), written with `Plugin::latency` after every `run` |
+| next | one `lv2:isSideChain` audio input per sidechain channel of the chosen layout (`lv2::layout_of`); with a `Plugin::bus_list`, one audio input per channel of every further input instead |
+| next | `latency`, a control output with `lv2:designation lv2:latency` and `lv2:reportsLatency` (`PortMap::latency`), written with `Plugin::latency` after every `run`. It is the last port of a plugin without a bus list |
+| last, with a `Plugin::bus_list` | one audio output per channel of every further output (`PortMap::aux_out_first`, `lv2::aux_outputs`); see [Several buses](SURROUND.md#several-buses) |
 
 The three atom/sidechain kinds, `freewheel` and `latency` are `lv2:connectionOptional`. A plugin with atom ports lists `urid:map` as a required feature; if a host passes none anyway, atoms are ignored and audio still runs.
 

@@ -98,6 +98,23 @@ else()
   message(STATUS "Expression proof not built: no libexample_expression_synth.a (cargo build --release --lib -p example-expression-synth)")
 endif()
 
+# Drum Outs and Two Keys (examples/aux_outputs, examples/two_sidechains) for the buses proof
+# (ABI 15), found next to OP_RUST_LIB.
+set(OP_AUX_LIB "" CACHE FILEPATH "Rust static library of examples/aux_outputs, for the buses proof")
+set(OP_KEYS_LIB "" CACHE FILEPATH "Rust static library of examples/two_sidechains, for the buses proof")
+if(NOT OP_AUX_LIB AND EXISTS "${OP_RUST_LIB_DIR}/libexample_aux_outputs.a")
+  set(OP_AUX_LIB "${OP_RUST_LIB_DIR}/libexample_aux_outputs.a")
+endif()
+if(NOT OP_KEYS_LIB AND EXISTS "${OP_RUST_LIB_DIR}/libexample_two_sidechains.a")
+  set(OP_KEYS_LIB "${OP_RUST_LIB_DIR}/libexample_two_sidechains.a")
+endif()
+if(OP_AUX_LIB AND EXISTS "${OP_AUX_LIB}" AND OP_KEYS_LIB AND EXISTS "${OP_KEYS_LIB}")
+  set(OP_BUSES_PROOFS ON)
+else()
+  set(OP_BUSES_PROOFS OFF)
+  message(STATUS "Buses proof not built: no libexample_aux_outputs.a and libexample_two_sidechains.a (cargo build --release --lib -p example-aux-outputs -p example-two-sidechains)")
+endif()
+
 # Links the Rust library: OP_RUST_LIB, or the archive given as the second argument.
 function(op_link_rust target_name)
   set(rust_lib "${OP_RUST_LIB}")

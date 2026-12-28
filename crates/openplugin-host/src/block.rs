@@ -245,6 +245,21 @@ pub struct OpProcess64 {
     pub transport: *const OpTransport,
 }
 
+/// The further buses of one block, for `op_shell_process_aux` (ABI 15): the
+/// channels of every bus of `Plugin::bus_list`, one after the other in list
+/// order. A null channel pointer is a bus the host switched off: an input
+/// reads as silence, an output is not written.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct OpAux {
+    /// `sizeof(OpAux)` as the caller compiled it; a smaller value is refused.
+    pub struct_size: u32,
+    pub input_channels: u32,
+    pub inputs: *const *const f32,
+    pub output_channels: u32,
+    pub outputs: *const *mut f32,
+}
+
 /// The engine channel an output channel reads from.
 fn engine_channel(index: usize, channels: usize) -> usize {
     index.min(channels.saturating_sub(1))
@@ -430,12 +445,12 @@ impl HostSession {
         }
     }
 
-    /// Process `[start, end)` of the block from the caller's buffers.
+    /// Process `span` of the block from the caller's buffers.
     ///
     /// # Safety
     /// Pointers in `args` are valid for `frames` floats per channel.
-    unsafe fn run_span(&self, audio: &mut Audio, args: &OpProcess, start: usize, end: usize, side: bool, wide: bool) {
-        let n = end - start;
+    unsafe fn run_span(&self, audio: &mut Audio, args: &OpProcess, aux: Option<&OpAux>, span: std::ops::Range<usize>, side: bool, wide: bool) {
+        let (start, n) = (span.start, span.len());
         if n == 0 {
             return;
         }
@@ -448,7 +463,9 @@ impl HostSession {
             unsafe { read_span(src, start, &mut buffer[..n]) };
         }
         for (c, channel) in audio.sidechain.iter_mut().enumerate() {
-            let src = if side && c < args.sidechain_channels as usize {
+            let src = if let Some(aux) = aux {
+                unsafe { *aux.inputs.add(c) }
+            } else if side && c < args.sidechain_channels as usize {
                 unsafe { *args.sidechain.add(c) }
             } else {
                 std::ptr::null()
@@ -456,12 +473,8 @@ impl HostSession {
             unsafe { read_span(src, start, &mut channel[..n]) };
         }
         self.pull_plane(audio);
-        {
-            let Audio { inner, buffers, sidechain, .. } = &mut *audio;
-            let side_arg = openplugin_core::Channels::new(sidechain);
-            let side_arg = (side && !side_arg.is_empty()).then_some(&*side_arg);
-            inner.process_buses(&mut openplugin_core::ChannelsMut::new(&mut buffers[..channels]), side_arg, n);
-        }
+        // With a bus list the scratch was just filled (silence where the host gave nothing).
+        crate::run_buses(audio, channels, n, side || audio.bus_list.is_some());
         self.drain_midi(audio, start, n);
         for c in 0..args.output_channels as usize {
             let dst = unsafe { *args.outputs.add(c) };
@@ -471,6 +484,17 @@ impl HostSession {
             let src = &audio.buffers[engine_channel(c, channels)][..n];
             for (i, sample) in src.iter().enumerate() {
                 unsafe { *dst.add(start + i) = *sample };
+            }
+        }
+        if let Some(aux) = aux {
+            for (c, src) in audio.aux_out.iter().enumerate().take(aux.output_channels as usize) {
+                let dst = unsafe { *aux.outputs.add(c) };
+                if dst.is_null() {
+                    continue;
+                }
+                for (i, sample) in src[..n].iter().enumerate() {
+                    unsafe { *dst.add(start + i) = *sample };
+                }
             }
         }
     }
@@ -603,7 +627,7 @@ impl HostSession {
     /// and `frames` it states; an input may alias an output.
     #[doc(hidden)] // takes the C ABI's own struct; `op_shell_*` is the contract
     pub unsafe fn process_block(&self, args: &OpProcess) -> bool {
-        unsafe { self.block(args, false) }
+        unsafe { self.block(args, None, false) }
     }
 
     /// [`Self::process_block`] on 64-bit samples. A plugin with `supports_f64` gets them in
@@ -614,12 +638,28 @@ impl HostSession {
     #[doc(hidden)]
     pub unsafe fn process_block_f64(&self, args: &OpProcess64) -> bool {
         // Same layout: only the sample type behind the three audio arrays differs.
-        unsafe { self.block(&*(args as *const OpProcess64 as *const OpProcess), true) }
+        unsafe { self.block(&*(args as *const OpProcess64 as *const OpProcess), None, true) }
+    }
+
+    /// [`Self::process_block`] with the further buses of `Plugin::bus_list`.
+    /// Also false, touching nothing, when the plugin has no list, when `aux`
+    /// is too small, or when its channel counts are not the list's totals
+    /// (each cut at [`MAX_AUDIO_CHANNELS`]): the host can use listed buses
+    /// only. Without `aux`, the block's sidechain feeds the first further
+    /// input and the further outputs are thrown away. On a dry block the
+    /// further outputs are silent.
+    ///
+    /// # Safety
+    /// As [`Self::process_block`]; `aux` pointers are null or valid likewise.
+    /// Every input is read before an output is written, span by span.
+    #[doc(hidden)]
+    pub unsafe fn process_block_aux(&self, args: &OpProcess, aux: Option<&OpAux>) -> bool {
+        unsafe { self.block(args, aux, false) }
     }
 
     /// # Safety
-    /// As [`Self::process_block`]; `wide` says `args` is an [`OpProcess64`].
-    unsafe fn block(&self, args: &OpProcess, wide: bool) -> bool {
+    /// As [`Self::process_block`]; `wide` says `args` is an [`OpProcess64`] (then without `aux`).
+    unsafe fn block(&self, args: &OpProcess, aux: Option<&OpAux>, wide: bool) -> bool {
         // Taken before any early return, so a refused or dry block's extras never reach a later one.
         let mut extras = Transport::default();
         self.extras.take(&mut extras);
@@ -627,6 +667,17 @@ impl HostSession {
             return false;
         }
         let max = MAX_AUDIO_CHANNELS as u32;
+        // Only what the caller gave is checked here; the list's widths are read inside the gate.
+        if let Some(aux) = aux {
+            if (aux.struct_size as usize) < std::mem::size_of::<OpAux>()
+                || aux.input_channels > max
+                || aux.output_channels > max
+                || (aux.input_channels > 0 && aux.inputs.is_null())
+                || (aux.output_channels > 0 && aux.outputs.is_null())
+            {
+                return false;
+            }
+        }
         if args.input_channels > max || args.output_channels > max || args.sidechain_channels > max {
             return false;
         }
@@ -648,11 +699,22 @@ impl HostSession {
                 // The long output still in the queue is the block before's: sent already.
                 self.long_stale.store(true, Ordering::Release);
                 Self::dry(args, wide);
+                if let Some(aux) = aux {
+                    for c in 0..aux.output_channels as usize {
+                        let dst = *aux.outputs.add(c);
+                        if !dst.is_null() {
+                            std::slice::from_raw_parts_mut(dst, frames).fill(0.0);
+                        }
+                    }
+                }
             }
             return true;
         };
         let audio = unsafe { &mut *self.audio.get() };
         if frames > audio.max_block || audio.channels == 0 || !audio.prepared {
+            return false;
+        }
+        if aux.is_some_and(|aux| (aux.input_channels as usize, aux.output_channels as usize) != Self::aux_widths(audio)) {
             return false;
         }
         if !args.transport.is_null() {
@@ -694,13 +756,13 @@ impl HostSession {
                 group_end += 1;
             }
             if at > cursor {
-                unsafe { self.run_span(audio, args, cursor, at, side, wide) };
+                unsafe { self.run_span(audio, args, aux, cursor..at, side, wide) };
                 cursor = at;
             }
             self.apply_events(audio, next, group_end);
             next = group_end;
         }
-        unsafe { self.run_span(audio, args, cursor, frames, side, wide) };
+        unsafe { self.run_span(audio, args, aux, cursor..frames, side, wide) };
         // Every handle of this block and of the skipped ones before it is used up.
         unsafe { &mut *self.long_in.get() }.clear();
         self.publish(audio);
@@ -733,6 +795,16 @@ impl HostSession {
             return None;
         }
         audio.long_out.get(index as usize).map(|(offset, msg)| (offset, msg.as_ptr(), msg.len() as u32))
+    }
+
+    /// Channels of all further inputs and of all further outputs, as the scratch holds them;
+    /// `(usize::MAX, usize::MAX)` without a bus list, which no caller's counts match.
+    /// Under the gate: a layout or prepare call writes these fields.
+    fn aux_widths(audio: &Audio) -> (usize, usize) {
+        match audio.bus_list {
+            Some(_) => (audio.sidechain.len(), audio.aux_out.len()),
+            None => (usize::MAX, usize::MAX),
+        }
     }
 
     /// Copy up to `capacity` pending MIDI output events to `out`; later calls
@@ -783,6 +855,7 @@ impl HostSession {
                 audio.inner.prepare_layout(audio.rate, audio.max_block, layout);
             }
             audio.buffers = (0..main).map(|_| vec![0.0; audio.max_block]).collect();
+            let side = if audio.bus_list.is_some() { audio.side_channels } else { side };
             audio.sidechain = (0..side).map(|_| vec![0.0; audio.max_block]).collect();
             audio.buffers64 = (0..main).map(|_| vec![0.0; audio.max_block]).collect();
             audio.sidechain64 = (0..side).map(|_| vec![0.0; audio.max_block]).collect();

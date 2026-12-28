@@ -962,6 +962,22 @@ void test_abi_mix(const std::string& stubBundlePath) {
         CHECK(presetCalls() == 0 && extrasCalls() == 0);
     }
 
+    // A library of ABI 13 or 14 that would report a bus list is never asked for it (ABI 15):
+    // the component initializes and renders where an ABI 15 library with this list is refused.
+    auto setAux = reinterpret_cast<void (*)(uint32_t)>(b.symbol("op_stub_set_aux_buses"));
+    auto auxCalls = reinterpret_cast<uint32_t (*)()>(b.symbol("op_stub_aux_calls"));
+    CHECK(setAux && auxCalls);
+    setAux(1);
+    for (uint32_t abi : {13u, 14u}) {
+        setAbi(abi);
+        const uint32_t before = auxCalls();
+        VstHost h(b.factory, b.effect.cid);
+        h.activate();
+        h.render_sine();
+        CHECK(auxCalls() == before);
+    }
+    setAux(0);
+
     setAbi(12);
     resetCalls();
     {

@@ -964,3 +964,78 @@ fn the_notes_of_a_block_skipped_by_a_save_reach_the_next_block() {
     assert_eq!(run_block(plugin.0, &mut out, &mut input), 1);
     assert_eq!(probe.notes.load(Ordering::SeqCst), 0b01_10, "each is delivered once");
 }
+
+/// `Split` as an instrument with a bus list: no main input, one sidechain, one further output.
+struct Keyed(Split);
+
+impl Plugin for Keyed {
+    fn info(&self) -> &'static PluginInfo {
+        self.0.info()
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {}
+    fn set_param(&mut self, id: &str, value: f32) -> bool {
+        self.0.set_param(id, value)
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        self.0.param(id)
+    }
+    fn supported_layouts(&self) -> &'static [openplugin_core::IoConfig] {
+        use openplugin_core::{IoConfig, SpeakerLayout};
+        static LAYOUTS: [IoConfig; 1] = [IoConfig { input: SpeakerLayout::Absent, output: SpeakerLayout::Stereo, sidechain: None }];
+        &LAYOUTS
+    }
+    fn bus_list(&self) -> Option<&'static openplugin_core::BusList> {
+        use openplugin_core::{BusInfo, BusList, SpeakerLayout};
+        static LIST: BusList = BusList::new(&[BusInfo::sidechain("Key", SpeakerLayout::Stereo)], &[BusInfo::aux("Out", SpeakerLayout::Mono)]);
+        Some(&LIST)
+    }
+    fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
+        self.0.process(io, frames);
+    }
+    fn save_state(&mut self) -> Option<Vec<u8>> {
+        self.0.save_state()
+    }
+    fn load_state(&mut self, data: &[u8]) -> bool {
+        self.0.load_state(data)
+    }
+}
+
+#[test]
+fn a_skipped_block_does_not_copy_a_sidechain_to_the_main_output() {
+    let probe = SplitProbe::default();
+    let adapter = activated(Keyed(Split { level: 0.0, program: 1, probe: probe.clone() }));
+    let plugin = PluginPtr(adapter.as_plugin());
+    let _held = HeldSave::start(plugin, &probe.hold_save);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !probe.in_save.load(Ordering::SeqCst) {
+        assert!(std::time::Instant::now() < deadline, "the save never started");
+        std::thread::yield_now();
+    }
+    // The host's input port 0 is the sidechain: the layout has no main input.
+    let mut audio = vec![vec![DRY; FRAMES]; 5];
+    let raw: Vec<*mut f32> = audio.iter_mut().map(|channel| channel.as_mut_ptr()).collect();
+    let buffer = |data: &[*mut f32]| clap_audio_buffer {
+        data32: data.as_ptr().cast_mut(),
+        data64: std::ptr::null_mut(),
+        channel_count: data.len() as u32,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let inputs = [buffer(&raw[..2])];
+    let mut outputs = [buffer(&raw[2..4]), buffer(&raw[4..])];
+    let block = clap_process {
+        steady_time: 0,
+        frames_count: FRAMES as u32,
+        transport: std::ptr::null(),
+        audio_inputs: inputs.as_ptr(),
+        audio_outputs: outputs.as_mut_ptr(),
+        audio_inputs_count: 1,
+        audio_outputs_count: 2,
+        in_events: std::ptr::null(),
+        out_events: std::ptr::null(),
+    };
+    assert_eq!(unsafe { (*plugin.0).process.unwrap()(plugin.0, &block) }, 1);
+    assert!(adapter.dry_blocks() > 0, "the block met the save");
+    assert!(audio[2..].iter().all(|channel| channel.iter().all(|s| *s == 0.0)), "the main output and the further output are silent");
+}
