@@ -42,7 +42,8 @@ Usage:
 
   openplugin-port null <original> <port> [--format FMT] [--port-format FMT]
                        [--input SIGNAL|file.wav] [--automation SPEC] [--rate HZ]
-                       [--block N] [--tolerance T] [--param-map map.json]
+                       [--block N] [--tolerance T] [--skip FRAMES]
+                       [--param-map map.json]
                        [--save DIR] [--json FILE] [--timeout SECONDS]
   openplugin-port param-map <original> <port> [--out map.json]
 
@@ -57,6 +58,8 @@ Usage:
               port's unless --port-format is given
   --automation  'frame:param=value' entries separated by commas; a time may end
               in s or ms; param is the original's id or name; '@file' reads a file
+  --skip      do not compare the first FRAMES frames (default 0), for plugins
+              that settle at different speeds
   --save DIR  write input, original, port and difference as WAV files
   param-map   write the original-to-port parameter id map the scanner manifests
               give (same name, else same id)
@@ -262,6 +265,7 @@ fn run_null(args: &[String]) -> ExitCode {
                 "--rate" => o.rate = Some(value("a rate")?.parse().map_err(|_| "--rate needs a number")?),
                 "--block" => o.block = value("a number")?.parse().map_err(|_| "--block needs a number")?,
                 "--tolerance" => o.tolerance = value("a number")?.parse().map_err(|_| "--tolerance needs a number")?,
+                "--skip" => o.skip = value("a number of frames")?.parse().map_err(|_| "--skip needs a number of frames")?,
                 "--param-map" => o.param_map = Some(PathBuf::from(value("a file")?)),
                 "--save" => o.save_dir = Some(PathBuf::from(value("a folder")?)),
                 "--json" => json = Some(PathBuf::from(value("a file")?)),

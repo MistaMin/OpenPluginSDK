@@ -72,6 +72,7 @@ Before 1.0 the SDK does not promise compatibility between releases: any release 
 - **`Slot::wait_offline`, so that an offline render starts with the newest data** (`openplugin-core`): it waits, with a time limit, until every job of a background loader is live, where `poll` would begin a render with the old impulse response. Only for an offline render; it sleeps. With an LV2 worker it does not wait.
 - **`check_latency_follows`** (`openplugin-testing`): when a parameter changes the reported latency, the sound must move by the same number of samples.
 - **`openplugin-port licenses`**: writes the licence texts of every crate in a plugin into one file, and fails on a licence that is not on the list or a crate without a text. `build_plugin.sh --licenses FILE` puts the file into every bundle (docs/BUILD.md, Licences).
+- **`openplugin-port null --skip FRAMES`**: leaves the start of the input out of the comparison, for an original and a port that settle at different speeds. The report says how many frames were left out, and sample numbers still count from the start.
 - `scripts/ara_test_host.sh` runs the ARA SDK's test host on an ARA VST3, on Windows and Linux. CI runs it on ARA Example, which was only compiled there before.
 - `build_plugin.sh` fails when a binary needs a newer macOS than `--deployment-target`, or links a library that is not part of macOS (`--allow-lib` accepts one). `build_plugin_linux.sh` prints the oldest glibc each plug-in runs on; `--max-glibc` sets a limit.
 
