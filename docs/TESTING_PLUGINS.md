@@ -233,7 +233,7 @@ system.
 `report.to_json()` writes the same report with a fixed key order and fixed precision, so it diffs cleanly,
 and `BenchReport::from_json` reads it back. `compare(&before, &after, 0.25)` matches cases by rate, block
 size and channel count, and flags a case as slower when its median grew by more than the tolerance and by
-more than a small absolute floor.
+more than a small absolute floor (0.0005 % of real time and 200 ns per block, what a clock can tell).
 
 A runner for your plugin is a four-line `main`, using the command-line front end:
 

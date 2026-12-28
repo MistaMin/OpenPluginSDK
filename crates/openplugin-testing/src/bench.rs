@@ -407,10 +407,14 @@ impl Comparison {
 
 /// Median load below which a change is noise whatever the ratio (0.0005 % of real time).
 const NOISE_FLOOR: f64 = 5e-6;
+/// Seconds per block below which a change is noise too: two steps of the coarsest clock in use
+/// (100 ns on Windows; 42 ns on Apple silicon). A plugin faster than one step reads as zero in one
+/// run and as a step in the next.
+const CLOCK_FLOOR: f64 = 200e-9;
 
 /// Compare two reports case by case on the median. A case is slower when its
 /// median grew by more than `tolerance` (0.25 is 25 %) and by more than a
-/// small absolute floor.
+/// small absolute floor: 0.0005 % of real time and 200 ns per block, what a clock can tell.
 pub fn compare(base: &BenchReport, new: &BenchReport, tolerance: f64) -> Comparison {
     let mut rows = Vec::new();
     let mut only_in_new = Vec::new();
@@ -418,9 +422,10 @@ pub fn compare(base: &BenchReport, new: &BenchReport, tolerance: f64) -> Compari
         match base.cases.iter().find(|b| b.key() == n.key()) {
             Some(b) => {
                 let ratio = if b.median > 0.0 { n.median / b.median } else { f64::INFINITY };
-                let verdict = if ratio > 1.0 + tolerance && n.median - b.median > NOISE_FLOOR {
+                let floor = NOISE_FLOOR.max(CLOCK_FLOOR * f64::from(n.sample_rate) / n.block.max(1) as f64);
+                let verdict = if ratio > 1.0 + tolerance && n.median - b.median > floor {
                     Verdict::Slower
-                } else if ratio < 1.0 / (1.0 + tolerance) && b.median - n.median > NOISE_FLOOR {
+                } else if ratio < 1.0 / (1.0 + tolerance) && b.median - n.median > floor {
                     Verdict::Faster
                 } else {
                     Verdict::Same
