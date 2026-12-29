@@ -1838,3 +1838,68 @@ fn offline_process_does_not_wait_when_an_executor_runs_the_jobs() {
     println!("4 offline blocks with a pending map under an executor took {took:?}");
     assert!(took < Duration::from_millis(250), "offline process waited {took:?} for a job only the host can run");
 }
+
+// A resumed key is itself again (the allocator's held stack carries velocity,
+// channel and note id): a note-off by id alone ends it, its own velocity zone
+// plays, and a key still down survives the pedal lifting in legato.
+fn id_only_ref(id: i32) -> NoteRef {
+    NoteRef { id, port: -1, channel: -1, key: -1 }
+}
+
+#[test]
+fn note_off_by_id_alone_for_the_older_key_after_a_resume() {
+    for mode in [VoiceMode::Mono, VoiceMode::Legato] {
+        let map = ZoneMap::new(vec![key_tone_zone(100.0, 60, 0.5), key_tone_zone(1000.0, 62, 0.5)]).unwrap();
+        let (mut s, _loader): (Sampler<8>, _) = Sampler::with_loader(48_000.0, map, 4);
+        s.allocator_mut().set_mode(mode);
+        s.set_adsr(0.002, 0.01, 0.8, 0.02);
+        s.note_on_ref(0, NoteRef { id: 4, port: 0, channel: 0, key: 60 }, 100);
+        s.note_on_ref(0, NoteRef { id: 5, port: 0, channel: 0, key: 62 }, 100);
+        let _ = run_blocks(&mut s, 4_800, 64);
+        s.note_off_ref(0, NoteRef { id: 5, port: 0, channel: 0, key: 62 });
+        let _ = run_blocks(&mut s, 4_800, 64);
+        s.note_off_ref(0, id_only_ref(4));
+        let _ = run_blocks(&mut s, 9_600, 64);
+        assert_eq!(s.active_voices(), 0, "{mode:?}: key 60 was let go by its id but its voice hangs");
+    }
+}
+
+#[test]
+fn resumed_key_plays_its_own_velocity_zone() {
+    for mode in [VoiceMode::Mono, VoiceMode::Legato] {
+        let tone = |freq: f64, key: u8, vel: (u8, u8)| {
+            let sample = samples(SR, vec![sine(SR, freq, 48_000)]);
+            SampleZone::new(sample, (key, key), vel, key).with_range(0, 48_000).with_loop(0, 48_000).with_gain(0.5)
+        };
+        let map = ZoneMap::new(vec![tone(100.0, 60, (1, 63)), tone(300.0, 60, (64, 127)), tone(1000.0, 62, (1, 127))]).unwrap();
+        let (mut s, _loader): (Sampler<8>, _) = Sampler::with_loader(48_000.0, map, 4);
+        s.allocator_mut().set_mode(mode);
+        s.set_adsr(0.002, 0.01, 0.8, 0.02);
+        s.note_on(0, 60, 20);
+        let _ = run_blocks(&mut s, 4_800, 64);
+        s.note_on(0, 62, 120);
+        let _ = run_blocks(&mut s, 4_800, 64);
+        s.note_off(0, 62);
+        let (l, _) = run_blocks(&mut s, 14_400, 64);
+        let f = estimate_freq(&l[4_800..], SR);
+        assert!(cents(f, 100.0).abs() < 5.0, "{mode:?}: key 60 struck at velocity 20 came back in the loud zone: {f:.2} Hz");
+    }
+}
+
+#[test]
+fn legato_key_still_down_survives_the_pedal_lifting() {
+    let map = ZoneMap::new(vec![key_tone_zone(100.0, 60, 0.5), key_tone_zone(1000.0, 62, 0.5)]).unwrap();
+    let (mut s, _l): (Sampler<8>, _) = Sampler::with_loader(48_000.0, map, 4);
+    s.allocator_mut().set_mode(VoiceMode::Legato);
+    s.set_adsr(0.002, 0.01, 0.8, 0.02);
+    s.midi(0, [0xB0, 64, 127]);
+    s.note_on(0, 60, 100);
+    let _ = run_blocks(&mut s, 2_400, 64);
+    s.note_off(0, 60);
+    let _ = run_blocks(&mut s, 2_400, 64);
+    s.note_on(0, 62, 100);
+    let _ = run_blocks(&mut s, 2_400, 64);
+    s.midi(0, [0xB0, 64, 0]);
+    let _ = run_blocks(&mut s, 9_600, 64);
+    assert_eq!(s.active_voices(), 1, "key 62 is down, pedal lifted: voice ended");
+}
