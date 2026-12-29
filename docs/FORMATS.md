@@ -130,7 +130,7 @@ Every format bridge accepts a finite sample rate from **1 000 Hz to 768 000 Hz**
 
 - **CLAP.** `clap_plugin::activate` returns false outside the range, or when the plugin's own `Plugin::accepts_sample_rate` refuses the rate.
 - **LV2.** `instantiate` returns null outside the range. The exception is `0.0`, which an LV2 host passes when it does not know the rate yet; the instance then prepares at 48 kHz. An accepted rate is prepared as given.
-- **VST3, AU and AAX.** The native adapters call `op_shell_create` (VST3: `op_shell_create_unprepared`), which returns null for an out-of-range rate or a rate the plugin refuses.
+- **VST3, AU and AAX.** The native adapters call `op_shell_create_unprepared`, which returns null for an out-of-range rate or a rate the plugin refuses.
 - **Rust hosts.** `HostSession::prepare` returns false outside the range. `HostSession::new` cannot fail, so it uses 48 kHz for an invalid rate.
 - **Plugins.** `Plugin::accepts_sample_rate` defaults to the range and a plugin may narrow it. A plugin cannot widen it: the format bridge checks the range first.
 
@@ -176,6 +176,7 @@ The adapter links an AAX SDK that stays outside this repository. The SDK is not 
 
 - One native mono variant and one native stereo variant. There is no AAX DSP description.
 - Each plug-in parameter is an `AAX_CParameter`. Plain values travel in one packet of a header and one float per parameter, posted by the shell; the shell takes up to 4096 parameters (the AAX SDK sets no limit). A parameter id must be shorter than 32 characters. Log parameters use `AAX_CLogTaperDelegate`.
+- The session's chunk comes after `EffectInit`, so the shell prepares the plugin again with it until the first block runs ([SHELL.md](SHELL.md#another-prepare-before-the-first-block-abi-15)). Limit: when the host already runs blocks before the session's chunk arrives, the chunk counts as loaded while audio plays. The plugin gets the state and the values and no `prepare`, so what it settles only there stays as it was.
 - Master bypass outputs the input delayed by the reported latency, crossfaded over 10 ms on switching. There is no tail report: AAX has no mechanism for one (see [SHELL.md](SHELL.md)).
 - Without `-DOP_EDITOR=ON` the view is an empty rectangle. With it, the view hosts the plugin's editor ([EDITOR.md](EDITOR.md)).
 - Manufacturer, product, and plug-in IDs are a hash of the plugin id, documented in [SHELL.md](SHELL.md). Set fixed codes with `Plugin::aax_ids` before a release. A page table (`-DOP_AAX_PAGES=ON`) needs them. A parameter's AAX id is its string id, or `ParamInfo::with_aax_id` (see Identity below).

@@ -754,21 +754,28 @@ public:
         const double rate = setup.rate;
         const UInt32 frames = setup.frames;
         plan_ = plan;
-        op_shell_reset(engine_);
-        op_shell_set_offline(engine_, offline_.load(std::memory_order_relaxed) ? 1 : 0);
-        // Once more at the first render: the unit's values reach the engine only there.
-        resetPending_.store(true, std::memory_order_relaxed);
-        events_.clear();
         // A state restored while uninitialized (or kept over Uninitialize) goes in now, unless
         // this is the engine that checked it. It was checked when it arrived, so a refusal here
-        // is not expected. The parameters need no sync: the unit's values are already the
-        // blob's, and the render thread pushes them.
+        // is not expected.
         // It carries the session data held now, which the plugin may have set since it was kept.
         if (!adopted && !pending_.empty()) {
             const std::vector<uint8_t> kept = withSessionData(pending_);
             op_shell_load_state(engine_, kept.data(), static_cast<uint32_t>(kept.size()));
         }
+        // The plugin's one prepare (ABI 13), with its state, the unit's values and the mode in place.
+        storeValues(engine_);
+        op_shell_set_offline(engine_, offline_.load(std::memory_order_relaxed) ? 1 : 0);
+        if (!op_shell_prepare(engine_)) {
+            // pending_ keeps the state for the next Initialize or a save.
+            destroy();
+            lastError_.store(kAudioUnitErr_FailedInitialization, std::memory_order_relaxed);
+            return kAudioUnitErr_FailedInitialization;
+        }
         pending_.clear();
+        op_shell_reset(engine_);
+        // Once more at the first render, which finds the values set until then.
+        resetPending_.store(true, std::memory_order_relaxed);
+        events_.clear();
         pushAll_.store(true, std::memory_order_release);
         // A new engine has not heard about the track.
         {
@@ -1851,15 +1858,19 @@ private:
         }
         mix_ = mix;
     }
-    // The engine's whole state, by the size-query protocol: ask, allocate, copy, and ask again
-    // while the state grew in between. Main thread only.
-    // The unit's parameter values are the truth, and the engine only sees them at the next
-    // block, so they are stored first (set_plain is an atomic store, as the render thread's).
-    bool saveBlob(void* engine, std::vector<uint8_t>& blob) {
+    // Stores the unit's finite parameter values in `engine` (atomic stores, as the render thread's).
+    void storeValues(void* engine) {
         for (uint32_t i = 0; i < params_.size(); ++i) {
             const float plain = this->Globals()->GetParameter(ids_[i]);
             if (std::isfinite(plain)) op_shell_set_plain(engine, i, plain);
         }
+    }
+    // The engine's whole state, by the size-query protocol: ask, allocate, copy, and ask again
+    // while the state grew in between. Main thread only.
+    // The unit's parameter values are the truth, and the engine only sees them at the next
+    // block, so they are stored first.
+    bool saveBlob(void* engine, std::vector<uint8_t>& blob) {
+        storeValues(engine);
         pushAll_.store(true, std::memory_order_release);
         return op_shell_calls::save_blob(engine, blob);
     }
@@ -1943,11 +1954,11 @@ private:
         if (frames > 65536) frames = 65536;
         return {rate, frames, std::max(plan.inChannels, plan.outChannels) > 1 ? 2u : 1u, !layouts_.empty() && plan.select ? plan.layout : kNoLayout};
     }
-    // A new engine on its layout, or null. The layout is always selected, layout 0 included: a
-    // new engine reports layout 0 but has not been prepared for it (the plugin saw only prepare
-    // with one or two channels).
+    // A new engine on its layout, or null. Initialize prepares it; one that only checks or saves a
+    // state stays unprepared. The layout is always selected, layout 0 included: without that the
+    // engine is prepared for one or two channels and not for a layout.
     void* makeEngine(const EngineSetup& setup) {
-        void* engine = op_shell_create(setup.rate, setup.frames, setup.channels);
+        void* engine = op_shell_create_unprepared(setup.rate, setup.frames, setup.channels);
         if (engine && setup.layout != kNoLayout && !op_shell_set_layout(engine, setup.layout)) {
             op_shell_destroy(engine);
             engine = nullptr;

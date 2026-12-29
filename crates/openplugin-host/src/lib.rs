@@ -909,31 +909,61 @@ impl HostSession {
     /// Message thread; allocates.
     pub(crate) fn prepare_held(&self) -> bool {
         self.with_exclusive(|audio| {
-            if audio.prepared {
-                return;
+            if !audio.prepared {
+                self.prepare_exclusive(audio);
             }
-            self.tell_offline(audio);
-            self.pull_plane(audio);
-            self.notifier.quiet(|| {
-                match audio.layout {
-                    Some(layout) => audio.inner.prepare_layout(audio.rate, audio.max_block, layout),
-                    None => audio.inner.prepare(audio.rate, audio.max_block, audio.channels),
-                }
-                audio.prepared = true;
-                let chunk = std::mem::take(&mut audio.chunk);
-                if !chunk.is_empty() {
-                    audio.inner.load_state(&chunk);
-                }
-            });
-            // As after every `prepare`: it may have rebuilt the DSP from other values.
-            audio.cursor.invalidate();
-            self.pull_plane(audio);
-            self.note_latency(audio.inner.latency());
-            self.note_info(audio.inner.info());
-            self.declared_max_latency.store(declared_max(audio.inner.as_ref()), Ordering::Release);
-            self.tail.store(tail_seconds_of(audio.inner.tail(), audio.rate).to_bits(), Ordering::Release);
         })
         .is_some()
+    }
+
+    /// Prepares a prepared session once more, on the state, the values and the render mode it holds
+    /// now: for a shell whose host hands these over only after the engine was made. The plugin's own
+    /// state goes through `save_state` and is loaded again after the `prepare`, as in
+    /// [`Self::prepare_held`].
+    ///
+    /// False, with nothing changed, for a session that is not prepared or when a state call did not
+    /// end within [`STATE_WAIT`]. After a panic in the plugin's `prepare` the session is no longer
+    /// prepared, so it makes no block.
+    /// Message thread; allocates.
+    pub(crate) fn prepare_again(&self) -> bool {
+        self.with_exclusive(|audio| {
+            if !audio.prepared {
+                return false;
+            }
+            if !self.state_in_params {
+                // The state should describe the values the plane holds now.
+                self.pull_plane(audio);
+                audio.chunk = catch_unwind(AssertUnwindSafe(|| audio.inner.save_state())).ok().flatten().unwrap_or_default();
+            }
+            audio.prepared = false;
+            self.prepare_exclusive(audio);
+            true
+        })
+        .unwrap_or(false)
+    }
+
+    /// The `prepare` of [`Self::prepare_held`] and [`Self::prepare_again`].
+    fn prepare_exclusive(&self, audio: &mut Audio) {
+        self.tell_offline(audio);
+        self.pull_plane(audio);
+        self.notifier.quiet(|| {
+            match audio.layout {
+                Some(layout) => audio.inner.prepare_layout(audio.rate, audio.max_block, layout),
+                None => audio.inner.prepare(audio.rate, audio.max_block, audio.channels),
+            }
+            audio.prepared = true;
+            let chunk = std::mem::take(&mut audio.chunk);
+            if !chunk.is_empty() {
+                audio.inner.load_state(&chunk);
+            }
+        });
+        // As after every `prepare`: it may have rebuilt the DSP from other values.
+        audio.cursor.invalidate();
+        self.pull_plane(audio);
+        self.note_latency(audio.inner.latency());
+        self.note_info(audio.inner.info());
+        self.declared_max_latency.store(declared_max(audio.inner.as_ref()), Ordering::Release);
+        self.tail.store(tail_seconds_of(audio.inner.tail(), audio.rate).to_bits(), Ordering::Release);
     }
 
     /// Resets the plugin now, or, when a state call holds the gate, at the

@@ -1409,6 +1409,22 @@ pub unsafe fn prepare(ptr: *mut ShellInstance) -> u32 {
     u32::from(matches!(prepared, Ok(true)))
 }
 
+/// Prepares a prepared engine once more, on the state, the values and the render mode it holds now.
+/// 1 when it did; 0 with nothing changed for a null instance, an engine that is not prepared, or a
+/// state call that did not end within [`crate::STATE_WAIT`]; 0 for a plugin that panicked, whose
+/// engine is no longer prepared ([`process_events`] returns 0). Not while a block runs. Main
+/// thread. Allocates. ABI 15.
+///
+/// # Safety
+/// `ptr` is null or a live [`ShellInstance`].
+pub unsafe fn prepare_again(ptr: *mut ShellInstance) -> u32 {
+    if ptr.is_null() {
+        return 0;
+    }
+    let prepared = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe { (*ptr).ffi.prepare_again() }));
+    u32::from(matches!(prepared, Ok(true)))
+}
+
 type Make = fn(Box<dyn Plugin>, f64, usize, usize) -> Result<HostSession, crate::UnsupportedRate>;
 
 fn make<P: Plugin + Default>(rate: f64, max_block: u32, channels: u32, session: Make) -> *mut ShellInstance {

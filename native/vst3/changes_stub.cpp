@@ -23,6 +23,8 @@
 //     had, and the value and the offline mode of the last one. As in the Rust library,
 //     op_shell_create and op_shell_set_layout prepare, op_shell_create_unprepared does
 //     not, and op_shell_prepare does it with the values stored so far.
+//     op_stub_changes_audible(1) makes the output show that value, and
+//     op_stub_changes_fail_prepare makes the next op_shell_prepare fail.
 // op_stub_changes_* are test hooks: the proof reads which threads called
 // op_shell_take_changes and op_shell_latency.
 #include "op_shell.h"
@@ -56,12 +58,14 @@ struct Stub {
     uint32_t prepares = 0;
     float preparedValue = -1.0f;
     bool preparedOffline = false;
+    bool audible = false;  // op_stub_changes_audible: a block plays the prepared value
     void prepare() {
         apply();
         ready = true;
         ++prepares;
         preparedValue = value.load();
         preparedOffline = offline;
+        if (audible) level = 1.0f + preparedValue;
     }
     void apply() {
         const float v = value.load();
@@ -72,6 +76,8 @@ struct Stub {
 std::atomic<Stub*> gLast{nullptr};
 std::atomic<uint32_t> gTakesMain{0}, gTakesOther{0}, gCreated{0};
 std::atomic<bool> gDeclareMax{true};
+std::atomic<bool> gAudible{false};
+std::atomic<bool> gFailPrepare{false};
 std::atomic<float> gResetValue{-1.0f};
 // Engines alive now: an ABI 9 call reads an instance's table only when it is one of them.
 std::mutex gLiveLock;
@@ -116,6 +122,10 @@ OP_STUB_EXPORT uint32_t op_stub_changes_state(void) {
 }
 // Whether engines made from now on declare their largest latency (default 1).
 OP_STUB_EXPORT void op_stub_changes_declare_max(uint32_t on) { gDeclareMax.store(on != 0); }
+// Whether engines made from now on multiply their input by 1 + the value of their last prepare (default 0).
+OP_STUB_EXPORT void op_stub_changes_audible(uint32_t on) { gAudible.store(on != 0); }
+// The next op_shell_prepare fails.
+OP_STUB_EXPORT void op_stub_changes_fail_prepare(void) { gFailPrepare.store(true); }
 // The name of parameter 0 through the call without an instance (op_shell_param): the
 // first table, whatever an engine was renamed to. Writes at most `cap` bytes with the NUL.
 OP_STUB_EXPORT uint32_t op_stub_changes_type_name(char* buf, uint32_t cap) {
@@ -187,6 +197,7 @@ void* op_shell_create_unprepared(double, uint32_t, uint32_t) {
     if (stub) {
         stub->ready = false;
         stub->declaresMax = gDeclareMax.load();
+        stub->audible = gAudible.load();
         {
             std::lock_guard<std::mutex> lock(gLiveLock);
             gLive.push_back(stub);
@@ -202,7 +213,7 @@ void* op_shell_create(double rate, uint32_t max_block, uint32_t channels) {
     return stub;
 }
 uint32_t op_shell_prepare(void* instance) {
-    if (!instance) return 0;
+    if (!instance || gFailPrepare.exchange(false)) return 0;
     if (!static_cast<Stub*>(instance)->ready) static_cast<Stub*>(instance)->prepare();
     return 1;
 }

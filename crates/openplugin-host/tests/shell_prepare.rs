@@ -1,7 +1,8 @@
 //! Shell ABI 13, `op_shell_create_unprepared` and `op_shell_prepare`: the plugin is prepared once,
 //! with the layout, the state, the values and the render mode it starts with. The test plugin
 //! settles what it plays in `prepare` only, as a plugin does that must not rebuild a filter bank or
-//! change its latency while audio runs.
+//! change its latency while audio runs. `op_shell_prepare_again` (ABI 15) does it once more, for a
+//! host that hands the state over after the engine was made.
 
 use openplugin_core::foreign_state::ForeignStateKind;
 use openplugin_core::{Category, IoConfig, ParamFlags, ParamInfo, Plugin, PluginInfo, SpeakerLayout, Unit};
@@ -180,15 +181,18 @@ fn a_prepare_that_cannot_be_done_answers_0() {
     }
 }
 
-/// Works its latency out only in a load that finds it prepared, not in `prepare`.
+/// Works its latency out only in a load that finds it prepared, not in `prepare`: its own state plus
+/// the value the state was saved with.
 #[derive(Default)]
 struct LoadTells {
     prepared: bool,
     chunk: u8,
+    extra: f32,
     told: usize,
 }
 
-static LOAD_INFO: PluginInfo = PluginInfo::new("com.example.loadtells", "Load Tells", "Example", "1", Category::Utility, &[]);
+static LOAD_PARAMS: [ParamInfo; 1] = [ParamInfo::new("extra", "Extra", 0.0, 32.0, 0.0, Unit::None)];
+static LOAD_INFO: PluginInfo = PluginInfo::new("com.example.loadtells", "Load Tells", "Example", "1", Category::Utility, &LOAD_PARAMS);
 
 impl Plugin for LoadTells {
     fn info(&self) -> &'static PluginInfo {
@@ -199,22 +203,23 @@ impl Plugin for LoadTells {
         log("prepare".into());
     }
     fn reset(&mut self) {}
-    fn set_param(&mut self, _id: &str, _value: f32) -> bool {
-        false
+    fn set_param(&mut self, _id: &str, value: f32) -> bool {
+        self.extra = value;
+        true
     }
     fn param(&self, _id: &str) -> Option<f32> {
-        None
+        Some(self.extra)
     }
     fn latency(&self) -> usize {
         self.told
     }
     fn save_state(&mut self) -> Option<Vec<u8>> {
-        Some(vec![self.chunk])
+        Some(vec![self.chunk, self.extra as u8])
     }
     fn load_state(&mut self, data: &[u8]) -> bool {
         self.chunk = data[0];
         if self.prepared {
-            self.told = usize::from(self.chunk);
+            self.told = usize::from(self.chunk) + usize::from(data[1]);
         }
         log(format!("load {}", self.chunk));
         true
@@ -254,6 +259,70 @@ fn the_latency_is_right_for_a_plugin_that_tells_it_in_a_load() {
         let instance = shell::create_unprepared::<LoadTells>(48_000.0, FRAMES as u32, 2);
         assert_eq!(shell::prepare(instance), 1);
         assert_eq!(take_log(), ["prepare"], "no state, no load");
+        shell::destroy(instance);
+    }
+}
+
+#[test]
+fn a_state_loaded_after_the_prepare_is_prepared_again_with_all_of_it() {
+    let state = saved(4.0, 7);
+    unsafe {
+        let start = |late: bool| {
+            let instance = shell::create_unprepared::<Settles>(96_000.0, FRAMES as u32, 2);
+            assert_eq!(shell::set_layout(instance, 1), 1);
+            if late {
+                assert_eq!(shell::prepare(instance), 1);
+            }
+            assert_eq!(shell::load_state(instance, state.as_ptr(), state.len() as u32), 1);
+            assert_eq!(shell::set_plain(instance, 0, 20.0), 1);
+            shell::set_offline(instance, 1);
+            take_log();
+            assert_eq!(if late { shell::prepare_again(instance) } else { shell::prepare(instance) }, 1);
+            assert_eq!(take_log(), ["offline true", "prepare 96000 64 1: delay 20 chunk 7 offline true"]);
+            assert_eq!(shell::latency(instance), 20);
+            shell::reset(instance);
+            let first = click(instance);
+            shell::destroy(instance);
+            first
+        };
+        assert_eq!(start(true), start(false), "the first block of an engine that had it all from the start");
+        assert_eq!(start(true), (1, Some(20)));
+    }
+}
+
+#[test]
+fn the_plugins_own_state_is_loaded_again_after_another_prepare() {
+    let session = HostSession::new(Box::new(LoadTells { chunk: 9, ..LoadTells::default() }), 48_000.0, FRAMES, 2).unwrap();
+    let state = session.save_bytes().unwrap();
+    unsafe {
+        let instance = shell::create::<LoadTells>(48_000.0, FRAMES as u32, 2);
+        assert_eq!(shell::load_state(instance, state.as_ptr(), state.len() as u32), 1);
+        take_log();
+        assert_eq!(shell::prepare_again(instance), 1);
+        assert_eq!(take_log(), ["prepare", "load 9"]);
+        assert_eq!(shell::latency(instance), 9);
+        assert_eq!(shell::set_plain(instance, 0, 4.0), 1);
+        assert_eq!(shell::prepare_again(instance), 1);
+        assert_eq!(shell::latency(instance), 13, "with the values set since");
+        shell::destroy(instance);
+    }
+}
+
+#[test]
+fn another_prepare_that_cannot_be_done_answers_0() {
+    unsafe {
+        assert_eq!(shell::prepare_again(std::ptr::null_mut()), 0);
+        let instance = shell::create_unprepared::<Settles>(48_000.0, FRAMES as u32, 2);
+        take_log();
+        assert_eq!(shell::prepare_again(instance), 0, "never prepared");
+        assert_eq!(take_log(), [""; 0], "and the plugin hears nothing");
+        assert_eq!(shell::prepare(instance), 1);
+        shell::set_plain(instance, 0, 13.0);
+        assert_eq!(shell::prepare_again(instance), 0, "the plugin panicked");
+        take_log();
+        assert_eq!(click(instance).0, 0, "no block after that");
+        assert_eq!(shell::prepare_again(instance), 0);
+        assert_eq!(take_log(), [""; 0]);
         shell::destroy(instance);
     }
 }

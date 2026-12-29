@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 class AAX_CEffectParameters;
@@ -112,6 +113,25 @@ struct ProcessState {
     uint32_t sampleRate = 48000;
     uint32_t paramCount = 0;
     std::atomic<bool> prepared{false};
+    // The host renders offline (its notification); the engine is prepared with it.
+    std::atomic<bool> offline{false};
+    // Who has the engine until the first block. The host loads a chunk after EffectInit, so until
+    // then a chunk may prepare the engine again (prepareAgain); from the first block on, nothing does.
+    // The library's own gate keeps a prepare and a block of one engine apart, but not what this
+    // struct holds for the block: the latency and the delay line are read before the engine runs.
+    enum Start : uint32_t { waiting, preparing, running };
+    std::atomic<uint32_t> start{waiting};
+    // One host thread at a time prepares or resets. The algorithm never takes it.
+    std::mutex hostLock;
+    // The algorithm, before it touches anything a prepare writes: may this block run? The first one
+    // ends the waiting. One that meets a prepare gets false at once in real time; offline it waits
+    // up to 2 seconds, as the library's gate does for a state call (OFFLINE_WAIT).
+    bool begin();
+    // Prepares the engine again on what it holds now (ABI 15) and sizes the delay line for it. False
+    // without a prepare once a block has run, and when the prepare failed. Under hostLock.
+    bool prepareAgain();
+    // The latency and the delay line of the engine as it was prepared.
+    void sizeLine();
     // One bus as the shell wires it: AAX channel count, engine channel count, and
     // map[k], the AAX channel of the engine's canonical channel k.
     struct Bus {
@@ -134,7 +154,7 @@ struct ProcessState {
     // transport node's own interface is not versioned, so without this the call is not made.
     bool timeCode = false;
     // Bypass: the input delayed by the latency now, crossfaded with the engine
-    // output. All of it is allocated in prepare(); process() only reads and
+    // output. All of it is allocated when the engine is prepared; process() only reads and
     // writes it. The line holds delayCap + 1 samples per channel, delayCap the
     // largest latency the plugin may report (op_shell_max_latency, ABI 9), so a
     // latency that changes at run time moves the read point alone. `latency` is

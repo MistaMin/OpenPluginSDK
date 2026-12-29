@@ -31,6 +31,13 @@ typedef struct StubSeen {
     float input0[OP_STUB_CHANNELS];     // sample 0 of each canonical input channel, last call
     float sidechain0;                   // sample 0 of the sidechain, last call; 0 if none
     uint64_t frameCounter;
+    // The prepares so far, and p0, the first byte of the plugin's chunk (0: none) and the render
+    // mode the last one found.
+    uint32_t prepares;
+    float preparedValue;
+    uint32_t preparedChunk, preparedOffline;
+    double rate;
+    uint32_t resetSince;                // was the engine reset after its last prepare?
 } StubSeen;
 // The plugin's kind, note ports and layouts (default: effect, no notes, stereo in and out).
 void op_stub_configure(uint32_t kind, uint32_t ports, uint32_t layoutCount, const OpLayout* layouts);
@@ -58,6 +65,16 @@ uint32_t op_stub_takes(void);
 void op_stub_rename(void* instance);
 void op_stub_set_max_latency(uint32_t samples);
 uint32_t op_stub_param_count(void);
+// The prepares (ABI 13 and 15): settle p0 only there (latency 200 * p0, gain 1 + p0); keep each one
+// from going on until told; make each one fail. How many run now, and how often one met a block or
+// another prepare of its engine.
+void op_stub_settle(uint32_t on);
+void op_stub_hold_prepare(uint32_t on);
+void op_stub_fail_prepare(uint32_t on);
+uint32_t op_stub_preparing(void);
+uint32_t op_stub_overlaps(void);
+// The previous plug-ins' states it reads (op_shell_foreign_kinds, default none): p0 as a float.
+void op_stub_set_foreign_kinds(uint32_t kinds);
 // ABI 4: what op_shell_set_track_info was told, call by call (0 is the first).
 typedef struct StubTrack {
     void* instance;

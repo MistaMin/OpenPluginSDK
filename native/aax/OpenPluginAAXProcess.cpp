@@ -24,8 +24,10 @@
 // 10 ms, and the engine keeps running while bypassed.
 #include "OpenPluginAAX.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <thread>
 namespace openplugin_aax {
 namespace {
 // CLAP surround ids, the SDK's canonical roles (openplugin_core::layout).
@@ -399,13 +401,17 @@ bool ProcessState::prepareStems(double rate, AAX_EStemFormat inputStem, AAX_ESte
             nextNoteOnly = true;
         }
     }
-    void* next = op_shell_create(rate, kMaxBlock, createChannels);
+    // One prepare (ABI 13), with the layout and the mode in place. The values and the state come later
+    // in this format (prepareAgain).
+    void* next = op_shell_create_unprepared(rate, kMaxBlock, createChannels);
     if (!next) return false;
-    if (config.layout >= 0 && !op_shell_set_layout(next, static_cast<uint32_t>(config.layout))) {
+    const bool laidOut = config.layout < 0 || op_shell_set_layout(next, static_cast<uint32_t>(config.layout));
+    op_shell_session_data_attach(next, sessionData);
+    op_shell_set_offline(next, offline ? 1u : 0u);
+    if (!laidOut || !op_shell_prepare(next)) {
         op_shell_destroy(next);
         return false;
     }
-    op_shell_session_data_attach(next, sessionData);
     if (engine) op_shell_destroy(engine);
     engine = next;
     in = nextIn;
@@ -418,28 +424,54 @@ bool ProcessState::prepareStems(double rate, AAX_EStemFormat inputStem, AAX_ESte
     channels = out.aax;
     sampleRate = static_cast<uint32_t>(rate);
     paramCount = info.param_count;
-    latency = op_shell_latency(engine);
-    delayCap = std::min(op_shell_max_latency(engine), kMaxBypassDelay);
-    latency = std::min(latency, delayCap);
-    dry.assign(out.aax, std::vector<float>());
+    dry.assign(out.aax, std::vector<float>(kMaxBlock, 0.f));
     line.assign(out.aax, std::vector<float>());
-    for (uint32_t c = 0; c < out.aax; ++c) {
-        dry[c].assign(kMaxBlock, 0.f);
-        if (delayCap > 0) line[c].assign(static_cast<size_t>(delayCap) + 1, 0.f);
-    }
+    sizeLine();
     events.assign(OP_MAX_EVENTS, OpEvent{});
     pieceEvents.assign(OP_MAX_EVENTS, OpEvent{});
     held.assign(paramCount, 0.f);
     check.assign(paramCount, 0);
     engineWritten();
-    linePos = 0;
     mixStep = static_cast<float>(1.0 / std::max(1.0, kBypassFadeSeconds * rate));
     mix = 0.f;
     mixPending = true;
     prepared.store(true, std::memory_order_release);
+    start.store(waiting, std::memory_order_release);
     return true;
 }
+void ProcessState::sizeLine() {
+    delayCap = std::min(op_shell_max_latency(engine), kMaxBypassDelay);
+    latency = std::min(op_shell_latency(engine), delayCap);
+    for (auto& l : line) l.assign(delayCap > 0 ? static_cast<size_t>(delayCap) + 1 : 0, 0.f);
+    linePos = 0;
+}
+bool ProcessState::prepareAgain() {
+    uint32_t expected = waiting;
+    if (!engine || !start.compare_exchange_strong(expected, preparing, std::memory_order_acquire)) return false;
+    const bool ok = op_shell_prepare_again(engine) != 0;
+    if (ok) {
+        op_shell_reset(engine);
+        sizeLine();
+        engineWritten();
+    }
+    start.store(waiting, std::memory_order_release);
+    return ok;
+}
+bool ProcessState::begin() {
+    if (start.load(std::memory_order_acquire) == running) return true;
+    std::chrono::steady_clock::time_point until{};
+    for (;;) {
+        uint32_t expected = waiting;
+        if (start.compare_exchange_strong(expected, running, std::memory_order_acquire) || expected == running) return true;
+        if (!offline.load(std::memory_order_relaxed)) return false;
+        const auto now = std::chrono::steady_clock::now();
+        if (until == std::chrono::steady_clock::time_point{}) until = now + std::chrono::seconds(2);
+        if (now >= until) return false;
+        std::this_thread::yield();
+    }
+}
 void ProcessState::reset() {
+    std::lock_guard<std::mutex> hold(hostLock);
     if (engine) op_shell_reset(engine);
     sysexOpen = false;
     for (auto& l : line) std::fill(l.begin(), l.end(), 0.f);
@@ -590,7 +622,7 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
             for (uint32_t c = 0; c < state.auxOut; ++c)
                 if (float* aux = context->output[state.out.aax + c]) std::fill_n(aux, frames, 0.f);
         };
-        if (!state.engine || !context->controls || state.out.aax == 0 || state.events.empty()) {
+        if (!state.engine || !context->controls || state.out.aax == 0 || state.events.empty() || !state.begin()) {
             state.sysexOpen = false;  // this buffer's packets are not read: a SysEx in flight is lost
             silence();
             continue;
