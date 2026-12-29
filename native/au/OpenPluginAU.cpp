@@ -850,8 +850,9 @@ public:
         bypass_.store(flag, std::memory_order_relaxed);
     }
     // kAudioUnitProperty_ClassInfo: the base dictionary plus the plugin's whole state under
-    // OP_AU_STATE_KEY. Without an engine the state held since the last restore is written.
-    // If the plugin cannot save, the key is left out and the parameters still save.
+    // OP_AU_STATE_KEY. Without an engine the state held since the last restore is written,
+    // with any parameter changed since then in it (pendingBlob). If the plugin cannot
+    // save, the key is left out and the parameters still save.
     OSStatus SaveState(CFPropertyListRef* out) override {
         const OSStatus status = Base::SaveState(out);
         if (status != noErr) return status;
@@ -859,7 +860,7 @@ public:
         bool have = false;
         if (engine_) have = saveBlob(engine_, blob);
         else if (!pending_.empty()) {
-            blob = withSessionData(pending_);
+            blob = pendingBlob();
             have = true;
         }
         if (have) {
@@ -1952,6 +1953,48 @@ private:
         // Every engine of the instance shares its session data (ABI 12), before its first render.
         if (engine) op_shell_session_data_attach(engine, sessionData_);
         return engine;
+    }
+    // What SaveState writes while there is no engine: the held state (pending_), carrying
+    // the session data held now. On the next restore the blob wins over the base
+    // dictionary, so a parameter changed since the state was held must be in the blob or
+    // the change is lost: when a unit value differs from the held state's, the state is
+    // saved again through the scratch engine that holds it (saveBlob stores the unit's
+    // values first, as for a live engine, so the plugin's chunk and the session data are
+    // carried over) and the result is held in its place. With no change the held bytes
+    // are written as they are. Main thread, like saveBlob: SetParameter, which may come
+    // from another host thread, only writes the unit's values, and they are read here.
+    std::vector<uint8_t> pendingBlob() {
+        void* held = scratch_.get();
+        EngineSetup setup;
+        std::unique_ptr<void, EngineDeleter> made;
+        if (!held) {
+            Plan plan;
+            if (!makePlan(plan)) {
+                plan = Plan{};
+                plan.select = false;
+                plan.outChannels = 2;
+            }
+            setup = engineSetup(plan);
+            if (!(setup.rate > 0.0)) setup.rate = 44100.0;
+            made.reset(makeEngine(setup));
+            const std::vector<uint8_t> kept = withSessionData(pending_);
+            if (!made || !op_shell_load_state(made.get(), kept.data(), static_cast<uint32_t>(kept.size()))) return withSessionData(pending_);
+            held = made.get();
+        }
+        bool changed = false;
+        for (uint32_t i = 0; i < params_.size(); ++i) {
+            const float plain = this->Globals()->GetParameter(ids_[i]);
+            changed = changed || (std::isfinite(plain) && plain != op_shell_get_plain(held, i));
+        }
+        if (made) {
+            scratch_ = std::move(made);
+            scratchSetup_ = setup;
+        }
+        if (!changed) return withSessionData(pending_);
+        std::vector<uint8_t> blob;
+        if (!saveBlob(held, blob)) return withSessionData(pending_);
+        pending_ = blob;
+        return blob;
     }
     // The state kept from the last engine (or restored), carrying the session data held now: what
     // SaveState writes while there is no engine. Unchanged when there is nothing to carry it in.
