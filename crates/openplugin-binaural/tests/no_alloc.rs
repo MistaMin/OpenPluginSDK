@@ -1,51 +1,52 @@
 //! `Binaural::process`, `set_head`, `set_lfe_db` and `reset` do not allocate.
 //!
 //! A counting `#[global_allocator]` forwards to `System` and counts only on the
-//! thread that armed it, as in the SDK's other `*_no_alloc.rs` tests. A probe
+//! thread that armed it, as in the SDK's other `*_no_alloc.rs` tests. The counts
+//! are per thread too: the tests of this file run at the same time. A probe
 //! first proves the counter sees an allocation, so the test cannot pass
 //! vacuously.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::cell::Cell;
 
 use openplugin_binaural::{Binaural, Head};
 use openplugin_core::layout::SpeakerLayout;
 use openplugin_core::MAX_AUDIO_CHANNELS;
 
 thread_local! {
-    static ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ARMED: Cell<bool> = const { Cell::new(false) };
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    static DEALLOCATIONS: Cell<usize> = const { Cell::new(0) };
 }
 
 fn armed() -> bool {
     ARMED.try_with(|a| a.get()).unwrap_or(false)
 }
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static DEALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 
 struct CountingAllocator;
 
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if armed() {
-            ALLOCATIONS.fetch_add(1, Ordering::SeqCst);
+            ALLOCATIONS.with(|n| n.set(n.get() + 1));
         }
         unsafe { System.alloc(layout) }
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         if armed() {
-            ALLOCATIONS.fetch_add(1, Ordering::SeqCst);
+            ALLOCATIONS.with(|n| n.set(n.get() + 1));
         }
         unsafe { System.alloc_zeroed(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         if armed() {
-            DEALLOCATIONS.fetch_add(1, Ordering::SeqCst);
+            DEALLOCATIONS.with(|n| n.set(n.get() + 1));
         }
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         if armed() {
-            ALLOCATIONS.fetch_add(1, Ordering::SeqCst);
+            ALLOCATIONS.with(|n| n.set(n.get() + 1));
         }
         unsafe { System.realloc(ptr, layout, new_size) }
     }
@@ -55,14 +56,14 @@ unsafe impl GlobalAlloc for CountingAllocator {
 static GLOBAL_ALLOCATOR: CountingAllocator = CountingAllocator;
 
 fn arm() {
-    ALLOCATIONS.store(0, Ordering::SeqCst);
-    DEALLOCATIONS.store(0, Ordering::SeqCst);
+    ALLOCATIONS.with(|n| n.set(0));
+    DEALLOCATIONS.with(|n| n.set(0));
     ARMED.with(|a| a.set(true));
 }
 
 fn disarm() -> (usize, usize) {
     ARMED.with(|a| a.set(false));
-    (ALLOCATIONS.load(Ordering::SeqCst), DEALLOCATIONS.load(Ordering::SeqCst))
+    (ALLOCATIONS.with(Cell::get), DEALLOCATIONS.with(Cell::get))
 }
 
 #[test]
