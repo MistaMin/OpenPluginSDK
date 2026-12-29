@@ -15,6 +15,9 @@
 //    global scope, then kAudioUnitProperty_ParameterInfo for the parameter;
 //  - the poll never runs on the render thread, and an uninitialized unit (no
 //    engine) says nothing;
+//  - saved state that is not a parameter changed (OP_CHANGE_STATE): one
+//    kAudioUnitProperty_ClassInfo notification on the main thread, also when the
+//    unit is uninitialized before the poll saw it;
 //  - ABI 9, a renamed table: when the host hears, kAudioUnitProperty_ParameterInfo
 //    has the new name and unit and kAudioUnitProperty_ParameterStringFromValue the
 //    new text, and typed text is read by it; the first table before the rename,
@@ -38,7 +41,7 @@
 
 namespace {
 struct Heard {
-    int latency = 0, list = 0, info = 0, offMain = 0;
+    int latency = 0, list = 0, info = 0, classInfo = 0, offMain = 0;
     AudioUnitElement infoElement = 0xFFFFFFFF;
 };
 void listener(void* refcon, AudioUnit, AudioUnitPropertyID id, AudioUnitScope scope, AudioUnitElement element) {
@@ -46,6 +49,7 @@ void listener(void* refcon, AudioUnit, AudioUnitPropertyID id, AudioUnitScope sc
     if (!pthread_main_np()) ++heard->offMain;
     if (id == kAudioUnitProperty_Latency && scope == kAudioUnitScope_Global) ++heard->latency;
     if (id == kAudioUnitProperty_ParameterList && scope == kAudioUnitScope_Global) ++heard->list;
+    if (id == kAudioUnitProperty_ClassInfo && scope == kAudioUnitScope_Global) ++heard->classInfo;
     if (id == kAudioUnitProperty_ParameterInfo && scope == kAudioUnitScope_Global) {
         ++heard->info;
         heard->infoElement = element;
@@ -183,6 +187,27 @@ int main(int argc, char** argv) {
     CHECK(latency_samples(unit) == 64);
     pump_for(120);
     CHECK(heard.latency == 2 && heard.offMain == 0);
+
+    // Saved state that is not a parameter changed.
+    {
+        auto changed = reinterpret_cast<uint32_t (*)(void)>(proof_bundle_symbol("op_stub_changes_state"));
+        CHECK(changed);
+        CHECK(AudioUnitAddPropertyListener(unit, kAudioUnitProperty_ClassInfo, listener, &heard) == noErr);
+        pump_for(120);
+        CHECK(heard.classInfo == 0);
+        CHECK(changed() == 1 && changed() == 1);
+        CHECK(pump_until([&] { return heard.classInfo > 0; }));
+        pump_for(120);
+        CHECK(heard.classInfo == 1);
+        CHECK(changed() == 1);
+        CHECK(AudioUnitUninitialize(unit) == noErr);
+        CHECK(pump_until([&] { return heard.classInfo == 2; }));
+        CHECK(AudioUnitInitialize(unit) == noErr);
+        pump_for(120);
+        CHECK(heard.classInfo == 2 && heard.offMain == 0 && heard.latency == 2 && heard.list == 1);
+        CHECK(AudioUnitRemovePropertyListenerWithUserData(unit, kAudioUnitProperty_ClassInfo, listener, &heard) == noErr);
+        std::printf("AU changes: changed state -> one kAudioUnitProperty_ClassInfo notification on the main thread, also across Uninitialize\n");
+    }
 
     uint32_t mainTakes = 0, otherTakes = 0;
     takes(&mainTakes, &otherTakes);

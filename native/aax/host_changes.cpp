@@ -17,6 +17,8 @@
 //    is not told again;
 //  - with no controller (the data model's own TimerWakeup in a proof) nothing
 //    is taken, so the change waits for a wakeup that can tell it;
+//  - saved state that is not a parameter (OP_CHANGE_STATE), and new session data,
+//    each raise GetNumberOfChanges, which the host polls; a quiet wakeup does not;
 //  - ABI 9, a renamed table: after the plugin renames its parameters the host
 //    reads the new names (GetParameterName) and the new value text
 //    (GetParameterValueString) and typed text is read by the new table; before
@@ -249,6 +251,23 @@ int main() {
     op_stub_raise_changes(engine, OP_CHANGE_PARAM_INFO);
     require(wakeup(parameters.get(), host, nullptr) == (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO), "both in one wakeup");
     require(host.latencySets == 3 && host.published == 30 && host.renamed.size() == 6, "both told");
+
+    // Saved state that is not a parameter changed: the change count the host polls goes up once.
+    {
+        const auto count = [&] {
+            int32_t changes = -1;
+            require(parameters->GetNumberOfChanges(&changes) == AAX_SUCCESS, "GetNumberOfChanges");
+            return changes;
+        };
+        const int32_t before = count();
+        require(wakeup(parameters.get(), host, nullptr) == 0 && count() == before, "a quiet wakeup counts nothing");
+        op_stub_raise_changes(engine, OP_CHANGE_STATE);
+        op_stub_raise_changes(engine, OP_CHANGE_STATE);
+        require(wakeup(parameters.get(), host, nullptr) == OP_CHANGE_STATE && count() == before + 1, "changed state raises the count once");
+        require(wakeup(parameters.get(), host, nullptr) == 0 && count() == before + 1, "told once");
+        require(host.latencySets == 3 && host.renamed.size() == 6, "and tells nothing else");
+        std::printf("AAX changes: changed state -> GetNumberOfChanges %d to %d, once\n", before, before + 1);
+    }
 
     // 5. ABI 9: a renamed table. The host reads the names and text again when told.
     require(nameOf(parameters.get(), "p0") == "Param 0" && textOf(parameters.get(), 0, 0.5) == "0.500", "the first table before the rename");

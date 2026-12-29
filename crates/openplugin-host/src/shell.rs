@@ -41,6 +41,10 @@ pub const CHANGE_LATENCY: u32 = openplugin_core::HostNotifier::LATENCY;
 /// host to read them again. The same bit as
 /// [`openplugin_core::HostNotifier::PARAM_INFO`].
 pub const CHANGE_PARAM_INFO: u32 = openplugin_core::HostNotifier::PARAM_INFO;
+/// [`take_changes`] bit: saved state that is not a parameter changed; tell the
+/// host the project has unsaved changes. The same bit as
+/// [`openplugin_core::HostNotifier::STATE`].
+pub const CHANGE_STATE: u32 = openplugin_core::HostNotifier::STATE;
 
 pub const KIND_EFFECT: u32 = 0;
 pub const KIND_INSTRUMENT: u32 = 1;
@@ -1462,7 +1466,7 @@ pub unsafe fn latency(ptr: *const ShellInstance) -> u32 {
     if ptr.is_null() { 0 } else { unsafe { (*ptr).ffi.latency() } }
 }
 
-/// What changed since the last call ([`CHANGE_LATENCY`], [`CHANGE_PARAM_INFO`]);
+/// What changed since the last call ([`CHANGE_LATENCY`], [`CHANGE_PARAM_INFO`], [`CHANGE_STATE`]);
 /// each change is reported once. 0 for a null instance. Any thread; never
 /// blocks, never allocates. ABI 6.
 ///

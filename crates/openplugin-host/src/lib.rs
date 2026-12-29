@@ -376,6 +376,8 @@ impl HostSession {
         let tail = tail_seconds_of(plugin.tail(), rate);
         let expressions = plugin.note_expressions();
         let mpe = openplugin_core::MpeReceiver::for_plugin(plugin.as_ref());
+        // What the plugin set while it was made and prepared is no change of the project.
+        notifier.take_some(HostNotifier::STATE);
         Ok(Self {
             audio: UnsafeCell::new(Audio {
                 inner: plugin,
@@ -833,7 +835,8 @@ impl HostSession {
     pub fn set_session_data(&self, data: SessionData) -> bool {
         data.set_parameters_only(self.state_in_params);
         *self.session_data.lock().unwrap_or_else(|e| e.into_inner()) = Some(data.clone());
-        catch_unwind(AssertUnwindSafe(|| self.with_exclusive(move |audio| audio.inner.set_session_data(data)).is_some())).unwrap_or(false)
+        let give = || self.with_exclusive(move |audio| audio.inner.set_session_data(data)).is_some();
+        self.notifier.quiet(|| catch_unwind(AssertUnwindSafe(give))).unwrap_or(false)
     }
 
     /// The session data attached to this engine, if any.
@@ -875,7 +878,7 @@ impl HostSession {
             return false;
         }
         let side_channels = side_width(audio.inner.as_ref());
-        audio.inner.prepare(rate, max_block, channels);
+        self.notifier.quiet(|| audio.inner.prepare(rate, max_block, channels));
         audio.buffers = (0..channels).map(|_| vec![0.0; max_block]).collect();
         audio.sidechain = (0..side_channels).map(|_| vec![0.0; max_block]).collect();
         audio.aux_out = (0..audio.aux_out.len()).map(|_| vec![0.0; max_block]).collect();
@@ -911,15 +914,17 @@ impl HostSession {
             }
             self.tell_offline(audio);
             self.pull_plane(audio);
-            match audio.layout {
-                Some(layout) => audio.inner.prepare_layout(audio.rate, audio.max_block, layout),
-                None => audio.inner.prepare(audio.rate, audio.max_block, audio.channels),
-            }
-            audio.prepared = true;
-            let chunk = std::mem::take(&mut audio.chunk);
-            if !chunk.is_empty() {
-                audio.inner.load_state(&chunk);
-            }
+            self.notifier.quiet(|| {
+                match audio.layout {
+                    Some(layout) => audio.inner.prepare_layout(audio.rate, audio.max_block, layout),
+                    None => audio.inner.prepare(audio.rate, audio.max_block, audio.channels),
+                }
+                audio.prepared = true;
+                let chunk = std::mem::take(&mut audio.chunk);
+                if !chunk.is_empty() {
+                    audio.inner.load_state(&chunk);
+                }
+            });
             // As after every `prepare`: it may have rebuilt the DSP from other values.
             audio.cursor.invalidate();
             self.pull_plane(audio);
@@ -1020,7 +1025,7 @@ impl HostSession {
         let chunk: &[u8] = if record.is_some() { &[] } else { &session.chunk };
         let loaded = self
             .with_exclusive(|audio| {
-                let applied = catch_unwind(AssertUnwindSafe(|| chunk.is_empty() || audio.inner.load_state(chunk)));
+                let applied = self.notifier.quiet(|| catch_unwind(AssertUnwindSafe(|| chunk.is_empty() || audio.inner.load_state(chunk))));
                 if !matches!(applied, Ok(true)) {
                     return false;
                 }
@@ -1051,7 +1056,7 @@ impl HostSession {
             return false;
         }
         self.with_exclusive(|audio| {
-            let applied = catch_unwind(AssertUnwindSafe(|| audio.inner.load_foreign_state(kind, bytes)));
+            let applied = self.notifier.quiet(|| catch_unwind(AssertUnwindSafe(|| audio.inner.load_foreign_state(kind, bytes))));
             if !matches!(applied, Ok(true)) {
                 return false;
             }

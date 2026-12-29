@@ -445,15 +445,19 @@ public:
     // host applies it and sends AAX_eNotificationEvent_SignalLatencyChanged; GetSignalLatency
     // then reads it). New parameter info goes out as AAX_eNotificationEvent_ParameterNameChanged
     // for each parameter, with its id as the payload, so the host reads the names again.
-    // Nothing is taken without a controller, so a change waits until there is one to tell.
+    // Saved state that is not a parameter, session data included, raises the count the host polls
+    // (GetNumberOfChanges); AAX has no other call for it.
+    // Nothing is taken from the engine without a controller, so a change waits until there is one to tell.
     AAX_Result TimerWakeup() override {
         const AAX_Result result = AAX_CEffectParameters::TimerWakeup();
         tellChanges(Controller());
         return result;
     }
     uint32_t tellChanges(AAX_IController* controller) {
+        if (op_shell_session_data_take_changed(state_.sessionData)) ++mNumPlugInChanges;
         if (!controller || !state_.engine) return 0;
-        const uint32_t flags = op_shell_take_changes(state_.engine) & (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO);
+        const uint32_t flags = op_shell_take_changes(state_.engine) & (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO | OP_CHANGE_STATE);
+        if (flags & OP_CHANGE_STATE) ++mNumPlugInChanges;
         if (flags & OP_CHANGE_LATENCY) controller->SetSignalLatency(static_cast<int32_t>(op_shell_latency(state_.engine)));
         if (flags & OP_CHANGE_PARAM_INFO) {
             // The engine's names first (ABI 9), so the host reads the renamed table when it hears.

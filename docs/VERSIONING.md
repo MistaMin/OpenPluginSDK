@@ -52,6 +52,7 @@ The shell ABI is a separate contract between a plugin binary built with `export_
 
 - Breaking, and requires `OP_SHELL_ABI` to increase: changing the signature, meaning or return values of any `op_shell_*` or `op_editor_*` function; changing the layout or the order of `OpShellInfo`, `OpParamDesc` or `OpEditorHost`; changing a constant's value (`PARAM_*`, `STATE_*`, flag bits); changing the threading or allocation rules in [SHELL.md](SHELL.md).
 - Not breaking, and `OP_SHELL_ABI` stays: adding a new function (as `op_shell_save_state` and `op_shell_load_state` were added while the ABI stayed 1), provided a shell that does not call it behaves as before and the header declares it without a guard. Adding a field to a struct breaks the layout, so structs only grow at the end with a `size` the caller sets, or through a new function.
+- Not breaking either: a new `OP_CHANGE_*` bit (as `OP_CHANGE_STATE`), because shells ignore bits they do not know.
 - An ABI increase is a major release after 1.0. Before 1.0 it goes in a minor release. The old version is not kept working in the same binary; adapters and plugin are rebuilt together by `scripts/build_plugin.sh`.
 - The CLAP and LV2 entries follow the formats' own specifications (CLAP 1.x, LV2 1.x). Moving to a newer CLAP or LV2 extension version is a minor change when the old one is still honoured.
 

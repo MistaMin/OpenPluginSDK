@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use common::clap_host::{mark_main_thread, Audio, ChangeHost, Events};
+use common::settings::{Settings, Shared};
 use common::shift::{Calls, Shift};
 use openplugin_targets::clap_abi::*;
 use openplugin_targets::ClapAdapter;
@@ -70,6 +71,9 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
+// The counters are shared: one measured test at a time.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn measured(body: impl FnOnce()) -> (usize, usize) {
     ALLOCATIONS.store(0, Ordering::SeqCst);
     DEALLOCATIONS.store(0, Ordering::SeqCst);
@@ -81,6 +85,7 @@ fn measured(body: impl FnOnce()) -> (usize, usize) {
 
 #[test]
 fn flagging_latency_and_parameter_info_in_process_does_not_allocate() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let (probe_alloc, probe_free) = measured(|| drop(std::hint::black_box(Box::new([0u8; 64]))));
     assert!(probe_alloc >= 1 && probe_free >= 1, "the counting allocator is not live");
 
@@ -109,4 +114,25 @@ fn flagging_latency_and_parameter_info_in_process_does_not_allocate() {
     assert_eq!(calls.param_info.load(Ordering::SeqCst), 2);
     assert_eq!(host.count(&host.restarts), 1);
     assert_eq!(host.count(&host.callbacks), 1);
+}
+
+#[test]
+fn reporting_a_change_of_saved_state_in_process_does_not_allocate() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    mark_main_thread();
+    let host = ChangeHost::new(true);
+    let ch = host.clap_host();
+    let shared = Arc::new(Shared::default());
+    let mut adapter = unsafe { ClapAdapter::with_host(Settings(shared.clone()), &ch) };
+    let p = adapter.as_plugin();
+    assert!(adapter.activate(48_000.0, 1, 64));
+    let mut audio = Audio::new(64);
+    assert_eq!(unsafe { audio.run(p, None) }, PROCESS_CONTINUE);
+    let before = host.count(&host.callbacks);
+    shared.change_in_process.store(true, Ordering::SeqCst);
+    let counted = measured(|| {
+        assert_eq!(unsafe { audio.run(p, None) }, PROCESS_CONTINUE);
+    });
+    assert_eq!(counted, (0, 0));
+    assert_eq!(host.count(&host.callbacks), before + 1, "the block did report the change");
 }

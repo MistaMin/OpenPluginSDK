@@ -937,8 +937,8 @@ fn new_instance(sample_rate: f64, features: *const *const Lv2Feature) -> Option<
     } else {
         create()
     };
-    // LV2 has no call for new parameter info, and the latency port is written
-    // after every block, so the notifier has no one to tell: nobody reads it.
+    // LV2 has no call for new parameter info or changed state, and the latency port
+    // is written after every block, so the notifier has no one to tell: nobody reads it.
     inner.set_host_notifier(openplugin_core::HostNotifier::new());
     let info = inner.info();
     let plane = ParamPlane::new(info);

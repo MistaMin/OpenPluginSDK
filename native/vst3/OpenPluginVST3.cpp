@@ -684,9 +684,6 @@ constexpr const char* kEngineMessage = "openplugin.engine";
 // Sent from the processor's main-thread timer; the controller answers with
 // restartComponent.
 constexpr const char* kChangesMessage = "openplugin.changes";
-// A flag of kChangesMessage beside the library's OP_CHANGE_* ones: the plugin set new session data,
-// so the instance's state changed (the controller tells the host: IComponentHandler2::setDirty).
-constexpr uint32_t kSessionChanged = 1u << 16;
 // Controller to processor: the host's track (name, colour, kind), from
 // IInfoListener::setChannelContextInfos. Attributes: "name" (TChar string,
 // absent for none), "rgba" (int, 0xRRGGBBAA), "flags" (int, OP_TRACK_*).
@@ -1738,11 +1735,15 @@ private:
     }
     // Program 0 counts as current after a state load (none when the plug-in has no presets).
     void setProgramZeroCurrent() { currentProgram_.store(presets_.count > 0 ? 0 : -1, std::memory_order_relaxed); }
-    // Before the engine goes away, keep the plugin's state for the next one.
+    // Before the engine goes away, keep the plugin's state for the next one, and the news that
+    // it changed for the next poll.
     void keepChunk() {
-        if (engine_ && !save_blob(engine_, pendingBlob_)) pendingBlob_.clear();
+        if (!engine_) return;
+        if (!save_blob(engine_, pendingBlob_)) pendingBlob_.clear();
+        keptChange_ |= op_shell_take_changes(engine_) & OP_CHANGE_STATE;
     }
     std::vector<uint8_t> pendingBlob_;
+    uint32_t keptChange_ = 0;  // OP_CHANGE_STATE of an engine that is gone, not told yet (`life_`)
     // The instance's session data (ABI 12): made here, attached to every engine (makeEngine).
     void* const sessionData_ = op_shell_session_data_new();
     // ---- layouts -----------------------------------------------------------
@@ -2374,15 +2375,16 @@ public:
             // Engines a flush could not bury after its notice (the lock was taken) go now.
             bury(false);
             if (engine_) {
-                flags = op_shell_take_changes(engine_) & (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO);
-                if (op_shell_session_data_take_changed(sessionData_)) flags |= kSessionChanged;
+                flags = op_shell_take_changes(engine_) & (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO | OP_CHANGE_STATE);
+                if (op_shell_session_data_take_changed(sessionData_)) flags |= OP_CHANGE_STATE;
             }
+            flags |= std::exchange(keptChange_, 0u);
             const uint32_t seq = presetSeq_.load(std::memory_order_acquire);
             if (seq != presetSeqSeen_) {
                 presetSeqSeen_ = seq;
                 preset = static_cast<int64>(lastProgram_.load(std::memory_order_acquire));
             }
-            if (!engine_ && preset < 0) {
+            if (!engine_ && flags == 0 && preset < 0) {
                 // Inactive, and the controller told (flushMain): nothing left to poll for.
                 if (!announce_.load()) stopPolling();
                 return;
@@ -3024,8 +3026,8 @@ public:
             }
         }
         if (restart && componentHandler) componentHandler->restartComponent(restart);
-        // The plugin set new session data: the state the host saves changed (IComponentHandler2).
-        if (flags & kSessionChanged) setDirty(true);
+        // Saved state that is not a parameter changed, session data included (IComponentHandler2).
+        if (flags & OP_CHANGE_STATE) setDirty(true);
     }
     // A value from the host: the editor shows it, and the processor hears it (kEditMessage).
     // For the program-change parameter: a repeat of the current program does nothing and tells

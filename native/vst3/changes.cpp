@@ -79,9 +79,19 @@ RenameFn stubRename = nullptr;
 TakesFn stubTakes = nullptr;
 EnginesFn stubEngines = nullptr;
 
-struct Handler final : IComponentHandler {
+struct Handler final : IComponentHandler, IComponentHandler2 {
     std::vector<int32> restarts;
     int offMain = 0;
+    int dirty = 0;
+    bool second = true;  // false: a host without IComponentHandler2
+    tresult PLUGIN_API setDirty(TBool state) override {
+        if (state) ++dirty;
+        if (!pthread_main_np()) ++offMain;
+        return kResultOk;
+    }
+    tresult PLUGIN_API requestOpenEditor(FIDString) override { return kResultOk; }
+    tresult PLUGIN_API startGroupEdit() override { return kResultOk; }
+    tresult PLUGIN_API finishGroupEdit() override { return kResultOk; }
     tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
     tresult PLUGIN_API performEdit(ParamID, ParamValue) override { return kResultOk; }
     tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
@@ -93,6 +103,10 @@ struct Handler final : IComponentHandler {
     tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override {
         if (FUnknownPrivate::iidEqual(iid, IComponentHandler::iid) || FUnknownPrivate::iidEqual(iid, FUnknown::iid)) {
             *obj = static_cast<IComponentHandler*>(this);
+            return kResultOk;
+        }
+        if (second && FUnknownPrivate::iidEqual(iid, IComponentHandler2::iid)) {
+            *obj = static_cast<IComponentHandler2*>(this);
             return kResultOk;
         }
         *obj = nullptr;
@@ -309,6 +323,43 @@ int main(int argc, char** argv) {
             CHECK(mainTakes > 0 && otherTakes == 0);  // the poll never ran on the audio thread
             std::printf("VST3 changes: new parameter info -> kParamTitlesChanged | kParamValuesChanged once; %u polls, all on the main thread\n", mainTakes);
             CHECK(a.controller->setComponentHandler(nullptr) == kResultOk);
+        }
+        // Saved state that is not a parameter changed (OP_CHANGE_STATE): one setDirty on the main
+        // thread and no restart, also when the engine goes away before the poll saw it.
+        {
+            auto stubState = reinterpret_cast<RenameFn>(CFBundleGetFunctionPointerForName(gBundle, CFSTR("op_stub_changes_state")));
+            CHECK(stubState);
+            Instance g(factory, effectId, host);
+            Handler handler;
+            CHECK(g.controller->setComponentHandler(&handler) == kResultOk);
+            g.connect();
+            g.activate();
+            g.block();
+            pump_for(120);
+            CHECK(handler.dirty == 0);
+            CHECK(stubState() == 1 && stubState() == 1);
+            CHECK(pump_until([&] { return handler.dirty > 0; }));
+            pump_for(120);
+            CHECK(handler.dirty == 1);
+            CHECK(stubState() == 1);
+            g.deactivate();
+            CHECK(pump_until([&] { return handler.dirty == 2; }));
+            pump_for(120);
+            CHECK(handler.dirty == 2);
+            g.activate();
+            CHECK(stubState() == 1);
+            CHECK(g.component->setActive(true) == kResultOk);  // a new engine with no setActive(false) before it
+            CHECK(pump_until([&] { return handler.dirty == 3; }));
+            pump_for(120);
+            CHECK(handler.dirty == 3 && handler.restarts.empty() && handler.offMain == 0);
+            Handler old;
+            old.second = false;
+            CHECK(g.controller->setComponentHandler(&old) == kResultOk);
+            CHECK(stubState() == 1);
+            pump_for(120);
+            CHECK(old.dirty == 0 && old.restarts.empty() && handler.dirty == 3);
+            CHECK(g.controller->setComponentHandler(nullptr) == kResultOk);
+            std::printf("VST3 changes: changed state -> one setDirty(true) on the main thread, also across a new engine; no IComponentHandler2, no call\n");
         }
         // 4. A controller with no handler, and halves that are never connected, take it quietly.
         {
