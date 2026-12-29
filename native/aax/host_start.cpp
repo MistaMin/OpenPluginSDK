@@ -17,7 +17,8 @@
 //  - a packet made before the host's updates arrive does not take the chunk's values back;
 //  - a parameter moved before the first block, after the first packet, prepares nothing;
 //  - from the first block on nothing is prepared: not for a chunk, a value or a reset;
-//  - the host hears a latency only when it is another one;
+//  - the host hears a latency only when it is another one, and the last one it hears is the engine's, also
+//    when it answers only after another of its threads has loaded a chunk;
 //  - a second prepare that fails leaves silence, or the dry signal for a bypassed session, and a state
 //    that saves; a first one that fails fails Initialize;
 //  - a first block that meets the prepare is silent in real time and does not wait; offline it
@@ -37,6 +38,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -63,6 +66,7 @@ struct Host final : AAX_IACFController, AAX_IACFAutomationDelegate {
     double rate = 48000.0;
     bool applyNow = false;     // answer a value request inside the call, not at the next deliver()
     std::vector<int32_t> latencies;  // every SetSignalLatency
+    std::function<void()> beforeLatency;  // once, inside the next SetSignalLatency
     std::vector<uint32_t> packet;
     int packets = 0;
     mutable std::mutex lock;
@@ -82,6 +86,12 @@ struct Host final : AAX_IACFController, AAX_IACFAutomationDelegate {
     AAX_Result GetInputStemFormat(AAX_EStemFormat* out) const override { *out = AAX_eStemFormat_Stereo; return AAX_SUCCESS; }
     AAX_Result GetOutputStemFormat(AAX_EStemFormat* out) const override { *out = AAX_eStemFormat_Stereo; return AAX_SUCCESS; }
     AAX_Result SetSignalLatency(int32_t samples) override {
+        std::function<void()> call;
+        {
+            std::lock_guard<std::mutex> hold(lock);
+            call.swap(beforeLatency);
+        }
+        if (call) call();
         std::lock_guard<std::mutex> hold(lock);
         latencies.push_back(samples);
         return AAX_SUCCESS;
@@ -512,7 +522,22 @@ int main() {
         std::printf("AAX start: offline a block gives up on a prepare that does not end\n");
     }
 
-    // 10. Chunks on two threads, updates and packets on a third, blocks on a fourth.
+    // 10. The host answers a latency only after another of its threads has loaded a chunk, as when both
+    // need one lock of the host's. The answers cross: the older latency arrives last.
+    {
+        Instance a;
+        Chunk other = session(0.3, 9);
+        a.host.beforeLatency = [&] {
+            auto loading = std::async(std::launch::async, [&] { return a.load(other); });
+            CHECK(loading.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+            CHECK(loading.get() == AAX_SUCCESS);
+        };
+        CHECK(a.load(loaded) == AAX_SUCCESS);
+        CHECK(a.host.latencies == std::vector<int32_t>({100, 60, 160, 60}));
+        std::printf("AAX start: a chunk on another thread while the host is told a latency\n");
+    }
+
+    // 11. Chunks on two threads, updates and packets on a third, blocks on a fourth.
     uint32_t again = 0;
     for (int round = 0; round < 100; ++round) {
         Instance a(48000.0, round % 2 != 0);

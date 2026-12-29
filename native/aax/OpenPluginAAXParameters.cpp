@@ -138,9 +138,7 @@ class Parameters final : public AAX_CEffectParameters {
     std::vector<double> preparedValues_;  // normalized
     bool preparedOffline_ = false;
     bool firstPacket_ = true;
-    // The latency the host was last told, -1 for none; under toldLock_, so the last one told is the last one read.
-    std::mutex toldLock_;
-    int64_t toldLatency_ = -1;
+    std::atomic<int64_t> toldLatency_{-1};  // the latency the host was last told, -1 for none
     bool running() const { return state_.start.load(std::memory_order_acquire) == ProcessState::running; }
     // 0 when the state could not be read.
     size_t stateHash() const {
@@ -185,14 +183,20 @@ class Parameters final : public AAX_CEffectParameters {
         tellLatency(Controller());
     }
     // Any host thread. Asks the host for the engine's latency when it is not the one it was last told.
+    // No lock of the shell's is held here: the host may take one of its own that a thread in SetChunk
+    // has. So two calls may cross, and each looks again after it: the last one told is the engine's.
     AAX_Result tellLatency(AAX_IController* controller) {
         if (!controller) return AAX_ERROR_NOT_INITIALIZED;
-        std::lock_guard<std::mutex> telling(toldLock_);
-        const uint32_t latency = op_shell_latency(state_.engine);
+        uint32_t latency = op_shell_latency(state_.engine);
         if (latency == toldLatency_) return AAX_SUCCESS;
-        const AAX_Result result = controller->SetSignalLatency(static_cast<int32_t>(latency));
-        if (result == AAX_SUCCESS) toldLatency_ = latency;
-        return result;
+        for (;;) {
+            const AAX_Result result = controller->SetSignalLatency(static_cast<int32_t>(latency));
+            if (result != AAX_SUCCESS) return result;
+            toldLatency_ = latency;
+            const uint32_t now = op_shell_latency(state_.engine);
+            if (now == latency) return AAX_SUCCESS;
+            latency = now;
+        }
     }
     // The host's track: Pro Tools names it (AAX_eNotificationEvent_TrackNameChanged) and
     // says nothing else; AAX has no notification or call for a track's colour or kind.

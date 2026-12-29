@@ -335,7 +335,7 @@ Only the AAX shell uses it, because Pro Tools calls `SetChunk` after `EffectInit
 - **The first block.** `ProcessState::start` is an atomic that gives the engine to a prepare or to the first block. The library's gate alone is not enough: the callback reads the latency and writes the bypass delay line before it calls the engine, and the prepare resizes them. In real time a first block that meets a prepare is silent and does not wait. Offline it waits, for up to 2 seconds as at the gate. From the first block on the engine is never prepared again.
 - **Threads.** The AAX SDK allows calls into the data model on any thread, also at the same time. A lock lets one of them prepare at a time; the callback never takes it.
 - **Failure.** After a panic in the plugin's `prepare` the instance is silent, or passes the delayed input when it starts bypassed, and still saves its state. When the prepare of `EffectInit` fails, `EffectInit` fails.
-- **Latency.** `SetSignalLatency` is called only with a number other than the last one told.
+- **Latency.** `SetSignalLatency` is called only with a number other than the last one told, and never under a lock of the shell's, because the host may need one that another of its threads holds in `SetChunk`.
 
 Proofs: `aax_start_proof` (`native/aax/host_start.cpp`, the data model's own `Initialize` over a host with a controller and an automation delegate: the number of prepares and what each one found, the first block, bypass delay and latency, a failed prepare, and chunks, packets and blocks on four threads), `crates/openplugin-host/tests/shell_prepare.rs`.
 
