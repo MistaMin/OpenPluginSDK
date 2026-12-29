@@ -717,7 +717,8 @@ void AAX_CALLBACK process(Context* const begin[], const void* end) {
             args.output_channels = state.out.engine;
             args.outputs = state.out.engine ? outPointers : nullptr;
             // AAX carries a single mono side-chain channel; the engine's other sidechain channels read as silence.
-            args.sidechain = state.sidechain && sidechain[0] ? sidechain : nullptr;
+            const float* pieceSidechain[1] = {sidechain[0] ? sidechain[0] + offset : nullptr};
+            args.sidechain = state.sidechain && pieceSidechain[0] ? pieceSidechain : nullptr;
             args.sidechain_channels = args.sidechain ? 1 : 0;
             args.event_count = pieceCount;
             args.events = state.pieceEvents.data();

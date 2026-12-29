@@ -513,6 +513,34 @@ static void sidechain() {
     rig.useSideChain = false;
     rig.process();
     require(rig.seen().sidechainChannels == 0, "no sidechain field");
+    // Long blocks, still without a bus list: the shell cuts at kMaxBlock (2048), and every
+    // piece must hear the key at its own samples. The key's sample i is i and the main input
+    // is silent, so output 0 (the stand-in adds the sidechain there) must equal the key at
+    // the same position and output 1 must stay silent.
+    const auto longBlock = [](int32_t blockFrames, bool connected, uint32_t pieces) {
+        Rig rig(AAX_eStemFormat_Stereo, AAX_eStemFormat_Stereo, 3, 2, blockFrames);
+        require(rig.state.sidechain && !rig.state.busList, "a layout sidechain and no bus list");
+        for (int32_t i = 0; i < blockFrames; ++i) rig.in[2][i] = static_cast<float>(i);
+        rig.useSideChain = true;
+        rig.sideChain = connected ? 2 : 0;
+        rig.process();
+        const StubSeen seen = rig.seen();
+        require(seen.calls == pieces && seen.refused == 0, "the block ran in pieces of at most 2048");
+        require(seen.sidechainChannels == (connected ? 1u : 0u), "the sidechain reaches the engine only when connected");
+        int32_t bad = -1;
+        for (int32_t i = 0; i < blockFrames && bad < 0; ++i)
+            if (rig.out[0][i] != (connected ? static_cast<float>(i) : 0.f) || rig.out[1][i] != 0.f) bad = i;
+        if (bad >= 0)
+            std::fprintf(stderr, "sidechain long block (%d frames, %s): sample %d is (%g, %g), want (%g, 0)\n", blockFrames,
+                         connected ? "connected" : "not connected", bad, rig.out[0][bad], rig.out[1][bad],
+                         connected ? static_cast<float>(bad) : 0.f);
+        require(bad < 0, "every output sample is the key sample at the same position");
+    };
+    longBlock(2048, true, 1);
+    longBlock(2049, true, 2);
+    longBlock(5000, true, 3);
+    longBlock(5000, false, 3);
+    std::puts("AAX events proof: in blocks of 2048, 2049 and 5000 frames every piece hears the key at its own samples, and silence without one");
     // A plugin without a sidechain bus never gets one, even if a host offers a channel.
     configure(OP_KIND_EFFECT, 0, {layout(bus(OP_BUS_STEREO, {0, 1}), bus(OP_BUS_STEREO, {0, 1}))});
     Rig plain(AAX_eStemFormat_Stereo, AAX_eStemFormat_Stereo, 3, 2, 128);
