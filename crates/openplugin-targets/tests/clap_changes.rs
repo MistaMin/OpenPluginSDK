@@ -6,13 +6,16 @@
 //! plugin that is active asks for `request_restart` (thread-safe) and reports
 //! the new latency when the host activates it again. `params.rescan` runs on
 //! the main thread, so a change seen on the audio thread asks for
-//! `request_callback` and the rescan happens in `on_main_thread`.
+//! `request_callback` and the rescan happens in `on_main_thread`. So does
+//! `state.mark_dirty`, for saved state that is not a parameter
+//! (`common::settings`).
 
 mod common;
 
 use std::sync::Arc;
 
 use common::clap_host::{mark_main_thread, Audio, ChangeHost, Events};
+use common::settings::{Settings, Shared};
 use common::shift::{Calls, Shift, AFTER_LATENCY};
 use openplugin_targets::clap_abi::*;
 use openplugin_targets::ClapAdapter;
@@ -209,4 +212,137 @@ fn a_steady_plugin_tells_the_host_nothing() {
     assert_eq!(host.count(&host.callbacks), 0);
     assert_eq!(host.count(&host.rescans), 0);
     assert_eq!(host.count(&host.latency_changed), 0);
+}
+
+unsafe extern "C" fn write(stream: *const clap_ostream, buffer: *const std::ffi::c_void, size: u64) -> i64 {
+    unsafe { &mut *((*stream).ctx as *mut Vec<u8>) }.extend_from_slice(unsafe { std::slice::from_raw_parts(buffer as *const u8, size as usize) });
+    size as i64
+}
+
+unsafe extern "C" fn read(stream: *const clap_istream, buffer: *mut std::ffi::c_void, size: u64) -> i64 {
+    let left = unsafe { &mut *((*stream).ctx as *mut Vec<u8>) };
+    let n = left.len().min(size as usize);
+    unsafe { std::ptr::copy_nonoverlapping(left.as_ptr(), buffer as *mut u8, n) };
+    left.drain(..n);
+    n as i64
+}
+
+unsafe fn save(plugin: *const clap_plugin) -> Vec<u8> {
+    let mut bytes = Vec::<u8>::new();
+    let stream = clap_ostream { ctx: (&raw mut bytes).cast(), write: Some(write) };
+    unsafe {
+        let ext = (*plugin).get_extension.unwrap()(plugin, EXT_STATE.as_ptr() as *const _) as *const clap_plugin_state;
+        assert!((*ext).save.unwrap()(plugin, &stream));
+    }
+    bytes
+}
+
+unsafe fn load(plugin: *const clap_plugin, bytes: &[u8]) -> bool {
+    let mut left = bytes.to_vec();
+    let stream = clap_istream { ctx: (&raw mut left).cast(), read: Some(read) };
+    unsafe {
+        let ext = (*plugin).get_extension.unwrap()(plugin, EXT_STATE.as_ptr() as *const _) as *const clap_plugin_state;
+        (*ext).load.unwrap()(plugin, &stream)
+    }
+}
+
+#[test]
+fn a_change_of_saved_state_marks_the_project_dirty_once_on_the_main_thread() {
+    mark_main_thread();
+    let host = ChangeHost::new(true);
+    let ch = host.clap_host();
+    let shared = Arc::new(Shared::default());
+    let mut adapter = unsafe { ClapAdapter::with_host(Settings(shared.clone()), &ch) };
+    let p = adapter.as_plugin();
+    assert!(adapter.activate(48_000.0, 1, 64));
+    unsafe { (*p).on_main_thread.unwrap()(p) };
+    assert_eq!(host.count(&host.dirty), 0, "starting up changes no project");
+    let before = host.count(&host.callbacks);
+
+    // On the audio thread, twice in one block.
+    shared.change_in_process.store(true, std::sync::atomic::Ordering::SeqCst);
+    play(p, None, 6);
+    assert_eq!(host.count(&host.callbacks), before + 1, "one request");
+    assert_eq!(host.count(&host.dirty), 0, "the audio thread marks nothing");
+    unsafe { (*p).on_main_thread.unwrap()(p) };
+    assert_eq!(host.count(&host.dirty), 1);
+    unsafe { (*p).on_main_thread.unwrap()(p) };
+    play(p, None, 2);
+    assert_eq!(host.count(&host.dirty), 1, "told once");
+
+    // From the editor or a worker while no block runs: the host is asked at once.
+    std::thread::spawn({
+        let shared = shared.clone();
+        move || shared.set(3)
+    })
+    .join()
+    .unwrap();
+    assert_eq!(host.count(&host.callbacks), before + 2);
+    unsafe { (*p).on_main_thread.unwrap()(p) };
+    assert_eq!(host.count(&host.dirty), 2);
+    assert!(!host.off_main.load(std::sync::atomic::Ordering::SeqCst));
+
+    // Once the instance is gone, a worker that kept the notifier reaches no host.
+    drop(adapter);
+    shared.set(4);
+    assert_eq!(host.count(&host.callbacks), before + 2);
+}
+
+#[test]
+fn loading_a_state_marks_nothing_dirty_and_hides_no_change() {
+    mark_main_thread();
+    let host = ChangeHost::new(true);
+    let ch = host.clap_host();
+    let shared = Arc::new(Shared::default());
+    let mut adapter = unsafe { ClapAdapter::with_host(Settings(shared.clone()), &ch) };
+    let p = adapter.as_plugin();
+    // A session, and the bare chunk CLAP wrote before it wrote sessions.
+    for bytes in [unsafe { save(p) }, vec![7]] {
+        let before = host.count(&host.dirty);
+        assert!(unsafe { load(p, &bytes) });
+        assert!(adapter.activate(48_000.0, 1, 64));
+        unsafe { (*p).on_main_thread.unwrap()(p) };
+        assert_eq!(host.count(&host.dirty), before, "a load is no change of the project");
+        unsafe { (*p).deactivate.unwrap()(p) };
+        shared.set(5);
+        assert!(unsafe { load(p, &bytes) });
+        assert_eq!(host.count(&host.dirty), before + 1, "a change from before the load is still told");
+    }
+}
+
+#[test]
+fn a_change_of_saved_state_during_an_offline_render_is_told() {
+    mark_main_thread();
+    let host = ChangeHost::new(true);
+    let ch = host.clap_host();
+    let shared = Arc::new(Shared::default());
+    let mut adapter = unsafe { ClapAdapter::with_host(Settings(shared.clone()), &ch) };
+    let p = adapter.as_plugin();
+    assert!(adapter.activate(48_000.0, 1, 64));
+    unsafe {
+        let render = (*p).get_extension.unwrap()(p, EXT_RENDER.as_ptr() as *const _) as *const clap_plugin_render;
+        assert!((*render).set.unwrap()(p, RENDER_OFFLINE));
+        shared.set(6);
+        (*p).on_main_thread.unwrap()(p);
+    }
+    assert_eq!(host.count(&host.dirty), 1);
+}
+
+#[test]
+fn a_host_without_the_state_extension_or_a_callback_takes_the_change_quietly() {
+    mark_main_thread();
+    let host = ChangeHost::new(false);
+    let ch = host.clap_host();
+    let shared = Arc::new(Shared::default());
+    let adapter = unsafe { ClapAdapter::with_host(Settings(shared.clone()), &ch) };
+    let p = adapter.as_plugin();
+    host.no_state.store(true, std::sync::atomic::Ordering::SeqCst);
+    shared.set(1);
+    unsafe { (*p).on_main_thread.unwrap()(p) };
+    assert_eq!(host.count(&host.dirty), 0);
+    // With the extension but without `request_callback`, the next main-thread call tells.
+    host.no_state.store(false, std::sync::atomic::Ordering::SeqCst);
+    shared.set(2);
+    unsafe { (*p).deactivate.unwrap()(p) };
+    assert_eq!(host.count(&host.dirty), 1);
 }

@@ -41,6 +41,8 @@ pub struct ChangeHost {
     pub changed_outside_activate: AtomicBool,
     pub in_activate: AtomicBool,
     pub offer_callback: bool,
+    /// The host has no `clap.state` extension.
+    pub no_state: AtomicBool,
 }
 
 impl ChangeHost {
@@ -60,6 +62,7 @@ impl ChangeHost {
             changed_outside_activate: AtomicBool::new(false),
             in_activate: AtomicBool::new(false),
             offer_callback,
+            no_state: AtomicBool::new(false),
         })
     }
 
@@ -118,7 +121,7 @@ unsafe extern "C" fn rescan(h: *const clap_host, flags: u32) {
 static LATENCY: clap_host_latency = clap_host_latency { changed: Some(latency_changed) };
 static PARAMS: clap_host_params = clap_host_params { rescan: Some(rescan), clear: None, request_flush: None };
 
-unsafe extern "C" fn extension(_host: *const clap_host, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn extension(h: *const clap_host, id: *const c_char) -> *const c_void {
     let id = unsafe { CStr::from_ptr(id) }.to_bytes_with_nul();
     if id == EXT_LATENCY {
         return &LATENCY as *const clap_host_latency as *const c_void;
@@ -126,7 +129,7 @@ unsafe extern "C" fn extension(_host: *const clap_host, id: *const c_char) -> *c
     if id == EXT_PARAMS {
         return &PARAMS as *const clap_host_params as *const c_void;
     }
-    if id == EXT_STATE {
+    if id == EXT_STATE && !host(h).no_state.load(Ordering::SeqCst) {
         return &STATE as *const clap_host_state as *const c_void;
     }
     if id == EXT_PRESET_LOAD || id == EXT_PRESET_LOAD_COMPAT {

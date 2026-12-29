@@ -1921,6 +1921,8 @@ private:
     }
     void destroy() {
         if (engine_) {
+            // The next engine takes the state over; that it changed is still to be told.
+            if (op_shell_take_changes(engine_) & OP_CHANGE_STATE) keptChange_.store(true);
             op_shell_destroy(engine_);
             engine_ = nullptr;
         }
@@ -2024,12 +2026,14 @@ private:
     }
     void startPolling() { Poller::add(this, &OpenPluginAUImpl::onTimer); }
     void stopPolling() { Poller::remove(this); }
+    std::atomic<bool> keptChange_{false};  // OP_CHANGE_STATE of an engine that is gone, not told yet
     // Main thread. Returns the OP_CHANGE_* bits it told the host about.
     uint32_t pollChanges() {
-        // The plugin set new session data: the class info the host saves changed.
-        if (op_shell_session_data_take_changed(sessionData_)) this->PropertyChanged(kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0);
-        if (!engine_) return 0;
-        const uint32_t flags = op_shell_take_changes(engine_) & (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO);
+        uint32_t flags = engine_ ? op_shell_take_changes(engine_) & (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO | OP_CHANGE_STATE) : 0;
+        if (op_shell_session_data_take_changed(sessionData_)) flags |= OP_CHANGE_STATE;
+        if (keptChange_.exchange(false)) flags |= OP_CHANGE_STATE;
+        // Saved state that is not a parameter changed: so did the class info the host saves.
+        if (flags & OP_CHANGE_STATE) this->PropertyChanged(kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0);
         if (flags & OP_CHANGE_LATENCY) this->PropertyChanged(kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0);
         if (flags & OP_CHANGE_PARAM_INFO) {
             // The engine's table first (ABI 9): names, units and choice labels, so the host

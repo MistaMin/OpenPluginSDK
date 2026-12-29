@@ -10,7 +10,7 @@ mod shift;
 use std::sync::Arc;
 
 use openplugin_core::HostNotifier;
-use openplugin_host::shell::{self, ShellInstance, CHANGE_LATENCY, CHANGE_PARAM_INFO};
+use openplugin_host::shell::{self, ShellInstance, CHANGE_LATENCY, CHANGE_PARAM_INFO, CHANGE_STATE};
 use openplugin_host::HostSession;
 use shift::{Calls, Shift, AFTER_LATENCY};
 
@@ -35,6 +35,7 @@ fn the_constants_are_the_notifier_bits() {
     const { assert!(shell::ABI >= 6) };
     assert_eq!(CHANGE_LATENCY, HostNotifier::LATENCY);
     assert_eq!(CHANGE_PARAM_INFO, HostNotifier::PARAM_INFO);
+    assert_eq!(CHANGE_STATE, HostNotifier::STATE);
     assert_eq!(unsafe { shell::take_changes(std::ptr::null()) }, 0);
 }
 

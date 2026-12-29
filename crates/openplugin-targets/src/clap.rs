@@ -20,7 +20,7 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::marker::PhantomData;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{fence, AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -310,9 +310,9 @@ struct Instance {
     /// The instance's session data ([`Plugin::set_session_data`]), saved in the state of a
     /// parameters-only plugin. Main thread, but for the plugin's own `set` from any thread.
     session_data: SessionData,
-    /// The host, for the session data's change hook (`request_callback`, from any thread); null
-    /// once the instance is destroyed, so no hook reaches the host after that.
-    session_host: Arc<Mutex<HostPtr>>,
+    /// The host, for the changes of saved state the plugin reports from any thread: its session
+    /// data's change hook and `HostNotifier::state_changed`.
+    waker: Arc<HostWaker>,
     reported_tail: Option<u32>,
     layout_index: u32,
     activated: bool,
@@ -1087,9 +1087,9 @@ unsafe extern "C" fn plugin_destroy(plugin: *const clap_plugin) {
                 unsafe { (lib.ext_delete)(instance.ara.ext) };
                 instance.ara.ext = std::ptr::null_mut();
             }
-            // The plugin's workers may still hold its session data: from now on its change hook
-            // reaches no host (a hook running now finishes first, under the lock).
-            instance.session_host.lock().unwrap_or_else(|e| e.into_inner()).0 = std::ptr::null();
+            // The plugin's workers may still hold its session data and its notifier: from now on
+            // neither reaches the host.
+            instance.waker.close();
             drop(instance);
         }
     })
@@ -1129,7 +1129,7 @@ unsafe extern "C" fn plugin_activate(plugin: *const clap_plugin, sample_rate: f6
             }
             // Stays `None` when `prepare_layout` panics.
             instance.prepared = None;
-            instance.inner.prepare_layout(rate, max_block, layout);
+            instance.notifier.quiet(|| instance.inner.prepare_layout(rate, max_block, layout));
             instance.prepared = configuration;
             instance.cursor.invalidate();
         }
@@ -1891,6 +1891,7 @@ unsafe extern "C" fn state_load(plugin: *const clap_plugin, stream: *const clap_
             unsafe { (&*std::ptr::addr_of!((*raw).plane), &*std::ptr::addr_of!((*raw).plane_epoch), (*raw).info, (*raw).has_chunk, (*raw).host) };
         let Some(_serial) = serial_state(unsafe { &*std::ptr::addr_of!((*raw).state_lock) }) else { return false };
         let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
+        let notifier = unsafe { &*std::ptr::addr_of!((*raw).notifier) };
         // Everything is checked before the plugin or the first slot is touched.
         if let Some(session) = decode_session(info, &bytes) {
             let store = || {
@@ -1905,7 +1906,8 @@ unsafe extern "C" fn state_load(plugin: *const clap_plugin, stream: *const clap_
             let record = decode_record(&session.chunk);
             if has_chunk && !session.chunk.is_empty() && record.is_none() {
                 let Some(_held) = gate.enter_state(STATE_WAIT) else { return false };
-                if !unsafe { &mut *std::ptr::addr_of_mut!((*raw).inner) }.load_state(&session.chunk) {
+                let inner = unsafe { &mut *std::ptr::addr_of_mut!((*raw).inner) };
+                if !notifier.quiet(|| inner.load_state(&session.chunk)) {
                     return false;
                 }
                 store();
@@ -1929,7 +1931,7 @@ unsafe extern "C" fn state_load(plugin: *const clap_plugin, stream: *const clap_
             // A session saved before CLAP wrote sessions: the plugin's chunk as it is.
             let Some(_held) = gate.enter_state(STATE_WAIT) else { return false };
             let inner = unsafe { &mut *std::ptr::addr_of_mut!((*raw).inner) };
-            if !inner.load_state(&bytes) {
+            if !notifier.quiet(|| inner.load_state(&bytes)) {
                 return false;
             }
             // The host reads parameters from the plane. That chunk changed the plugin
@@ -2111,7 +2113,8 @@ fn ask_callback(host: *const clap_host, requested: &AtomicBool) {
 /// active asks for a restart (CLAP lets `latency.changed` run only inside `activate`, which
 /// reports it); while inactive the next `activate` reports it. Parameter info is rescanned
 /// now: names and flags (`INFO`), value text (`TEXT`) and values (`VALUES`), which CLAP
-/// lets change while active. During an offline render a latency change stays pending, as in
+/// lets change while active. Saved state that changed, by the plugin's word or in its session
+/// data, is one `mark_dirty`. During an offline render a latency change stays pending, as in
 /// [`watch_latency`]. Works through field pointers, like the state calls, so it
 /// never forms a reference to the instance the audio thread is using.
 unsafe fn main_thread_changes(raw: *mut Instance) {
@@ -2119,15 +2122,15 @@ unsafe fn main_thread_changes(raw: *mut Instance) {
     let host = unsafe { (*raw).host };
     let activated = unsafe { (*raw).activated };
     let offline = unsafe { &*std::ptr::addr_of!((*raw).offline) }.load(Ordering::Acquire);
-    let flags = notifier.take_some(if offline && activated { HostNotifier::PARAM_INFO } else { HostNotifier::ALL });
+    let flags = notifier.take_some(if offline && activated { HostNotifier::ALL & !HostNotifier::LATENCY } else { HostNotifier::ALL });
     if flags & HostNotifier::LATENCY != 0 && activated {
         ask_restart(host, unsafe { &*std::ptr::addr_of!((*raw).restart_requested) });
     }
     if flags & HostNotifier::PARAM_INFO != 0 {
         notify_params_rescan_flags(host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT | CLAP_PARAM_RESCAN_INFO);
     }
-    // The plugin set new session data: its state changed.
-    if unsafe { &*std::ptr::addr_of!((*raw).session_data) }.take_changed() {
+    let session_changed = unsafe { &*std::ptr::addr_of!((*raw).session_data) }.take_changed();
+    if session_changed || flags & HostNotifier::STATE != 0 {
         let ext = host_call(host, EXT_STATE) as *const clap_host_state;
         if !ext.is_null() {
             if let Some(mark_dirty) = unsafe { (*ext).mark_dirty } {
@@ -2966,12 +2969,37 @@ fn feature_labels(plugin: &dyn Plugin) -> Vec<&'static str> {
     labels
 }
 
-/// A host pointer a hook may carry to another thread: `request_callback`, the only call made
-/// through it, is thread-safe in CLAP.
-struct HostPtr(*const clap_host);
-// SAFETY: used only for `request_callback` (thread-safe in CLAP) while the instance lives; the
-// pointer is cleared under its lock when the instance is destroyed.
-unsafe impl Send for HostPtr {}
+/// Asks the host for a main-thread callback, from any thread, the audio thread included: no lock
+/// and no allocation. `request_callback`, the only call made through the pointer, is thread-safe
+/// in CLAP.
+struct HostWaker {
+    /// Null once the instance is destroyed.
+    host: AtomicPtr<clap_host>,
+    /// Threads inside [`Self::wake`], for [`Self::close`] to wait for.
+    inside: AtomicU32,
+}
+
+impl HostWaker {
+    fn wake(&self) {
+        // SeqCst with `close`: either it sees this thread inside, or this thread sees null.
+        self.inside.fetch_add(1, Ordering::SeqCst);
+        let host = self.host.load(Ordering::SeqCst);
+        if !host.is_null() {
+            if let Some(callback) = unsafe { (*host).request_callback } {
+                unsafe { callback(host) };
+            }
+        }
+        self.inside.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// Main thread: when this returns, no call reaches the host any more.
+    fn close(&self) {
+        self.host.store(std::ptr::null_mut(), Ordering::SeqCst);
+        while self.inside.load(Ordering::SeqCst) != 0 {
+            std::thread::yield_now();
+        }
+    }
+}
 
 fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plugin {
     let bus_list = inner.bus_list();
@@ -3020,18 +3048,11 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
     // which tells the host its state changed (`mark_dirty` is main-thread only).
     let session_data = SessionData::new();
     session_data.set_parameters_only(!has_chunk);
-    let session_host = Arc::new(Mutex::new(HostPtr(host)));
-    {
-        let session_host = Arc::clone(&session_host);
-        session_data.set_change_hook(move || {
-            let host = session_host.lock().unwrap_or_else(|e| e.into_inner());
-            if !host.0.is_null() {
-                if let Some(callback) = unsafe { (*host.0).request_callback } {
-                    unsafe { callback(host.0) };
-                }
-            }
-        });
-    }
+    let waker = Arc::new(HostWaker { host: AtomicPtr::new(host.cast_mut()), inside: AtomicU32::new(0) });
+    session_data.set_change_hook({
+        let waker = Arc::clone(&waker);
+        move || waker.wake()
+    });
     inner.set_session_data(session_data.clone());
     let editor_state = inner.editor_state();
     let expressions = inner.note_expressions();
@@ -3039,6 +3060,13 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
     let flush_denormals = inner.flush_denormals();
     // The further buses of a list have no 64-bit call: such a plugin is offered as 32-bit.
     let wide = inner.supports_f64() && inner.bus_list().is_none();
+    notifier.set_wake({
+        let waker = Arc::clone(&waker);
+        move || waker.wake()
+    });
+    // What the plugin set while it was made is no change of the project. After `set_wake`: a
+    // change left pending without a wake would keep every later one from waking the host.
+    notifier.take_some(HostNotifier::STATE);
     let instance = Box::new(Instance {
         plugin: clap_plugin {
             desc: std::ptr::null(),
@@ -3120,7 +3148,7 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
         prepared: None,
         callback_requested: AtomicBool::new(false),
         session_data,
-        session_host,
+        waker,
         reported_tail,
         layout_index: 0,
         activated: false,

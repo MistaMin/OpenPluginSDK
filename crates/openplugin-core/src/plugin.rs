@@ -468,13 +468,14 @@ pub trait Plugin: Send + 'static {
     /// starts a return track with wet 100%.
     fn track_info_changed(&mut self, _info: &TrackInfo) {}
 
-    /// The handle through which the plugin tells its host that its latency or
-    /// its parameter info changed ([`crate::notify`]). Called once on the message
+    /// The handle through which the plugin tells its host that its latency, its
+    /// parameter info or its saved state changed ([`crate::notify`]). Called once on the message
     /// thread right after the plugin is made, before any audio. The default
     /// drops it: the format entries still compare [`Self::latency`] after
     /// every block, so a plugin that only changes its latency inside
     /// `process` need not keep it. Keep it to report a change made outside
-    /// `process`, or a change of parameter names or value text.
+    /// `process`, a change of parameter names or value text, or a change of
+    /// saved state that is not a parameter ([`HostNotifier::state_changed`]).
     fn set_host_notifier(&mut self, _notifier: HostNotifier) {}
 
     /// This instance's ARA binding ([`ara`]): the document an ARA host bound it

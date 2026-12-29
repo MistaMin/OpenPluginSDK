@@ -27,7 +27,7 @@ L1: Algorithms & DSP (openplugin-dsp)
 L2: Design Rust Interface (openplugin-dri)
     - Calls GoodLookin DRI for the 47 knob styles, 40 plates, meters, faders, and switches
 L3: Target Format Adapters (openplugin-targets)
-    - CLAP instantiates a Plugin, pulls the parameter plane, honours event sample offsets, and can select a surround or ambisonic layout with an optional sidechain. It publishes tail, tells the host about a new latency (`request_restart`, then `latency.changed` in `activate`) or new parameter info (`params.rescan`) through the plugin's `HostNotifier`, and passes transport into `set_transport`
+    - CLAP instantiates a Plugin, pulls the parameter plane, honours event sample offsets, and can select a surround or ambisonic layout with an optional sidechain. It publishes tail, tells the host about a new latency (`request_restart`, then `latency.changed` in `activate`) new parameter info (`params.rescan`) or changed saved state (`state.mark_dirty`) through the plugin's `HostNotifier`, and passes transport into `set_transport`
     - LV2 descriptor: ports 0 and 1 in, 2 and 3 out (an instrument: 0 and 1 out), same parameter plane, then freewheel, atom and sidechain ports, and the latency output last
     - `export_shell!` exports the C ABI. The loadable VST3, AU and AAX adapters are `native/vst3`, `native/au`, and `native/aax`. They write the parameter plane and render through scratch. See [SHELL.md](SHELL.md)
     - openplugin-host is a Rust host session. HostSession publishes the parameter

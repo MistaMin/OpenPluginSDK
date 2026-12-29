@@ -180,6 +180,25 @@ int main() {
         CHECK(holds(carried, "OPSD") && holds(carried, "carried"));
     }
 
+    // New data raises the change count the host polls, once; a load does not.
+    {
+        Instance d;
+        const auto count = [&] {
+            int32_t changes = -1;
+            CHECK(proofTimerWakeup(d.params.get()) == AAX_SUCCESS && d.params->GetNumberOfChanges(&changes) == AAX_SUCCESS);
+            return changes;
+        };
+        const int32_t before = count();
+        setData("one");
+        setData("two");
+        CHECK(count() == before + 1 && count() == before + 1);
+        CHECK(d.load(carried) && data() == "carried");
+        const int32_t loaded = count();
+        CHECK(loaded == count());
+        setData("three");
+        CHECK(count() == loaded + 1);
+    }
+
     // 4. A new instance loads the chunk: it has the data. The old chunk empties it again.
     {
         Instance b;

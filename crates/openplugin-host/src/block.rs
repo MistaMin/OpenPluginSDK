@@ -852,7 +852,7 @@ impl HostSession {
             let side = layout.sidechain_channels().min(MAX_AUDIO_CHANNELS);
             audio.layout = Some(layout);
             if audio.prepared {
-                audio.inner.prepare_layout(audio.rate, audio.max_block, layout);
+                self.notifier.quiet(|| audio.inner.prepare_layout(audio.rate, audio.max_block, layout));
             }
             audio.buffers = (0..main).map(|_| vec![0.0; audio.max_block]).collect();
             let side = if audio.bus_list.is_some() { audio.side_channels } else { side };
