@@ -36,8 +36,10 @@
 //! one is still down returns to the older note. Mono retriggers the envelope on
 //! each note change; Legato does not while a key is held (the pitch just glides).
 //! The stack keeps each key's whole identity (note id, port, channel, velocity),
-//! so a key that comes back sounds as itself. In Legato its per-note expressions
-//! are kept with it and restored when it comes back (a new key starts neutral);
+//! so a key that comes back sounds as itself. In Legato its per-note expression
+//! targets are kept with it: at a hand-over the voice ramps to the incoming
+//! note's targets (neutral for a new key) over the expression smoothing, with
+//! no jump within one sample;
 //! in Mono a resumed key retriggers, so its expressions start neutral, as at a
 //! note-on.
 //!
@@ -79,8 +81,13 @@
 //! it is let go (at the hand-over back to an older key if it was sounding,
 //! at once if it was not), when the stack drops or forgets it (more held
 //! keys than the stack holds, `all_notes_off`, a mode change), with its own
-//! note id, exactly once. A key retriggered with the same note does not end
-//! it. [`VoiceAllocator::reset`] forgets voices and the list alike. Up to `N`
+//! note id, exactly once. A voice freed while its key is still down (its
+//! sound ended by itself) reports its note then; in Mono the key starts
+//! again when the top key is let go and is not reported a second time, in
+//! Legato it does not attack again — [`NoteOff::resumed`] is only ever a
+//! voice that sounds — and the key ends when it goes up. A key retriggered
+//! with the same note does not end it. [`VoiceAllocator::reset`] forgets
+//! voices and the list alike. Up to `N`
 //! plus [`ENDED_CAPACITY`] wait, so every voice can end in one block; drain
 //! them every block. Ends beyond that are dropped and counted
 //! ([`VoiceAllocator::ended_dropped`]). [`VoiceAllocator::voice_info`]
@@ -158,6 +165,9 @@ pub struct Voice<S> {
     glide_left: u32,
     reference: NoteRef,
     expressions: NoteExpressions,
+    /// The voice's current note was already reported as ended (it sounds
+    /// again after ending by itself while its key stayed down).
+    ended: bool,
 }
 
 impl<S> Voice<S> {
@@ -176,6 +186,7 @@ impl<S> Voice<S> {
             glide_left: 0,
             reference: NoteRef::ALL,
             expressions: NoteExpressions::new(),
+            ended: false,
         }
     }
 
@@ -261,16 +272,15 @@ impl<S> Voice<S> {
         self.level = velocity;
         self.age = age;
         self.sustained = false;
+        self.ended = false;
         self.expressions.start();
         self.retarget(note, from, glide_samples);
     }
 
-    /// Take over a held note's stored expressions (a legato resume), keeping
-    /// this voice's ramp length.
-    fn take_expressions(&mut self, stored: NoteExpressions) {
-        let ramp = self.expressions.ramp();
-        self.expressions = stored;
-        self.expressions.set_ramp(ramp);
+    /// Ramp to a held note's stored expression targets (a legato hand-over),
+    /// from the values reached now, over this voice's ramp length.
+    fn glide_expressions(&mut self, stored: NoteExpressions) {
+        self.expressions.glide_to(&stored);
     }
 
     fn retarget(&mut self, note: u8, from: Option<f32>, glide_samples: u32) {
@@ -321,10 +331,13 @@ struct HeldNote {
     reference: NoteRef,
     velocity: f32,
     expressions: NoteExpressions,
+    /// Its note was already reported as ended (its voice ended by itself
+    /// while the key stayed down); it must not be reported again.
+    ended: bool,
 }
 
 impl HeldNote {
-    const EMPTY: Self = Self { reference: NoteRef::ALL, velocity: 0.0, expressions: NoteExpressions::new() };
+    const EMPTY: Self = Self { reference: NoteRef::ALL, velocity: 0.0, expressions: NoteExpressions::new(), ended: false };
 
     fn key(&self) -> u8 {
         self.reference.key as u8
@@ -532,9 +545,9 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
         }
         let sounding = (N > 0).then_some(self.voices[0].reference);
         for i in 0..self.held_len {
-            let reference = self.held[i].reference;
-            if Some(reference) != sounding {
-                self.push_ended(reference);
+            let entry = self.held[i];
+            if !entry.ended && Some(entry.reference) != sounding {
+                self.push_ended(entry.reference);
             }
         }
         self.held_len = 0;
@@ -592,11 +605,23 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
     /// adds its note to the ended list ([`Self::pop_ended`]).
     pub fn free(&mut self, voice: usize) {
         let Some(v) = self.voices.get_mut(voice) else { return };
-        let ended = (!v.is_free()).then_some(v.reference);
+        // A note already reported (it sounds again after ending by itself
+        // while its key stayed down) is not reported a second time.
+        let ended = (!v.is_free() && !v.ended).then_some(v.reference);
+        if ended.is_some() {
+            v.ended = true;
+        }
         v.phase = VoicePhase::Free;
         v.sustained = false;
         v.level = 0.0;
         if let Some(note) = ended {
+            // Its key may still be down (mono modes): mark its stack entry,
+            // so a later hand-over or forget does not report it again.
+            if self.mode != VoiceMode::Poly && voice == 0 {
+                if let Some(e) = self.held[..self.held_len].iter_mut().find(|e| e.reference == note) {
+                    e.ended = true;
+                }
+            }
             self.push_ended(note);
         }
     }
@@ -757,7 +782,7 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
             index = Some(i);
         }
         let i = index.unwrap_or(0);
-        self.displaced = (!self.voices[i].is_free()).then_some(self.voices[i].reference);
+        self.displaced = (!self.voices[i].is_free() && !self.voices[i].ended).then_some(self.voices[i].reference);
         let from = from_glide(self, None);
         self.voices[i].start(note, vel, age, from, glide);
         self.last_pitch = Some(f32::from(note));
@@ -793,12 +818,13 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
         let v = &self.voices[0];
         let sounding = v.phase != VoicePhase::Free;
         let prev_ref = sounding.then_some(v.reference);
+        let prev_ended = v.ended;
         let prev_expressions = v.expressions;
         let legato_change = self.mode == VoiceMode::Legato && v.phase == VoicePhase::Held;
         // The struck key goes on top of the stack with its own identity. A key
         // struck again under exactly the same note keeps the expressions it
         // stored when it last sounded; a new note starts neutral.
-        let (replaced, dropped) = self.push_held(HeldNote { reference, velocity: vel, expressions: NoteExpressions::new() });
+        let (replaced, dropped) = self.push_held(HeldNote { reference, velocity: vel, expressions: NoteExpressions::new(), ended: false });
         if let Some(old) = replaced.filter(|old| old.reference == reference) {
             self.held[self.held_len - 1].expressions = old.expressions;
         }
@@ -807,13 +833,13 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
         // stack. The note sounding until now is handled by `displaced`, and
         // only if it is no longer held (a held key under the new top has not
         // ended: it comes back when the top key is let go).
-        if let Some(old) = replaced.filter(|old| old.reference != reference && Some(old.reference) != prev_ref) {
+        if let Some(old) = replaced.filter(|old| !old.ended && old.reference != reference && Some(old.reference) != prev_ref) {
             self.push_ended(old.reference);
         }
-        if let Some(old) = dropped.filter(|old| Some(old.reference) != prev_ref) {
+        if let Some(old) = dropped.filter(|old| !old.ended && Some(old.reference) != prev_ref) {
             self.push_ended(old.reference);
         }
-        self.displaced = prev_ref.filter(|prev| !self.held[..self.held_len].iter().any(|e| e.reference == *prev));
+        self.displaced = prev_ref.filter(|prev| !prev_ended && !self.held[..self.held_len].iter().any(|e| e.reference == *prev));
         let v = &self.voices[0];
         let own = if sounding { Some(v.pitch) } else { None };
         let from = match self.glide_mode {
@@ -833,7 +859,7 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
             // entry for when it comes back; the new note starts from its own.
             if let Some(prev) = prev_ref {
                 if let Some(e) = self.held[..self.held_len].iter_mut().find(|e| e.reference == prev) {
-                    e.expressions = prev_expressions;
+                    e.expressions = prev_expressions.settled();
                 }
             }
         }
@@ -847,7 +873,8 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
             // key up under the pedal) must not end this one at pedal-up.
             voice.sustained = false;
             if Some(reference) != prev_ref {
-                voice.take_expressions(top.expressions);
+                voice.glide_expressions(top.expressions);
+                voice.ended = top.ended;
             }
             voice.retarget(note, from, glide);
         } else {
@@ -911,16 +938,36 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
         self.remove_held_at(at);
         if !was_top {
             // A key under the sounding one is up: it will never sound again.
-            self.push_ended(entry.reference);
+            if !entry.ended {
+                self.push_ended(entry.reference);
+            }
             return NoteOff::default();
         }
         if let Some(prev) = self.top_held() {
             // Return to the previous key, as itself: its own velocity,
             // channel and note id. The note just let go ends at the hand-over
-            // (its voice is taken at once), unless that voice was already
-            // freed, which ended it then.
-            if self.voices[0].phase != VoicePhase::Free {
+            // (its voice is taken at once), unless it was already reported
+            // when its voice ended by itself while the key stayed down.
+            if !entry.ended {
                 self.push_ended(entry.reference);
+                if self.voices[0].reference == entry.reference {
+                    self.voices[0].ended = true;
+                }
+            }
+            if self.mode == VoiceMode::Legato && self.voices[0].phase != VoicePhase::Held {
+                // The voice ended by itself while both keys were down (a
+                // one-shot ran out, an envelope reached zero). Legato does
+                // not attack again, and `resumed` is only ever a voice that
+                // sounds, so nothing resumes: the older key stays held on
+                // the stack, silent. It ends when its own key goes up (the
+                // no-previous-key path below on a later call), or sounds
+                // again if a newer key sounds first and is let go.
+                return NoteOff::default();
+            }
+            // A release tail the resume discards ends now, with its own id.
+            let tail = self.voices[0].reference;
+            if self.voices[0].phase == VoicePhase::Released && !self.voices[0].ended && tail != entry.reference && tail != prev.reference {
+                self.push_ended(tail);
             }
             let glide = self.glide_samples();
             let v = &mut self.voices[0];
@@ -936,15 +983,22 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
                 v.note = prev.key();
                 v.velocity = prev.velocity;
                 v.sustained = false;
-                v.take_expressions(prev.expressions);
+                v.glide_expressions(prev.expressions);
                 v.retarget(prev.key(), from, glide);
             }
+            v.ended = prev.ended;
             v.reference = prev.reference;
             self.last_pitch = Some(f32::from(prev.key()));
             return NoteOff { released: None, resumed: Some(0) };
         }
         let v = &mut self.voices[0];
         if v.phase != VoicePhase::Held {
+            // No voice sounds for this key (it ended by itself, and a legato
+            // return to it was declined): the note ends here, once, instead
+            // of never being reported. A release tail still ends at `free`.
+            if v.phase == VoicePhase::Free && !entry.ended {
+                self.push_ended(entry.reference);
+            }
             return NoteOff::default();
         }
         if self.pedal {
@@ -991,6 +1045,7 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
         for v in &mut self.voices {
             v.phase = VoicePhase::Free;
             v.sustained = false;
+            v.ended = false;
             v.level = 0.0;
             v.glide_left = 0;
         }
@@ -1551,6 +1606,189 @@ mod tests {
         m.note_on_ref(NoteRef::new(2, 0, 0, 62), 100);
         m.note_off_ref(id_only(2));
         assert_eq!(m.voice(0).unwrap().expression(Expression::Pressure), 0.0);
+    }
+
+    #[test]
+    fn legato_hand_over_ramps_expressions_instead_of_jumping() {
+        // 4 samples of smoothing at 1 kHz, as in expressions_ramp_with_advance.
+        let mut a = Alloc4::new(1_000.0);
+        a.set_expression_smoothing(0.004);
+        a.set_mode(VoiceMode::Legato);
+        a.note_on_ref(NoteRef::new(1, 0, 0, 60), 100);
+        // Before the first sample: taken at once. Volume's neutral is 1.
+        a.note_expression(id_only(1), Expression::Pressure, 1.0);
+        a.note_expression(id_only(1), Expression::Volume, 0.25);
+        a.poly_modulation(id_only(1), 0, 1.0);
+        a.voice_mut(0).unwrap().advance(4);
+        assert_eq!(a.voice(0).unwrap().expression(Expression::Pressure), 1.0);
+        // Legato change: the new note is neutral, reached by ramp, not by jump.
+        a.note_on_ref(NoteRef::new(2, 0, 0, 62), 100);
+        let steps: Vec<[f32; 3]> = (0..4)
+            .map(|_| {
+                a.voice_mut(0).unwrap().advance(1);
+                let v = a.voice(0).unwrap();
+                [v.expression(Expression::Pressure), v.expression(Expression::Volume), v.modulation(0)]
+            })
+            .collect();
+        assert_eq!(steps, vec![[0.75, 0.4375, 0.75], [0.5, 0.625, 0.5], [0.25, 0.8125, 0.25], [0.0, 1.0, 0.0]]);
+        // Resume: back to the older note's targets, again by ramp.
+        a.note_off_ref(id_only(2));
+        let steps: Vec<f32> = (0..4)
+            .map(|_| {
+                a.voice_mut(0).unwrap().advance(1);
+                a.voice(0).unwrap().expression(Expression::Pressure)
+            })
+            .collect();
+        assert_eq!(steps, vec![0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(a.voice(0).unwrap().expression(Expression::Volume), 0.25);
+        // Mid-ramp: start a ramp to 0, change legato halfway. What is stored
+        // for the older key is its target (0), and the new key ramps from the
+        // value reached, not from 1 and not by a jump.
+        a.note_expression(id_only(1), Expression::Pressure, 0.0);
+        a.voice_mut(0).unwrap().advance(2);
+        assert_eq!(a.voice(0).unwrap().expression(Expression::Pressure), 0.5);
+        a.note_on_ref(NoteRef::new(3, 0, 0, 64), 100);
+        a.voice_mut(0).unwrap().advance(2);
+        assert_eq!(a.voice(0).unwrap().expression(Expression::Pressure), 0.25, "halfway from 0.5 to neutral 0");
+        a.voice_mut(0).unwrap().advance(2);
+        assert_eq!(a.voice(0).unwrap().expression(Expression::Pressure), 0.0);
+        // Smoothing 0: at once, as any expression change then.
+        let mut z = Alloc4::new(48_000.0);
+        z.set_expression_smoothing(0.0);
+        z.set_mode(VoiceMode::Legato);
+        z.note_on_ref(NoteRef::new(1, 0, 0, 60), 100);
+        z.note_expression(id_only(1), Expression::Pressure, 0.7);
+        z.note_on_ref(NoteRef::new(2, 0, 0, 62), 100);
+        assert_eq!(z.voice(0).unwrap().expression(Expression::Pressure), 0.0);
+        z.note_off_ref(id_only(2));
+        assert_eq!(z.voice(0).unwrap().expression(Expression::Pressure), 0.7);
+    }
+
+    #[test]
+    fn a_voice_freed_while_its_key_is_down_reports_each_note_once() {
+        // Mono: the older key starts again after the top key, as before, but
+        // is not reported a second time.
+        let mut a = Alloc4::new(48_000.0);
+        a.set_mode(VoiceMode::Mono);
+        let ka = NoteRef::new(1, 0, 0, 60);
+        let kb = NoteRef::new(2, 0, 0, 62);
+        a.note_on_ref(ka, 100);
+        a.free(0); // the sound ended by itself (a one-shot, an idle envelope)
+        assert_eq!(drain(&mut a), vec![ka]);
+        a.note_on_ref(kb, 100);
+        assert_eq!(a.note_off_ref(id_only(2)).resumed, Some(0));
+        assert_eq!(a.voice(0).unwrap().phase(), VoicePhase::Held, "the older key starts again");
+        assert_eq!(a.voice(0).unwrap().note_ref(), ka);
+        assert_eq!(drain(&mut a), vec![kb]);
+        assert_eq!(a.note_off_ref(id_only(1)).released, Some(0));
+        a.free(0);
+        assert!(drain(&mut a).is_empty(), "key 60 was already reported when its voice ended by itself");
+        assert_eq!(a.active(), 0);
+
+        // Legato: no new attack on a voice that ended by itself, and never
+        // `resumed` for a silent voice. The older key stays held, silent,
+        // and is reported when its own key goes up.
+        let mut a = Alloc4::new(48_000.0);
+        a.set_mode(VoiceMode::Legato);
+        a.note_on_ref(ka, 80);
+        a.note_on_ref(kb, 90);
+        a.free(0);
+        assert_eq!(drain(&mut a), vec![kb]);
+        assert_eq!(a.note_off_ref(id_only(2)), NoteOff::default(), "no resume on a silent voice");
+        assert_eq!(a.voice(0).unwrap().phase(), VoicePhase::Free);
+        assert!(drain(&mut a).is_empty());
+        assert_eq!(a.note_off_ref(id_only(1)), NoteOff::default());
+        assert_eq!(drain(&mut a), vec![ka], "the older key is reported, once, when its key goes up");
+        a.free(0);
+        assert!(drain(&mut a).is_empty());
+        // But if a newer key sounds first, letting it go resumes the older
+        // key on the sounding voice as usual.
+        let mut a = Alloc4::new(48_000.0);
+        a.set_mode(VoiceMode::Legato);
+        a.note_on_ref(ka, 80);
+        a.note_on_ref(kb, 90);
+        a.free(0);
+        assert_eq!(drain(&mut a), vec![kb]);
+        a.note_off_ref(id_only(2));
+        let kc = NoteRef::new(3, 0, 0, 64);
+        a.note_on_ref(kc, 70);
+        assert_eq!(a.note_off_ref(id_only(3)).resumed, Some(0));
+        let v = a.voice(0).unwrap();
+        assert_eq!(v.phase(), VoicePhase::Held);
+        assert_eq!((v.note_ref(), v.velocity()), (ka, 80.0 / 127.0));
+        assert_eq!(drain(&mut a), vec![kc]);
+    }
+
+    #[test]
+    fn random_mono_legato_sequences_report_every_started_note_exactly_once() {
+        // A fixed-seed xorshift: the same sequences every run, no dependency.
+        let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        for seq in 0..200 {
+            let mut a = Alloc4::new(48_000.0);
+            a.set_mode(VoiceMode::Mono);
+            let mut started: Vec<NoteRef> = Vec::new();
+            let mut reported: Vec<NoteRef> = Vec::new();
+            let drain_into = |a: &mut Alloc4, reported: &mut Vec<NoteRef>| {
+                while let Some(n) = a.pop_ended() {
+                    assert!(!reported.contains(&n), "seq {seq}: {n:?} reported twice");
+                    reported.push(n);
+                }
+            };
+            for _ in 0..40 {
+                match next() % 10 {
+                    0..=3 => {
+                        let id = started.len() as i32;
+                        let channel = (next() % 3) as i16;
+                        let key = [60i16, 62, 64][(next() % 3) as usize];
+                        let r = NoteRef::new(id, 0, channel, key);
+                        if a.note_on_ref(r, 100).is_some() {
+                            started.push(r);
+                        }
+                    }
+                    4 if !started.is_empty() => {
+                        let r = started[(next() % started.len() as u64) as usize];
+                        let off = a.note_off_ref(id_only(r.id));
+                        if off.resumed.is_some() {
+                            assert_eq!(a.voice(0).unwrap().phase(), VoicePhase::Held, "seq {seq}: resumed a silent voice");
+                        }
+                    }
+                    5 if !started.is_empty() => {
+                        let r = started[(next() % started.len() as u64) as usize];
+                        a.note_off_ref(NoteRef::midi(r.channel.max(0) as u8, r.key as u8));
+                    }
+                    6 => {
+                        a.note_off([60u8, 62, 64][(next() % 3) as usize]);
+                    }
+                    7 => a.set_sustain_pedal(next() % 2 == 0, |_| {}),
+                    8 => match next() % 3 {
+                        0 => a.free(0),
+                        1 => a.all_notes_off(|_| {}),
+                        _ => a.set_mode(if a.mode() == VoiceMode::Mono { VoiceMode::Legato } else { VoiceMode::Mono }),
+                    },
+                    _ => a.voice_mut(0).unwrap().advance(8),
+                }
+                drain_into(&mut a, &mut reported);
+            }
+            // Let go of everything, lift the pedal, free the voice.
+            for r in &started {
+                a.note_off_ref(id_only(r.id));
+            }
+            a.set_sustain_pedal(false, |_| {});
+            a.all_notes_off(|_| {});
+            a.free(0);
+            drain_into(&mut a, &mut reported);
+            assert_eq!(a.voice(0).unwrap().phase(), VoicePhase::Free, "seq {seq}: a voice hangs");
+            reported.sort_by_key(|r| r.id);
+            let mut want = started.clone();
+            want.sort_by_key(|r| r.id);
+            assert_eq!(reported, want, "seq {seq}: every started note reported exactly once, nothing else");
+        }
     }
 
     #[test]

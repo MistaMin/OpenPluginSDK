@@ -172,6 +172,32 @@ impl NoteExpressions {
         if slot >= MOD_SLOTS { 0.0 } else { self.ramps[Expression::COUNT + slot].value }
     }
 
+    /// A copy settled on its targets: every value at the value its ramp is
+    /// heading for, no ramp running. For keeping a note's expressions while
+    /// another note sounds (`voice_alloc`'s held stack): what comes back is
+    /// the target the note had, not a value from the middle of a ramp.
+    pub(crate) fn settled(&self) -> Self {
+        let mut out = *self;
+        for ramp in &mut out.ramps {
+            ramp.value = ramp.target;
+            ramp.step = 0.0;
+            ramp.left = 0;
+        }
+        out
+    }
+
+    /// Ramp every value to `other`'s targets over this set's ramp length,
+    /// from the values reached now: a legato hand-over to a note whose
+    /// expressions were kept aside, with no step within one sample. Before
+    /// the first sample (or with a ramp of 0) the targets are taken at once,
+    /// as in [`Self::set`].
+    pub(crate) fn glide_to(&mut self, other: &Self) {
+        let samples = self.samples();
+        for (ramp, theirs) in self.ramps.iter_mut().zip(other.ramps.iter()) {
+            ramp.set(theirs.target, samples);
+        }
+    }
+
     /// Whether any value is still ramping.
     pub fn is_ramping(&self) -> bool {
         self.ramps.iter().any(|r| r.left > 0)
