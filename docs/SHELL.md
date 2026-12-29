@@ -318,9 +318,10 @@ The ARA glue (`native/ara/ara_glue.cpp`) is the only caller. The CLAP entry pass
 | Shell | |
 |---|---|
 | VST3 | `setActive(true)` prepares each engine this way, with the state and values of the last engine or of `setState`, and offline when `setupProcessing` said `kOffline`. REAPER makes an engine for each offline render. The scratch engine that checks a state in `setState` is not prepared before `setActive` adopts it |
-| Audio Unit, AAX | Still `op_shell_create`, then the values and a reset. `Plugin::reset` puts running changes at their targets, so a plugin that settles everything there starts right in every format |
+| Audio Unit | `Initialize` prepares each engine this way, with the restored or kept state, the unit's values and `kAudioUnitProperty_OfflineRender`. A scratch engine that checks or saves a state is not prepared before `Initialize` adopts it. When the prepare fails, `Initialize` returns `kAudioUnitErr_FailedInitialization` and the unit keeps the state |
+| AAX | Still `op_shell_create`, then the values and a reset. `Plugin::reset` puts running changes at their targets, so a plugin that settles everything there starts right in every format |
 
-Proofs: `vst3_changes_proof` (one prepare for each engine, with the values and the mode, after a change of rate, block size and mode and after a project's state), `crates/openplugin-host/tests/shell_prepare.rs`.
+Proofs: `vst3_changes_proof` (one prepare for each engine, with the values and the mode, after a change of rate, block size and mode and after a project's state), `au_changes_proof` (the same for the Audio Unit, with the first block, the latency and the bypass delay), `crates/openplugin-host/tests/shell_prepare.rs`.
 
 ### Loop, timecode, host time and edit origin (ABI 15)
 

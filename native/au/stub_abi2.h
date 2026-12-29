@@ -37,6 +37,9 @@ size_t op_shell_param_group(uint32_t, char* buf, size_t cap) {
     return 0;
 }
 #endif
+// ABI 13: these stand-ins have nothing to prepare.
+void* op_shell_create_unprepared(double rate, uint32_t max_block, uint32_t channels) { return op_shell_create(rate, max_block, channels); }
+uint32_t op_shell_prepare(void* instance) { return instance != nullptr; }
 uint32_t op_shell_abi_version(void) { return OP_SHELL_ABI; }
 uint32_t op_shell_kind(void) { return OP_KIND_EFFECT; }
 uint32_t op_shell_note_ports(void) { return 0; }

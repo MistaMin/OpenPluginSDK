@@ -30,7 +30,11 @@
 //    bundle with the counters armed while the latency moves;
 //  - a value set before Initialize, between Initialize and the first render, or after
 //    AudioUnitReset is in the engine when the next render resets it, so a plugin that
-//    smooths its parameters starts on the new value.
+//    smooths its parameters starts on the new value;
+//  - every engine is prepared once, with the values, the state and the render mode it starts
+//    with: values set before Initialize, a restored state (loaded in the engine Initialize takes
+//    over, or in a new one), Uninitialize and Initialize again at another rate and slice size,
+//    offline. The latency, the bypass delay and the first block are those of these values.
 //
 //   ctest --test-dir build-shell -R au_changes_proof --output-on-failure
 #include "proof_au.h"
@@ -294,6 +298,109 @@ int main(int argc, char** argv) {
         CHECK(AudioUnitUninitialize(fresh) == noErr);
         CHECK(AudioComponentInstanceDispose(fresh) == noErr);
         std::printf("AU changes: a reset finds the values set before Initialize, before the first render and after AudioUnitReset\n");
+    }
+    // 6. A new engine is prepared once, with everything it starts with.
+    {
+        auto prepared = reinterpret_cast<uint32_t (*)(uint32_t*, float*, uint32_t*)>(proof_bundle_symbol("op_stub_changes_prepared"));
+        auto audible = reinterpret_cast<void (*)(uint32_t)>(proof_bundle_symbol("op_stub_changes_audible"));
+        auto failPrepare = reinterpret_cast<void (*)(void)>(proof_bundle_symbol("op_stub_changes_fail_prepare"));
+        CHECK(prepared && audible && failPrepare);
+        audible(1);      // the output shows the value of the last prepare
+        declareMax(0);   // the bypass delay keeps the latency Initialize found
+        const auto once = [&](const char* what, float wantedValue, uint32_t wantedOffline) {
+            uint32_t prepares = 0, offline = 0;
+            float value = -1.0f;
+            CHECK(prepared(&prepares, &value, &offline) == 1);
+            std::printf("AU changes: %s: %u prepare(s), the last with value %.3f, %s\n", what, prepares, static_cast<double>(value), offline ? "offline" : "real time");
+            CHECK(value == wantedValue);
+            CHECK(offline == wantedOffline);
+            CHECK(prepares == 1);
+        };
+        const auto set = [](AudioUnit u, float value) { CHECK(AudioUnitSetParameter(u, 0, kAudioUnitScope_Global, 0, value, 0) == noErr); };
+        const auto mode = [](AudioUnit u, UInt32 offline) { CHECK(AudioUnitSetProperty(u, kAudioUnitProperty_OfflineRender, kAudioUnitScope_Global, 0, &offline, sizeof(offline)) == noErr); };
+        const auto slice = [](AudioUnit u, UInt32 frames) { CHECK(AudioUnitSetProperty(u, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &frames, sizeof(frames)) == noErr); };
+        const auto rate = [](AudioUnit u, Float64 hertz) {
+            for (AudioUnitScope scope : {kAudioUnitScope_Input, kAudioUnitScope_Output}) CHECK(AudioUnitSetProperty(u, kAudioUnitProperty_SampleRate, scope, 0, &hertz, sizeof(hertz)) == noErr);
+        };
+        const auto done = [](AudioUnit u) {
+            CHECK(AudioUnitUninitialize(u) == noErr);
+            CHECK(AudioComponentInstanceDispose(u) == noErr);
+        };
+        for (UInt32 channels : {1u, 2u}) {
+            // The value is there from the start: the reference for the first block.
+            AudioUnit a = proof_make_unit(component, channels);
+            set(a, 0.5f);
+            CHECK(AudioUnitInitialize(a) == noErr);
+            once("a value set before Initialize", 0.5f, 0);
+            CHECK(latency_samples(a) == 128);
+            const auto reference = proof_render_run(a, channels, 0, 1);
+            CHECK(reference[0][7] == proof_tone(7) * 1.5f);
+            once("after its first block", 0.5f, 0);
+            CFPropertyListRef saved = nullptr;
+            UInt32 size = sizeof(saved);
+            CHECK(AudioUnitGetProperty(a, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &saved, &size) == noErr && saved);
+            // Initialize again: offline, then at another rate and slice size.
+            CHECK(AudioUnitUninitialize(a) == noErr);
+            mode(a, 1);
+            CHECK(AudioUnitInitialize(a) == noErr);
+            once("initialized again, offline", 0.5f, 1);
+            CHECK(proof_render_run(a, channels, 0, 1) == reference);
+            CHECK(AudioUnitUninitialize(a) == noErr);
+            mode(a, 0);
+            rate(a, 96000.0);
+            slice(a, 1024);
+            set(a, 0.25f);  // changed while uninitialized
+            CHECK(AudioUnitInitialize(a) == noErr);
+            once("initialized again at 96 kHz, a value changed in between", 0.25f, 0);
+            done(a);
+            // A restored state. The engine that checked it becomes the unit's; with another slice
+            // size it does not fit, and a new one is made.
+            for (bool fits : {true, false}) {
+                AudioUnit b = proof_make_unit(component, channels);
+                CHECK(AudioUnitSetProperty(b, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &saved, sizeof(saved)) == noErr);
+                if (!fits) slice(b, 1024);
+                CHECK(AudioUnitInitialize(b) == noErr);
+                once(fits ? "a restored state" : "a restored state, then another slice size", 0.5f, 0);
+                CHECK(latency_samples(b) == 128);
+                CHECK(proof_render_run(b, channels, 0, 1) == reference);
+                done(b);
+                // The bypass delay is that of the restored value from the first block on.
+                AudioUnit c = proof_make_unit(component, channels);
+                CHECK(AudioUnitSetProperty(c, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &saved, sizeof(saved)) == noErr);
+                if (!fits) slice(c, 1024);
+                proof_set_bypass(c, true);
+                CHECK(AudioUnitInitialize(c) == noErr);
+                CHECK(delayed_by(proof_render_run(c, channels, 0, 1), 0, 0, 128));
+                done(c);
+            }
+            // A value changed after the restore wins over the state, and the mode was set first.
+            AudioUnit d = proof_make_unit(component, channels);
+            mode(d, 1);
+            CHECK(AudioUnitSetProperty(d, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &saved, sizeof(saved)) == noErr);
+            set(d, 0.75f);
+            CHECK(AudioUnitInitialize(d) == noErr);
+            once("a restored state with a value changed after it, offline", 0.75f, 1);
+            CHECK(latency_samples(d) == 192);
+            done(d);
+            // A prepare that fails refuses Initialize and keeps the state for the next one.
+            AudioUnit e = proof_make_unit(component, channels);
+            CHECK(AudioUnitSetProperty(e, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &saved, sizeof(saved)) == noErr);
+            failPrepare();
+            CHECK(AudioUnitInitialize(e) == kAudioUnitErr_FailedInitialization);
+            CFPropertyListRef kept = nullptr;
+            size = sizeof(kept);
+            CHECK(AudioUnitGetProperty(e, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &kept, &size) == noErr && kept);
+            CHECK(CFDictionaryContainsKey(static_cast<CFDictionaryRef>(kept), CFSTR("OpenPluginState")));
+            CFRelease(kept);
+            CHECK(AudioUnitInitialize(e) == noErr);
+            once("initialized again after a prepare that failed", 0.5f, 0);
+            CHECK(proof_render_run(e, channels, 0, 1) == reference);
+            done(e);
+            CFRelease(saved);
+        }
+        audible(0);
+        declareMax(1);
+        std::printf("AU changes: every new engine is prepared once, with the values, the state and the mode it starts with\n");
     }
     std::printf("AU changes proof passed\n");
     return 0;
