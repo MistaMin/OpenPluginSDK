@@ -1629,8 +1629,9 @@ impl<const N: usize> Sampler<N> {
     fn resume_now(target: (&mut VoiceAllocator<SamplerVoiceState, N>, &mut [usize]), map: &ZoneMap, bend: &[f32; 16], adsr: &[f32; 4], host_rate: f64, voice: usize) {
         let (voices, held_refs) = target;
         let Some(v) = voices.voice(voice) else { return };
-        // In legato the allocator leaves an ended or released voice as it is:
-        // layers started there would never be rendered and would pin their map.
+        // The allocator only resumes a voice that sounds; this guard keeps a
+        // layer from ever being started on an ended voice, where it would
+        // never be rendered and would pin its map.
         if v.phase() != VoicePhase::Held {
             return;
         }

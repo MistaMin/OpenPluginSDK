@@ -23,7 +23,7 @@ use openplugin_core::{Expression, NoteRef};
 /// parameter to a slot.
 pub const MOD_SLOTS: usize = 8;
 
-const RAMPS: usize = Expression::COUNT + MOD_SLOTS;
+pub(crate) const RAMPS: usize = Expression::COUNT + MOD_SLOTS;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Ramp {
@@ -170,6 +170,22 @@ impl NoteExpressions {
     /// The current amount of modulation slot `slot`; 0 past [`MOD_SLOTS`].
     pub fn modulation(&self, slot: usize) -> f32 {
         if slot >= MOD_SLOTS { 0.0 } else { self.ramps[Expression::COUNT + slot].value }
+    }
+
+    /// The value every ramp is heading for: what a held key keeps of its
+    /// expressions while another note sounds (`voice_alloc`'s held stack).
+    pub(crate) fn targets(&self) -> [f32; RAMPS] {
+        self.ramps.map(|r| r.target)
+    }
+
+    /// Ramp every value to `targets` from the values reached now: a legato
+    /// hand-over, with no step within one sample. Before the first sample (or
+    /// with a ramp of 0) they are taken at once, as in [`Self::set`].
+    pub(crate) fn glide_to(&mut self, targets: &[f32; RAMPS]) {
+        let samples = self.samples();
+        for (ramp, &target) in self.ramps.iter_mut().zip(targets) {
+            ramp.set(target, samples);
+        }
     }
 
     /// Whether any value is still ramping.
