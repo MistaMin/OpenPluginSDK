@@ -96,7 +96,7 @@
 use openplugin_core::{Expression, NoteRef, VoiceInfo};
 
 use crate::pitch::hz_from_midi;
-use crate::voice::NoteExpressions;
+use crate::voice::{NoteExpressions, RAMPS};
 
 /// Which voice to take when all are busy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,8 +279,8 @@ impl<S> Voice<S> {
 
     /// Ramp to a held note's stored expression targets (a legato hand-over),
     /// from the values reached now, over this voice's ramp length.
-    fn glide_expressions(&mut self, stored: NoteExpressions) {
-        self.expressions.glide_to(&stored);
+    fn glide_expressions(&mut self, targets: &[f32; RAMPS]) {
+        self.expressions.glide_to(targets);
     }
 
     fn retarget(&mut self, note: u8, from: Option<f32>, glide_samples: u32) {
@@ -330,14 +330,15 @@ const MAX_HELD: usize = 32;
 struct HeldNote {
     reference: NoteRef,
     velocity: f32,
-    expressions: NoteExpressions,
+    /// The targets of its expressions.
+    expressions: [f32; RAMPS],
     /// Its note was already reported as ended (its voice ended by itself
     /// while the key stayed down); it must not be reported again.
     ended: bool,
 }
 
 impl HeldNote {
-    const EMPTY: Self = Self { reference: NoteRef::ALL, velocity: 0.0, expressions: NoteExpressions::new(), ended: false };
+    const EMPTY: Self = Self { reference: NoteRef::ALL, velocity: 0.0, expressions: [0.0; RAMPS], ended: false };
 
     fn key(&self) -> u8 {
         self.reference.key as u8
@@ -360,7 +361,7 @@ pub const ENDED_CAPACITY: usize = 64;
 const DEFAULT_SMOOTHING: f32 = 0.005;
 
 /// `N` voices with state `S`. See the module documentation.
-/// `new` and `with_state` allocate the ended-note list once; every note,
+/// `new` and `with_state` allocate the held-key and ended-note lists once; every note,
 /// pedal and expression call after that is allocation-free and realtime-safe.
 ///
 /// # Example
@@ -402,7 +403,8 @@ pub struct VoiceAllocator<S, const N: usize> {
     limit: usize,
     clock: u64,
     last_pitch: Option<f32>,
-    held: [HeldNote; MAX_HELD],
+    /// Held keys of the mono modes, `held_len` of `MAX_HELD`, the sounding one last.
+    held: Vec<HeldNote>,
     held_len: usize,
     pedal: bool,
     smoothing: f32,
@@ -442,7 +444,7 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
             limit: N,
             clock: 0,
             last_pitch: None,
-            held: [HeldNote::EMPTY; MAX_HELD],
+            held: vec![HeldNote::EMPTY; MAX_HELD],
             held_len: 0,
             pedal: false,
             smoothing: DEFAULT_SMOOTHING,
@@ -819,12 +821,12 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
         let sounding = v.phase != VoicePhase::Free;
         let prev_ref = sounding.then_some(v.reference);
         let prev_ended = v.ended;
-        let prev_expressions = v.expressions;
+        let prev_expressions = v.expressions.targets();
         let legato_change = self.mode == VoiceMode::Legato && v.phase == VoicePhase::Held;
         // The struck key goes on top of the stack with its own identity. A key
         // struck again under exactly the same note keeps the expressions it
         // stored when it last sounded; a new note starts neutral.
-        let (replaced, dropped) = self.push_held(HeldNote { reference, velocity: vel, expressions: NoteExpressions::new(), ended: false });
+        let (replaced, dropped) = self.push_held(HeldNote { reference, velocity: vel, expressions: NoteExpressions::new().targets(), ended: false });
         if let Some(old) = replaced.filter(|old| old.reference == reference) {
             self.held[self.held_len - 1].expressions = old.expressions;
         }
@@ -859,7 +861,7 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
             // entry for when it comes back; the new note starts from its own.
             if let Some(prev) = prev_ref {
                 if let Some(e) = self.held[..self.held_len].iter_mut().find(|e| e.reference == prev) {
-                    e.expressions = prev_expressions.settled();
+                    e.expressions = prev_expressions;
                 }
             }
         }
@@ -872,9 +874,10 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
             // The key is down: sustain held over from the previous note (its
             // key up under the pedal) must not end this one at pedal-up.
             voice.sustained = false;
+            // Struck now, so it ends once more, also if it is the same note.
+            voice.ended = false;
             if Some(reference) != prev_ref {
-                voice.glide_expressions(top.expressions);
-                voice.ended = top.ended;
+                voice.glide_expressions(&top.expressions);
             }
             voice.retarget(note, from, glide);
         } else {
@@ -983,7 +986,7 @@ impl<S, const N: usize> VoiceAllocator<S, N> {
                 v.note = prev.key();
                 v.velocity = prev.velocity;
                 v.sustained = false;
-                v.glide_expressions(prev.expressions);
+                v.glide_expressions(&prev.expressions);
                 v.retarget(prev.key(), from, glide);
             }
             v.ended = prev.ended;
@@ -1788,6 +1791,53 @@ mod tests {
             let mut want = started.clone();
             want.sort_by_key(|r| r.id);
             assert_eq!(reported, want, "seq {seq}: every started note reported exactly once, nothing else");
+        }
+    }
+
+    #[test]
+    fn notes_without_ids_struck_again_still_end() {
+        // MIDI has no note ids: the same key struck again is the same `NoteRef`.
+        // In any order, a note ends at most as often as it was struck, and at
+        // least once after it was struck last.
+        const MODES: [VoiceMode; 3] = [VoiceMode::Mono, VoiceMode::Legato, VoiceMode::Poly];
+        let mut rng = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move |n: u64| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng >> 16) % n
+        };
+        for seq in 0..2_000 {
+            let mut a = Alloc4::new(48_000.0);
+            a.set_mode(MODES[seq % 3]);
+            let (mut struck, mut ended, mut open) = ([0u32; 3], [0u32; 3], [false; 3]);
+            for step in 0..60 {
+                let k = next(3) as usize;
+                let key = NoteRef::midi(0, [60u8, 62, 64][k]);
+                match if step < 50 { next(10) } else { 10 } {
+                    0..=3 => {
+                        a.note_on_ref(key, 100);
+                        (struck[k], open[k]) = (struck[k] + 1, true);
+                    }
+                    4..=6 => {
+                        a.note_off_ref(key);
+                    }
+                    7 => a.set_sustain_pedal(next(2) == 0, |_| {}),
+                    8 => a.free(next(4) as usize),
+                    9 => a.set_mode(MODES[next(3) as usize]),
+                    _ => {
+                        a.set_sustain_pedal(false, |_| {});
+                        a.all_notes_off(|_| {});
+                        (0..4).for_each(|v| a.free(v));
+                    }
+                }
+                while let Some(n) = a.pop_ended() {
+                    let i = [60i16, 62, 64].iter().position(|&x| x == n.key).unwrap();
+                    (ended[i], open[i]) = (ended[i] + 1, false);
+                    assert!(ended[i] <= struck[i], "seq {seq} step {step}: {n:?} ended more often than it was struck");
+                }
+            }
+            assert_eq!(open, [false; 3], "seq {seq}: a struck note never ended");
         }
     }
 

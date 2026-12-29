@@ -23,7 +23,7 @@ use openplugin_core::{Expression, NoteRef};
 /// parameter to a slot.
 pub const MOD_SLOTS: usize = 8;
 
-const RAMPS: usize = Expression::COUNT + MOD_SLOTS;
+pub(crate) const RAMPS: usize = Expression::COUNT + MOD_SLOTS;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Ramp {
@@ -172,29 +172,19 @@ impl NoteExpressions {
         if slot >= MOD_SLOTS { 0.0 } else { self.ramps[Expression::COUNT + slot].value }
     }
 
-    /// A copy settled on its targets: every value at the value its ramp is
-    /// heading for, no ramp running. For keeping a note's expressions while
-    /// another note sounds (`voice_alloc`'s held stack): what comes back is
-    /// the target the note had, not a value from the middle of a ramp.
-    pub(crate) fn settled(&self) -> Self {
-        let mut out = *self;
-        for ramp in &mut out.ramps {
-            ramp.value = ramp.target;
-            ramp.step = 0.0;
-            ramp.left = 0;
-        }
-        out
+    /// The value every ramp is heading for: what a held key keeps of its
+    /// expressions while another note sounds (`voice_alloc`'s held stack).
+    pub(crate) fn targets(&self) -> [f32; RAMPS] {
+        self.ramps.map(|r| r.target)
     }
 
-    /// Ramp every value to `other`'s targets over this set's ramp length,
-    /// from the values reached now: a legato hand-over to a note whose
-    /// expressions were kept aside, with no step within one sample. Before
-    /// the first sample (or with a ramp of 0) the targets are taken at once,
-    /// as in [`Self::set`].
-    pub(crate) fn glide_to(&mut self, other: &Self) {
+    /// Ramp every value to `targets` from the values reached now: a legato
+    /// hand-over, with no step within one sample. Before the first sample (or
+    /// with a ramp of 0) they are taken at once, as in [`Self::set`].
+    pub(crate) fn glide_to(&mut self, targets: &[f32; RAMPS]) {
         let samples = self.samples();
-        for (ramp, theirs) in self.ramps.iter_mut().zip(other.ramps.iter()) {
-            ramp.set(theirs.target, samples);
+        for (ramp, &target) in self.ramps.iter_mut().zip(targets) {
+            ramp.set(target, samples);
         }
     }
 
