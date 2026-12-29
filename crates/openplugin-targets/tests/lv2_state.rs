@@ -485,3 +485,113 @@ fn a_plugin_with_a_chunk_does_not_store_session_data_yet() {
     assert_eq!(rig.save(&mut saved), 0);
     assert!(saved.iter().all(|entry| entry.0 != host.urid("urn:openplugin:state#session")));
 }
+
+/// Its data is the chunk it was given, and `prepare` clears it, as a plugin does that builds its
+/// buffers there: a chunk the host loads before an activation must be loaded again after its prepare.
+#[derive(Default)]
+struct Cleared {
+    data: Vec<u8>,
+}
+
+impl Plugin for Cleared {
+    fn info(&self) -> &'static PluginInfo {
+        &INFO
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {
+        self.data.clear();
+    }
+    fn reset(&mut self) {}
+    fn set_param(&mut self, _: &str, _: f32) -> bool {
+        true
+    }
+    fn param(&self, _: &str) -> Option<f32> {
+        Some(0.5)
+    }
+    fn process(&mut self, io: &mut [&mut [f32]], frames: usize) {
+        let gain = self.data.len() as f32;
+        for channel in io.iter_mut() {
+            for sample in &mut channel[..frames] {
+                *sample *= gain;
+            }
+        }
+    }
+    fn save_state(&mut self) -> Option<Vec<u8>> {
+        Some(self.data.clone())
+    }
+    fn load_state(&mut self, data: &[u8]) -> bool {
+        self.data = data.to_vec();
+        true
+    }
+}
+
+fn cleared() -> Box<dyn Plugin> {
+    Box::new(Cleared::default())
+}
+
+#[test]
+fn a_chunk_restored_before_an_activation_is_loaded_again_after_its_prepare() {
+    let _g = serial();
+    let mut host = Host::new();
+    lv2::set_creator(cleared);
+    let desc = unsafe { &*lv2::descriptor(0) };
+    let instance = (desc.instantiate)(desc, 48_000.0, std::ptr::null(), host.features());
+    assert!(!instance.is_null());
+    let mut input = [vec![1.0_f32; 64], vec![1.0_f32; 64]];
+    let mut output = [vec![0.0_f32; 64], vec![0.0_f32; 64]];
+    for c in 0..2 {
+        (desc.connect_port)(instance, c as u32, input[c].as_mut_ptr().cast());
+        (desc.connect_port)(instance, c as u32 + 2, output[c].as_mut_ptr().cast());
+    }
+    let mut level = Box::new(0.5_f32);
+    (desc.connect_port)(instance, 4, (&mut *level as *mut f32).cast());
+    // The host restores the state before it activates the instance, as a session load does.
+    let saved: Store = vec![(host.urid("urn:openplugin:state#chunk"), b"ir!".to_vec(), host.urid(CHUNK), 3)];
+    let uri = c"http://lv2plug.in/ns/ext/state#interface";
+    let state = unsafe { ((desc.extension_data)(uri.as_ptr() as *const c_char) as *const StateInterface).as_ref() }.expect("state:interface is answered");
+    let handle = (&saved as *const Store).cast_mut().cast();
+    assert_eq!(unsafe { (state.restore)(instance, Some(retrieve), handle, 0, std::ptr::null()) }, 0);
+    let mut renders = Vec::new();
+    for _ in 0..2 {
+        (desc.activate)(instance);
+        (desc.run)(instance, 64);
+        (desc.deactivate)(instance);
+        renders.push(output[0][63]);
+    }
+    (desc.cleanup)(instance);
+    // Loaded once after the first prepare; the second activation has no new restore, so it is not loaded again.
+    assert_eq!(renders, [3.0, 0.0], "the chunk is loaded once after the prepare that follows the restore");
+}
+
+#[test]
+fn a_chunk_restored_while_active_takes_effect_at_once_and_after_the_next_prepare() {
+    let _g = serial();
+    let mut host = Host::new();
+    lv2::set_creator(cleared);
+    let desc = unsafe { &*lv2::descriptor(0) };
+    let instance = (desc.instantiate)(desc, 48_000.0, std::ptr::null(), host.features());
+    assert!(!instance.is_null());
+    let mut input = [vec![1.0_f32; 64], vec![1.0_f32; 64]];
+    let mut output = [vec![0.0_f32; 64], vec![0.0_f32; 64]];
+    for c in 0..2 {
+        (desc.connect_port)(instance, c as u32, input[c].as_mut_ptr().cast());
+        (desc.connect_port)(instance, c as u32 + 2, output[c].as_mut_ptr().cast());
+    }
+    let mut level = Box::new(0.5_f32);
+    (desc.connect_port)(instance, 4, (&mut *level as *mut f32).cast());
+    let saved: Store = vec![(host.urid("urn:openplugin:state#chunk"), b"ir!".to_vec(), host.urid(CHUNK), 3)];
+    let uri = c"http://lv2plug.in/ns/ext/state#interface";
+    let state = unsafe { ((desc.extension_data)(uri.as_ptr() as *const c_char) as *const StateInterface).as_ref() }.expect("state:interface is answered");
+    let handle = (&saved as *const Store).cast_mut().cast();
+    (desc.activate)(instance);
+    assert_eq!(unsafe { (state.restore)(instance, Some(retrieve), handle, 0, std::ptr::null()) }, 0);
+    (desc.run)(instance, 64);
+    let during = output[0][63];
+    (desc.deactivate)(instance);
+    (desc.activate)(instance);
+    (desc.run)(instance, 64);
+    let after = output[0][63];
+    (desc.deactivate)(instance);
+    (desc.cleanup)(instance);
+    assert_eq!(during, 3.0, "a restore while active takes effect at once");
+    assert_eq!(after, 3.0, "and is loaded again after the next activation's prepare");
+}
