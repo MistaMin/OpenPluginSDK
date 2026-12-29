@@ -635,6 +635,19 @@ uint32_t op_shell_apply_preset(void* instance, uint32_t index);
 // does not clear it. Any thread; never blocks, never allocates.
 int32_t op_shell_preset_index(const void* instance);
 // ---- end of ABI 14 ----------------------------------------------------------
+// ---- ABI 15: another prepare before the first block --------------------------
+// For a host that hands the state over after the engine was made, as Pro Tools does. Prepares a
+// prepared engine once more, on the state, the values and the mode it holds now, and then gives
+// the plugin its own state again, as op_shell_prepare does. The instance stays the same, so a view
+// or a session data object keeps it. Afterwards op_shell_reset, and op_shell_latency and
+// op_shell_max_latency are those of the new values.
+// 1 when it did. 0, with nothing changed, for a NULL instance, an engine that was never prepared,
+// or a state call on another thread that did not end within 2 seconds. 0 for a plugin that
+// panicked: that engine is no longer prepared and makes no block (op_shell_process_events is 0).
+// Allocates and may take long: message thread, never the audio thread, and not while a block runs.
+uint32_t op_shell_prepare_again(void* instance);
+// ---- end of ABI 15 ----------------------------------------------------------
+
 // ---- ABI 15: an ARA source at another sample rate ---------------------------
 // (14 is the factory programs.) One channel of an ARA audio source, `frames` samples at
 // `from_rate`, resampled for playback at `to_rate` (docs/ARA.md): out[i] is the source at

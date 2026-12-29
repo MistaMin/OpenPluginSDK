@@ -1762,6 +1762,13 @@ if(OP_BUILD_AAX)
   target_include_directories(AAXChangesProof PRIVATE ${OP_AAX_PROOF_INCLUDES})
   target_compile_definitions(AAXChangesProof PRIVATE OP_STUB_PARAMS=3 OP_STUB_LATENCY=0)
   target_link_libraries(AAXChangesProof PRIVATE openplugin_aax_sdk)
+  # AAXStartProof: the first block of an instance whose chunk or values come after EffectInit, through
+  # the data model's real Initialize over a host with a controller and an automation delegate.
+  add_executable(AAXStartProof aax/host_start.cpp aax/OpenPluginAAXParameters.cpp aax/OpenPluginAAXState.cpp
+    aax/OpenPluginAAXProcess.cpp aax/proof_stub.cpp)
+  target_include_directories(AAXStartProof PRIVATE ${OP_AAX_PROOF_INCLUDES})
+  target_compile_definitions(AAXStartProof PRIVATE OP_STUB_PARAMS=3 OP_STUB_LATENCY=0)
+  target_link_libraries(AAXStartProof PRIVATE openplugin_aax_sdk)
   # AAXTrackProof: the host's track (AAX_eNotificationEvent_TrackNameChanged) through the real data
   # model over the stand-in, which records op_shell_set_track_info. With OP_EDITOR the shell's real
   # AAX_CEffectGUI runs over a recording editor (include/stub_editor.h), so the proof reads back what
@@ -1833,6 +1840,7 @@ if(OP_BUILD_AAX)
   add_test(NAME aax_events_proof COMMAND AAXEventsProof)
   add_test(NAME aax_describe_proof COMMAND AAXDescribeProof)
   add_test(NAME aax_changes_proof COMMAND AAXChangesProof)
+  add_test(NAME aax_start_proof COMMAND AAXStartProof)
   add_test(NAME aax_track_proof COMMAND AAXTrackProof)
   add_test(NAME aax_bundle_proof COMMAND AAXBundleProof "$<TARGET_BUNDLE_DIR:OpenPluginAAX>")
 endif()

@@ -17,12 +17,18 @@
 // "0.500 renamed"), which the instance calls show and the calls without an
 // instance do not; op_stub_set_max_latency makes the engines made after it
 // declare a largest latency (default: none, so the largest is the latency).
+//
+// ABI 13 and 15, the prepares: each one is recorded with what it found (StubSeen), and an engine
+// whose last prepare failed makes no block. With op_stub_settle an engine takes its latency
+// (200 * p0) and a gain of 1 + p0 only in a prepare. State calls and blocks of one engine take
+// turns, as at the library's gate; a prepare that meets a block or another prepare is counted.
 #include "op_shell.h"
 #include "../vst3/stub_session.h"
 #include "proof_stub.h"
 #define OP_STUB_OWN_ABI9 1
 #define OP_STUB_OWN_EXTRAS 1
 #define OP_STUB_OWN_BUSES 1
+#define OP_STUB_OWN_ABI10 1
 #include "stub_identity.h"
 #include "stub_long_midi.h"
 #include <algorithm>
@@ -75,6 +81,10 @@ Declared& declared() {
 }
 constexpr uint32_t kMaxMidi = 256;
 struct Stub {
+    std::recursive_mutex gate;
+    std::atomic<bool> preparing{false}, inBlock{false};
+    bool ready = false;          // the last prepare went well
+    float settled = 0.f;         // op_stub_settle: p0 at the last prepare
     uint32_t channels = 2;       // op_shell_create's channel count (the ABI 1 engine)
     int32_t layout = -1;         // selected layout, -1 until op_shell_set_layout
     float amp = 0.f;             // note level
@@ -106,6 +116,30 @@ void put(char* dst, size_t size, const char* src) {
 constexpr uint32_t kBlobMagic = 0x42555453u;  // 'S','T','U','B'
 size_t blobSize(const Stub& stub) { return 8 + 4 * static_cast<size_t>(kParams) + 4 + stub.chunk.size(); }
 void put32(uint8_t* out, uint32_t v) { std::memcpy(out, &v, 4); }  // host byte order: the blob never leaves the process
+using Turn = std::lock_guard<std::recursive_mutex>;
+std::atomic<bool> gSettle{false}, gHold{false}, gFailPrepare{false};
+std::atomic<uint32_t> gPreparing{0}, gOverlaps{0}, gForeignKinds{0};
+uint32_t prepareStub(Stub& stub) {
+    if (stub.preparing.exchange(true) || stub.inBlock.load()) gOverlaps.fetch_add(1);
+    gPreparing.fetch_add(1);
+    while (gHold.load()) std::this_thread::yield();
+    {
+        Turn turn(stub.gate);
+        ++stub.seen.prepares;
+        stub.seen.resetSince = 0;
+        stub.seen.preparedValue = stub.plain[0];
+        stub.seen.preparedChunk = stub.chunk.empty() ? 0 : stub.chunk[0];
+        stub.seen.preparedOffline = stub.seen.offline;
+        stub.ready = !gFailPrepare.load();
+        if (stub.ready && gSettle.load()) {
+            stub.settled = stub.plain[0];
+            stub.latency.store(static_cast<uint32_t>(std::lround(200.f * stub.plain[0])));
+        }
+    }
+    gPreparing.fetch_sub(1);
+    stub.preparing.store(false);
+    return stub.ready;
+}
 uint32_t get32(const uint8_t* in) { uint32_t v; std::memcpy(&v, in, 4); return v; }
 double defaultFor(uint32_t index) { return index == 0 ? 0.5 : 0.25 + 0.001 * index; }
 }
@@ -161,17 +195,35 @@ double op_shell_to_plain(uint32_t, double normalized) { return normalized; }
 double op_shell_to_normalized(uint32_t, double plain) { return plain; }
 #endif
 std::atomic<uint32_t> gMaxLatency{0};
-void* op_shell_create(double, uint32_t, uint32_t channels) {
+void* op_shell_create_unprepared(double rate, uint32_t, uint32_t channels) {
     auto* stub = new (std::nothrow) Stub;
     if (stub) {
         stub->channels = channels;
         stub->maxLatency = gMaxLatency.load();
+        stub->seen.rate = rate;
         for (uint32_t i = 0; i < kParams; ++i) stub->plain[i] = static_cast<float>(defaultFor(i));
     }
     return stub;
 }
+uint32_t op_shell_prepare(void* instance) { return instance ? prepareStub(*static_cast<Stub*>(instance)) : 0; }
+uint32_t op_shell_prepare_again(void* instance) { return instance && static_cast<Stub*>(instance)->ready ? op_shell_prepare(instance) : 0; }
+void* op_shell_create(double rate, uint32_t frames, uint32_t channels) {
+    void* stub = op_shell_create_unprepared(rate, frames, channels);
+    op_shell_prepare(stub);
+    return stub;
+}
+void op_stub_settle(uint32_t on) { gSettle.store(on != 0); }
+void op_stub_hold_prepare(uint32_t on) { gHold.store(on != 0); }
+void op_stub_fail_prepare(uint32_t on) { gFailPrepare.store(on != 0); }
+uint32_t op_stub_preparing(void) { return gPreparing.load(); }
+uint32_t op_stub_overlaps(void) { return gOverlaps.load(); }
 void op_shell_destroy(void* instance) { delete static_cast<Stub*>(instance); }
-void op_shell_reset(void*) {}
+void op_shell_reset(void* instance) {
+    if (!instance) return;
+    Stub& stub = *static_cast<Stub*>(instance);
+    Turn turn(stub.gate);
+    stub.seen.resetSince = 1;
+}
 uint32_t op_shell_latency(void* instance) {
     if (!instance) return kLatency;
     Stub& stub = *static_cast<Stub*>(instance);
@@ -181,13 +233,16 @@ uint32_t op_shell_latency(void* instance) {
 }
 uint32_t op_shell_set_plain(void* instance, uint32_t index, float plain) {
     if (!instance || index >= kParams) return 0;
+    Turn turn(static_cast<Stub*>(instance)->gate);
     static_cast<Stub*>(instance)->plain[index] = plain;
     ++static_cast<Stub*>(instance)->sets;
     return 1;
 }
 float op_shell_get_plain(void* instance, uint32_t index) {
-    if (instance) ++static_cast<Stub*>(instance)->gets;
-    return instance && index < kParams ? static_cast<Stub*>(instance)->plain[index] : 0.0f;
+    if (!instance) return 0.0f;
+    Turn turn(static_cast<Stub*>(instance)->gate);
+    ++static_cast<Stub*>(instance)->gets;
+    return index < kParams ? static_cast<Stub*>(instance)->plain[index] : 0.0f;
 }
 uint32_t op_shell_set_normalized(void* instance, uint32_t index, float normalized) { return op_shell_set_plain(instance, index, normalized); }
 float op_shell_get_normalized(void* instance, uint32_t index) { return op_shell_get_plain(instance, index); }
@@ -204,6 +259,7 @@ uint32_t op_shell_process(void* instance, const float* in_left, const float* in_
 uint32_t op_shell_save_state(void* instance, uint8_t* out, uint32_t capacity, uint32_t* needed) {
     if (!instance || (!out && capacity > 0)) return OP_STATE_FAILED;
     Stub& stub = *static_cast<Stub*>(instance);
+    Turn turn(stub.gate);
     ++stub.saves;
     const size_t size = blobSize(stub);
     if (needed) *needed = static_cast<uint32_t>(size);
@@ -234,10 +290,20 @@ uint32_t op_shell_load_state(void* instance, const uint8_t* data, uint32_t lengt
     }
     const uint8_t* chunk = data + 12 + 4 * kParams;
     if (chunkLength > 0 && chunk[0] == 0xFF) return 0;
+    Turn turn(stub.gate);
     stub.plain = plain;
     stub.chunk.assign(chunk, chunk + chunkLength);
     ++stub.loads;
     return 1;
+}
+// ---- ABI 10: four bytes of the chunk's id, then p0 as a float. ----
+void op_stub_set_foreign_kinds(uint32_t kinds) { gForeignKinds.store(kinds); }
+uint32_t op_shell_foreign_kinds(void) { return gForeignKinds.load(); }
+uint32_t op_shell_load_foreign_state(void* instance, uint32_t, const uint8_t* data, uint32_t length) {
+    float value;
+    if (!instance || !data || length != 8) return 0;
+    std::memcpy(&value, data + 4, 4);
+    return op_shell_set_plain(instance, 0, value);
 }
 // ---- ABI 6: as the Rust library does, a latency the host already read is not reported. ----
 static std::atomic<uint32_t> gTakes{0};
@@ -302,7 +368,9 @@ uint32_t op_shell_layout_selected(void* instance) {
     return instance && static_cast<Stub*>(instance)->layout > 0 ? static_cast<uint32_t>(static_cast<Stub*>(instance)->layout) : 0;
 }
 void op_shell_set_offline(void* instance, uint32_t offline) {
-    if (instance) static_cast<Stub*>(instance)->seen.offline = offline;
+    if (!instance) return;
+    Turn turn(static_cast<Stub*>(instance)->gate);
+    static_cast<Stub*>(instance)->seen.offline = offline;
 }
 uint32_t op_shell_midi_dropped(const void*) { return 0; }
 uint32_t op_shell_midi_long_in(void* instance, const uint8_t* bytes, uint32_t size) {
@@ -339,6 +407,14 @@ uint32_t op_shell_set_transport_extras(void* instance, const OpTransportExtras* 
 uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
     if (!instance || !args || args->struct_size < sizeof(OpProcess)) return 0;
     Stub& stub = *static_cast<Stub*>(instance);
+    stub.inBlock.store(true);
+    if (stub.preparing.load()) gOverlaps.fetch_add(1);
+    struct Leave {
+        Stub& stub;
+        ~Leave() { stub.inBlock.store(false); }
+    } leave{stub};
+    Turn turn(stub.gate);
+    if (!stub.ready) return 0;
     StubSeen& seen = stub.seen;
     const OpTransportExtras pendingExtras = stub.pendingExtras;
     stub.pendingExtras = OpTransportExtras{};
@@ -421,6 +497,7 @@ uint32_t op_shell_process_events(void* instance, const OpProcess* args) {
         }
         float gain = kParams > 1 ? stub.plain[0] + 0.5f * stub.plain[kParams - 1] : stub.plain[0];
         if (!stub.chunk.empty()) gain *= 1.f + static_cast<float>(stub.chunk[0]) / 512.f;
+        gain *= 1.f + stub.settled;
         for (uint32_t k = 0; k < args->output_channels; ++k) {
             float v = (k < args->input_channels ? args->inputs[k][i] * gain : 0.f) + stub.amp;
             if (declared().tag) v += 100.f * static_cast<float>(k + 1);
@@ -476,7 +553,9 @@ void op_stub_set_abi(uint32_t version) { declared().abi = version; }
 void op_stub_tag(uint32_t on) { declared().tag = on != 0; }
 void op_stub_set_category(const char* category) { put(declared().category, sizeof declared().category, category); }
 void op_stub_seen(void* instance, StubSeen* out) {
-    if (instance && out) *out = static_cast<Stub*>(instance)->seen;
+    if (!instance || !out) return;
+    Turn turn(static_cast<Stub*>(instance)->gate);
+    *out = static_cast<Stub*>(instance)->seen;
 }
 uint32_t op_stub_param_count(void) { return kParams; }
 // ---- ABI 4: the host's track. Every call is kept, with the thread it ran on. ----

@@ -20,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 // The most steps an AAX parameter may have ("Number of parameter steps exceeds limit
@@ -119,8 +120,80 @@ class Parameters final : public AAX_CEffectParameters {
     // compile-time size. Parameter updates only set the flag; the host's
     // GenerateCoefficients call posts, as AAX requires.
     mutable PacketBuffer posted_;
-    bool dirty_ = true;
-    std::atomic<bool> offline_{false};
+    std::atomic<bool> dirty_{true};
+    // ---- the start --------------------------------------------------------------------
+    // The host makes the engine (EffectInit) before it hands over the session's chunk, so a chunk or a
+    // first packet that brings something new prepares the engine again, until the first block runs.
+    //
+    // Threads, from the AAX SDK: "Calls from the host into AAX_IEffectParameters may occur on any
+    // thread" (AAX_ParameterUpdateProtocol), so SetChunk, UpdateParameterNormalizedValue and
+    // GenerateCoefficients may come from the main thread or another one, and at the same time. Chunk
+    // calls stay on the main thread only for a plug-in that asks for it
+    // (AAX_eProperty_RequiresChunkCallsOnMainThread), which this shell does not. None of them comes
+    // from the render thread: the algorithm gets its data as packets. ProcessState::hostLock lets one
+    // prepare at a time, and ProcessState::start keeps the first block out of it.
+    //
+    // What the engine held when it was last prepared; under hostLock.
+    size_t preparedState_ = 0;           // of the engine's state (stateHash)
+    std::vector<double> preparedValues_;  // normalized
+    bool preparedOffline_ = false;
+    bool firstPacket_ = true;
+    // The latency the host was last told, -1 for none; under toldLock_, so the last one told is the last one read.
+    std::mutex toldLock_;
+    int64_t toldLatency_ = -1;
+    bool running() const { return state_.start.load(std::memory_order_acquire) == ProcessState::running; }
+    // 0 when the state could not be read.
+    size_t stateHash() const {
+        std::vector<uint8_t> blob;
+        if (!saveBlob(blob)) return 0;
+        return std::hash<std::string_view>{}(std::string_view(reinterpret_cast<const char*>(blob.data()), blob.size()));
+    }
+    double engineValue(uint32_t index) const { return op_shell_to_normalized(index, op_shell_get_plain(state_.engine, index)); }
+    // The host answers a value a chunk asked for with the normalized value, which may come back a rounding off.
+    static bool sameValue(double a, double b) { return std::abs(a - b) <= 1e-6; }
+    void notePrepared(size_t state) {
+        preparedState_ = state;
+        preparedOffline_ = state_.offline;
+        preparedValues_.resize(ids_.size());
+        for (uint32_t i = 0; i < ids_.size(); ++i) preparedValues_[i] = engineValue(i);
+    }
+    // After a chunk: its state and values are in the engine.
+    void chunkLoaded() {
+        if (running()) return;
+        {
+            std::lock_guard<std::mutex> hold(state_.hostLock);
+            const size_t now = stateHash();
+            if ((now != 0 && now == preparedState_) || !state_.prepareAgain()) return;
+            notePrepared(now);
+        }
+        tellLatency(Controller());
+    }
+    // Before the first packet, which may bring values no chunk had. Later packets before the first
+    // block prepare nothing: a prepare may take a second, too long for every move of a control on a
+    // track with no audio running. Their values reach the engine with the first block.
+    void packetDue() {
+        if (running()) return;
+        {
+            std::lock_guard<std::mutex> hold(state_.hostLock);
+            if (!firstPacket_ || !state_.engine) return;
+            firstPacket_ = false;
+            bool same = preparedOffline_ == state_.offline;
+            for (uint32_t i = 0; same && i < ids_.size(); ++i) same = sameValue(engineValue(i), preparedValues_[i]);
+            if (same || !state_.prepareAgain()) return;
+            notePrepared(stateHash());
+        }
+        tellLatency(Controller());
+    }
+    // Any host thread. Asks the host for the engine's latency when it is not the one it was last told.
+    AAX_Result tellLatency(AAX_IController* controller) {
+        if (!controller) return AAX_ERROR_NOT_INITIALIZED;
+        std::lock_guard<std::mutex> telling(toldLock_);
+        const uint32_t latency = op_shell_latency(state_.engine);
+        if (latency == toldLatency_) return AAX_SUCCESS;
+        const AAX_Result result = controller->SetSignalLatency(static_cast<int32_t>(latency));
+        if (result == AAX_SUCCESS) toldLatency_ = latency;
+        return result;
+    }
     // The host's track: Pro Tools names it (AAX_eNotificationEvent_TrackNameChanged) and
     // says nothing else; AAX has no notification or call for a track's colour or kind.
     // The notification may come on any thread. The name is kept at once (trackLock_), for
@@ -202,7 +275,7 @@ public:
         result = buildStems(rate, input, output);
         if (result != AAX_SUCCESS) return result;
         dirty_ = true;
-        return Controller()->SetSignalLatency(static_cast<int32_t>(op_shell_latency(state_.engine)));
+        return tellLatency(Controller());
     }
     // Everything EffectInit does that does not need an AAX controller.
     AAX_Result build(double rate, uint32_t channels) {
@@ -215,7 +288,6 @@ public:
             return AAX_ERROR_INVALID_ARGUMENT;
         AAX_Result result = AAX_SUCCESS;
         if (!state_.prepareStems(rate, input, output)) return AAX_ERROR_INVALID_ARGUMENT;
-        op_shell_set_offline(state_.engine, offline_ ? 1u : 0u);
         {
             // A track named before there was an engine.
             std::lock_guard<std::mutex> lock(trackLock_);
@@ -271,6 +343,9 @@ public:
         bypass->SetType(AAX_eParameterType_Discrete);
         bypass_ = bypass.get();
         mParameterManager.AddParameter(bypass.release());
+        std::lock_guard<std::mutex> hold(state_.hostLock);
+        notePrepared(stateHash());
+        firstPacket_ = true;
         return result;
     }
     // AAX_CParameter ignores the length in GetValueString(max, ...); this honours it.
@@ -398,21 +473,24 @@ public:
     bool proofPacket(PacketBuffer* out) const { return out && fill(*out) == AAX_SUCCESS; }
     AAX_Result UpdateParameterNormalizedValue(AAX_CParamID id, double value, AAX_EUpdateSource source) override {
         const AAX_Result result = AAX_CEffectParameters::UpdateParameterNormalizedValue(id, value, source);
+        // Before the first block the engine holds what the host has set so far. Taken here and not from
+        // the packet: a packet made before the host has answered a chunk's requests has the old values.
+        if (result == AAX_SUCCESS && !running()) storeValue(id);
         dirty_ = true;
         return result;
     }
     // Posts the whole packet when any value or the bypass changed.
     AAX_Result GenerateCoefficients() override {
-        if (!dirty_) return AAX_SUCCESS;
-        dirty_ = false;
+        if (!dirty_.exchange(false)) return AAX_SUCCESS;
+        packetDue();
         const AAX_Result result = fill(posted_);
         if (result != AAX_SUCCESS || !Controller()) return result;
         return Controller()->PostPacket(controlsField, posted_.get(), static_cast<uint32_t>(posted_.bytes()));
     }
     // What GenerateCoefficients would post, without a controller: false if nothing changed.
     bool proofTakePacket(PacketBuffer* out) {
-        if (!out || !dirty_) return false;
-        dirty_ = false;
+        if (!out || !dirty_.exchange(false)) return false;
+        packetDue();
         return fill(*out) == AAX_SUCCESS;
     }
     bool proofUpdate(uint32_t index, double normalized) {
@@ -424,8 +502,8 @@ public:
     // described. The call is lock-free and safe from the notification's thread.
     AAX_Result NotificationReceived(AAX_CTypeID type, const void* data, uint32_t size) override {
         if (type == AAX_eNotificationEvent_EnteringOfflineMode || type == AAX_eNotificationEvent_ExitingOfflineMode) {
-            offline_ = type == AAX_eNotificationEvent_EnteringOfflineMode;
-            if (state_.engine) op_shell_set_offline(state_.engine, offline_ ? 1u : 0u);
+            state_.offline = type == AAX_eNotificationEvent_EnteringOfflineMode;
+            if (state_.engine) op_shell_set_offline(state_.engine, state_.offline ? 1u : 0u);
             return AAX_SUCCESS;
         }
         // The track's name (Pro Tools 11.2 and later; Media Composer does not send it). The
@@ -458,7 +536,7 @@ public:
         if (!controller || !state_.engine) return 0;
         const uint32_t flags = op_shell_take_changes(state_.engine) & (OP_CHANGE_LATENCY | OP_CHANGE_PARAM_INFO | OP_CHANGE_STATE);
         if (flags & OP_CHANGE_STATE) ++mNumPlugInChanges;
-        if (flags & OP_CHANGE_LATENCY) controller->SetSignalLatency(static_cast<int32_t>(op_shell_latency(state_.engine)));
+        if (flags & OP_CHANGE_LATENCY) tellLatency(controller);
         if (flags & OP_CHANGE_PARAM_INFO) {
             // The engine's names first (ABI 9), so the host reads the renamed table when it hears.
             for (uint32_t i = 0; i < ids_.size(); ++i) {
@@ -506,6 +584,18 @@ public:
         return AAX_SUCCESS;
     }
 private:
+    // Gives the engine the value the host just set, unless it has it already.
+    void storeValue(AAX_CParamID id) {
+        for (uint32_t i = 0; state_.engine && i < params_.size(); ++i) {
+            if (ids_[i] != id) continue;
+            float plain = 0.f;
+            if (params_[i]->GetValueAsFloat(&plain) && !sameValue(op_shell_to_normalized(i, plain), engineValue(i))) {
+                op_shell_set_plain(state_.engine, i, plain);
+                state_.engineWritten();
+            }
+            return;
+        }
+    }
     mutable std::atomic<uint32_t> reserved_{0};  // bytes the last GetChunkSize promised
     mutable std::atomic<uint32_t> blobBytes_{0};  // the engine's state size at the last save or size answer
     // Saves the engine's state in one call, into a buffer of the size the state had last
@@ -553,6 +643,7 @@ private:
         if (chunk->fSize > 0) std::memcpy(bytes.data() + 4, chunk->fData, static_cast<size_t>(chunk->fSize));
         if (!op_shell_load_foreign_state(state_.engine, OP_FOREIGN_AAX_CHUNK, bytes.data(), static_cast<uint32_t>(bytes.size()))) return AAX_ERROR_MALFORMED_CHUNK;
         state_.engineWritten();
+        chunkLoaded();
         for (uint32_t i = 0; i < ids_.size(); ++i) params_[i]->SetValueWithFloat(op_shell_get_plain(state_.engine, i));
         dirty_ = true;
         return AAX_SUCCESS;
@@ -573,6 +664,7 @@ private:
                 return AAX_ERROR_MALFORMED_CHUNK;
             state_.engineWritten();
             if (values.byBlob) {
+                chunkLoaded();
                 // Written by a build with another parameter order: the blob names its values
                 // by parameter, so the engine now holds each one in its place. Read them back.
                 for (uint32_t i = 0; i < values.count; ++i) targets[i]->SetValueWithFloat(op_shell_get_plain(state_.engine, i));
@@ -580,10 +672,14 @@ private:
                 dirty_ = true;
                 return AAX_SUCCESS;
             }
-            // The chunk's values are the ones the host sees; give them to the engine too.
+        }
+        // The chunk's values are the ones the host sees; give them to the engine too. A version 1 chunk's
+        // reach it with the next block, unless there was none yet: then the engine starts on them.
+        if (values.version == state::kVersion || !running()) {
             for (uint32_t i = 0; i < values.count; ++i) op_shell_set_plain(state_.engine, i, values.plain[i]);
             state_.engineWritten();
         }
+        chunkLoaded();
         for (uint32_t i = 0; i < values.count; ++i) targets[i]->SetValueWithFloat(values.plain[i]);
         bypass->SetValueWithBool(values.bypass);
         dirty_ = true;
