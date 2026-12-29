@@ -78,6 +78,7 @@ Before 1.0 the SDK does not promise compatibility between releases: any release 
 
 ### Fixed
 
+- **AAX sidechain in blocks over 2048 frames** (`native/aax`): for a plugin without a bus list, every 2048-frame piece of a longer block heard the first piece of the key again, because the sidechain pointer did not move with the piece. It now does, as it already did for a plugin with a bus list.
 - **MIDI output time in a block that events cut** (`openplugin-targets`): CLAP and LV2 drained `pull_midi` once at the end of the host's block and sent the plugin's offset as it was, so a message queued in a later piece of the block left too early (at 0 instead of at 40). They now drain after every piece and add its start, as the VST3, Audio Unit and AAX shells do. A block carries at most 1024 three-byte output messages, as in the shell library, and a plugin whose `pull_midi` never returns `None` can no longer hold a CLAP block.
 - **An offline render no longer gets a hole when the host saves in a loop on a busy machine** (`openplugin_core::gate`): a block that waited for the plugin could be overtaken by any number of state calls until it was passed through unprocessed after 2 seconds. Offline, the next call now lets a waiting block go first.
 - **`bench::compare` no longer takes one step of the clock for a slowdown** (`openplugin-testing`): a plugin faster than the clock's step reads as zero in one run and as one step in the next, which counted as infinitely slower. Changes under 200 ns per block are now noise.
