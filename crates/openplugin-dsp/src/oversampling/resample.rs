@@ -177,6 +177,7 @@ impl SincKernel {
 
     /// Table and points per input sample for other modules in this crate that
     /// run their own tap loops (`sampler`). Read-only.
+    #[cfg(feature = "sampler")]
     #[inline]
     pub(crate) fn table_and_phases(&self) -> (&[f32], f64) {
         (&self.table, self.phases as f64)
