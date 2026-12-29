@@ -17,7 +17,9 @@
 //  - a class info the base class refuses (another component's) changes nothing, the session data
 //    included, with an engine and without one;
 //  - a class info without session data, as every build before it wrote, has no record and
-//    leaves the data empty.
+//    leaves the data empty;
+//  - a parameter changed while uninitialized (after a restore, or after Uninitialize) is
+//    in the next save and in a fresh unit that restores it, the session data with it.
 //
 //   ctest --test-dir build-shell -R au_session_data_proof --output-on-failure
 #include "proof_au.h"
@@ -215,6 +217,61 @@ int main(int argc, char** argv) {
         CHECK(data().empty());
         CHECK(AudioUnitUninitialize(b) == noErr);
         CHECK(AudioComponentInstanceDispose(b) == noErr);
+    }
+
+    {
+        // 9. Changed while uninitialized: restore, set Level (parameter 0), save. A fresh
+        //    unit that restores the save has the new level and the session data; on a
+        //    restore the saved blob wins over the base keys, so both must be in it.
+        const auto level = [](AudioUnit unit) {
+            AudioUnitParameterValue value = -1.0f;
+            CHECK(AudioUnitGetParameter(unit, 0, kAudioUnitScope_Global, 0, &value) == noErr);
+            return value;
+        };
+        const auto renders_at = [&buffers](AudioUnit unit, float gain) {
+            if (proof_render(unit, buffers, kProofBlock, 0.0) != noErr) return false;
+            bool ok = true;
+            for (UInt32 ch = 0; ch < 2; ++ch)
+                for (long i = 0; i < static_cast<long>(kProofBlock); ++i)
+                    ok = ok && buffers.data[ch][static_cast<size_t>(i)] == gain * proof_tone(i);
+            return ok;
+        };
+        AudioUnit c = proof_make_unit(component, 2);
+        CHECK(restore(c, kept) == noErr);
+        CHECK(level(c) == 0.5f);
+        CHECK(AudioUnitSetParameter(c, 0, kAudioUnitScope_Global, 0, 0.25f, 0) == noErr);
+        CFPropertyListRef changed = save(c);
+        CHECK(holds(changed, "kept while uninitialized"));
+        AudioUnit d = proof_make_unit(component, 2);
+        CHECK(restore(d, changed) == noErr);
+        CHECK(level(d) == 0.25f && data() == "kept while uninitialized");
+        // Saving again before Initialize keeps the new level for the next unit.
+        CFPropertyListRef again = save(d);
+        AudioUnit e = proof_make_unit(component, 2);
+        CHECK(restore(e, again) == noErr);
+        CHECK(level(e) == 0.25f && data() == "kept while uninitialized");
+        CHECK(AudioComponentInstanceDispose(e) == noErr);
+        CFRelease(again);
+        CFRelease(changed);
+        CHECK(AudioComponentInstanceDispose(c) == noErr);
+        // Initialize and render: the engine uses the new level. Then Uninitialize, change
+        // again, save: a fresh unit has that level and the data.
+        CHECK(AudioUnitInitialize(d) == noErr);
+        CHECK(renders_at(d, 0.25f));
+        CHECK(AudioUnitUninitialize(d) == noErr);
+        CHECK(AudioUnitSetParameter(d, 0, kAudioUnitScope_Global, 0, 0.75f, 0) == noErr);
+        CFPropertyListRef stopped = save(d);
+        CHECK(holds(stopped, "kept while uninitialized"));
+        AudioUnit f = proof_make_unit(component, 2);
+        CHECK(restore(f, stopped) == noErr);
+        CHECK(level(f) == 0.75f && data() == "kept while uninitialized");
+        CHECK(AudioUnitInitialize(f) == noErr);
+        CHECK(renders_at(f, 0.75f));
+        CHECK(AudioUnitUninitialize(f) == noErr);
+        CHECK(AudioComponentInstanceDispose(f) == noErr);
+        CFRelease(stopped);
+        CHECK(AudioComponentInstanceDispose(d) == noErr);
+        std::puts("AU session data: a level changed while uninitialized, after a restore and after Uninitialize, reaches a fresh unit with the session data");
     }
     CFRelease(bare);
     CFRelease(kept);
