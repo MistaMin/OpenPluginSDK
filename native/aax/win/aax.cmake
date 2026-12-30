@@ -190,6 +190,21 @@ if(OP_BUSES_PROOFS)
     add_test(NAME aax_buses_${buses_tag}_proof COMMAND AAXBusesProof_${buses_tag} ${buses_tag})
   endforeach()
 endif()
+# Session data (ABI 12): the data model and the process callback over examples/session_data.
+if(OP_SESSION_PROOFS)
+  op_aax_proof(AAXSessionProof host_session.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp OpenPluginAAXProcess.cpp)
+  target_link_libraries(AAXSessionProof PRIVATE openplugin_aax_sdk)
+  op_link_rust(AAXSessionProof "${OP_SESSION_LIB}")
+  add_test(NAME aax_session_data_proof COMMAND AAXSessionProof)
+endif()
+# A previous plug-in's chunk (ABI 10): the data model and the process callback over
+# examples/foreign_state.
+if(OP_FOREIGN_PROOFS)
+  op_aax_proof(AAXForeignProof host_foreign.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp OpenPluginAAXProcess.cpp)
+  target_link_libraries(AAXForeignProof PRIVATE openplugin_aax_sdk)
+  op_link_rust(AAXForeignProof "${OP_FOREIGN_LIB}")
+  add_test(NAME aax_foreign_state_proof COMMAND AAXForeignProof)
+endif()
 op_aax_proof(AAXChangesProof host_changes.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp
   OpenPluginAAXProcess.cpp proof_stub.cpp)
 target_compile_definitions(AAXChangesProof PRIVATE OP_STUB_PARAMS=3 OP_STUB_LATENCY=0)

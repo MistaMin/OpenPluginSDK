@@ -111,6 +111,33 @@ else()
   message(STATUS "Buses proof not built: no example_aux_outputs.lib and example_two_sidechains.lib (cargo build --release --lib -p example-aux-outputs -p example-two-sidechains)")
 endif()
 
+# Session Data (examples/session_data) for the session data proofs (ABI 12), found
+# next to OP_RUST_LIB.
+set(OP_SESSION_LIB "" CACHE FILEPATH "Rust static library of examples/session_data, for the session data proofs")
+if(NOT OP_SESSION_LIB AND EXISTS "${OP_RUST_LIB_DIR}/example_session_data.lib")
+  set(OP_SESSION_LIB "${OP_RUST_LIB_DIR}/example_session_data.lib")
+endif()
+if(OP_SESSION_LIB AND EXISTS "${OP_SESSION_LIB}")
+  set(OP_SESSION_PROOFS ON)
+  message(STATUS "Session data proofs over ${OP_SESSION_LIB}")
+else()
+  set(OP_SESSION_PROOFS OFF)
+  message(STATUS "Session data proofs not built: no example_session_data.lib (cargo build --release --lib -p example-session-data)")
+endif()
+
+# Ported Echo (examples/foreign_state) for the foreign state proofs (ABI 10), likewise.
+set(OP_FOREIGN_LIB "" CACHE FILEPATH "Rust static library of examples/foreign_state, for the foreign state proofs")
+if(NOT OP_FOREIGN_LIB AND EXISTS "${OP_RUST_LIB_DIR}/example_foreign_state.lib")
+  set(OP_FOREIGN_LIB "${OP_RUST_LIB_DIR}/example_foreign_state.lib")
+endif()
+if(OP_FOREIGN_LIB AND EXISTS "${OP_FOREIGN_LIB}")
+  set(OP_FOREIGN_PROOFS ON)
+  message(STATUS "Foreign state proofs over ${OP_FOREIGN_LIB}")
+else()
+  set(OP_FOREIGN_PROOFS OFF)
+  message(STATUS "Foreign state proofs not built: no example_foreign_state.lib (cargo build --release --lib -p example-foreign-state)")
+endif()
+
 # Expression Synth (examples/expression_synth) for the per-note expression proof,
 # found next to OP_RUST_LIB.
 set(OP_EXPRESSION_LIB "" CACHE FILEPATH "Rust static library of examples/expression_synth, for the expression proof")
