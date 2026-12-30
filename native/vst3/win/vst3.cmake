@@ -248,6 +248,29 @@ if(NOT OP_EDITOR)
     add_test(NAME vst3_foreign_state_proof COMMAND VST3ForeignProof "${OP_VST3_DIR_OpenPluginVST3Foreign}")
   endif()
 
+  # Factory presets (ABI 14) and ABI compatibility: the example (Push, Quiet), the
+  # PresetAbi stand-in and the Track stand-in. preset_abi_stub.cpp exports its
+  # op_stub_* hooks the MSVC way.
+  set_source_files_properties("${OP_NATIVE_DIR}/preset_abi_stub.cpp"
+    PROPERTIES COMPILE_OPTIONS "/FI${OP_VST3_WIN_DIR}/compat/stub_export.h")
+  op_vst3_module(OpenPluginVST3PresetAbi "PresetAbi" "${OP_NATIVE_DIR}/preset_abi_stub.cpp")
+  # stub_identity.h's two hooks are plain extern "C" (no visibility attribute to map).
+  target_link_options(OpenPluginVST3PresetAbi PRIVATE /EXPORT:op_stub_set_aux_buses /EXPORT:op_stub_aux_calls)
+  op_vst3_proof(VST3PresetsProof presets_host.cpp
+    "${OP_NATIVE_DIR}/win/alloc_hook.cpp"
+    "${OP_VST3_WIN_DIR}/hook_on_load.cpp"
+    "${OP_SDK_SOURCE}/common/memorystream.cpp"
+    "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"
+    "${OP_SDK_SOURCE}/vst/hosting/pluginterfacesupport.cpp"
+    "${OP_SDK_SOURCE}/vst/hosting/parameterchanges.cpp")
+  op_link_rust(VST3PresetsProof)
+  add_dependencies(VST3PresetsProof OpenPluginVST3 OpenPluginVST3PresetAbi OpenPluginVST3Track)
+  # Track Stub is made below; its folder is the one op_vst3_module gives its product name.
+  add_test(NAME vst3_presets_proof COMMAND VST3PresetsProof
+    "${OP_VST3_DIR_OpenPluginVST3}" "${OP_VST3_DIR_OpenPluginVST3PresetAbi}" "${CMAKE_BINARY_DIR}/Track Stub.vst3"
+    "${OP_NATIVE_DIR}/../examples/editor/tests/fixtures/pre_presets")
+  set_tests_properties(vst3_presets_proof PROPERTIES TIMEOUT 60)
+
   op_vst3_module(OpenPluginVST3Track "Track Stub" "${OP_NATIVE_DIR}/vst3/track_stub.cpp")
   op_vst3_proof(VST3TrackProof track.cpp
     "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"

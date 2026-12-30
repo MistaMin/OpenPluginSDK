@@ -21,16 +21,19 @@ typedef double CFTimeInterval;
 typedef const void* CFTypeRef;
 typedef const void* CFAllocatorRef;
 typedef const char* CFStringRef;
+typedef uint32_t CFStringEncoding;
 typedef CFStringRef CFRunLoopMode;
 typedef const struct OpWinCFURL* CFURLRef;
 typedef struct OpWinCFBundle* CFBundleRef;
 
 #define CFSTR(text) (static_cast<CFStringRef>(text))
+#define kCFStringEncodingUTF8 ((CFStringEncoding)0x08000100)
 
 CFURLRef CFURLCreateFromFileSystemRepresentation(CFAllocatorRef allocator, const UInt8* utf8, CFIndex length, Boolean isDirectory);
 CFBundleRef CFBundleCreate(CFAllocatorRef allocator, CFURLRef url);
 Boolean CFBundleLoadExecutable(CFBundleRef bundle);
 void* CFBundleGetFunctionPointerForName(CFBundleRef bundle, CFStringRef name);
+CFStringRef CFStringCreateWithCString(CFAllocatorRef allocator, const char* text, CFStringEncoding encoding);
 void CFRelease(CFTypeRef object);
 
 extern const CFRunLoopMode kCFRunLoopDefaultMode;

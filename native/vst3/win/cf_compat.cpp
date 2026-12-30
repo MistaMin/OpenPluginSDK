@@ -11,11 +11,16 @@
 #include <windows.h>
 #include "CoreFoundation/CoreFoundation.h"
 #include "pthread.h"
+#include <cstdlib>
 #include <cstring>
 #include <string>
+#include <unordered_set>
 
 namespace {
 enum class Kind { Url, Bundle };
+// Strings a proof made with CFStringCreateWithCString, so CFRelease knows not to
+// read them as a CFType object.
+std::unordered_set<const void*> gStrings;
 struct Object {
     Kind kind;
 };
@@ -116,8 +121,22 @@ void* CFBundleGetFunctionPointerForName(CFBundleRef bundle, CFStringRef name) {
     return reinterpret_cast<void*>(GetProcAddress(bundle->module, name));
 }
 
+CFStringRef CFStringCreateWithCString(CFAllocatorRef, const char* text, CFStringEncoding) {
+    if (!text) return nullptr;
+    const size_t size = std::strlen(text) + 1;
+    auto* copy = static_cast<char*>(std::malloc(size));
+    if (!copy) return nullptr;
+    std::memcpy(copy, text, size);
+    gStrings.insert(copy);
+    return copy;
+}
+
 void CFRelease(CFTypeRef object) {
     if (!object) return;
+    if (gStrings.erase(object)) {
+        std::free(const_cast<void*>(object));
+        return;
+    }
     if (static_cast<const Object*>(object)->kind == Kind::Url) {
         delete static_cast<const OpWinCFURL*>(object);
     } else {
