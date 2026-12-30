@@ -252,14 +252,17 @@ $versionCommas = "$($numbers[0]),$($numbers[1]),$($numbers[2]),0"
 # Compiles native\win\version.rc.in for one binary and returns the .res file.
 function New-VersionResource([string]$description, [string]$fileName, [string]$stem) {
     $rc = Join-Path $WorkDir "version\$stem.rc"
-    $res = Join-Path $WorkDir "version\$stem.res"
+    $text = [IO.File]::ReadAllText((Join-Path $sdkRoot 'native\win\version.rc.in'))
+    $values = @{ OP_RC_VERSION_COMMAS = $versionCommas; OP_RC_VERSION = (RcText $Version); OP_RC_COMPANY = (RcText $Manufacturer)
+        OP_RC_PRODUCT = (RcText $Name); OP_RC_DESCRIPTION = (RcText $description); OP_RC_FILE = (RcText $fileName) }
+    foreach ($key in $values.Keys) { $text = $text.Replace("@$key@", $values[$key]) }
+    # cargo links again only when its arguments change, not when the .res file does, so
+    # the file's name follows its content.
+    $sha = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($text))
+    $res = Join-Path $WorkDir "version\$stem-$([BitConverter]::ToString($sha, 0, 6) -replace '-').res"
     Write-Output "+ write $rc" | Out-Host
     if (-not $DryRun) {
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $rc) | Out-Null
-        $text = [IO.File]::ReadAllText((Join-Path $sdkRoot 'native\win\version.rc.in'))
-        $values = @{ OP_RC_VERSION_COMMAS = $versionCommas; OP_RC_VERSION = (RcText $Version); OP_RC_COMPANY = (RcText $Manufacturer)
-            OP_RC_PRODUCT = (RcText $Name); OP_RC_DESCRIPTION = (RcText $description); OP_RC_FILE = (RcText $fileName) }
-        foreach ($key in $values.Keys) { $text = $text.Replace("@$key@", $values[$key]) }
         [IO.File]::WriteAllText($rc, $text, (New-Object Text.UTF8Encoding $false))
     }
     Run 'rc.exe' @('/nologo', '/fo', $res, $rc) | Out-Host
