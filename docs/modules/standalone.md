@@ -73,7 +73,7 @@ Plugin channel `n` goes to device channel `n`. A mono plugin plays on the first 
 - `Player` (struct) — The standalone audio callback: one plugin, its scratch buffers and the MIDI queue
 - `MidiHandle` (struct) — The sending end of the MIDI queue
 - `StandIn` (struct) — A headless device stand-in for tests
-- `run` (fn) [macos] — Runs `plugin` as a standalone application: its editor in a window titled `title`, its audio on the…
+- `run` (fn) — Runs `plugin` as a standalone application: its editor in a window titled `title`, its audio on the…
 - `editor_for` (fn) — Makes the editor of the plugin in `session` and what the window runs before each tick
 - `engine` (fn) — Joins `plugin` to an audio output
 - `Callback` (type) — What an audio output calls for every block: interleaved samples to fill
