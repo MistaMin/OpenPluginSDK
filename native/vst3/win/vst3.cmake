@@ -165,6 +165,9 @@ op_vst3_proof(VST3LifeProof lifecycle.cpp
   "${OP_SDK_SOURCE}/common/memorystream.cpp")
 add_dependencies(VST3LifeProof OpenPluginVST3)
 add_test(NAME vst3_lifecycle_proof COMMAND VST3LifeProof "${OP_VST3_DIR_OpenPluginVST3}" 200)
+foreach(mode reenter hold flush offline bridge notice retry last)
+  add_test(NAME vst3_lifecycle_${mode}_proof COMMAND VST3LifeProof "${OP_VST3_DIR_OpenPluginVST3}" ${mode})
+endforeach()
 
 if(NOT OP_EDITOR)
   # The same proof over the latency stub, which tells which engines are alive: a block's
