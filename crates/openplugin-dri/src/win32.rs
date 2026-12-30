@@ -34,8 +34,8 @@
 //!
 //! Typing, menus, tooltips, files: a text-field request
 //! ([`Editor::take_text_edit`]) opens a native `EDIT` control over the control
-//! (Return commits, Escape cancels, losing focus commits valid text and drops
-//! invalid text); the SDK's parameter menu is a popup menu; tooltips are a
+//! (Return commits, Escape cancels, Tab and losing focus commit valid text and
+//! drop invalid text); the SDK's parameter menu is a popup menu; tooltips are a
 //! `tooltips_class32` control whose text is asked of the editor when a tip
 //! shows, and a turn of the wheel or a key hides the tip; a file request is
 //! the system's open dialog, answered on a later tick; an editor that
@@ -1372,7 +1372,7 @@ unsafe fn field_lost_focus(sp: *mut State) {
 }
 
 /// The field's window procedure: Return commits through the editor, Escape
-/// cancels, losing focus commits; everything else is the `EDIT` control's own.
+/// cancels, Tab and losing focus commit; everything else is the `EDIT` control's own.
 unsafe extern "system" fn field_proc(field: Hwnd, msg: u32, w: usize, l: isize) -> isize {
     unsafe {
         let old = EDIT_PROC.load(Ordering::SeqCst);
@@ -1390,6 +1390,11 @@ unsafe extern "system" fn field_proc(field: Hwnd, msg: u32, w: usize, l: isize) 
             }
             WM_KEYDOWN if w == 0x1B => {
                 close_text_field(sp, true);
+                0
+            }
+            // Tab leaves the field, as in the X11 and Cocoa views.
+            WM_KEYDOWN if w == 0x09 => {
+                field_lost_focus(sp);
                 0
             }
             // Return, Escape and Tab type nothing (the control would beep).

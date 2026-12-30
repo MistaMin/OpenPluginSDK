@@ -62,10 +62,11 @@ fn main() {
     win::dragging_a_top_window_keeps_the_aspect();
     win::tooltip_tools_are_replaced_at_a_new_scale();
     win::a_huge_range_still_lets_the_window_grow();
+    win::tab_leaves_the_text_field();
     if win::can_show() {
         win::hover_shows_without_a_tick();
     }
-    println!("win32: 16 passed");
+    println!("win32: 17 passed");
 }
 
 #[cfg(windows)]
@@ -1189,6 +1190,34 @@ mod win {
         unsafe { testing::send(top.raw(), 0x0214, 2, rc.as_mut_ptr() as isize) };
         assert_eq!(rc, dragged);
         println!("top window with a huge range: ok");
+    }
+
+    pub fn tab_leaves_the_text_field() {
+        unsafe {
+            take_log();
+            let editor = op_editor_create(&shell_host());
+            assert_eq!(op_editor_set_scale(editor, 1.0), 1);
+            let parent = testing::parent_window("OpenPlugin tab", 400, 80, WIDTH, HEIGHT);
+            assert_eq!(op_editor_attach(editor, parent), 1);
+            let view = op_editor_view(editor);
+            op_editor_set_plain(editor, 0, 0.0);
+            // Valid text is committed, invalid text is dropped; the field closes both times.
+            for (text, commits) in [("-6", true), ("loud", false)] {
+                testing::send(view, WM_LBUTTONDBLCLK, 1, at(KNOB, 1.0));
+                testing::send(view, WM_LBUTTONUP, 0, at(KNOB, 1.0));
+                let field = child(view);
+                assert!(!field.is_null(), "a text field opened");
+                take_log();
+                testing::set_text(field, text);
+                testing::send(field, WM_KEYDOWN, VK_TAB, 0);
+                assert!(!testing::is_window(field), "Tab closes the field");
+                let log = take_log();
+                assert_eq!(log.contains(&"perform 0 -6".to_string()), commits, "{text}: {log:?}");
+            }
+            op_editor_destroy(editor);
+            testing::destroy_window(parent);
+        }
+        println!("Tab in the text field: ok");
     }
 
     #[repr(C)]
