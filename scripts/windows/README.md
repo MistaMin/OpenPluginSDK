@@ -132,8 +132,10 @@ control: a DLL built with `/MD` must be caught and one built with `/MT` must
 pass. It loads Visual Studio's environment itself when `dumpbin` is not on PATH.
 
 ```
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\check_imports.ps1 -Path target\release, build-shell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\check_imports.ps1 -Path target\release
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& .\scripts\windows\check_imports.ps1 -Path target\release, build-shell"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\check_imports.ps1 -SelfTest
+Several paths need `-Command`: `-File` does not read `a, b` as a list.
 ```
 
 ## build_plugin.ps1: a plugin crate into Windows plug-ins
