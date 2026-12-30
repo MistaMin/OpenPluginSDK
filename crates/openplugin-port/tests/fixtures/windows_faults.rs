@@ -3,7 +3,7 @@
 // code after the scanner has loaded it, the way a real plug-in fails:
 //
 //   access    write through a null pointer (EXCEPTION_ACCESS_VIOLATION, 0xC0000005)
-//   illegal   execute ud2 (EXCEPTION_ILLEGAL_INSTRUCTION, 0xC000001D)
+//   illegal   execute ud2, on ARM64 udf (EXCEPTION_ILLEGAL_INSTRUCTION, 0xC000001D)
 //   stack     unbounded recursion (EXCEPTION_STACK_OVERFLOW, 0xC00000FD)
 //   panic     a Rust panic that cannot unwind out of `extern "C"`: abort (fast fail, 0xC0000409)
 //   hang      sleep for ever
@@ -43,7 +43,14 @@ unsafe extern "C" fn e_init(_path: *const c_char) -> bool {
             true
         }
         Ok("illegal") => {
-            unsafe { std::arch::asm!("ud2") };
+            #[cfg(target_arch = "x86_64")]
+            unsafe {
+                std::arch::asm!("ud2")
+            };
+            #[cfg(target_arch = "aarch64")]
+            unsafe {
+                std::arch::asm!("udf #0")
+            };
             true
         }
         Ok("stack") => recurse(0) == 7,
