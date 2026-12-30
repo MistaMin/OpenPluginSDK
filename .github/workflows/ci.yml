@@ -311,12 +311,12 @@ jobs:
           path: vst3sdk
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
-      # The proofs load the example ("Example Gain"); the role proof loads Role Tags, the
-      # per-note expression proof Expression Synth and the identity pinning proof the four
-      # builds of Pinned (examples/pinned/builds), found next to it.
-      - name: Build the example, Role Tags, Expression Synth and Pinned as static libraries
+      # The proofs load the example ("Example Gain"), Role Tags, Expression Synth, the
+      # four builds of Pinned (examples/pinned/builds), Drum Outs and Two Keys, Session
+      # Data and Ported Echo (examples/session_data, examples/foreign_state), found next to it.
+      - name: Build the example and the stand-in plugins as static libraries
         working-directory: OpenPluginSDK
-        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-pinned-a -p example-pinned-b -p example-pinned-plain-a -p example-pinned-plain-b -p example-aux-outputs -p example-two-sidechains
+        run: cargo build --release --lib -p example-editor -p example-role-tags -p example-expression-synth -p example-pinned-a -p example-pinned-b -p example-pinned-plain-a -p example-pinned-plain-b -p example-aux-outputs -p example-two-sidechains -p example-session-data -p example-foreign-state
       # Only the VST3 shell, no editor. The Rust library has the release C
       # runtime, so the shell is built as Release. Each -D is quoted: PowerShell
       # splits an unquoted -DOP_VERSION=0.3.1 at the first dot.
@@ -335,7 +335,7 @@ jobs:
       - name: Build the VST3 shell and its proofs
         working-directory: OpenPluginSDK
         run: cmake --build build-shell --config Release -j 4
-      # The thirteen vst3_* proofs. vst3_noalloc_events_proof prepares a point per
+      # The thirty-six vst3_* proofs. vst3_noalloc_events_proof prepares a point per
       # sample for 2081 parameters and takes a few minutes.
       - name: Run the VST3 proofs
         working-directory: OpenPluginSDK
