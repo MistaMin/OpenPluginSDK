@@ -280,7 +280,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\bundle_clap.
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\bundle_clap.ps1 -Example editor -Out dist
 ```
 
-A crate whose `[lib]` has no `cdylib` (`examples/role_tags`: `staticlib` and `rlib`) is built with `cargo rustc --lib --crate-type cdylib`. The product name is the example's folder in CamelCase (`design_editor` becomes `DesignEditor.clap`). The CLAP `gui` extension is offered on macOS only for now, so a Windows `.clap` has no editor.
+A crate whose `[lib]` has no `cdylib` (`examples/role_tags`: `staticlib` and `rlib`) is built with `cargo rustc --lib --crate-type cdylib`. The product name is the example's folder in CamelCase (`design_editor` becomes `DesignEditor.clap`). A plugin exported with `editor =` offers its editor through the CLAP `gui` extension (`win32`), as on macOS and Linux.
 
 On 15 November 2026, on Windows 11 x64 (Rust 1.100.0 MSVC), `clap-validator` 0.4.1 `validate`, out of process and with `--in-process` (the same counts, warnings aside):
 

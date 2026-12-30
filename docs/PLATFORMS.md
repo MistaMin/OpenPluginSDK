@@ -36,7 +36,7 @@ A shared file is anything not listed above: the formats in `openplugin-targets`,
 - Add; don't rewrite. A platform change to a shared file adds a `#[cfg]`-gated `mod` line, a call into the platform file, or a new branch in a `match` on the platform. The platform's code itself goes in its own file.
 - Never change what a shared file does on another platform. A Linux change that alters the macOS build of a shared file is a macOS change and needs the macOS checks below.
 - Name every shared file you changed in the commit message or the report, with one line on why.
-- `native/` is macOS-only today. When the VST3 or AAX shell is brought to Windows, the Windows parts go in their own files or folders (`native/vst3/win/`, `native/aax/win/`) with their own CMake branch, not `#ifdef`s inside the macOS sources. The Linux VST3 shell follows the same rule (`native/vst3/linux/`, `native/linux/`, `native/cmake/linux.cmake`): `native/CMakeLists.txt` hands a Linux build machine to that branch before anything of the macOS configuration runs.
+- `native/` builds the VST3 and AAX shells on Windows too. The Windows parts are in their own files or folders (`native/vst3/win/`, `native/aax/win/`, `native/win/`) with their own CMake branch (`native/cmake/windows.cmake`), not `#ifdef`s inside the macOS sources. The Linux VST3 shell follows the same rule (`native/vst3/linux/`, `native/linux/`, `native/cmake/linux.cmake`): `native/CMakeLists.txt` hands a Linux build machine to that branch before anything of the macOS configuration runs.
 
 ## Checks before a platform change is merged
 

@@ -8,7 +8,7 @@
 //! [`openplugin_core::Plugin`].
 //!
 //! With an editor (`export_clap!(P, editor = make_editor)`), the adapter also
-//! offers `clap.gui` on macOS. The editor's gestures store the value in the
+//! offers `clap.gui` (macOS, Windows and Linux). The editor's gestures store the value in the
 //! parameter plane at once (so the engine and `get_value` see it), and are
 //! reported to the host as gesture-begin, param-value and gesture-end events
 //! from the next `process` or `flush`, after a `request_flush`. Values that
