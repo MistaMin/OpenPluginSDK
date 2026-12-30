@@ -37,7 +37,8 @@
 #                       called as `NAME <folder> <stem>`                 [OP_TTL_BIN]
 #
 # Formats and options
-#   -Formats LIST       comma list of clap,lv2,vst3,aax, or "all". Default:
+#   -Formats LIST       comma list of clap,lv2,vst3,aax, or "all" (aax is left
+#                       out of "all" and the default on ARM64). Default:
 #                       clap, lv2 when -TtlBin is given, vst3 when a VST3
 #                       SDK is given, aax when an AAX SDK is given       [OP_FORMATS]
 #   -Editor             the shells host the plugin's editor (OP_EDITOR)  [OP_EDITOR=1]
@@ -147,10 +148,10 @@ if (-not $Formats) {
     $list = @('clap')
     if ($TtlBin) { $list += 'lv2' }
     if ($Vst3Sdk) { $list += 'vst3' }
-    if ($AaxSdk) { $list += 'aax' }
+    if ($AaxSdk -and -not $arm) { $list += 'aax' }
     $Formats = $list -join ','
 }
-if ($Formats -eq 'all') { $Formats = 'clap,lv2,vst3,aax' }
+if ($Formats -eq 'all') { $Formats = if ($arm) { 'clap,lv2,vst3' } else { 'clap,lv2,vst3,aax' } }
 $formatList = @($Formats -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 foreach ($f in $formatList) {
     if ($f -in 'au', 'standalone') { Die "format $f is not built on Windows (Windows builds clap, lv2, vst3 and aax)" }
