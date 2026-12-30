@@ -2345,10 +2345,13 @@ unsafe fn top_message(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                     let range = st.editor.size_range();
                     if !range.is_fixed() {
                         let info = l as *mut MinMaxInfo;
-                        let min = to_pixels(range.min, st.scale);
-                        let max = to_pixels(range.max, st.scale);
-                        let (min_w, min_h) = outer_size(hwnd, (min.0 as i32, min.1 as i32));
-                        let (max_w, max_h) = outer_size(hwnd, (max.0 as i32, max.1 as i32));
+                        // Window messages carry 16-bit sizes and positions: a larger bound is no bound.
+                        let outer = |points| {
+                            let (w, h) = to_pixels(points, st.scale);
+                            outer_size(hwnd, (w.min(0x7fff) as i32, h.min(0x7fff) as i32))
+                        };
+                        let (min_w, min_h) = outer(range.min);
+                        let (max_w, max_h) = outer(range.max);
                         (*info).min_track = Point { x: min_w, y: min_h };
                         (*info).max_track = Point { x: max_w, y: max_h };
                         return 0;

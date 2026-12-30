@@ -60,10 +60,11 @@ fn main() {
     win::a_top_window_keeps_the_points_when_the_dpi_changes();
     win::a_size_in_pixels_fits_the_top_window();
     win::dragging_a_top_window_keeps_the_aspect();
+    win::a_huge_range_still_lets_the_window_grow();
     if win::can_show() {
         win::hover_shows_without_a_tick();
     }
-    println!("win32: 14 passed");
+    println!("win32: 15 passed");
 }
 
 #[cfg(windows)]
@@ -1128,6 +1129,43 @@ mod win {
             }
         }
         println!("dragging a top window: ok");
+    }
+
+    /// An editor of any size at all.
+    struct Unbounded((u32, u32));
+
+    impl openplugin::core::Editor for Unbounded {
+        fn size(&self) -> (u32, u32) {
+            self.0
+        }
+        fn size_range(&self) -> openplugin::core::editor::SizeRange {
+            openplugin::core::editor::SizeRange::between((100, 80), (u32::MAX, u32::MAX))
+        }
+        fn resize(&mut self, w: u32, h: u32) {
+            self.0 = (w, h);
+        }
+        fn param_changed(&mut self, _: usize, _: f32) {}
+        fn render(&mut self, _: f32) -> openplugin::core::Frame<'_> {
+            openplugin::core::Frame::new(&[0], 1, 1)
+        }
+    }
+
+    pub fn a_huge_range_still_lets_the_window_grow() {
+        let view = EditorView::new(Box::new(Unbounded((200, 100))), None).expect("a view");
+        assert!(view.set_scale(1.5));
+        let top = TopWindow::new("OpenPlugin unbounded", &view, None).expect("a window");
+        // MINMAXINFO: five points, the smallest and the largest tracked size last.
+        let mut info = [0i32; 10];
+        unsafe { testing::send(top.raw(), 0x0024, 0, info.as_mut_ptr() as isize) };
+        assert!(info[6] >= 150 && info[7] >= 120, "{info:?}");
+        assert!(info[8] >= 32767 && info[9] >= 32767, "{info:?}");
+        // Without an aspect a drag is left alone.
+        let start = window_rect(top.raw());
+        let mut rc = [start[0], start[1], start[2] + 70, start[3]];
+        let dragged = rc;
+        unsafe { testing::send(top.raw(), 0x0214, 2, rc.as_mut_ptr() as isize) };
+        assert_eq!(rc, dragged);
+        println!("top window with a huge range: ok");
     }
 
     #[repr(C)]
