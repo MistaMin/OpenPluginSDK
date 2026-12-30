@@ -219,6 +219,13 @@ if(OP_EDITOR)
   target_sources(AAXTrackProof PRIVATE "${OP_AAX_GUI_SOURCE}")
 endif()
 add_test(NAME aax_track_proof COMMAND AAXTrackProof)
+# The first block of an instance whose chunk or values come after EffectInit, through
+# the data model's real Initialize over a host with a controller and an automation delegate.
+op_aax_proof(AAXStartProof host_start.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp
+  OpenPluginAAXProcess.cpp proof_stub.cpp)
+target_compile_definitions(AAXStartProof PRIVATE OP_STUB_PARAMS=3 OP_STUB_LATENCY=0)
+target_link_libraries(AAXStartProof PRIVATE openplugin_aax_sdk)
+add_test(NAME aax_start_proof COMMAND AAXStartProof)
 # Identity pinning proof (ABI 8): host_identity.cpp once per build of Pinned, run as two
 # processes by identity_proof.cmake. It has no view.
 if(OP_IDENTITY_PROOFS)
