@@ -236,7 +236,8 @@ $env:CARGO_ENCODED_RUSTFLAGS = $rustFlags -join [string][char]0x1f
 $private = @($WorkDir, $workspaceParent, $manifestDir, $sdkRoot, $env:USERPROFILE)
 if ($Vst3Sdk) { $private += $Vst3Sdk }
 if ($AaxSdk) { $private += $AaxSdk }
-$private = @($private | Sort-Object -Unique)
+# Longest first: MSVC trims __FILE__ by the first /d1trimfile prefix that matches.
+$private = @($private | Sort-Object -Unique | Sort-Object Length -Descending)
 
 Note "plugin $Name ($Package) $Version by $Manufacturer, formats: $($formatList -join ','), $archName Windows"
 if ($DryRun) { Note 'dry run: nothing below is executed' }
