@@ -109,9 +109,12 @@ $sdkRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 
 function Die([string]$why) { [Console]::Error.WriteLine("build_plugin: $why"); exit 1 }
 function Note([string]$text) { Write-Output "== $text" }
+# Absolute, without a trailing separator, except a drive's root.
 function FullPath([string]$path) {
     if (-not [IO.Path]::IsPathRooted($path)) { $path = Join-Path (Get-Location).ProviderPath $path }
-    return [IO.Path]::GetFullPath($path)
+    $path = [IO.Path]::GetFullPath($path)
+    if ($path -eq [IO.Path]::GetPathRoot($path)) { return $path }
+    return $path.TrimEnd('\')
 }
 # Prints a command; in a real run, also runs it and stops at a non-zero exit code.
 function Run([string]$exe, [string[]]$arguments) {
