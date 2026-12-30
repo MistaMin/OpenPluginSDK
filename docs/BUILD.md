@@ -373,6 +373,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\build_plugin
 | `-Features` | cargo features for the plugin crate |
 | `-AllowLib` | A DLL the plug-in may import besides the system ones and the Visual C++ runtime. Repeatable |
 | `-Vst3Sdk`, `-AaxSdk` | SDK checkouts, or `VST3_SDK`, `AAX_SDK`. Each is needed only for its own format |
+| `-AraSdk` | ARA SDK checkout, or `OP_ARA_SDK`: the VST3 is an ARA 2 plug-in ([ARA.md](ARA.md)) |
 | `-Out`, `-WorkDir`, `-Jobs` | Output folder (default `dist`), build folder, parallel jobs |
 | `-DryRun`, `-NoVerify` | Print without running; skip the final checks |
 

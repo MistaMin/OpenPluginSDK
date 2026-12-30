@@ -164,8 +164,10 @@ if ((Has 'vst3') -and -not $Vst3Sdk) { Die 'vst3 needs -Vst3Sdk (or VST3_SDK), a
 if ((Has 'aax') -and -not $AaxSdk) { Die 'aax needs -AaxSdk (or AAX_SDK), an AAX SDK checkout' }
 if ((Has 'vst3') -and -not (Test-Path -LiteralPath (Join-Path $Vst3Sdk 'public.sdk\source\main\dllmain.cpp'))) { Die "-Vst3Sdk $Vst3Sdk is not a VST3 SDK checkout" }
 if ((Has 'aax') -and -not (Test-Path -LiteralPath (Join-Path $AaxSdk 'Interfaces\AAX.h'))) { Die "-AaxSdk $AaxSdk is not an AAX SDK checkout" }
+if ((Has 'vst3') -and $AraSdk -and -not (Test-Path -LiteralPath (Join-Path $AraSdk 'ARA_Library\PlugIn\ARAPlug.cpp'))) { Die "-AraSdk $AraSdk is not an ARA SDK checkout" }
 if ($Vst3Sdk) { $Vst3Sdk = FullPath $Vst3Sdk }
 if ($AaxSdk) { $AaxSdk = FullPath $AaxSdk }
+if ($AraSdk) { $AraSdk = FullPath $AraSdk }
 $needShell = (Has 'vst3') -or (Has 'aax')
 
 # The package, its version and its library come from cargo, which also resolves a
@@ -237,6 +239,7 @@ $env:CARGO_ENCODED_RUSTFLAGS = $rustFlags -join [string][char]0x1f
 $private = @($WorkDir, $workspaceParent, $manifestDir, $sdkRoot, $env:USERPROFILE)
 if ($Vst3Sdk) { $private += $Vst3Sdk }
 if ($AaxSdk) { $private += $AaxSdk }
+if ($AraSdk) { $private += $AraSdk }
 # Longest first: MSVC trims __FILE__ by the first /d1trimfile prefix that matches.
 $private = @($private | Sort-Object -Unique | Sort-Object Length -Descending)
 
