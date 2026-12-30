@@ -5,7 +5,9 @@ Checks run_in_desktop.ps1 and screenshot.ps1 on this machine.
 .DESCRIPTION
 Runs from SSH (session 0). Checks that the runner returns stdout, stderr and
 the exit code, that a timeout kills the command and exits 124, that a command
-given up before Windows started it does not run afterwards, and that a
+given up before Windows started it does not run afterwards, that non-ASCII
+paths, arguments and output work, that a folder or an output file the command
+cannot use is an error, and that a
 WinForms window opened through the runner is visible on the desktop: it
 screenshots the window by title and checks the PNG's size and that it is not
 blank. Leaves the PNG at -OutDir\window.png (and desktop.png) to look at.
@@ -61,7 +63,58 @@ Check 'early timeout exit 124' ($LASTEXITCODE -eq 124) "got $LASTEXITCODE; $(Get
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $late 'wrapper.ps1')
 Check 'a late start does not run the command' (($LASTEXITCODE -eq 125) -and -not (Test-Path -LiteralPath $marker)) "exit $LASTEXITCODE"
 
-# 4. A window opened through the runner shows on the desktop.
+# 4. Non-ASCII in the run folder, working directory, script path, argument and output. The
+# characters are built from their codes: this file is ASCII. No code page but UTF-8 has them all.
+$odd = -join [char[]](0xE9, 0x142, 0x65E5, 0x672C)
+$oddDir = Join-Path $OutDir "work $odd"
+$oddRun = Join-Path $OutDir "run $odd"
+New-Item -ItemType Directory -Force -Path $oddDir | Out-Null
+$utf8 = New-Object Text.UTF8Encoding $true
+$ps1 = Join-Path $oddDir "$odd.ps1"
+[IO.File]::WriteAllText($ps1, 'param($a) "$a|$((Get-Location).ProviderPath)|$PSScriptRoot"; [Console]::Error.WriteLine($a); exit 7', $utf8)
+$cmd = Join-Path $oddDir "$odd.cmd"
+[IO.File]::WriteAllText($cmd, "@echo %~1^|%CD%`r`n@exit /b 8`r`n", (New-Object Text.ASCIIEncoding))
+# Whole files as bytes, so that a byte order mark or a stray character fails the check.
+function Test-Bytes([string] $file, [string] $text) {
+    [BitConverter]::ToString([IO.File]::ReadAllBytes($file)) -eq [BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($text))
+}
+$oddOut = Join-Path $oddRun 'stdout.txt'
+$oddErr = Join-Path $oddRun 'stderr.txt'
+Run-Desktop -TimeoutSec 180 -RunDir $oddRun -WorkingDirectory $oddDir -Script $ps1 -ArgumentList "a $odd" 2>$null | Out-Null
+Check 'non-ASCII .ps1 exit code' ($LASTEXITCODE -eq 7) "got $LASTEXITCODE"
+Check 'non-ASCII .ps1 output' (Test-Bytes $oddOut "a $odd|$oddDir|$oddDir`r`n") "see $oddOut"
+Check 'non-ASCII .ps1 error output' (Test-Bytes $oddErr "a $odd`r`n") "see $oddErr"
+Run-Desktop -TimeoutSec 180 -RunDir $oddRun -WorkingDirectory $oddDir -Script $cmd -ArgumentList "a $odd" 2>$null | Out-Null
+Check 'non-ASCII .cmd exit code' ($LASTEXITCODE -eq 8) "got $LASTEXITCODE"
+Check 'non-ASCII .cmd output' (Test-Bytes $oddOut "a $odd|$oddDir`r`n") "see $oddOut"
+Run-Desktop -TimeoutSec 180 -RunDir $oddRun -Command "'$odd'" 2>$null | Out-Null
+Check 'non-ASCII -Command' (($LASTEXITCODE -eq 0) -and (Test-Bytes $oddOut "$odd`r`n")) "exit $LASTEXITCODE, see $oddOut"
+Run-Desktop -TimeoutSec 180 -RunDir $oddRun -Command "'plain'" 2>$null | Out-Null
+Check 'ASCII output is unchanged' (($LASTEXITCODE -eq 0) -and (Test-Bytes $oddOut "plain`r`n")) "exit $LASTEXITCODE, see $oddOut"
+
+# 5. An output file or a working directory that cannot be used is an error, never exit 0.
+# payload.cmd runs here directly for what the runner itself refuses earlier.
+$payload = Join-Path $oddRun 'payload.cmd'
+foreach ($file in $oddOut, $oddErr) {
+    $leaf = Split-Path -Leaf $file
+    $lock = [IO.File]::Open($file, 'Open', 'Read', 'Read')
+    try {
+        Run-Desktop -TimeoutSec 180 -RunDir $oddRun -Command "'plain'" 2>$null | Out-Null
+        Check "$leaf in use: runner exit 125" ($LASTEXITCODE -eq 125) "got $LASTEXITCODE"
+        if (-not (Test-Path -LiteralPath $oddOut)) { [IO.File]::WriteAllText($oddOut, '') }
+        & { $ErrorActionPreference = 'Continue'; & $env:ComSpec /d /c $payload 2>&1 | Out-Null }
+        Check "$leaf in use: payload exit 125" ($LASTEXITCODE -eq 125) "got $LASTEXITCODE"
+    } finally { $lock.Dispose() }
+}
+$gone = Join-Path $OutDir 'gone'
+New-Item -ItemType Directory -Force -Path $gone | Out-Null
+Run-Desktop -TimeoutSec 180 -RunDir $oddRun -WorkingDirectory $gone -Command "'plain'" 2>$null | Out-Null
+Check 'working directory: exit 0' ($LASTEXITCODE -eq 0) "got $LASTEXITCODE"
+Remove-Item -LiteralPath $gone
+& $env:ComSpec /d /c $payload
+Check 'working directory gone: payload exit 125' ($LASTEXITCODE -eq 125) "got $LASTEXITCODE"
+
+# 6. A window opened through the runner shows on the desktop.
 $title = "OpenPluginSDK desktop check $([Guid]::NewGuid().ToString('N').Substring(0, 6))"
 $form = Join-Path $OutDir 'window.ps1'
 @"

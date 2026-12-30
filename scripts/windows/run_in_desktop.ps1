@@ -134,7 +134,8 @@ try {
     $done = Join-Path $RunDir 'exitcode.txt'
     # Named after the run: a late start of an earlier run in the same -RunDir finds its own.
     $pidFile = Join-Path $RunDir "$name.pid"
-    foreach ($f in $out, $err, $done, $pidFile) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+    # One that is still open elsewhere cannot be removed: that is an error, not an old result to return.
+    foreach ($f in $out, $err, $done, $pidFile) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
 
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     if ($PSCmdlet.ParameterSetName -eq 'Command') {
@@ -157,10 +158,12 @@ try {
     # are); wrapper.ps1 records its own PID so a timeout can kill the tree
     # (Move fails when the runner has already given the run up: see Stop-Run),
     # then publishes the exit code with a rename so a reader never sees a
-    # half-written file.
+    # half-written file. The file is UTF-8 and chcp makes cmd.exe read it so; a console
+    # program's output is then UTF-8 too, which Read-Shared expects. A failed redirection
+    # does not set ERRORLEVEL, so cd tries both files first: any failure there is a 125.
     $payloadCmd = Join-Path $RunDir 'payload.cmd'
-    $cmdText = "@echo off`r`ncd /d $(Quote-Cmd $WorkingDirectory)`r`n$line < NUL > $(Quote-Cmd $out) 2> $(Quote-Cmd $err)`r`nexit /b %ERRORLEVEL%`r`n"
-    [IO.File]::WriteAllText($payloadCmd, $cmdText, (New-Object Text.ASCIIEncoding))
+    $cmdText = "@echo off`r`nchcp 65001 >nul`r`ncd /d $(Quote-Cmd $WorkingDirectory) > $(Quote-Cmd $out) 2> $(Quote-Cmd $err) || exit /b 125`r`n$line < NUL > $(Quote-Cmd $out) 2> $(Quote-Cmd $err)`r`nexit /b %ERRORLEVEL%`r`n"
+    [IO.File]::WriteAllText($payloadCmd, $cmdText, (New-Object Text.UTF8Encoding $false))
     $wrapper = Join-Path $RunDir 'wrapper.ps1'
     $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
     $wrapperText = @"

@@ -37,7 +37,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\run_in_deskt
   runs, and the last line says so.
 - The last stderr line is `run_in_desktop: exit N. Run folder: <dir>`. The run
   folder (default `%TEMP%\openplugin-desktop-runs\run-<time>-<id>`) keeps
-  `stdout.txt`, `stderr.txt`, `exitcode.txt` and the generated scripts.
+  `stdout.txt`, `stderr.txt`, `exitcode.txt` and the generated scripts. The
+  command runs in a UTF-8 console (code page 65001), so its output files are
+  UTF-8; the runner writes them out in the calling console's code page.
 - The task runs with the user's own logon environment, not the SSH session's:
   variables set in the calling shell are not passed on. Set what the command
   needs inside `-Command`.
@@ -86,7 +88,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\screenshot.p
 
 Proves both scripts on this PC: exit code, stdout and stderr come back, a
 timeout kills the command (exit 124), a command given up before it started
-does not run afterwards, and a WinForms window opened through the
+does not run afterwards, non-ASCII paths, arguments and output work, an output
+file or working directory that cannot be used is exit 125, and a WinForms window opened through the
 runner is on the desktop and its screenshot shows the window. Pictures go to
 `%TEMP%\openplugin-desktop-selftest`.
 
