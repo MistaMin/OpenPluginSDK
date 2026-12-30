@@ -207,6 +207,18 @@ if(NOT OP_EDITOR)
   add_dependencies(VST3StateProof OpenPluginVST3State)
   add_test(NAME vst3_state_proof COMMAND VST3StateProof "${OP_VST3_DIR_OpenPluginVST3State}")
 
+  # 64-bit audio (ABI 15): the latency stand-in built to take doubles, so kSample64 is
+  # offered, and a sample that float cannot hold comes back bit-equal, also through the
+  # bypass delay. No allocation in process on doubles either.
+  op_vst3_module(OpenPluginVST3F64 "F64 Stub" "${OP_NATIVE_DIR}/vst3/latency_stub.cpp")
+  target_compile_definitions(OpenPluginVST3F64 PRIVATE OP_STUB_F64=1)
+  op_vst3_proof(VST3F64Proof f64_host.cpp
+    "${OP_SDK_SOURCE}/vst/hosting/parameterchanges.cpp")
+  add_dependencies(VST3F64Proof OpenPluginVST3F64)
+  add_test(NAME vst3_f64_proof COMMAND VST3F64Proof "${OP_VST3_DIR_OpenPluginVST3F64}")
+  add_dependencies(VST3NoAllocProof OpenPluginVST3F64)
+  add_test(NAME vst3_noalloc_f64_proof COMMAND VST3NoAllocProof "${OP_VST3_DIR_OpenPluginVST3F64}" f64)
+
   op_vst3_module(OpenPluginVST3Track "Track Stub" "${OP_NATIVE_DIR}/vst3/track_stub.cpp")
   op_vst3_proof(VST3TrackProof track.cpp
     "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"
