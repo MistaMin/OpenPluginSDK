@@ -68,18 +68,7 @@ impl DesignAutosave {
         let mut ev = SaveEvent { name: name.into(), file: file.clone(), wrote: false, ok: true, error: String::new() };
         let existing = fs::read_to_string(&file).ok();
         let crlf = existing.as_ref().map(|s| s.contains("\r\n")).unwrap_or(false);
-        let text = if crlf {
-            let mut t = String::new();
-            for c in raw.chars() {
-                if c == '\n' {
-                    t.push('\r');
-                }
-                t.push(c);
-            }
-            t
-        } else {
-            raw.to_string()
-        };
+        let text = if crlf { raw.replace("\r\n", "\n").replace('\n', "\r\n") } else { raw.to_string() };
         if fs::create_dir_all(&dir).is_err() {
             ev.ok = false;
             ev.error = format!("cannot create {}", dir.display());
@@ -119,4 +108,21 @@ pub fn ensure_parent(path: &Path) -> std::io::Result<()> {
         fs::create_dir_all(p)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_crlf_text_twice_keeps_the_bytes() {
+        let dir = std::env::temp_dir().join(format!("goodlookindri-autosave-{}", std::process::id()));
+        let mut save = DesignAutosave::new(&dir, 0);
+        let first = save.write_now("a.csv", "a\r\nb\r\n");
+        let second = save.write_now("a.csv", "a\r\nb\r\n");
+        let bytes = fs::read(dir.join("a.csv"));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(first && second);
+        assert_eq!(bytes.unwrap(), b"a\r\nb\r\n");
+    }
 }
