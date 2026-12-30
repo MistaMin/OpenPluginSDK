@@ -41,6 +41,8 @@ const E_NOINTERFACE: Hresult = 0x8000_4002u32 as i32;
 const E_POINTER: Hresult = 0x8000_4003u32 as i32;
 const E_INVALIDARG: Hresult = 0x8007_0057u32 as i32;
 const UIA_E_ELEMENTNOTAVAILABLE: Hresult = 0x8004_0201u32 as i32;
+const PROVIDER_OPTIONS_SERVER_SIDE_PROVIDER: i32 = 0x2;
+const PROVIDER_OPTIONS_USE_COM_THREADING: i32 = 0x20;
 const UIA_E_ELEMENTNOTENABLED: Hresult = 0x8004_0200u32 as i32;
 
 #[repr(C)]
@@ -362,9 +364,8 @@ unsafe extern "system" fn provider_options(_this: This, out: *mut i32) -> Hresul
     if out.is_null() {
         return E_POINTER;
     }
-    // ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading: the
-    // calls arrive on the thread that made the provider, the view's.
-    unsafe { *out = 0x1 | 0x20 };
+    // UseComThreading: the calls arrive on the thread that made the provider, the view's.
+    unsafe { *out = PROVIDER_OPTIONS_SERVER_SIDE_PROVIDER | PROVIDER_OPTIONS_USE_COM_THREADING };
     S_OK
 }
 
@@ -947,6 +948,10 @@ mod tests {
             let p = new_provider(null_mut(), Some(0));
             let simple = interface(p, SLOT_SIMPLE);
             let mut out = null_mut();
+            // ServerSideProvider (2) | UseComThreading (0x20), as in UIAutomationCore.h.
+            let mut options = 0;
+            assert_eq!(provider_options(simple, &mut options), S_OK);
+            assert_eq!(options, 0x22);
             assert_eq!(query::<SLOT_SIMPLE>(simple, &IID_TOGGLE, &mut out), S_OK);
             assert_eq!(out, interface(p, SLOT_TOGGLE));
             // From any interface back to the first, as COM identity needs.
