@@ -59,10 +59,11 @@ fn main() {
     win::folder_dialog_requests();
     win::a_top_window_keeps_the_points_when_the_dpi_changes();
     win::a_size_in_pixels_fits_the_top_window();
+    win::dragging_a_top_window_keeps_the_aspect();
     if win::can_show() {
         win::hover_shows_without_a_tick();
     }
-    println!("win32: 13 passed");
+    println!("win32: 14 passed");
 }
 
 #[cfg(windows)]
@@ -1091,6 +1092,42 @@ mod win {
             assert_eq!(unsafe { testing::client_size(top.raw()) }, pixels, "the window follows the view");
         }
         println!("top window at a size in pixels: ok");
+    }
+
+    pub fn dragging_a_top_window_keeps_the_aspect() {
+        let (view, top) = top_window(Some(1.5));
+        let start = window_rect(top.raw());
+        let client = unsafe { testing::client_size(top.raw()) };
+        let frame = (start[2] - start[0] - client.0 as i32, start[3] - start[1] - client.1 as i32);
+        // WMSZ_*: left, right, top, top left, top right, bottom, bottom left, bottom right.
+        for edge in 1..=8usize {
+            let (left, up) = (matches!(edge, 1 | 4 | 7), matches!(edge, 3..=5));
+            for grow in [60, -60, 3000, -3000] {
+                let mut rc = start;
+                if matches!(edge, 1 | 2 | 4 | 5 | 7 | 8) {
+                    if left { rc[0] -= grow } else { rc[2] += grow }
+                }
+                if edge >= 3 {
+                    if up { rc[1] -= grow } else { rc[3] += grow }
+                }
+                assert_eq!(unsafe { testing::send(top.raw(), 0x0214, edge, rc.as_mut_ptr() as isize) }, 1, "the drag was changed");
+                assert_eq!(
+                    (rc[if left { 2 } else { 0 }], rc[if up { 3 } else { 1 }]),
+                    (start[if left { 2 } else { 0 }], start[if up { 3 } else { 1 }]),
+                    "the sides not dragged stay (edge {edge})"
+                );
+                let (w, h) = ((rc[2] - rc[0] - frame.0) as u32, (rc[3] - rc[1] - frame.1) as u32);
+                let points = view.to_points(w, h);
+                assert_eq!(view.size_range().clamp(points.0, points.1), points, "a size the editor takes as it is (edge {edge}, {grow})");
+                assert_eq!(view.to_pixels(points.0, points.1), (w, h));
+                match grow {
+                    3000 => assert_eq!(points, MAX_SIZE),
+                    -3000 => assert_eq!(points, MIN_SIZE),
+                    _ => assert_eq!(points.0 > WIDTH, grow > 0, "it follows the pointer (edge {edge}): {points:?}"),
+                }
+            }
+        }
+        println!("dragging a top window: ok");
     }
 
     #[repr(C)]

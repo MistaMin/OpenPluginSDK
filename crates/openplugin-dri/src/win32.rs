@@ -426,6 +426,7 @@ const WM_LBUTTONUP: u32 = 0x0202;
 const WM_LBUTTONDBLCLK: u32 = 0x0203;
 const WM_RBUTTONDOWN: u32 = 0x0204;
 const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_SIZING: u32 = 0x0214;
 const WM_CAPTURECHANGED: u32 = 0x0215;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TME_LEAVE: u32 = 0x0000_0002;
@@ -2273,6 +2274,35 @@ unsafe fn outer_size(top: Hwnd, client: (i32, i32)) -> (i32, i32) {
     }
 }
 
+/// The window rectangle for a drag of `edge` (`WMSZ_*`) to `rc`, with the client area at a size
+/// the editor takes. `frame` is what the window has around its client area. The sides that are
+/// not dragged stay where they are.
+fn sizing_rect(range: &SizeRange, (aw, ah): (u32, u32), scale: f32, frame: (i32, i32), edge: usize, rc: Rect) -> Rect {
+    let client = |outer: i32, frame: i32| (outer - frame).max(1) as u32;
+    let (mut w, mut h) = to_points((client(rc.right - rc.left, frame.0), client(rc.bottom - rc.top, frame.1)), scale);
+    let follow = |v: u32, to: u32, from: u32| ((f64::from(v) * f64::from(to) / f64::from(from)).round() as u32).max(1);
+    match edge {
+        1 | 2 => h = follow(w, ah, aw), // left, right
+        3 | 6 => w = follow(h, aw, ah), // top, bottom
+        _ => {}                         // a corner: the nearest area
+    }
+    let (w, h) = range.clamp(w, h);
+    let (w, h) = to_pixels((w, h), scale);
+    let (w, h) = (w as i32 + frame.0, h as i32 + frame.1);
+    let mut out = rc;
+    if matches!(edge, 1 | 4 | 7) {
+        out.left = rc.right - w;
+    } else {
+        out.right = rc.left + w;
+    }
+    if matches!(edge, 3..=5) {
+        out.top = rc.bottom - h;
+    } else {
+        out.bottom = rc.top + h;
+    }
+    out
+}
+
 unsafe extern "system" fn top_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
     match std::panic::catch_unwind(|| unsafe { top_message(hwnd, msg, w, l) }) {
         Ok(result) => result,
@@ -2296,6 +2326,18 @@ unsafe fn top_message(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                     SetWindowPos(child, null_mut(), 0, 0, cw, ch, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
                 }
                 0
+            }
+            WM_SIZING => {
+                let rc = l as *mut Rect;
+                if !child_state.is_null() && !(*child_state).busy && !rc.is_null() {
+                    let st = &*child_state;
+                    let range = st.editor.size_range();
+                    if let Some(aspect) = range.aspect_ratio() {
+                        *rc = sizing_rect(&range, aspect, st.scale, outer_size(hwnd, (0, 0)), w, *rc);
+                        return 1;
+                    }
+                }
+                DefWindowProcW(hwnd, msg, w, l)
             }
             WM_GETMINMAXINFO => {
                 if !child_state.is_null() && !(*child_state).busy {
