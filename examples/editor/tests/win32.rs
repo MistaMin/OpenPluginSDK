@@ -24,6 +24,9 @@
 //!   window, bound through instance-access; port events reach the editor, a
 //!   click writes the control port, and `ui:resize` works both ways in pixels.
 //!
+//! - Top windows: the size in points survives a DPI change, a size in pixels
+//!   fits the window, dragging an edge keeps the aspect, and a huge range works.
+//!
 //! Screenshots go to `OP_SHOT_DIR` when it is set (what the window drew, and,
 //! in a logged-in desktop session, what the screen shows). The process may
 //! have no desktop to make windows on (a service); the test then says so and
@@ -54,10 +57,11 @@ fn main() {
     win::closing_the_view_inside_a_host_callback_waits_for_the_call();
     win::a_key_the_parent_hands_back_is_not_sent_again();
     win::folder_dialog_requests();
+    win::a_top_window_keeps_the_points_when_the_dpi_changes();
     if win::can_show() {
         win::hover_shows_without_a_tick();
     }
-    println!("win32: 11 passed");
+    println!("win32: 12 passed");
 }
 
 #[cfg(windows)]
@@ -66,7 +70,7 @@ mod win {
     use openplugin::core::editor::{FileDialog, FolderDialog, ParamMenu};
     use openplugin::core::EditorHost;
     use openplugin::dri::win32::testing::{self, Bitmap};
-    use openplugin::dri::win32::{EditorView, Hwnd, PARAM_MENU_ITEMS};
+    use openplugin::dri::win32::{EditorView, Hwnd, TopWindow, PARAM_MENU_ITEMS};
     use openplugin::targets::clap_abi::*;
     use openplugin::targets::shell::OpEditorHost;
     use std::cell::RefCell;
@@ -90,6 +94,7 @@ mod win {
         fn GetUpdateRect(hwnd: Hwnd, rect: *mut c_void, erase: i32) -> i32;
         fn ValidateRect(hwnd: Hwnd, rect: *const c_void) -> i32;
         fn ClientToScreen(hwnd: Hwnd, point: *mut [i32; 2]) -> i32;
+        fn GetWindowRect(hwnd: Hwnd, rect: *mut [i32; 4]) -> i32;
     }
 
     const WM_CLOSE: u32 = 0x0010;
@@ -1038,6 +1043,41 @@ mod win {
             let _ = RESIZE_ASKED.load(Ordering::Relaxed);
         }
         println!("clap floating gui: ok");
+    }
+
+    /// The example editor in a window of its own, at a scale the host set or the display's.
+    fn top_window(scale: Option<f32>) -> (EditorView, TopWindow) {
+        let view = EditorView::new(make_editor(EditorHost::detached()).expect("an editor"), None).expect("a view");
+        if let Some(scale) = scale {
+            assert!(view.set_scale(scale));
+        }
+        let top = TopWindow::new("OpenPlugin top window", &view, None).expect("a window");
+        (view, top)
+    }
+
+    fn window_rect(hwnd: Hwnd) -> [i32; 4] {
+        let mut rc = [0; 4];
+        assert_ne!(unsafe { GetWindowRect(hwnd, &mut rc) }, 0);
+        rc
+    }
+
+    /// The message alone: one display cannot change the DPI the window reports.
+    pub fn a_top_window_keeps_the_points_when_the_dpi_changes() {
+        for scale in [None, Some(2.0)] {
+            let (view, top) = top_window(scale);
+            let (size, pixels) = (view.size(), view.pixel_size());
+            let [x, y, right, bottom] = window_rect(top.raw());
+            // The system proposes a window of another size at another place.
+            for (w, h) in [((right - x) * 2 / 3, (bottom - y) * 2 / 3), ((right - x) * 5 / 4, (bottom - y) * 5 / 4)] {
+                let proposed = [x + 20, y + 10, x + 20 + w, y + 10 + h];
+                unsafe { testing::send(top.raw(), 0x02E0, 96 << 16 | 96, proposed.as_ptr() as isize) };
+                assert_eq!(view.size(), size, "the size in points stays (host scale {scale:?})");
+                assert_eq!(unsafe { testing::client_size(view.raw()) }, pixels);
+                assert_eq!(unsafe { testing::client_size(top.raw()) }, pixels, "the window fits the editor");
+                assert_eq!(window_rect(top.raw())[..2], proposed[..2], "at the place the system proposed");
+            }
+        }
+        println!("top window at another DPI: ok");
     }
 
     #[repr(C)]

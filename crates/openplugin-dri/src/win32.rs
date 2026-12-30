@@ -2311,15 +2311,21 @@ unsafe fn top_message(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 DefWindowProcW(hwnd, msg, w, l)
             }
             WM_DPICHANGED => {
-                // The system proposes a rectangle on the new display; the view then
-                // hears WM_DPICHANGED_AFTERPARENT and sizes itself and this window.
+                // The system proposes a rectangle on the new display. The view does not hear
+                // that size: it still has the old scale and would read other points from it.
+                if !child_state.is_null() {
+                    (*child_state).in_frame = true;
+                }
                 let rc = l as *const Rect;
                 if !rc.is_null() {
                     let r = *rc;
                     SetWindowPos(hwnd, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
                 }
                 if !child_state.is_null() {
+                    (*child_state).in_frame = false;
                     rescale(child_state);
+                    // Also when the scale is the host's and stayed: the window fits the view again.
+                    set_window_pixels(&mut *child_state);
                 }
                 0
             }
