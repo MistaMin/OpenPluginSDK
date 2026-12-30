@@ -156,6 +156,39 @@ op_vst3_proof(VST3TimerProof changes_timer_proof.cpp)
 foreach(mode timer timerthreads teardown)
   add_test(NAME vst3_lifecycle_${mode}_proof COMMAND VST3TimerProof ${mode})
 endforeach()
+# The engine lifecycle proof (native/vst3/lifecycle.cpp), as on macOS: setActive from two
+# threads at once while a third processes, over the example.
+op_vst3_proof(VST3LifeProof lifecycle.cpp
+  "${OP_SDK_SOURCE}/vst/hosting/parameterchanges.cpp"
+  "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"
+  "${OP_SDK_SOURCE}/vst/hosting/pluginterfacesupport.cpp"
+  "${OP_SDK_SOURCE}/common/memorystream.cpp")
+add_dependencies(VST3LifeProof OpenPluginVST3)
+add_test(NAME vst3_lifecycle_proof COMMAND VST3LifeProof "${OP_VST3_DIR_OpenPluginVST3}" 200)
+
+if(NOT OP_EDITOR)
+  # The same proof over the latency stub, which tells which engines are alive: a block's
+  # latency query while its engine is withdrawn, the engine a notice names, and what a
+  # flush that could not take the lock left. The stub module is made below, so name its
+  # folder here: the tests are registered next to the other lifecycle proofs.
+  set(OP_VST3_DIR_OpenPluginVST3Latency "${CMAKE_BINARY_DIR}/Latency Stub.vst3")
+  add_dependencies(VST3LifeProof OpenPluginVST3Latency)
+  add_test(NAME vst3_lifecycle_latency_proof COMMAND VST3LifeProof "${OP_VST3_DIR_OpenPluginVST3Latency}" latency)
+  add_test(NAME vst3_lifecycle_pin_proof COMMAND VST3LifeProof "${OP_VST3_DIR_OpenPluginVST3Latency}" pin)
+  add_test(NAME vst3_lifecycle_strand_proof COMMAND VST3LifeProof "${OP_VST3_DIR_OpenPluginVST3Latency}" strand)
+  # A host that enlarges the block size while the plugin is active, over the latency stub.
+  op_vst3_proof(VST3BlockSizeProof block_size.cpp)
+  add_dependencies(VST3BlockSizeProof OpenPluginVST3Latency)
+  add_test(NAME vst3_block_size_proof COMMAND VST3BlockSizeProof "${OP_VST3_DIR_OpenPluginVST3Latency}")
+  # Render start: the first block of a render must be a fresh instance's, over the smooth stub.
+  op_vst3_module(OpenPluginVST3Smooth "Smooth Stub" "${OP_NATIVE_DIR}/vst3/smooth_stub.cpp")
+  op_vst3_proof(VST3RenderStartProof render_start_host.cpp
+    "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"
+    "${OP_SDK_SOURCE}/vst/hosting/pluginterfacesupport.cpp"
+    "${OP_SDK_SOURCE}/vst/hosting/parameterchanges.cpp")
+  add_dependencies(VST3RenderStartProof OpenPluginVST3Smooth)
+  add_test(NAME vst3_render_start_proof COMMAND VST3RenderStartProof "${OP_VST3_DIR_OpenPluginVST3Smooth}")
+endif()
 
 if(NOT OP_EDITOR)
   # The stand-in plugins do not export the editor ABI, so these are built without

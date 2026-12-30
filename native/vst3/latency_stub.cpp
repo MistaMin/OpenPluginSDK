@@ -68,6 +68,9 @@ void op_shell_destroy(void* instance) {
     live.erase(std::remove(live.begin(), live.end(), instance), live.end());
 }
 // 1 while `engine` was made and not yet destroyed, else 0.
+#if defined(_MSC_VER)
+__declspec(dllexport)
+#endif
 int op_stub_engine_alive(const void* engine) {
     std::lock_guard<std::mutex> lock(liveLock);
     return std::find(live.begin(), live.end(), engine) != live.end() ? 1 : 0;
