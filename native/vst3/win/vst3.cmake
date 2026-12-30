@@ -219,6 +219,35 @@ if(NOT OP_EDITOR)
   add_dependencies(VST3NoAllocProof OpenPluginVST3F64)
   add_test(NAME vst3_noalloc_f64_proof COMMAND VST3NoAllocProof "${OP_VST3_DIR_OpenPluginVST3F64}" f64)
 
+  # Session data (ABI 12): the shell over examples/session_data; the module exports its op_stub_*.
+  if(OP_SESSION_PROOFS)
+    op_vst3_module(OpenPluginVST3Session "Session Data")
+    op_link_rust(OpenPluginVST3Session "${OP_SESSION_LIB}")
+    # The proof looks the Rust stub's op_stub_session_* up through the module.
+    target_link_options(OpenPluginVST3Session PRIVATE
+      /EXPORT:op_stub_session_set /EXPORT:op_stub_session_get
+      /EXPORT:op_stub_session_generation /EXPORT:op_stub_session_first_block
+      /EXPORT:op_stub_session_engines)
+    op_vst3_proof(VST3SessionProof session_host.cpp
+      "${OP_SDK_SOURCE}/common/memorystream.cpp"
+      "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"
+      "${OP_SDK_SOURCE}/vst/hosting/pluginterfacesupport.cpp")
+    add_dependencies(VST3SessionProof OpenPluginVST3Session)
+    add_test(NAME vst3_session_data_proof COMMAND VST3SessionProof "${OP_VST3_DIR_OpenPluginVST3Session}")
+  endif()
+
+  # A previous plugin's state (ABI 10): the shell over examples/foreign_state.
+  if(OP_FOREIGN_PROOFS)
+    op_vst3_module(OpenPluginVST3Foreign "Ported Echo")
+    op_link_rust(OpenPluginVST3Foreign "${OP_FOREIGN_LIB}")
+    op_vst3_proof(VST3ForeignProof foreign_host.cpp
+      "${OP_SDK_SOURCE}/common/memorystream.cpp"
+      "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"
+      "${OP_SDK_SOURCE}/vst/hosting/pluginterfacesupport.cpp")
+    add_dependencies(VST3ForeignProof OpenPluginVST3Foreign)
+    add_test(NAME vst3_foreign_state_proof COMMAND VST3ForeignProof "${OP_VST3_DIR_OpenPluginVST3Foreign}")
+  endif()
+
   op_vst3_module(OpenPluginVST3Track "Track Stub" "${OP_NATIVE_DIR}/vst3/track_stub.cpp")
   op_vst3_proof(VST3TrackProof track.cpp
     "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"
