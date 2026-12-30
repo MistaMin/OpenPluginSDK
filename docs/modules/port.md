@@ -17,7 +17,7 @@ Offline porting CLI and library (`openplugin-port`) that scans existing CLAP, VS
 
 - **Never used by the plugin runtime.** `openplugin-port` is offline tooling only and must not be added as a dependency of plugin crates or called on an audio thread.
 - **Child-process isolation.** CLAP, VST3, and Audio Unit binaries are loaded in a re-exec'd `__probe` (or `__render`/`__capture`) child process so a plugin crash or hang fails only that run.
-- **AAX is metadata-only.** AAX bundles are never loaded; identity is read directly from `Info.plist` and bundle files.
+- **AAX is metadata-only.** AAX bundles are never loaded; the ids are read from the page-table XML, the name and version from `Info.plist`. `Info.plist` is read on macOS only (`/usr/bin/plutil`); without it, as in a Windows bundle, the name is the folder's and the version stays empty.
 - **Audio Unit scanner is macOS-only.** On non-macOS targets `au` resolves to `au_unsupported.rs`.
 - **External bundles only.** Pass paths to existing built plugin bundles; this crate inspects them in place and never copies or redistributes third-party SDK sources.
 

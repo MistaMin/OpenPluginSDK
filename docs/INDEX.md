@@ -53,7 +53,7 @@ Open only 1–2 pages for the task; open `.rs` only if docs do not answer.
 | [device](modules/device.md) | Audio devices, MIDI inputs | ~1113t |
 | [binaural](modules/binaural.md) | Binaural speaker/ambisonic layouts to headphones | ~1740t |
 | [testing](modules/testing.md) | Conformance suite, allocation check, RNG, benchmarks | ~1741t |
-| [port](modules/port.md) | Plugin scanner, state capture, null-tester, and project scaffolder | ~1977t |
+| [port](modules/port.md) | Plugin scanner, state capture, null-tester, and project scaffolder | ~2018t |
 | [dri-scene](modules/dri-scene.md) | Hand-curated GoodLookin DRI scene, controls, and text API | ~2205t |
 <!-- END:GENERATED -->
 
