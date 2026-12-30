@@ -779,7 +779,6 @@ unsafe fn rescale(sp: *mut State) {
         if st.text_field.is_some() {
             st.field_cancel = true;
         }
-        st.tip_key.clear();
         set_window_pixels(st);
         redraw(st.hwnd);
     }
@@ -1471,8 +1470,9 @@ unsafe fn sync_tooltips(sp: *mut State) {
             if st.tip.is_null() {
                 return;
             }
-            SendMessageW(st.tip, TTM_SETMAXTIPWIDTH, 0, (320.0 * st.scale) as isize);
         }
+        // Every time: a new scale moves the rectangles, and the width goes with it.
+        SendMessageW(st.tip, TTM_SETMAXTIPWIDTH, 0, (320.0 * st.scale) as isize);
         for (i, r) in &st.tip_key {
             let info = tool_info(st.hwnd, *i, *r);
             SendMessageW(st.tip, TTM_DELTOOLW, 0, &info as *const ToolInfoW as isize);

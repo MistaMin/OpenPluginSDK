@@ -60,11 +60,12 @@ fn main() {
     win::a_top_window_keeps_the_points_when_the_dpi_changes();
     win::a_size_in_pixels_fits_the_top_window();
     win::dragging_a_top_window_keeps_the_aspect();
+    win::tooltip_tools_are_replaced_at_a_new_scale();
     win::a_huge_range_still_lets_the_window_grow();
     if win::can_show() {
         win::hover_shows_without_a_tick();
     }
-    println!("win32: 15 passed");
+    println!("win32: 16 passed");
 }
 
 #[cfg(windows)]
@@ -1129,6 +1130,28 @@ mod win {
             }
         }
         println!("dragging a top window: ok");
+    }
+
+    pub fn tooltip_tools_are_replaced_at_a_new_scale() {
+        unsafe {
+            let view = EditorView::new(make_editor(EditorHost::detached()).expect("an editor"), None).expect("a view");
+            assert!(view.set_scale(1.0));
+            let parent = testing::parent_window("OpenPlugin tooltips", 400, 300, 800, 600);
+            assert!(view.attach(parent));
+            let tips = view.tooltip_rects();
+            let controls = testing::windows(std::ptr::null_mut(), Some("tooltips_class32"));
+            assert_eq!(controls.len(), 1, "the view's tooltip control");
+            for scale in [2.0f32, 1.5, 1.0] {
+                assert!(view.set_scale(scale));
+                assert!(testing::pump_until(2000, || view.tooltip_rects().first().is_some_and(|t| (t.0[2] as f32 - tips[0].0[2] as f32 * scale).abs() <= 2.0)));
+                // TTM_GETTOOLCOUNT, TTM_GETMAXTIPWIDTH
+                assert_eq!(testing::send(controls[0], 0x0400 + 13, 0, 0), tips.len() as isize, "one tool per tooltip at {scale}");
+                assert_eq!(testing::send(controls[0], 0x0400 + 25, 0, 0), (320.0 * scale) as isize, "the width at {scale}");
+            }
+            drop(view);
+            testing::destroy_window(parent);
+        }
+        println!("tooltips at a new scale: ok");
     }
 
     /// An editor of any size at all.
