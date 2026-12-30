@@ -341,9 +341,9 @@ On 16 November 2026, on Windows 11 x64 (Rust 1.100.0 MSVC, MSVC 14.51, CMake 4.4
 - pluginval 1.0.4, `--strictness-level 10`, on the VST3 bundle: `SUCCESS` without the editor (`--skip-gui-tests`, over SSH) and with the editor and pluginval's editor tests (in the desktop session).
 - `openplugin-port scan` and the port's VST3 fixture tests (`OPENPLUGIN_PORT_FIXTURES` at the build folder): the scan reproduces the example's parameters, buses and class ids; capture and null tests pass, the latency one against `Latency Stub.vst3`.
 - REAPER 7.80 with a configuration of its own (`-cfgfile`, `-newinst`) and `scripts/host_smoke/reaper_smoke.lua` unchanged: the VST3 is found and inserted, Gain reads in dB, offline renders have the expected peaks (0.2500 at 0 dB, 0.4988 at +6 dB, 0.0628 at -12 dB, 0.9953 at +12 dB, 0.7596 with Warm on), state and a Gain envelope survive save and reopen, and the plug-in's own editor opens in REAPER's window, twice.
-- `ctest -C Debug` on a `--config Debug` build: 27 of 27 with the editor off and 18 of 18 with it on. `vst3_noalloc_events_proof` takes about six minutes there, because the proof's own setup is unoptimized. The Debug modules import `VCRUNTIME140.dll` and `MSVCP140.dll`, not the `...D.dll` debug runtime.
+- `ctest -C Debug` on a `--config Debug` build: 27 of 27 with the editor off and 18 of 18 with it on. `vst3_noalloc_events_proof` takes about six minutes there, because the proof's own setup is unoptimized. The Debug modules import neither `VCRUNTIME140.dll` and `MSVCP140.dll` nor the `...D.dll` debug runtime: Debug links the static runtime too.
 
-CI runs the VST3 part without the editor in the `vst3-shell-windows` job on `windows-latest`: the build, the twelve proofs and the port's fixture tests. That job has not run on GitHub yet; its steps were run locally.
+CI runs the VST3 part without the editor in the `vst3-shell-windows` job on `windows-latest`: the build, the seventeen `vst3_*` proofs and the port's fixture tests. That job has not run on GitHub yet; its steps were run locally.
 
 Not covered: ARM64, a signed or installed bundle, Pro Tools (PACE signing), and Cubase or another Steinberg host.
 
