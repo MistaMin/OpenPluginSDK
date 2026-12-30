@@ -132,7 +132,8 @@ try {
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     if ($PSCmdlet.ParameterSetName -eq 'Command') {
         $payload = Join-Path $RunDir 'payload.ps1'
-        $body = $Command + "`r`n" + 'if (-not $?) { exit 1 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 0' + "`r`n"
+        # $? is also false after a native program that failed, so its exit code goes first.
+        $body = $Command + "`r`n" + '$ok = $?; if ($LASTEXITCODE) { exit $LASTEXITCODE }; if (-not $ok) { exit 1 }; exit 0' + "`r`n"
         [IO.File]::WriteAllText($payload, $body, (New-Object Text.UTF8Encoding $true))
         $line = "$(Quote-Cmd $ps) -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $(Quote-Cmd $payload)"
     } else {
