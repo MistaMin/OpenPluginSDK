@@ -2072,7 +2072,11 @@ impl EditorView {
                 resize_to(self.state, w, h, true);
             } else {
                 // The window procedure hears the new size and resizes the editor.
-                SetWindowPos(st.hwnd, null_mut(), 0, 0, width.max(1) as i32, height.max(1) as i32, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                let (width, height) = (width.max(1) as i32, height.max(1) as i32);
+                SetWindowPos(st.hwnd, null_mut(), 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                if !st.top.is_null() && IsWindow(st.top) != 0 {
+                    fit_top(st.top, (width, height));
+                }
             }
         }
         (w, h)

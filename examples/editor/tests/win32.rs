@@ -58,10 +58,11 @@ fn main() {
     win::a_key_the_parent_hands_back_is_not_sent_again();
     win::folder_dialog_requests();
     win::a_top_window_keeps_the_points_when_the_dpi_changes();
+    win::a_size_in_pixels_fits_the_top_window();
     if win::can_show() {
         win::hover_shows_without_a_tick();
     }
-    println!("win32: 12 passed");
+    println!("win32: 13 passed");
 }
 
 #[cfg(windows)]
@@ -1078,6 +1079,18 @@ mod win {
             }
         }
         println!("top window at another DPI: ok");
+    }
+
+    pub fn a_size_in_pixels_fits_the_top_window() {
+        let (view, top) = top_window(Some(1.5));
+        for points in [LARGE_SIZE, MIN_SIZE] {
+            let pixels = view.to_pixels(points.0, points.1);
+            assert_eq!(view.set_pixel_size(pixels.0, pixels.1), points);
+            assert_eq!(view.size(), points);
+            assert_eq!(unsafe { testing::client_size(view.raw()) }, pixels);
+            assert_eq!(unsafe { testing::client_size(top.raw()) }, pixels, "the window follows the view");
+        }
+        println!("top window at a size in pixels: ok");
     }
 
     #[repr(C)]
