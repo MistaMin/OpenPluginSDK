@@ -62,6 +62,7 @@ extern "C" {}
 extern "C" {
     fn CGColorSpaceCreateDeviceRGB() -> *mut c_void;
     fn CGColorSpaceRelease(cs: *mut c_void);
+    fn CGColorSpaceRetain(cs: *mut c_void) -> *mut c_void;
     fn CGDataProviderCreateWithData(info: *mut c_void, data: *const c_void, size: usize, release: *const c_void) -> *mut c_void;
     fn CGDataProviderRelease(p: *mut c_void);
     fn CGImageCreate(
@@ -171,7 +172,10 @@ extern "C" fn draw_rect(this: Id, _cmd: Sel, _dirty: CGRect) {
             return;
         }
         let ctx = send!(*mut c_void, ctx_obj, b"graphicsPort\0");
-        let cs = CGColorSpaceCreateDeviceRGB();
+        // The window's own colour space (nil answers nil), so the pixels reach the screen as they are:
+        // device RGB is converted in the first picture of a window and not in the next ones.
+        let cs = send!(*mut c_void, send!(Id, send!(Id, this, b"window\0"), b"colorSpace\0"), b"CGColorSpace\0");
+        let cs = if cs.is_null() { CGColorSpaceCreateDeviceRGB() } else { CGColorSpaceRetain(cs) };
         let provider = CGDataProviderCreateWithData(null_mut(), fb.pixels.as_ptr() as *const c_void, fb.pixels.len() * 4, std::ptr::null());
         // kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little: memory is B,G,R,X, which is our u32.
         let img = CGImageCreate(fb.width, fb.height, 8, 32, fb.width * 4, cs, 6 | (2 << 12), provider, std::ptr::null(), 0, 0);
