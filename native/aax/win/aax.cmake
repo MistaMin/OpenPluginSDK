@@ -190,6 +190,21 @@ if(OP_BUSES_PROOFS)
     add_test(NAME aax_buses_${buses_tag}_proof COMMAND AAXBusesProof_${buses_tag} ${buses_tag})
   endforeach()
 endif()
+# Session data (ABI 12): the data model and the process callback over examples/session_data.
+if(OP_SESSION_PROOFS)
+  op_aax_proof(AAXSessionProof host_session.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp OpenPluginAAXProcess.cpp)
+  target_link_libraries(AAXSessionProof PRIVATE openplugin_aax_sdk)
+  op_link_rust(AAXSessionProof "${OP_SESSION_LIB}")
+  add_test(NAME aax_session_data_proof COMMAND AAXSessionProof)
+endif()
+# A previous plug-in's chunk (ABI 10): the data model and the process callback over
+# examples/foreign_state.
+if(OP_FOREIGN_PROOFS)
+  op_aax_proof(AAXForeignProof host_foreign.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp OpenPluginAAXProcess.cpp)
+  target_link_libraries(AAXForeignProof PRIVATE openplugin_aax_sdk)
+  op_link_rust(AAXForeignProof "${OP_FOREIGN_LIB}")
+  add_test(NAME aax_foreign_state_proof COMMAND AAXForeignProof)
+endif()
 op_aax_proof(AAXChangesProof host_changes.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp
   OpenPluginAAXProcess.cpp proof_stub.cpp)
 target_compile_definitions(AAXChangesProof PRIVATE OP_STUB_PARAMS=3 OP_STUB_LATENCY=0)
@@ -204,6 +219,13 @@ if(OP_EDITOR)
   target_sources(AAXTrackProof PRIVATE "${OP_AAX_GUI_SOURCE}")
 endif()
 add_test(NAME aax_track_proof COMMAND AAXTrackProof)
+# The first block of an instance whose chunk or values come after EffectInit, through
+# the data model's real Initialize over a host with a controller and an automation delegate.
+op_aax_proof(AAXStartProof host_start.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp
+  OpenPluginAAXProcess.cpp proof_stub.cpp)
+target_compile_definitions(AAXStartProof PRIVATE OP_STUB_PARAMS=3 OP_STUB_LATENCY=0)
+target_link_libraries(AAXStartProof PRIVATE openplugin_aax_sdk)
+add_test(NAME aax_start_proof COMMAND AAXStartProof)
 # Identity pinning proof (ABI 8): host_identity.cpp once per build of Pinned, run as two
 # processes by identity_proof.cmake. It has no view.
 if(OP_IDENTITY_PROOFS)
@@ -227,6 +249,10 @@ endif()
 add_executable(AAXBundleProof "${OP_AAX_WIN_DIR}/host_bundle.cpp")
 target_compile_options(AAXBundleProof PRIVATE /utf-8 /W3)
 add_dependencies(AAXBundleProof OpenPluginAAX)
+# The three ABI gates (main, state table, page table) accept the same libraries.
+op_aax_proof(AAXAbiGatesProof abi_gates.cpp OpenPluginAAXState.cpp pages.cpp)
+target_compile_definitions(AAXAbiGatesProof PRIVATE OP_AAX_PAGES_NO_MAIN=1)
+add_test(NAME aax_abi_gates_proof COMMAND AAXAbiGatesProof "${CMAKE_BINARY_DIR}/aax-abi-gates.xml")
 op_aax_proof(AAXPagesProof host_pages.cpp pages.cpp)
 target_compile_definitions(AAXPagesProof PRIVATE OP_AAX_PAGES_NO_MAIN=1)
 op_link_rust(AAXPagesProof)
