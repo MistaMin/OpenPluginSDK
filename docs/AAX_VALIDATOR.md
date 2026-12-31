@@ -4,7 +4,7 @@
 
 ## What it runs
 
-1. Unless you pass `--bundle`, it builds `examples/editor` as a staticlib (`cargo build --release --lib -p example-editor`) and the AAX shell alone (`-DOP_BUILD_VST3=OFF -DOP_BUILD_AU=OFF -DOP_AAX_PAGES=ON`, product "Example Gain"). The page table is written into the bundle, so `test.page_table.load` has something to load.
+1. Unless you pass `--bundle`, it builds `examples/editor` as a staticlib (`cargo build --release --lib -p example-editor`) and the AAX shell alone (`-DOP_BUILD_VST3=OFF -DOP_BUILD_AU=OFF -DOP_AAX_PAGES=ON -DOP_AAX_AUDIOSUITE=ON`, product "Example Gain"). The page table is written into the bundle, so `test.page_table.load` has something to load.
 2. It writes a small command file and pipes it into `dsh` (DigiShell): `load_dish aaxval`, then `runtests {path: "<bundle>.aaxplugin", stringformat: yaml}`. The validator loads the plug-in from the path it is given. Nothing is installed into `/Library/Application Support/Avid/Audio/Plug-Ins` or anywhere else, nothing needs sudo, nothing is signed.
 3. It reads each `result_status` from the YAML, prints one line per test and a total, and exits 0 only if no test failed. `E_COMPLETED_FAIL`, `E_LOST`, `E_TIMEOUT`, `E_ABORTED` and `E_ERROR` count as failures. Exit 2 means the script could not start (validator or SDK missing, build failed).
 
@@ -30,12 +30,20 @@ Both stopped every test on the machine used for the result below, and both are i
 - **Spaces in the validator path.** dsh starts each test in a child process and passes it the validator's own path unquoted. With `/Volumes/Developer 2/...` every test ends `E_ABORTED` with `ruby: Is a directory -- /Volumes`. A symlink does not help because the path is resolved. The script refuses a `AAX_VALIDATOR_DIR` containing a space; copy the validator (about 1.4 GB without the duplicate nested folder) to a path without one. The bundle path may contain spaces.
 - **Mounted volumes without a container size.** `DTT/sources/classes/SysInfo.rb` reads `diskutil info` for every entry in `/Volumes` and calls `[]` on the "Container Free Space" and "Total Size" values. A volume that has neither (exFAT, FAT or a FUSE mount such as a USB stick or a Dropbox mount) makes it raise `undefined method '[]' for nil` and every test aborts. The fix is to eject those volumes, or to change the two lines in your copy to `.to_s[...]`. The script does not edit Avid's files. The result below was made with a copy patched that way, because three such volumes were mounted.
 
+## It deletes the Pro Tools preferences
+
+The tests that run through Avid's Ruby runner (`info.productids`, `info.support.general`, `test.data_model`, `test.cycle_counts`) start it without `--no_pref_delete`. As its `PTPrefWrangler.rb` reads, it then removes `~/Library/Preferences/Avid/Pro Tools*` and the `Avid Databases` and `Digidesign Databases` folders on every volume, and on Windows the matching folders and registry keys. Back them up first on a machine where Pro Tools is set up. The scripts here do not prevent it.
+
 ## What it does not do
 
 - It does not run in CI and does not install, sign or authorize anything.
 - It does not test inside Pro Tools. The validator checks the AAX contract (description, data model, parameters, page tables, load/unload); audio rendering, the editor view and state in a session are not covered. `aax_process_proof`, `aax_state_proof` and the other AAX proofs in `docs/SHELL.md` cover the callback and state.
 - It does not run DSP tests (`test.cycle_counts`) or HDX. The shell is native only.
 - It does not check Avid's PACE/iLok wrapping, which a shipped plug-in needs.
+
+## With AudioSuite
+
+31 December 2026, same validator, macOS arm64, "Example Gain" built with `OP_AAX_AUDIOSUITE=ON`: 13 tests passed, `test.cycle_counts` was not run. This was not one run of the script: the Intel Ruby that Avid ships hung on this machine, so every test program was started by itself with the arguments of its `.valconfig` file, the three Ruby ones on the system's Ruby. `info.support.audiosuite` lists the effect's AudioSuite properties; without the option it says "This Effect does not support AudioSuite". `info.support.general` shows an AudioSuite ID next to each Native one. It fails on an ID that is not text ("string value is not valid utf-8"), which is why the shell builds these IDs from letters.
 
 ## After AAX parity on shell ABI 2
 

@@ -43,6 +43,8 @@ Formats and options
   --editor / --no-editor shells host the plugin's editor (default: off) [OP_EDITOR=1]
   --tail / --no-tail     shells report the plugin's tail (default: off) [OP_TAIL=1]
   --aax-pages            write an AAX page table into the AAX bundle   [OP_AAX_PAGES=1]
+  --aax-audiosuite       offer an audio effect in Pro Tools' AudioSuite
+                         menu too                                      [OP_AAX_AUDIOSUITE=1]
   --pkg                  also wrap the bundles in an installer package,
                          OUT/NAME-VERSION.pkg, by scripts/make_pkg.sh  [OP_PKG=1]
   --archs LIST           arm64, x86_64 or universal (default: the host's) [OP_ARCHS]
@@ -95,7 +97,7 @@ MANUFACTURER="${OP_MANUFACTURER:-OpenPlugin}"
 AU_SUBTYPE="${OP_AU_SUBTYPE:-}"; AU_MANUFACTURER="${OP_AU_MANUFACTURER:-}"; AU_TYPE="${OP_AU_TYPE:-auto}"; AU_VERSION="${OP_AU_VERSION:-release}"
 TTL_BIN="${OP_TTL_BIN:-}"; STANDALONE_BIN="${OP_STANDALONE_BIN:-}"; FEATURES="${OP_FEATURES:-}"
 FORMATS="${OP_FORMATS:-clap,lv2,vst3,au,aax}"
-EDITOR="${OP_EDITOR:-0}"; TAIL="${OP_TAIL:-0}"; AAX_PAGES="${OP_AAX_PAGES:-0}"
+EDITOR="${OP_EDITOR:-0}"; TAIL="${OP_TAIL:-0}"; AAX_PAGES="${OP_AAX_PAGES:-0}"; AAX_AUDIOSUITE="${OP_AAX_AUDIOSUITE:-0}"
 PKG="${OP_PKG:-0}"
 ARCHS="${OP_ARCHS:-}"; DEPLOY="${OP_DEPLOYMENT_TARGET:-11.0}"; ALLOW_LIBS="${OP_ALLOW_LIBS:-}"
 LICENSES="${OP_LICENSES:-}"
@@ -128,6 +130,7 @@ while [ $# -gt 0 ]; do
     --tail) TAIL=1; shift ;;
     --no-tail) TAIL=0; shift ;;
     --aax-pages) AAX_PAGES=1; shift ;;
+    --aax-audiosuite) AAX_AUDIOSUITE=1; shift ;;
     --pkg) PKG=1; shift ;;
     --archs) need "$@"; ARCHS="$2"; shift 2 ;;
     --deployment-target) need "$@"; DEPLOY="$2"; shift 2 ;;
@@ -375,7 +378,7 @@ if [ -n "$SHELLS" ]; then
     "-DOP_PRODUCT=$NAME" "-DOP_BUNDLE_ID=$BUNDLE_ID" "-DOP_VERSION=$VERSION" \
     "-DOP_AU_VERSION=$AU_VERSION" "-DOP_MANUFACTURER=$MANUFACTURER" "-DOP_AU_SUBTYPE=$AU_SUBTYPE" "-DOP_AU_MANUFACTURER=$AU_MANUFACTURER" \
     "-DOP_AU_TYPE=$AU_TYPE" \
-    "-DOP_EDITOR=$(tf "$EDITOR")" "-DOP_TAIL=$(tf "$TAIL")" "-DOP_AAX_PAGES=$(tf "$AAX_PAGES")"
+    "-DOP_EDITOR=$(tf "$EDITOR")" "-DOP_TAIL=$(tf "$TAIL")" "-DOP_AAX_PAGES=$(tf "$AAX_PAGES")" "-DOP_AAX_AUDIOSUITE=$(tf "$AAX_AUDIOSUITE")"
   # Only the bundles: the SDK's own proof programs test its example, not this plugin.
   run cmake --build "$CM" --config Release -j "$JOBS" --target $SHELLS
   for pair in vst3:vst3 au:component aax:aaxplugin; do

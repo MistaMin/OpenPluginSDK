@@ -73,6 +73,7 @@ option(OP_BUILD_AAX "Build the unsigned AAX shell" ON)
 option(OP_EDITOR "The plugin exports op_editor_* (include/op_editor.h); host its view" OFF)
 option(OP_TAIL "The plugin exports op_shell_tail_seconds; report its tail to the host" OFF)
 option(OP_AAX_PAGES "Write an AAX page table into the bundle; needs four-character AAX IDs" OFF)
+option(OP_AAX_AUDIOSUITE "Offer an audio effect in Pro Tools' AudioSuite menu too; the IDs are permanent once released" OFF)
 if(OP_TAIL)
   add_compile_definitions(OP_HAS_TAIL=1)
 else()
@@ -1615,6 +1616,9 @@ if(OP_BUILD_AAX)
   add_custom_command(TARGET OpenPluginAAX POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:OpenPluginAAX>/Contents/Resources"
     COMMAND ${CMAKE_COMMAND} -E copy "${OP_AAX_SDK}/LICENSE.txt" "$<TARGET_BUNDLE_DIR:OpenPluginAAX>/Contents/Resources/AAX-SDK-LICENSE.txt")
+  if(OP_AAX_AUDIOSUITE)
+    target_compile_definitions(OpenPluginAAX PRIVATE OP_AAX_AUDIOSUITE=1)
+  endif()
   if(OP_AAX_PAGES)
     # The tool links the plugin, asks it for its parameters and writes the table.
     add_executable(OpenPluginAAXPages aax/pages.cpp)
@@ -1689,16 +1693,20 @@ if(OP_BUILD_AAX)
   # ports a proof sets at run time. AAXEventsProof drives the process callback with a fake MIDI node
   # and transport: MIDI in and out at sample offsets, parameter events, transport, sidechain, stems
   # in Pro Tools' order. AAXDescribeProof runs GetEffectDescriptions against a recording collection
-  # (components, stems, MIDI nodes, sidechain, categories, ABI check) and the offline notification.
+  # (components, stems, MIDI nodes, sidechain, categories, ABI check) and the offline notification;
+  # AAXDescribeAudioSuiteProof is the same with OP_AAX_AUDIOSUITE.
   add_executable(AAXEventsProof aax/host_events.cpp aax/OpenPluginAAXProcess.cpp aax/proof_stub.cpp)
   target_include_directories(AAXEventsProof PRIVATE ${OP_AAX_PROOF_INCLUDES})
   target_compile_definitions(AAXEventsProof PRIVATE OP_STUB_PARAMS=1 OP_STUB_LATENCY=0)
   target_link_libraries(AAXEventsProof PRIVATE openplugin_aax_sdk)
-  add_executable(AAXDescribeProof aax/host_describe.cpp aax/OpenPluginAAXDescribe.cpp aax/OpenPluginAAXParameters.cpp
-    aax/OpenPluginAAXState.cpp aax/OpenPluginAAXProcess.cpp aax/proof_stub.cpp)
-  target_include_directories(AAXDescribeProof PRIVATE ${OP_AAX_PROOF_INCLUDES})
-  target_compile_definitions(AAXDescribeProof PRIVATE OP_STUB_PARAMS=1 OP_STUB_LATENCY=0)
-  target_link_libraries(AAXDescribeProof PRIVATE openplugin_aax_sdk)
+  foreach(proof AAXDescribeProof AAXDescribeAudioSuiteProof)
+    add_executable(${proof} aax/host_describe.cpp aax/OpenPluginAAXDescribe.cpp aax/OpenPluginAAXParameters.cpp
+      aax/OpenPluginAAXState.cpp aax/OpenPluginAAXProcess.cpp aax/proof_stub.cpp)
+    target_include_directories(${proof} PRIVATE ${OP_AAX_PROOF_INCLUDES})
+    target_compile_definitions(${proof} PRIVATE OP_STUB_PARAMS=1 OP_STUB_LATENCY=0)
+    target_link_libraries(${proof} PRIVATE openplugin_aax_sdk)
+  endforeach()
+  target_compile_definitions(AAXDescribeAudioSuiteProof PRIVATE OP_AAX_AUDIOSUITE=1)
   # AAXTextProof: the plugin's own parameter text through the real AAX_CEffectParameters, over the
   # example (Gain, Warm). AAXTextStubProof: the same over a stand-in ABI with a choice, a toggle and
   # multi-byte text (OP_STUB_TEXT in aax/proof_stub.cpp).
@@ -1839,6 +1847,7 @@ if(OP_BUILD_AAX)
   add_test(NAME aax_alloc_latency_proof COMMAND AAXAllocLatencyProof)
   add_test(NAME aax_events_proof COMMAND AAXEventsProof)
   add_test(NAME aax_describe_proof COMMAND AAXDescribeProof)
+  add_test(NAME aax_describe_audiosuite_proof COMMAND AAXDescribeAudioSuiteProof)
   add_test(NAME aax_changes_proof COMMAND AAXChangesProof)
   add_test(NAME aax_start_proof COMMAND AAXStartProof)
   add_test(NAME aax_track_proof COMMAND AAXTrackProof)

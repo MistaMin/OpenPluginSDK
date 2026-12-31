@@ -62,8 +62,9 @@ void check(bool ok, const char* what, int line) {
 constexpr int32_t kFrames = 512;
 
 // The host's side of one instance. It outlives the data model, so nothing is counted.
-struct Host final : AAX_IACFController, AAX_IACFAutomationDelegate {
+struct Host final : AAX_IACFController_V3, AAX_IACFAutomationDelegate {
     double rate = 48000.0;
+    bool audioSuite = false;   // a host with GetIsAudioSuite, which says yes; else one that has no such call
     bool applyNow = false;     // answer a value request inside the call, not at the next deliver()
     std::vector<int32_t> latencies;  // every SetSignalLatency
     std::function<void()> beforeLatency;  // once, inside the next SetSignalLatency
@@ -76,6 +77,7 @@ struct Host final : AAX_IACFController, AAX_IACFAutomationDelegate {
     ACFRESULT ACFMETHODCALLTYPE QueryInterface(const acfIID& iid, void** out) override {
         *out = nullptr;
         if (std::memcmp(&iid, &IID_IAAXControllerV1, sizeof iid) == 0) *out = static_cast<AAX_IACFController*>(this);
+        else if (audioSuite && std::memcmp(&iid, &IID_IAAXControllerV3, sizeof iid) == 0) *out = static_cast<AAX_IACFController_V3*>(this);
         else if (std::memcmp(&iid, &IID_IAAXAutomationDelegateV1, sizeof iid) == 0) *out = static_cast<AAX_IACFAutomationDelegate*>(this);
         return *out ? ACF_OK : ACF_E_NOINTERFACE;
     }
@@ -120,6 +122,12 @@ struct Host final : AAX_IACFController, AAX_IACFAutomationDelegate {
     AAX_Result ClearMeterClipped(AAX_CTypeID) const override { return AAX_ERROR_UNIMPLEMENTED; }
     AAX_Result GetMeterCount(uint32_t*) const override { return AAX_ERROR_UNIMPLEMENTED; }
     AAX_Result GetNextMIDIPacket(AAX_CFieldIndex*, AAX_CMidiPacket*) override { return AAX_ERROR_UNIMPLEMENTED; }
+    AAX_Result SendNotification(AAX_CTypeID, const void*, uint32_t) override { return AAX_ERROR_UNIMPLEMENTED; }
+    AAX_Result GetHybridSignalLatency(int32_t*) const override { return AAX_ERROR_UNIMPLEMENTED; }
+    AAX_Result GetCurrentAutomationTimestamp(AAX_CTransportCounter*) const override { return AAX_ERROR_UNIMPLEMENTED; }
+    AAX_Result GetHostName(AAX_IString*) const override { return AAX_ERROR_UNIMPLEMENTED; }
+    AAX_Result GetPlugInTargetPlatform(AAX_CTargetPlatform*) const override { return AAX_ERROR_UNIMPLEMENTED; }
+    AAX_Result GetIsAudioSuite(AAX_CBoolean* out) const override { *out = true; return AAX_SUCCESS; }
 
     AAX_Result RegisterParameter(AAX_CParamID) override { return AAX_SUCCESS; }
     AAX_Result UnregisterParameter(AAX_CParamID) override { return AAX_SUCCESS; }
@@ -154,8 +162,9 @@ struct Instance {
     size_t position = 0;
 
     // As Pro Tools: Initialize, then the algorithm's private data. `offline`: a bounce has begun.
-    explicit Instance(double rate = 48000.0, bool offline = false) {
+    explicit Instance(double rate = 48000.0, bool offline = false, bool audioSuite = false) {
         host.rate = rate;
+        host.audioSuite = audioSuite;
         host.parameters = params.get();
         if (offline) mode(true);
         CHECK(params->Initialize(static_cast<AAX_IACFController*>(&host)) == AAX_SUCCESS);
@@ -168,6 +177,7 @@ struct Instance {
     void mode(bool offline) {
         CHECK(params->NotificationReceived(offline ? AAX_eNotificationEvent_EnteringOfflineMode : AAX_eNotificationEvent_ExitingOfflineMode, nullptr, 0) == AAX_SUCCESS);
     }
+    void preview(int32_t what) { CHECK(params->NotificationReceived(AAX_eNotificationEvent_ASPreviewState, &what, sizeof what) == AAX_SUCCESS); }
     StubSeen seen() const {
         StubSeen s;
         op_stub_seen(state->engine, &s);
@@ -435,6 +445,20 @@ int main() {
         c.coefficients();
         CHECK(c.block() == reference(0.8f, 3) && c.seen().rate == 96000.0);
         prepared(c, "a new instance at 96 kHz", 2, 0.8f, 3);
+        c.preview(AAX_ePreviewState_Stop);
+        CHECK(c.seen().offline == 0);
+
+        // AudioSuite: offline without being told, but for the preview, which plays in real time.
+        Instance d(48000.0, false, true);
+        prepared(d, "an AudioSuite instance", 1, 0.5f, 0, 1);
+        d.mode(true);
+        d.mode(false);
+        CHECK(d.seen().offline == 1);
+        d.preview(AAX_ePreviewState_Start);
+        CHECK(d.seen().offline == 0);
+        d.preview(AAX_ePreviewState_Stop);
+        CHECK(d.seen().offline == 1);
+        CHECK(d.params->NotificationReceived(AAX_eNotificationEvent_ASPreviewState, nullptr, 0) != AAX_SUCCESS && d.seen().offline == 1);
     }
 
     // 8. A prepare that fails.

@@ -115,7 +115,7 @@ while [ $# -gt 0 ]; do
     -h|--help) usage; exit 0 ;;
     --bundle-id|--au-subtype|--au-manufacturer|--archs|--deployment-target|--au-sdk|--aax-sdk)
       die "$1 is a macOS option of scripts/build_plugin.sh; it has no meaning for the Linux formats" ;;
-    --no-editor|--no-tail|--aax-pages|--pkg)
+    --no-editor|--no-tail|--aax-pages|--aax-audiosuite|--pkg)
       die "$1 is a macOS option of scripts/build_plugin.sh; it has no meaning for the Linux formats" ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
