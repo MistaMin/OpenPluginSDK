@@ -128,6 +128,9 @@ unsafe extern "C" {
 #[link(name = "System")]
 unsafe extern "C" {
     static _NSConcreteGlobalBlock: [*const c_void; 32];
+    static _NSConcreteStackBlock: [*const c_void; 32];
+    fn _Block_copy(block: *const c_void) -> *mut c_void;
+    fn _Block_release(block: *const c_void);
 }
 
 #[link(name = "Foundation", kind = "framework")]
@@ -1346,9 +1349,10 @@ unsafe fn make_folder_panel(req: &FolderDialog) -> Id { unsafe {
     panel
 }}
 
-/// The completion block of a panel: a global block (it is never copied or
-/// freed by the runtime) that carries the view, the panel, the tag and whether
-/// it chose a folder after the header, and frees itself when it has run.
+/// The completion block of a panel: a stack block, which AppKit copies and frees
+/// itself. AppKit still releases its copy after `invoke` returns, so `invoke`
+/// must not free it. It carries the view, the panel, the tag and whether it
+/// chose a folder after the header.
 #[repr(C)]
 struct PanelBlock {
     isa: *const c_void,
@@ -1372,7 +1376,7 @@ static PANEL_BLOCK_DESCRIPTOR: BlockDescriptor = BlockDescriptor { reserved: 0, 
 
 /// `NSModalResponseOK` is 1; anything else is a cancel.
 unsafe extern "C" fn panel_done(block: *mut PanelBlock, response: isize) { unsafe {
-    let b = Box::from_raw(block);
+    let b = &*block;
     let paths = if response == 1 { Some(urls_to_paths(send!(Id, b.panel, b"URLs\0"))).filter(|p| !p.is_empty()) } else { None };
     // The view may be gone; its state says so.
     if let Some(st) = state(b.view) {
@@ -1386,12 +1390,12 @@ unsafe extern "C" fn panel_done(block: *mut PanelBlock, response: isize) { unsaf
     send!((), b.view, b"release\0");
 }}
 
-unsafe fn make_panel_block(view: Id, panel: Id, tag: u32, folder: bool) -> *mut PanelBlock { unsafe {
+unsafe fn make_panel_block(view: Id, panel: Id, tag: u32, folder: bool) -> PanelBlock { unsafe {
     send!(Id, view, b"retain\0");
     send!(Id, panel, b"retain\0");
-    Box::into_raw(Box::new(PanelBlock {
-        isa: &raw const _NSConcreteGlobalBlock as *const c_void,
-        flags: 1 << 28,
+    PanelBlock {
+        isa: &raw const _NSConcreteStackBlock as *const c_void,
+        flags: 0,
         reserved: 0,
         invoke: panel_done,
         descriptor: &PANEL_BLOCK_DESCRIPTOR,
@@ -1399,7 +1403,7 @@ unsafe fn make_panel_block(view: Id, panel: Id, tag: u32, folder: bool) -> *mut 
         panel,
         tag,
         folder,
-    }))
+    }
 }}
 
 /// Show the panel as a sheet on the view's window, or on its own without one.
@@ -1416,7 +1420,7 @@ unsafe fn open_file_dialog(this: Id, req: FileDialog) { unsafe {
         return;
     }
     let block = make_panel_block(this, panel, req.tag, false);
-    begin_panel(this, panel, block);
+    begin_panel(this, panel, &block);
 }}
 
 /// Show the folder panel as a sheet on the view's window, or on its own without
@@ -1433,18 +1437,27 @@ unsafe fn open_folder_dialog(this: Id, req: FolderDialog) { unsafe {
         return;
     }
     let block = make_panel_block(this, panel, req.tag, true);
-    begin_panel(this, panel, block);
+    begin_panel(this, panel, &block);
 }}
 
 /// A sheet on the view's window, or a panel of its own when it has none.
-unsafe fn begin_panel(this: Id, panel: Id, block: *mut PanelBlock) { unsafe {
+unsafe fn begin_panel(this: Id, panel: Id, block: &PanelBlock) { unsafe {
     let window = send!(Id, this, b"window\0");
     if window.is_null() {
-        send!((), panel, b"beginWithCompletionHandler:\0", *mut PanelBlock = block);
+        send!((), panel, b"beginWithCompletionHandler:\0", *const PanelBlock = block);
     } else {
-        send!((), panel, b"beginSheetModalForWindow:completionHandler:\0", Id = window, *mut PanelBlock = block);
+        send!((), panel, b"beginSheetModalForWindow:completionHandler:\0", Id = window, *const PanelBlock = block);
     }
 }}
+
+/// Copy, run and release the block, as AppKit does with a real panel. For tests.
+unsafe fn run_panel_block(block: &PanelBlock, response: isize) {
+    unsafe {
+        let copy = _Block_copy(block as *const PanelBlock as *const c_void) as *mut PanelBlock;
+        ((*copy).invoke)(copy, response);
+        _Block_release(copy as *const c_void);
+    }
+}
 
 // ---- Accessibility -------------------------------------------------------
 
@@ -2006,7 +2019,7 @@ impl EditorView {
         unsafe {
             let panel = make_open_panel(request);
             let block = make_panel_block(self.view, panel, request.tag, false);
-            ((*block).invoke)(block, response);
+            run_panel_block(&block, response);
         }
     }
 
@@ -2033,7 +2046,7 @@ impl EditorView {
         unsafe {
             let panel = make_folder_panel(request);
             let block = make_panel_block(self.view, panel, request.tag, true);
-            ((*block).invoke)(block, response);
+            run_panel_block(&block, response);
         }
     }
 
