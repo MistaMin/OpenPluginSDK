@@ -37,7 +37,8 @@
 #                       called as `NAME <folder> <stem>`                 [OP_TTL_BIN]
 #
 # Formats and options
-#   -Formats LIST       comma list of clap,lv2,vst3,aax, or "all". Default:
+#   -Formats LIST       comma list of clap,lv2,vst3,aax, or "all" (aax is left
+#                       out of "all" and the default on ARM64). Default:
 #                       clap, lv2 when -TtlBin is given, vst3 when a VST3
 #                       SDK is given, aax when an AAX SDK is given       [OP_FORMATS]
 #   -Editor             the shells host the plugin's editor (OP_EDITOR)  [OP_EDITOR=1]
@@ -108,9 +109,12 @@ $sdkRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 
 function Die([string]$why) { [Console]::Error.WriteLine("build_plugin: $why"); exit 1 }
 function Note([string]$text) { Write-Output "== $text" }
+# Absolute, without a trailing separator, except a drive's root.
 function FullPath([string]$path) {
     if (-not [IO.Path]::IsPathRooted($path)) { $path = Join-Path (Get-Location).ProviderPath $path }
-    return [IO.Path]::GetFullPath($path)
+    $path = [IO.Path]::GetFullPath($path)
+    if ($path -eq [IO.Path]::GetPathRoot($path)) { return $path }
+    return $path.TrimEnd('\')
 }
 # Prints a command; in a real run, also runs it and stops at a non-zero exit code.
 function Run([string]$exe, [string[]]$arguments) {
@@ -147,10 +151,10 @@ if (-not $Formats) {
     $list = @('clap')
     if ($TtlBin) { $list += 'lv2' }
     if ($Vst3Sdk) { $list += 'vst3' }
-    if ($AaxSdk) { $list += 'aax' }
+    if ($AaxSdk -and -not $arm) { $list += 'aax' }
     $Formats = $list -join ','
 }
-if ($Formats -eq 'all') { $Formats = 'clap,lv2,vst3,aax' }
+if ($Formats -eq 'all') { $Formats = if ($arm) { 'clap,lv2,vst3' } else { 'clap,lv2,vst3,aax' } }
 $formatList = @($Formats -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 foreach ($f in $formatList) {
     if ($f -in 'au', 'standalone') { Die "format $f is not built on Windows (Windows builds clap, lv2, vst3 and aax)" }
@@ -163,8 +167,10 @@ if ((Has 'vst3') -and -not $Vst3Sdk) { Die 'vst3 needs -Vst3Sdk (or VST3_SDK), a
 if ((Has 'aax') -and -not $AaxSdk) { Die 'aax needs -AaxSdk (or AAX_SDK), an AAX SDK checkout' }
 if ((Has 'vst3') -and -not (Test-Path -LiteralPath (Join-Path $Vst3Sdk 'public.sdk\source\main\dllmain.cpp'))) { Die "-Vst3Sdk $Vst3Sdk is not a VST3 SDK checkout" }
 if ((Has 'aax') -and -not (Test-Path -LiteralPath (Join-Path $AaxSdk 'Interfaces\AAX.h'))) { Die "-AaxSdk $AaxSdk is not an AAX SDK checkout" }
+if ((Has 'vst3') -and $AraSdk -and -not (Test-Path -LiteralPath (Join-Path $AraSdk 'ARA_Library\PlugIn\ARAPlug.cpp'))) { Die "-AraSdk $AraSdk is not an ARA SDK checkout" }
 if ($Vst3Sdk) { $Vst3Sdk = FullPath $Vst3Sdk }
 if ($AaxSdk) { $AaxSdk = FullPath $AaxSdk }
+if ($AraSdk) { $AraSdk = FullPath $AraSdk }
 $needShell = (Has 'vst3') -or (Has 'aax')
 
 # The package, its version and its library come from cargo, which also resolves a
@@ -236,7 +242,9 @@ $env:CARGO_ENCODED_RUSTFLAGS = $rustFlags -join [string][char]0x1f
 $private = @($WorkDir, $workspaceParent, $manifestDir, $sdkRoot, $env:USERPROFILE)
 if ($Vst3Sdk) { $private += $Vst3Sdk }
 if ($AaxSdk) { $private += $AaxSdk }
-$private = @($private | Sort-Object -Unique)
+if ($AraSdk) { $private += $AraSdk }
+# Longest first: MSVC trims __FILE__ by the first /d1trimfile prefix that matches.
+$private = @($private | Sort-Object -Unique | Sort-Object Length -Descending)
 
 Note "plugin $Name ($Package) $Version by $Manufacturer, formats: $($formatList -join ','), $archName Windows"
 if ($DryRun) { Note 'dry run: nothing below is executed' }
@@ -250,14 +258,17 @@ $versionCommas = "$($numbers[0]),$($numbers[1]),$($numbers[2]),0"
 # Compiles native\win\version.rc.in for one binary and returns the .res file.
 function New-VersionResource([string]$description, [string]$fileName, [string]$stem) {
     $rc = Join-Path $WorkDir "version\$stem.rc"
-    $res = Join-Path $WorkDir "version\$stem.res"
+    $text = [IO.File]::ReadAllText((Join-Path $sdkRoot 'native\win\version.rc.in'))
+    $values = @{ OP_RC_VERSION_COMMAS = $versionCommas; OP_RC_VERSION = (RcText $Version); OP_RC_COMPANY = (RcText $Manufacturer)
+        OP_RC_PRODUCT = (RcText $Name); OP_RC_DESCRIPTION = (RcText $description); OP_RC_FILE = (RcText $fileName) }
+    foreach ($key in $values.Keys) { $text = $text.Replace("@$key@", $values[$key]) }
+    # cargo links again only when its arguments change, not when the .res file does, so
+    # the file's name follows its content.
+    $sha = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($text))
+    $res = Join-Path $WorkDir "version\$stem-$([BitConverter]::ToString($sha, 0, 6) -replace '-').res"
     Write-Output "+ write $rc" | Out-Host
     if (-not $DryRun) {
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $rc) | Out-Null
-        $text = [IO.File]::ReadAllText((Join-Path $sdkRoot 'native\win\version.rc.in'))
-        $values = @{ OP_RC_VERSION_COMMAS = $versionCommas; OP_RC_VERSION = (RcText $Version); OP_RC_COMPANY = (RcText $Manufacturer)
-            OP_RC_PRODUCT = (RcText $Name); OP_RC_DESCRIPTION = (RcText $description); OP_RC_FILE = (RcText $fileName) }
-        foreach ($key in $values.Keys) { $text = $text.Replace("@$key@", $values[$key]) }
         [IO.File]::WriteAllText($rc, $text, (New-Object Text.UTF8Encoding $false))
     }
     Run 'rc.exe' @('/nologo', '/fo', $res, $rc) | Out-Host

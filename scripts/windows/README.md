@@ -31,10 +31,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\run_in_deskt
   stderr, after it has finished. The runner exits with the command's exit
   code; **124** means the timeout passed (the command and every process it
   started were killed), **125** means the runner failed (for example nobody
-  is logged on; see `query user`).
+  is logged on; see `query user`). Windows can take a minute to start the
+  task on a loaded machine: that counts towards `-TimeoutSec`, and the runner
+  waits at most 120 s for it. A command that had not started by then never
+  runs, and the last line says so.
 - The last stderr line is `run_in_desktop: exit N. Run folder: <dir>`. The run
   folder (default `%TEMP%\openplugin-desktop-runs\run-<time>-<id>`) keeps
-  `stdout.txt`, `stderr.txt`, `exitcode.txt` and the generated scripts.
+  `stdout.txt`, `stderr.txt`, `exitcode.txt` and the generated scripts. The
+  command runs in a UTF-8 console (code page 65001), so its output files are
+  UTF-8; the runner writes them out in the calling console's code page.
 - The task runs with the user's own logon environment, not the SSH session's:
   variables set in the calling shell are not passed on. Set what the command
   needs inside `-Command`.
@@ -82,7 +87,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\screenshot.p
 ## selftest.ps1
 
 Proves both scripts on this PC: exit code, stdout and stderr come back, a
-timeout kills the command (exit 124), and a WinForms window opened through the
+timeout kills the command (exit 124), a command given up before it started
+does not run afterwards, non-ASCII paths, arguments and output work, an output
+file or working directory that cannot be used is exit 125, and a WinForms window opened through the
 runner is on the desktop and its screenshot shows the window. Pictures go to
 `%TEMP%\openplugin-desktop-selftest`.
 
@@ -130,9 +137,11 @@ of the Visual C++ runtime (`vcruntime*`, `msvcp*`, `concrt*`, `vccorlib*`,
 no plug-in needs the Visual C++ Redistributable. `-SelfTest` is the negative
 control: a DLL built with `/MD` must be caught and one built with `/MT` must
 pass. It loads Visual Studio's environment itself when `dumpbin` is not on PATH.
+Several paths need `-Command`: `-File` does not read `a, b` as a list.
 
 ```
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\check_imports.ps1 -Path target\release, build-shell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\check_imports.ps1 -Path target\release
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& .\scripts\windows\check_imports.ps1 -Path target\release, build-shell"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\check_imports.ps1 -SelfTest
 ```
 

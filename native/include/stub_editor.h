@@ -101,6 +101,9 @@ uint32_t op_editor_get_size(void* editor, uint32_t* width, uint32_t* height) {
     if (height) *height = static_cast<op_stub_editor::Editor*>(editor)->height;
     return 1;
 }
+#ifdef _WIN32
+double op_editor_scale(void* editor) { return editor ? 1.0 : 0.0; }  // op_editor_win.h
+#endif
 uint32_t op_editor_adjust_size(void* editor, uint32_t* width, uint32_t* height) { return op_editor_get_size(editor, width, height); }
 uint32_t op_editor_resize(void* editor, uint32_t width, uint32_t height) { return editor && width == 200 && height == 100; }
 void op_editor_set_request_resize(void*, void*, OpEditorRequestResize) {}

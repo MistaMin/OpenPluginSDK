@@ -280,7 +280,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\bundle_clap.
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\bundle_clap.ps1 -Example editor -Out dist
 ```
 
-A crate whose `[lib]` has no `cdylib` (`examples/role_tags`: `staticlib` and `rlib`) is built with `cargo rustc --lib --crate-type cdylib`. The product name is the example's folder in CamelCase (`design_editor` becomes `DesignEditor.clap`). The CLAP `gui` extension is offered on macOS only for now, so a Windows `.clap` has no editor.
+A crate whose `[lib]` has no `cdylib` (`examples/role_tags`: `staticlib` and `rlib`) is built with `cargo rustc --lib --crate-type cdylib`. The product name is the example's folder in CamelCase (`design_editor` becomes `DesignEditor.clap`). A plugin exported with `editor =` offers its editor through the CLAP `gui` extension (`win32`), as on macOS and Linux.
 
 On 15 November 2026, on Windows 11 x64 (Rust 1.100.0 MSVC), `clap-validator` 0.4.1 `validate`, out of process and with `--in-process` (the same counts, warnings aside):
 
@@ -341,9 +341,9 @@ On 16 November 2026, on Windows 11 x64 (Rust 1.100.0 MSVC, MSVC 14.51, CMake 4.4
 - pluginval 1.0.4, `--strictness-level 10`, on the VST3 bundle: `SUCCESS` without the editor (`--skip-gui-tests`, over SSH) and with the editor and pluginval's editor tests (in the desktop session).
 - `openplugin-port scan` and the port's VST3 fixture tests (`OPENPLUGIN_PORT_FIXTURES` at the build folder): the scan reproduces the example's parameters, buses and class ids; capture and null tests pass, the latency one against `Latency Stub.vst3`.
 - REAPER 7.80 with a configuration of its own (`-cfgfile`, `-newinst`) and `scripts/host_smoke/reaper_smoke.lua` unchanged: the VST3 is found and inserted, Gain reads in dB, offline renders have the expected peaks (0.2500 at 0 dB, 0.4988 at +6 dB, 0.0628 at -12 dB, 0.9953 at +12 dB, 0.7596 with Warm on), state and a Gain envelope survive save and reopen, and the plug-in's own editor opens in REAPER's window, twice.
-- `ctest -C Debug` on a `--config Debug` build: 27 of 27 with the editor off and 18 of 18 with it on. `vst3_noalloc_events_proof` takes about six minutes there, because the proof's own setup is unoptimized. The Debug modules import `VCRUNTIME140.dll` and `MSVCP140.dll`, not the `...D.dll` debug runtime.
+- `ctest -C Debug` on a `--config Debug` build: 27 of 27 with the editor off and 18 of 18 with it on. `vst3_noalloc_events_proof` takes about six minutes there, because the proof's own setup is unoptimized. The Debug modules import neither `VCRUNTIME140.dll` and `MSVCP140.dll` nor the `...D.dll` debug runtime: Debug links the static runtime too.
 
-CI runs the VST3 part without the editor in the `vst3-shell-windows` job on `windows-latest`: the build, the twelve proofs and the port's fixture tests. That job has not run on GitHub yet; its steps were run locally.
+CI runs the VST3 part without the editor in the `vst3-shell-windows` job on `windows-latest`: the build, the seventeen `vst3_*` proofs and the port's fixture tests. It passed in the CI run of `main` at 111437d.
 
 Not covered: ARM64, a signed or installed bundle, Pro Tools (PACE signing), and Cubase or another Steinberg host.
 
@@ -367,12 +367,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\build_plugin
 | `-Version` | Numbers only (a `-beta` suffix is cut off). Default: the manifest's, also when it is inherited from the workspace |
 | `-Manufacturer` | The vendor: the company in the version resource. Give the name the plugin reports. Default `OpenPlugin` |
 | `-BundleId` | Passed on for parity with macOS; no Windows format reads it |
-| `-Formats` | `clap,lv2,vst3,aax` or `all`. Default: `clap`, plus `lv2` when `-TtlBin` is given, `vst3` when a VST3 SDK is given and `aax` when an AAX SDK is given. Quote the list in PowerShell (`-Formats 'clap,lv2,vst3'`) |
+| `-Formats` | `clap,lv2,vst3,aax` or `all`. Default: `clap`, plus `lv2` when `-TtlBin` is given, `vst3` when a VST3 SDK is given and `aax` when an AAX SDK is given. On ARM64 `all` and the default leave `aax` out, and naming it is an error. Quote the list in PowerShell (`-Formats 'clap,lv2,vst3'`) |
 | `-TtlBin` | The plugin's bin that writes the LV2 description files, called as `<bin> <folder> <stem>`; the bundle is `<Stem>.lv2` with the DLL as `<Stem>.dll`. The plugin and vendor names in the files are the plugin's own (`PluginInfo`), not `-Name` and `-Manufacturer` |
 | `-Editor`, `-Tail`, `-AaxPages` | `OP_EDITOR`, `OP_TAIL` and `OP_AAX_PAGES` in the shells. Off by default. As on macOS and Linux, `-Editor` over a plugin that exports no editor stops with an error |
 | `-Features` | cargo features for the plugin crate |
 | `-AllowLib` | A DLL the plug-in may import besides the system ones and the Visual C++ runtime. Repeatable |
 | `-Vst3Sdk`, `-AaxSdk` | SDK checkouts, or `VST3_SDK`, `AAX_SDK`. Each is needed only for its own format |
+| `-AraSdk` | ARA SDK checkout, or `OP_ARA_SDK`: the VST3 is an ARA 2 plug-in ([ARA.md](ARA.md)) |
 | `-Out`, `-WorkDir`, `-Jobs` | Output folder (default `dist`), build folder, parallel jobs |
 | `-DryRun`, `-NoVerify` | Print without running; skip the final checks |
 
@@ -386,7 +387,7 @@ What it does:
 
 **No Visual C++ Redistributable.** The C and C++ runtime is linked statically into every Windows binary, so a plug-in needs nothing installed besides Windows 10 version 1703 or later, or Windows 11 (whose Universal CRT is part of the system). The Rust side asks for it in `.cargo/config.toml` (`-C target-feature=+crt-static` for `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`), and `build_plugin.ps1` passes the same flag itself, because its `CARGO_ENCODED_RUSTFLAGS` replaces the config file's flags and a plugin in another repository does not read it. The shells, the VST3 SDK's libraries and the AAX library are built `MultiThreaded` (`native/cmake/windows.cmake`). A plugin crate built some other way needs the flag too, in its own `.cargo/config.toml` or `RUSTFLAGS`, and a C or C++ dependency it builds with the `cc` crate follows it (`/MT`). On a Windows 10 older than version 1703 a plug-in with an editor does not load: the editor imports DPI functions from `user32.dll` that came with that version.
 
-`scripts\windows\check_imports.ps1 -Path <files or folders>` lists the imports of every `.dll`, `.exe`, `.clap`, `.vst3` and `.aaxplugin` with `dumpbin /dependents` and fails on `vcruntime*`, `msvcp*`, `concrt*`, `vccorlib*`, `msvcr1*` and `ucrtbased.dll`. `-SelfTest` is its negative control: it builds one DLL with `/MD`, which must be caught, and the same source with `/MT`, which must pass. The `windows`, `vst3-shell-windows` and Windows `x86-core-dsp` CI jobs run it over every binary they build. The AAX shell is not built in CI (its SDK is not redistributable): its CMake asks for the static runtime, and `build_plugin.ps1` checks the built `.aaxplugin`, but that has not yet been run on a machine.
+`scripts\windows\check_imports.ps1 -Path <files or folders>` lists the imports of every `.dll`, `.exe`, `.clap`, `.vst3` and `.aaxplugin` with `dumpbin /dependents` and fails on `vcruntime*`, `msvcp*`, `concrt*`, `vccorlib*`, `msvcr1*` and `ucrtbased.dll`. `-SelfTest` is its negative control: it builds one DLL with `/MD`, which must be caught, and the same source with `/MT`, which must pass. The `windows`, `vst3-shell-windows` and Windows `x86-core-dsp` CI jobs run it over every binary they build. The AAX shell is not built in CI (its SDK is not redistributable): its CMake asks for the static runtime, and `build_plugin.ps1` checks the built `.aaxplugin`, which passed on 16 November 2026 (below).
 
 ### Checks run on the example
 

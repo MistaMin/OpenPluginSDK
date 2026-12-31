@@ -194,6 +194,35 @@ op_aax_proof(AAXChangesProof host_changes.cpp OpenPluginAAXParameters.cpp OpenPl
   OpenPluginAAXProcess.cpp proof_stub.cpp)
 target_compile_definitions(AAXChangesProof PRIVATE OP_STUB_PARAMS=3 OP_STUB_LATENCY=0)
 target_link_libraries(AAXChangesProof PRIVATE openplugin_aax_sdk)
+# The host's track name. With OP_EDITOR the view of win/OpenPluginAAXGUIWin.cpp runs over the
+# recording editor of include/stub_editor.h.
+op_aax_proof(AAXTrackProof host_track.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp
+  OpenPluginAAXProcess.cpp proof_stub.cpp)
+target_compile_definitions(AAXTrackProof PRIVATE OP_STUB_PARAMS=1 OP_STUB_LATENCY=0)
+target_link_libraries(AAXTrackProof PRIVATE openplugin_aax_sdk)
+if(OP_EDITOR)
+  target_sources(AAXTrackProof PRIVATE "${OP_AAX_GUI_SOURCE}")
+endif()
+add_test(NAME aax_track_proof COMMAND AAXTrackProof)
+# Identity pinning proof (ABI 8): host_identity.cpp once per build of Pinned, run as two
+# processes by identity_proof.cmake. It has no view.
+if(OP_IDENTITY_PROOFS)
+  foreach(identity_case "a|Pinned A|PinnedA" "b|Pinned B|PinnedB" "plain_a|Plain A|PlainA" "plain_b|Plain B|PlainB")
+    string(REPLACE "|" ";" identity_case "${identity_case}")
+    list(GET identity_case 0 identity_build)
+    list(GET identity_case 1 identity_label)
+    list(GET identity_case 2 identity_tag)
+    op_aax_proof(AAXIdentity${identity_tag} host_identity.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp OpenPluginAAXProcess.cpp)
+    target_compile_definitions(AAXIdentity${identity_tag} PRIVATE "OP_IDENTITY_BUILD=\"${identity_label}\"")
+    target_link_libraries(AAXIdentity${identity_tag} PRIVATE openplugin_aax_sdk)
+    op_link_rust(AAXIdentity${identity_tag} "${OP_IDENTITY_LIB_${identity_build}}")
+  endforeach()
+  add_test(NAME aax_identity_proof COMMAND ${CMAKE_COMMAND}
+    "-DPINNED_A=$<TARGET_FILE:AAXIdentityPinnedA>" "-DPINNED_B=$<TARGET_FILE:AAXIdentityPinnedB>"
+    "-DPLAIN_A=$<TARGET_FILE:AAXIdentityPlainA>" "-DPLAIN_B=$<TARGET_FILE:AAXIdentityPlainB>"
+    "-DWORK=${CMAKE_BINARY_DIR}/aax-identity-proof"
+    -P "${OP_AAX_DIR}/identity_proof.cmake")
+endif()
 # Loads the built plug-in as Pro Tools would find it and looks up the ACF exports.
 add_executable(AAXBundleProof "${OP_AAX_WIN_DIR}/host_bundle.cpp")
 target_compile_options(AAXBundleProof PRIVATE /utf-8 /W3)

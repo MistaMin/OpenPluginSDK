@@ -29,7 +29,7 @@
 //! ```
 //!
 //! The benchmark reads 32-bit float WAV files named by `OPENPLUGIN_SR_BENCH_FILES`
-//! (paths separated by `:`); without it, it uses generated noise and partials.
+//! (paths separated as in `PATH`); without it, it uses generated noise and partials.
 
 use super::reference as r;
 use super::*;
@@ -1206,7 +1206,7 @@ fn load_average() -> String {
 /// the median and the smallest of the per-pair ratios, the best times, and
 /// whether the outputs have the same bits (they must).
 ///
-/// `OPENPLUGIN_SR_BENCH_FILES`: WAV paths separated by `:`.
+/// `OPENPLUGIN_SR_BENCH_FILES`: WAV paths, separated as in `PATH` (`:`, on Windows `;`).
 /// `OPENPLUGIN_SR_BENCH_PAIRS`: pairs per job and file (default 5).
 /// `OPENPLUGIN_SR_BENCH_JOBS`: only jobs whose name contains this.
 #[test]
@@ -1215,9 +1215,10 @@ fn bench_interleaved_pairs() {
     let pairs: usize = std::env::var("OPENPLUGIN_SR_BENCH_PAIRS").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
     let only = std::env::var("OPENPLUGIN_SR_BENCH_JOBS").unwrap_or_default();
     let mut files: Vec<(String, Audio)> = Vec::new();
-    if let Ok(list) = std::env::var("OPENPLUGIN_SR_BENCH_FILES") {
-        for path in list.split(':').filter(|p| !p.is_empty()) {
-            let name = path.rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
+    if let Some(list) = std::env::var_os("OPENPLUGIN_SR_BENCH_FILES") {
+        for path in std::env::split_paths(&list).filter(|p| !p.as_os_str().is_empty()) {
+            let path = path.to_str().expect("a UTF-8 path");
+            let name = path.rsplit(std::path::is_separator).take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
             files.push((name, read_wav(path).unwrap_or_else(|| panic!("cannot read {path}"))));
         }
     } else {

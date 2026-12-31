@@ -13,7 +13,8 @@ finished or the timeout has passed, and always deletes the task again.
 The command's stdout and stderr go to files in a run folder; when it ends,
 this script writes them to its own stdout and stderr and exits with the
 command's exit code. Exit 124 means the timeout passed (the command and every
-process it started are killed); exit 125 means the runner itself failed.
+process it started are killed); exit 125 means the runner itself failed. In
+both cases a command that had not started yet never will.
 
 The task runs with the user's normal logon environment, not the SSH
 session's: variables set in the calling shell are not seen. Pass what the
@@ -32,7 +33,8 @@ or an .exe. Arguments go in -ArgumentList.
 Arguments for -Script.
 
 .PARAMETER TimeoutSec
-How long to wait before killing the command (default 300).
+How long to wait before killing the command (default 300). The time Windows
+takes to start the task counts; that part may take at most 120 s.
 
 .PARAMETER WorkingDirectory
 Where the command starts (default: the current directory).
@@ -92,18 +94,22 @@ function Remove-StaleTasks {
     }
 }
 
-# Kills the wrapper and everything it started, and waits until the wrapper
-# has exited.
-function Stop-Tree([string] $pidFile) {
+# Ends the run and says how. Windows may start the task's process long after it
+# was asked to, even when the task is gone, so a wrapper that has not started is
+# kept from running: whoever makes the PID file first, it or this, has the run.
+# One that has started is killed with everything it started.
+function Stop-Run([string] $pidFile) {
     # taskkill reports already-gone processes on stderr; that is not an error.
     $ErrorActionPreference = 'Continue'
-    if (Test-Path -LiteralPath $pidFile) {
-        $wrapperPid = (Get-Content -LiteralPath $pidFile -Raw).Trim()
-        if ($wrapperPid) {
-            & taskkill.exe /T /F /PID $wrapperPid 2>&1 | Out-Null
-            Wait-Process -Id $wrapperPid -Timeout 10 -ErrorAction SilentlyContinue
-        }
-    }
+    try { [IO.File]::Open($pidFile, 'CreateNew').Dispose() } catch { $why = $_ }
+    if (-not (Test-Path -LiteralPath $pidFile)) { return "the command may still start ($why)" }
+    $wrapperPid = [int]"$(Get-Content -LiteralPath $pidFile)"
+    if (-not $wrapperPid) { return 'the command had not started and will not run' }
+    if (-not (Get-Process -Id $wrapperPid -ErrorAction SilentlyContinue)) { return 'the command had ended' }
+    & taskkill.exe /T /F /PID $wrapperPid 2>&1 | Out-Null
+    Wait-Process -Id $wrapperPid -Timeout 10 -ErrorAction SilentlyContinue
+    if (Get-Process -Id $wrapperPid -ErrorAction SilentlyContinue) { return "could not kill process $wrapperPid" }
+    return 'killed'
 }
 
 # Reads a file another process may still have open (a killed command's
@@ -126,13 +132,16 @@ try {
     $out = Join-Path $RunDir 'stdout.txt'
     $err = Join-Path $RunDir 'stderr.txt'
     $done = Join-Path $RunDir 'exitcode.txt'
-    $pidFile = Join-Path $RunDir 'pid.txt'
-    foreach ($f in $out, $err, $done, $pidFile) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+    # Named after the run: a late start of an earlier run in the same -RunDir finds its own.
+    $pidFile = Join-Path $RunDir "$name.pid"
+    # One that is still open elsewhere cannot be removed: that is an error, not an old result to return.
+    foreach ($f in $out, $err, $done, $pidFile) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
 
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     if ($PSCmdlet.ParameterSetName -eq 'Command') {
         $payload = Join-Path $RunDir 'payload.ps1'
-        $body = $Command + "`r`n" + 'if (-not $?) { exit 1 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 0' + "`r`n"
+        # $? is also false after a native program that failed, so its exit code goes first.
+        $body = $Command + "`r`n" + '$ok = $?; if ($LASTEXITCODE) { exit $LASTEXITCODE }; if (-not $ok) { exit 1 }; exit 0' + "`r`n"
         [IO.File]::WriteAllText($payload, $body, (New-Object Text.UTF8Encoding $true))
         $line = "$(Quote-Cmd $ps) -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $(Quote-Cmd $payload)"
     } else {
@@ -146,16 +155,20 @@ try {
     }
 
     # payload.cmd does the redirection (cmd.exe passes bytes through as they
-    # are); wrapper.ps1 records its own PID so a timeout can kill the tree,
+    # are); wrapper.ps1 records its own PID so a timeout can kill the tree
+    # (Move fails when the runner has already given the run up: see Stop-Run),
     # then publishes the exit code with a rename so a reader never sees a
-    # half-written file.
+    # half-written file. The file is UTF-8 and chcp makes cmd.exe read it so; a console
+    # program's output is then UTF-8 too, which Read-Shared expects. A failed redirection
+    # does not set ERRORLEVEL, so cd tries both files first: any failure there is a 125.
     $payloadCmd = Join-Path $RunDir 'payload.cmd'
-    $cmdText = "@echo off`r`ncd /d $(Quote-Cmd $WorkingDirectory)`r`n$line < NUL > $(Quote-Cmd $out) 2> $(Quote-Cmd $err)`r`nexit /b %ERRORLEVEL%`r`n"
-    [IO.File]::WriteAllText($payloadCmd, $cmdText, (New-Object Text.ASCIIEncoding))
+    $cmdText = "@echo off`r`nchcp 65001 >nul`r`ncd /d $(Quote-Cmd $WorkingDirectory) > $(Quote-Cmd $out) 2> $(Quote-Cmd $err) || exit /b 125`r`n$line < NUL > $(Quote-Cmd $out) 2> $(Quote-Cmd $err)`r`nexit /b %ERRORLEVEL%`r`n"
+    [IO.File]::WriteAllText($payloadCmd, $cmdText, (New-Object Text.UTF8Encoding $false))
     $wrapper = Join-Path $RunDir 'wrapper.ps1'
     $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
     $wrapperText = @"
-`$PID | Set-Content -LiteralPath $(& $q $pidFile) -Encoding ASCII
+`$PID | Set-Content -LiteralPath $(& $q "$pidFile.tmp") -Encoding ASCII
+try { [IO.File]::Move($(& $q "$pidFile.tmp"), $(& $q $pidFile)) } catch { exit 125 }
 & `$env:ComSpec /d /c $(& $q $payloadCmd)
 `$c = `$LASTEXITCODE
 Set-Content -LiteralPath $(& $q "$done.tmp") -Value `$c -Encoding ASCII
@@ -171,7 +184,9 @@ exit `$c
     $caller = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     $level = if ($caller.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { 'Highest' } else { 'Limited' }
     $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel $level
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    # Priority 4 is a normal process. The default, 7, is below normal: on a busy machine the
+    # command then starts up to a minute late, and runs slowly.
+    $settings = New-ScheduledTaskSettingsSet -Priority 4 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -ExecutionTimeLimit (New-TimeSpan -Seconds ($TimeoutSec + 120)) -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskName $name -TaskPath $TaskPath -Action $action -Principal $principal -Settings $settings `
         -Description "OpenPluginSDK run_in_desktop.ps1; remove-after=$removeAfter" | Out-Null
@@ -179,7 +194,7 @@ exit `$c
     Start-ScheduledTask -TaskName $name -TaskPath $TaskPath
 
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $startLimit = [Math]::Min(30, $TimeoutSec)
+    $startLimit = [Math]::Min(120, $TimeoutSec)
     $timedOut = $false
     while (-not (Test-Path -LiteralPath $done)) {
         if ($clock.Elapsed.TotalSeconds -ge $TimeoutSec) { $timedOut = $true; break }
@@ -192,7 +207,7 @@ exit `$c
     }
 
     if ($timedOut) {
-        Stop-Tree $pidFile
+        $outcome = Stop-Run $pidFile
         Stop-ScheduledTask -TaskName $name -TaskPath $TaskPath -ErrorAction SilentlyContinue
         $code = 124
     } else {
@@ -200,11 +215,11 @@ exit `$c
     }
     $s = Read-Shared $out; if ($s) { [Console]::Out.Write($s) }
     $s = Read-Shared $err; if ($s) { [Console]::Error.Write($s) }
-    if ($timedOut) { Say "timed out after $TimeoutSec s; killed. Run folder: $RunDir" }
+    if ($timedOut) { Say "timed out after $TimeoutSec s; $outcome. Run folder: $RunDir" }
     else { Say "exit $code. Run folder: $RunDir" }
 } catch {
     Say "error: $($_.Exception.Message)"
-    if ($pidFile) { Stop-Tree $pidFile }
+    if ($registered) { Say (Stop-Run $pidFile) }
     $code = 125
 } finally {
     if ($registered) {

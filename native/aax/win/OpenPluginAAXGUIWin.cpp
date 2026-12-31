@@ -13,6 +13,9 @@
 #include "AAX_IEffectParameters.h"
 #include "AAX_IParameter.h"
 #include "AAX_IViewContainer.h"
+#ifndef OP_EDITOR_MENU
+#define OP_EDITOR_MENU 1  // op_editor_set_track_info
+#endif
 // op_editor.h and the Windows calls (op_editor_scale: pixels per point in use).
 #include "op_editor_win.h"
 #include <cmath>
@@ -37,8 +40,10 @@ public:
     ~Gui() override { close(); }
 
     // The host's timer, on the main thread. The scale follows the display the
-    // window is on; when it moved, the view's pixel size did too.
+    // window is on; when it moved, the view's pixel size did too. The host's name for
+    // the track is read from the data model here, as in aax/OpenPluginAAXGUI.cpp.
     AAX_Result TimerWakeup() override {
+        syncTrack();
         if (editor_) {
             const double now = scale();
             if (now != scale_) {
@@ -51,16 +56,23 @@ public:
         }
         return AAX_CEffectGUI::TimerWakeup();
     }
+    // Pro Tools may send a notification to the view, to the data model or to both. A track
+    // name that comes here is handed to the data model, which ignores one it already has.
+    // The editor is told from the timer: this call may be on any thread.
+    AAX_Result NotificationReceived(AAX_CTypeID type, const void* data, uint32_t size) override {
+        if (type == AAX_eNotificationEvent_TrackNameChanged) {
+            if (auto* parameters = GetEffectParameters()) return parameters->NotificationReceived(type, data, size);
+            return AAX_SUCCESS;
+        }
+        return AAX_CEffectGUI::NotificationReceived(type, data, size);
+    }
 
 protected:
     void CreateViewContents() override {
         OpShellInfo info{};
         if (!op_shell_info(&info)) return;
         ids_.resize(info.param_count);
-        for (uint32_t i = 0; i < info.param_count; ++i) {
-            OpParamDesc desc{};
-            if (op_shell_param(i, &desc)) ids_[i] = desc.id;
-        }
+        for (uint32_t i = 0; i < info.param_count; ++i) ids_[i] = openplugin_aax::shellParamId(i);
     }
     void CreateViewContainer() override {
         close();
@@ -78,6 +90,9 @@ protected:
                 engine = nullptr;
         }
         op_editor_bind(editor_, engine);
+        // A track the host named before the view opened.
+        trackSerial_ = 0;
+        syncTrack();
         // The AAX host fixes the view at GetViewSize and never resizes it by
         // itself; the editor can only ask, through the view container.
         op_editor_get_size(editor_, &width_, &height_);
@@ -118,6 +133,16 @@ protected:
     }
 
 private:
+    void syncTrack() {
+        auto* parameters = GetEffectParameters();
+        if (!editor_ || !parameters) return;
+        TrackData track{};
+        uint32_t written = 0;
+        if (parameters->GetCustomData(kTrackData, sizeof(track), &track, &written) != AAX_SUCCESS || written != sizeof(track)) return;
+        if (track.serial == trackSerial_) return;
+        trackSerial_ = track.serial;
+        op_editor_set_track_info(editor_, track.name[0] ? track.name : nullptr, 0, 0);
+    }
     AAX_IParameter* find(uint32_t index) {
         AAX_IParameter* parameter = nullptr;
         auto* parameters = GetEffectParameters();
@@ -165,6 +190,7 @@ private:
         }
     }
     void* editor_ = nullptr;
+    uint32_t trackSerial_ = 0;  // the data model's count at the last op_editor_set_track_info
     uint32_t width_ = 0;   // points
     uint32_t height_ = 0;  // points
     double scale_ = 1.0;   // pixels per point
