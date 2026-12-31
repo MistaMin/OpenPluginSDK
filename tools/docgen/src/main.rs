@@ -1265,8 +1265,13 @@ fn inspect_attrs(attrs: &[Attribute]) -> AttrInfo {
         } else if attr.path().is_ident("cfg") {
             let raw = attr.meta.to_token_stream().to_string();
             let compact = raw.replace(' ', "");
+            let any_of = any_platforms(&compact);
             if compact == "cfg(test)" || compact.contains("feature=\"automation\"") {
                 skip = true;
+            } else if any_of.len() == 2 {
+                any_of.iter().for_each(|p| push_unique(&mut tags, p));
+            } else if any_of.len() == 3 {
+                // Every platform: nothing to tag.
             } else if compact.contains("target_os=\"macos\"") {
                 push_unique(&mut tags, "macos");
             } else if compact.contains("target_os=\"linux\"") {
@@ -1283,6 +1288,18 @@ fn inspect_attrs(attrs: &[Attribute]) -> AttrInfo {
 
     let doc = extract_first_doc_sentence(attrs);
     AttrInfo { doc, tags, hidden, deprecated, skip }
+}
+
+/// The platforms named in the `any(...)` of a cfg without `not(`.
+fn any_platforms(compact: &str) -> Vec<&'static str> {
+    let list = compact.split("any(").nth(1).and_then(|s| s.split(')').next()).unwrap_or("");
+    if compact.contains("not(") {
+        return Vec::new();
+    }
+    ["macos", "linux", "windows"]
+        .into_iter()
+        .filter(|p| list.split(',').any(|term| term == *p || term == format!("target_os=\"{p}\"")))
+        .collect()
 }
 
 fn push_unique(v: &mut Vec<String>, s: &str) {
@@ -1423,5 +1440,20 @@ fn flatten_use_tree(tree: &UseTree, prefix: Vec<String>, info: &AttrInfo, out: &
             }
         }
         UseTree::Glob(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_tags_follow_the_cfg() {
+        let tags = |cfg: &str| inspect_attrs(&syn::parse_str::<syn::ItemFn>(&format!("#[cfg({cfg})] fn f() {{}}")).unwrap().attrs).tags;
+        assert!(tags(r#"any(target_os = "macos", windows, target_os = "linux")"#).is_empty());
+        assert_eq!(tags(r#"any(windows, target_os = "linux")"#), ["linux", "windows"]);
+        assert_eq!(tags(r#"any(target_os = "linux", all(unix, test))"#), ["linux"]);
+        assert_eq!(tags(r#"target_os = "macos""#), ["macos"]);
+        assert_eq!(tags("windows"), ["windows"]);
     }
 }

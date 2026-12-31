@@ -34,8 +34,8 @@
 //!
 //! Typing, menus, tooltips, files: a text-field request
 //! ([`Editor::take_text_edit`]) opens a native `EDIT` control over the control
-//! (Return commits, Escape cancels, losing focus commits valid text and drops
-//! invalid text); the SDK's parameter menu is a popup menu; tooltips are a
+//! (Return commits, Escape cancels, Tab and losing focus commit valid text and
+//! drop invalid text); the SDK's parameter menu is a popup menu; tooltips are a
 //! `tooltips_class32` control whose text is asked of the editor when a tip
 //! shows, and a turn of the wheel or a key hides the tip; a file request is
 //! the system's open dialog, answered on a later tick; an editor that
@@ -426,6 +426,7 @@ const WM_LBUTTONUP: u32 = 0x0202;
 const WM_LBUTTONDBLCLK: u32 = 0x0203;
 const WM_RBUTTONDOWN: u32 = 0x0204;
 const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_SIZING: u32 = 0x0214;
 const WM_CAPTURECHANGED: u32 = 0x0215;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TME_LEAVE: u32 = 0x0000_0002;
@@ -778,7 +779,6 @@ unsafe fn rescale(sp: *mut State) {
         if st.text_field.is_some() {
             st.field_cancel = true;
         }
-        st.tip_key.clear();
         set_window_pixels(st);
         redraw(st.hwnd);
     }
@@ -1372,7 +1372,7 @@ unsafe fn field_lost_focus(sp: *mut State) {
 }
 
 /// The field's window procedure: Return commits through the editor, Escape
-/// cancels, losing focus commits; everything else is the `EDIT` control's own.
+/// cancels, Tab and losing focus commit; everything else is the `EDIT` control's own.
 unsafe extern "system" fn field_proc(field: Hwnd, msg: u32, w: usize, l: isize) -> isize {
     unsafe {
         let old = EDIT_PROC.load(Ordering::SeqCst);
@@ -1390,6 +1390,11 @@ unsafe extern "system" fn field_proc(field: Hwnd, msg: u32, w: usize, l: isize) 
             }
             WM_KEYDOWN if w == 0x1B => {
                 close_text_field(sp, true);
+                0
+            }
+            // Tab leaves the field, as in the X11 and Cocoa views.
+            WM_KEYDOWN if w == 0x09 => {
+                field_lost_focus(sp);
                 0
             }
             // Return, Escape and Tab type nothing (the control would beep).
@@ -1470,8 +1475,9 @@ unsafe fn sync_tooltips(sp: *mut State) {
             if st.tip.is_null() {
                 return;
             }
-            SendMessageW(st.tip, TTM_SETMAXTIPWIDTH, 0, (320.0 * st.scale) as isize);
         }
+        // Every time: a new scale moves the rectangles, and the width goes with it.
+        SendMessageW(st.tip, TTM_SETMAXTIPWIDTH, 0, (320.0 * st.scale) as isize);
         for (i, r) in &st.tip_key {
             let info = tool_info(st.hwnd, *i, *r);
             SendMessageW(st.tip, TTM_DELTOOLW, 0, &info as *const ToolInfoW as isize);
@@ -2072,7 +2078,11 @@ impl EditorView {
                 resize_to(self.state, w, h, true);
             } else {
                 // The window procedure hears the new size and resizes the editor.
-                SetWindowPos(st.hwnd, null_mut(), 0, 0, width.max(1) as i32, height.max(1) as i32, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                let (width, height) = (width.max(1) as i32, height.max(1) as i32);
+                SetWindowPos(st.hwnd, null_mut(), 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                if !st.top.is_null() && IsWindow(st.top) != 0 {
+                    fit_top(st.top, (width, height));
+                }
             }
         }
         (w, h)
@@ -2269,6 +2279,35 @@ unsafe fn outer_size(top: Hwnd, client: (i32, i32)) -> (i32, i32) {
     }
 }
 
+/// The window rectangle for a drag of `edge` (`WMSZ_*`) to `rc`, with the client area at a size
+/// the editor takes. `frame` is what the window has around its client area. The sides that are
+/// not dragged stay where they are.
+fn sizing_rect(range: &SizeRange, (aw, ah): (u32, u32), scale: f32, frame: (i32, i32), edge: usize, rc: Rect) -> Rect {
+    let client = |outer: i32, frame: i32| (outer - frame).max(1) as u32;
+    let (mut w, mut h) = to_points((client(rc.right - rc.left, frame.0), client(rc.bottom - rc.top, frame.1)), scale);
+    let follow = |v: u32, to: u32, from: u32| ((f64::from(v) * f64::from(to) / f64::from(from)).round() as u32).max(1);
+    match edge {
+        1 | 2 => h = follow(w, ah, aw), // left, right
+        3 | 6 => w = follow(h, aw, ah), // top, bottom
+        _ => {}                         // a corner: the nearest area
+    }
+    let (w, h) = range.clamp(w, h);
+    let (w, h) = to_pixels((w, h), scale);
+    let (w, h) = (w as i32 + frame.0, h as i32 + frame.1);
+    let mut out = rc;
+    if matches!(edge, 1 | 4 | 7) {
+        out.left = rc.right - w;
+    } else {
+        out.right = rc.left + w;
+    }
+    if matches!(edge, 3..=5) {
+        out.top = rc.bottom - h;
+    } else {
+        out.bottom = rc.top + h;
+    }
+    out
+}
+
 unsafe extern "system" fn top_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
     match std::panic::catch_unwind(|| unsafe { top_message(hwnd, msg, w, l) }) {
         Ok(result) => result,
@@ -2293,16 +2332,31 @@ unsafe fn top_message(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 }
                 0
             }
+            WM_SIZING => {
+                let rc = l as *mut Rect;
+                if !child_state.is_null() && !(*child_state).busy && !rc.is_null() {
+                    let st = &*child_state;
+                    let range = st.editor.size_range();
+                    if let Some(aspect) = range.aspect_ratio() {
+                        *rc = sizing_rect(&range, aspect, st.scale, outer_size(hwnd, (0, 0)), w, *rc);
+                        return 1;
+                    }
+                }
+                DefWindowProcW(hwnd, msg, w, l)
+            }
             WM_GETMINMAXINFO => {
                 if !child_state.is_null() && !(*child_state).busy {
                     let st = &*child_state;
                     let range = st.editor.size_range();
                     if !range.is_fixed() {
                         let info = l as *mut MinMaxInfo;
-                        let min = to_pixels(range.min, st.scale);
-                        let max = to_pixels(range.max, st.scale);
-                        let (min_w, min_h) = outer_size(hwnd, (min.0 as i32, min.1 as i32));
-                        let (max_w, max_h) = outer_size(hwnd, (max.0 as i32, max.1 as i32));
+                        // Window messages carry 16-bit sizes and positions: a larger bound is no bound.
+                        let outer = |points| {
+                            let (w, h) = to_pixels(points, st.scale);
+                            outer_size(hwnd, (w.min(0x7fff) as i32, h.min(0x7fff) as i32))
+                        };
+                        let (min_w, min_h) = outer(range.min);
+                        let (max_w, max_h) = outer(range.max);
                         (*info).min_track = Point { x: min_w, y: min_h };
                         (*info).max_track = Point { x: max_w, y: max_h };
                         return 0;
@@ -2311,15 +2365,21 @@ unsafe fn top_message(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 DefWindowProcW(hwnd, msg, w, l)
             }
             WM_DPICHANGED => {
-                // The system proposes a rectangle on the new display; the view then
-                // hears WM_DPICHANGED_AFTERPARENT and sizes itself and this window.
+                // The system proposes a rectangle on the new display. The view does not hear
+                // that size: it still has the old scale and would read other points from it.
+                if !child_state.is_null() {
+                    (*child_state).in_frame = true;
+                }
                 let rc = l as *const Rect;
                 if !rc.is_null() {
                     let r = *rc;
                     SetWindowPos(hwnd, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
                 }
                 if !child_state.is_null() {
+                    (*child_state).in_frame = false;
                     rescale(child_state);
+                    // Also when the scale is the host's and stayed: the window fits the view again.
+                    set_window_pixels(&mut *child_state);
                 }
                 0
             }

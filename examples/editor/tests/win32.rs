@@ -24,6 +24,9 @@
 //!   window, bound through instance-access; port events reach the editor, a
 //!   click writes the control port, and `ui:resize` works both ways in pixels.
 //!
+//! - Top windows: the size in points survives a DPI change, a size in pixels
+//!   fits the window, dragging an edge keeps the aspect, and a huge range works.
+//!
 //! Screenshots go to `OP_SHOT_DIR` when it is set (what the window drew, and,
 //! in a logged-in desktop session, what the screen shows). The process may
 //! have no desktop to make windows on (a service); the test then says so and
@@ -54,10 +57,16 @@ fn main() {
     win::closing_the_view_inside_a_host_callback_waits_for_the_call();
     win::a_key_the_parent_hands_back_is_not_sent_again();
     win::folder_dialog_requests();
+    win::a_top_window_keeps_the_points_when_the_dpi_changes();
+    win::a_size_in_pixels_fits_the_top_window();
+    win::dragging_a_top_window_keeps_the_aspect();
+    win::tooltip_tools_are_replaced_at_a_new_scale();
+    win::a_huge_range_still_lets_the_window_grow();
+    win::tab_leaves_the_text_field();
     if win::can_show() {
         win::hover_shows_without_a_tick();
     }
-    println!("win32: 11 passed");
+    println!("win32: 17 passed");
 }
 
 #[cfg(windows)]
@@ -66,7 +75,7 @@ mod win {
     use openplugin::core::editor::{FileDialog, FolderDialog, ParamMenu};
     use openplugin::core::EditorHost;
     use openplugin::dri::win32::testing::{self, Bitmap};
-    use openplugin::dri::win32::{EditorView, Hwnd, PARAM_MENU_ITEMS};
+    use openplugin::dri::win32::{EditorView, Hwnd, TopWindow, PARAM_MENU_ITEMS};
     use openplugin::targets::clap_abi::*;
     use openplugin::targets::shell::OpEditorHost;
     use std::cell::RefCell;
@@ -90,6 +99,7 @@ mod win {
         fn GetUpdateRect(hwnd: Hwnd, rect: *mut c_void, erase: i32) -> i32;
         fn ValidateRect(hwnd: Hwnd, rect: *const c_void) -> i32;
         fn ClientToScreen(hwnd: Hwnd, point: *mut [i32; 2]) -> i32;
+        fn GetWindowRect(hwnd: Hwnd, rect: *mut [i32; 4]) -> i32;
     }
 
     const WM_CLOSE: u32 = 0x0010;
@@ -1038,6 +1048,176 @@ mod win {
             let _ = RESIZE_ASKED.load(Ordering::Relaxed);
         }
         println!("clap floating gui: ok");
+    }
+
+    /// The example editor in a window of its own, at a scale the host set or the display's.
+    fn top_window(scale: Option<f32>) -> (EditorView, TopWindow) {
+        let view = EditorView::new(make_editor(EditorHost::detached()).expect("an editor"), None).expect("a view");
+        if let Some(scale) = scale {
+            assert!(view.set_scale(scale));
+        }
+        let top = TopWindow::new("OpenPlugin top window", &view, None).expect("a window");
+        (view, top)
+    }
+
+    fn window_rect(hwnd: Hwnd) -> [i32; 4] {
+        let mut rc = [0; 4];
+        assert_ne!(unsafe { GetWindowRect(hwnd, &mut rc) }, 0);
+        rc
+    }
+
+    /// The message alone: one display cannot change the DPI the window reports.
+    pub fn a_top_window_keeps_the_points_when_the_dpi_changes() {
+        for scale in [None, Some(2.0)] {
+            let (view, top) = top_window(scale);
+            let (size, pixels) = (view.size(), view.pixel_size());
+            let [x, y, right, bottom] = window_rect(top.raw());
+            // The system proposes a window of another size at another place.
+            for (w, h) in [((right - x) * 2 / 3, (bottom - y) * 2 / 3), ((right - x) * 5 / 4, (bottom - y) * 5 / 4)] {
+                let proposed = [x + 20, y + 10, x + 20 + w, y + 10 + h];
+                unsafe { testing::send(top.raw(), 0x02E0, 96 << 16 | 96, proposed.as_ptr() as isize) };
+                assert_eq!(view.size(), size, "the size in points stays (host scale {scale:?})");
+                assert_eq!(unsafe { testing::client_size(view.raw()) }, pixels);
+                assert_eq!(unsafe { testing::client_size(top.raw()) }, pixels, "the window fits the editor");
+                assert_eq!(window_rect(top.raw())[..2], proposed[..2], "at the place the system proposed");
+            }
+        }
+        println!("top window at another DPI: ok");
+    }
+
+    pub fn a_size_in_pixels_fits_the_top_window() {
+        let (view, top) = top_window(Some(1.5));
+        for points in [LARGE_SIZE, MIN_SIZE] {
+            let pixels = view.to_pixels(points.0, points.1);
+            assert_eq!(view.set_pixel_size(pixels.0, pixels.1), points);
+            assert_eq!(view.size(), points);
+            assert_eq!(unsafe { testing::client_size(view.raw()) }, pixels);
+            assert_eq!(unsafe { testing::client_size(top.raw()) }, pixels, "the window follows the view");
+        }
+        println!("top window at a size in pixels: ok");
+    }
+
+    pub fn dragging_a_top_window_keeps_the_aspect() {
+        let (view, top) = top_window(Some(1.5));
+        let start = window_rect(top.raw());
+        let client = unsafe { testing::client_size(top.raw()) };
+        let frame = (start[2] - start[0] - client.0 as i32, start[3] - start[1] - client.1 as i32);
+        // WMSZ_*: left, right, top, top left, top right, bottom, bottom left, bottom right.
+        for edge in 1..=8usize {
+            let (left, up) = (matches!(edge, 1 | 4 | 7), matches!(edge, 3..=5));
+            for grow in [60, -60, 3000, -3000] {
+                let mut rc = start;
+                if matches!(edge, 1 | 2 | 4 | 5 | 7 | 8) {
+                    if left { rc[0] -= grow } else { rc[2] += grow }
+                }
+                if edge >= 3 {
+                    if up { rc[1] -= grow } else { rc[3] += grow }
+                }
+                assert_eq!(unsafe { testing::send(top.raw(), 0x0214, edge, rc.as_mut_ptr() as isize) }, 1, "the drag was changed");
+                assert_eq!(
+                    (rc[if left { 2 } else { 0 }], rc[if up { 3 } else { 1 }]),
+                    (start[if left { 2 } else { 0 }], start[if up { 3 } else { 1 }]),
+                    "the sides not dragged stay (edge {edge})"
+                );
+                let (w, h) = ((rc[2] - rc[0] - frame.0) as u32, (rc[3] - rc[1] - frame.1) as u32);
+                let points = view.to_points(w, h);
+                assert_eq!(view.size_range().clamp(points.0, points.1), points, "a size the editor takes as it is (edge {edge}, {grow})");
+                assert_eq!(view.to_pixels(points.0, points.1), (w, h));
+                match grow {
+                    3000 => assert_eq!(points, MAX_SIZE),
+                    -3000 => assert_eq!(points, MIN_SIZE),
+                    _ => assert_eq!(points.0 > WIDTH, grow > 0, "it follows the pointer (edge {edge}): {points:?}"),
+                }
+            }
+        }
+        println!("dragging a top window: ok");
+    }
+
+    pub fn tooltip_tools_are_replaced_at_a_new_scale() {
+        unsafe {
+            let view = EditorView::new(make_editor(EditorHost::detached()).expect("an editor"), None).expect("a view");
+            assert!(view.set_scale(1.0));
+            let parent = testing::parent_window("OpenPlugin tooltips", 400, 300, 800, 600);
+            assert!(view.attach(parent));
+            let tips = view.tooltip_rects();
+            let controls = testing::windows(std::ptr::null_mut(), Some("tooltips_class32"));
+            assert_eq!(controls.len(), 1, "the view's tooltip control");
+            for scale in [2.0f32, 1.5, 1.0] {
+                assert!(view.set_scale(scale));
+                assert!(testing::pump_until(2000, || view.tooltip_rects().first().is_some_and(|t| (t.0[2] as f32 - tips[0].0[2] as f32 * scale).abs() <= 2.0)));
+                // TTM_GETTOOLCOUNT, TTM_GETMAXTIPWIDTH
+                assert_eq!(testing::send(controls[0], 0x0400 + 13, 0, 0), tips.len() as isize, "one tool per tooltip at {scale}");
+                assert_eq!(testing::send(controls[0], 0x0400 + 25, 0, 0), (320.0 * scale) as isize, "the width at {scale}");
+            }
+            drop(view);
+            testing::destroy_window(parent);
+        }
+        println!("tooltips at a new scale: ok");
+    }
+
+    /// An editor of any size at all.
+    struct Unbounded((u32, u32));
+
+    impl openplugin::core::Editor for Unbounded {
+        fn size(&self) -> (u32, u32) {
+            self.0
+        }
+        fn size_range(&self) -> openplugin::core::editor::SizeRange {
+            openplugin::core::editor::SizeRange::between((100, 80), (u32::MAX, u32::MAX))
+        }
+        fn resize(&mut self, w: u32, h: u32) {
+            self.0 = (w, h);
+        }
+        fn param_changed(&mut self, _: usize, _: f32) {}
+        fn render(&mut self, _: f32) -> openplugin::core::Frame<'_> {
+            openplugin::core::Frame::new(&[0], 1, 1)
+        }
+    }
+
+    pub fn a_huge_range_still_lets_the_window_grow() {
+        let view = EditorView::new(Box::new(Unbounded((200, 100))), None).expect("a view");
+        assert!(view.set_scale(1.5));
+        let top = TopWindow::new("OpenPlugin unbounded", &view, None).expect("a window");
+        // MINMAXINFO: five points, the smallest and the largest tracked size last.
+        let mut info = [0i32; 10];
+        unsafe { testing::send(top.raw(), 0x0024, 0, info.as_mut_ptr() as isize) };
+        assert!(info[6] >= 150 && info[7] >= 120, "{info:?}");
+        assert!(info[8] >= 32767 && info[9] >= 32767, "{info:?}");
+        // Without an aspect a drag is left alone.
+        let start = window_rect(top.raw());
+        let mut rc = [start[0], start[1], start[2] + 70, start[3]];
+        let dragged = rc;
+        unsafe { testing::send(top.raw(), 0x0214, 2, rc.as_mut_ptr() as isize) };
+        assert_eq!(rc, dragged);
+        println!("top window with a huge range: ok");
+    }
+
+    pub fn tab_leaves_the_text_field() {
+        unsafe {
+            take_log();
+            let editor = op_editor_create(&shell_host());
+            assert_eq!(op_editor_set_scale(editor, 1.0), 1);
+            let parent = testing::parent_window("OpenPlugin tab", 400, 80, WIDTH, HEIGHT);
+            assert_eq!(op_editor_attach(editor, parent), 1);
+            let view = op_editor_view(editor);
+            op_editor_set_plain(editor, 0, 0.0);
+            // Valid text is committed, invalid text is dropped; the field closes both times.
+            for (text, commits) in [("-6", true), ("loud", false)] {
+                testing::send(view, WM_LBUTTONDBLCLK, 1, at(KNOB, 1.0));
+                testing::send(view, WM_LBUTTONUP, 0, at(KNOB, 1.0));
+                let field = child(view);
+                assert!(!field.is_null(), "a text field opened");
+                take_log();
+                testing::set_text(field, text);
+                testing::send(field, WM_KEYDOWN, VK_TAB, 0);
+                assert!(!testing::is_window(field), "Tab closes the field");
+                let log = take_log();
+                assert_eq!(log.contains(&"perform 0 -6".to_string()), commits, "{text}: {log:?}");
+            }
+            op_editor_destroy(editor);
+            testing::destroy_window(parent);
+        }
+        println!("Tab in the text field: ok");
     }
 
     #[repr(C)]
