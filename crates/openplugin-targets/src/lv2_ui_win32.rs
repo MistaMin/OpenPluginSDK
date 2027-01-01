@@ -16,7 +16,7 @@ pub type WriteFn = unsafe extern "C" fn(controller: *mut c_void, port: u32, size
 /// `LV2UI_Descriptor`, as `ui.h` lays it out: what `lv2ui_descriptor` returns.
 #[repr(C)]
 pub struct Lv2UiDescriptor {
-    /// The editor's URI (`<plugin uri>#ui`), a NUL-terminated static string.
+    /// The editor's URI (`<plugin uri>#ui` or `#ui_ports`), a NUL-terminated static string.
     pub uri: *const c_char,
     /// Opens the editor in the host's parent widget (main thread). Null on failure.
     pub instantiate: unsafe extern "C" fn(
@@ -107,11 +107,6 @@ fn host_for(link: Link) -> EditorHost {
             _ => {}
         }
     })
-}
-
-fn ui_uri() -> &'static CStr {
-    static URI: OnceLock<CString> = OnceLock::new();
-    URI.get_or_init(|| CString::new(format!("{}#ui", uri().to_string_lossy())).unwrap_or_default()).as_c_str()
 }
 
 unsafe extern "C" fn instantiate(
@@ -241,37 +236,18 @@ unsafe extern "C" fn extension_data(uri: *const c_char) -> *const c_void {
     })
 }
 
-fn published() -> &'static Lv2UiDescriptor {
-    static DESCRIPTOR: OnceLock<Lv2UiDescriptor> = OnceLock::new();
-    DESCRIPTOR.get_or_init(|| Lv2UiDescriptor { uri: ui_uri().as_ptr(), instantiate, cleanup, port_event, extension_data })
+fn published() -> &'static [Lv2UiDescriptor; 2] {
+    static DESCRIPTORS: OnceLock<[Lv2UiDescriptor; 2]> = OnceLock::new();
+    DESCRIPTORS.get_or_init(|| ui_uris().each_ref().map(|uri| Lv2UiDescriptor { uri: uri.as_ptr(), instantiate, cleanup, port_event, extension_data }))
 }
 
-/// `lv2ui_descriptor`. Index 0 is the editor, once [`set_editor`] ran.
+/// `lv2ui_descriptor`. Once [`set_editor`] ran, index 0 is the editor and index 1 the same editor
+/// for hosts without `instance-access`.
 pub fn lv2ui_descriptor(index: u32) -> *const Lv2UiDescriptor {
     guarded(std::ptr::null(), || {
-        if index == 0 && creator().is_some() && editor_factory().is_some() {
-            published()
-        } else {
-            std::ptr::null()
+        if creator().is_none() || editor_factory().is_none() {
+            return std::ptr::null();
         }
+        published().get(index as usize).map_or(std::ptr::null(), |ui| ui as *const Lv2UiDescriptor)
     })
-}
-
-/// The editor's entry in `manifest.ttl`.
-pub(super) fn manifest_entry(uri: &str, binary: &str, binary_stem: &str) -> String {
-    format!("\n<{uri}#ui>\n    a ui:WindowsUI ;\n    ui:binary <{binary}> ;\n    rdfs:seeAlso <{binary_stem}.ttl> .\n")
-}
-
-/// The editor's description in `<binary_stem>.ttl`. The host must give it a
-/// `ui:parent` window.
-pub(super) fn ui_ttl(uri: &str, resizable: bool) -> String {
-    let mut out = format!("\n<{uri}#ui>\n    a ui:WindowsUI ;\n");
-    out.push_str("    lv2:requiredFeature ui:parent ;\n");
-    if resizable {
-        out.push_str("    lv2:optionalFeature <http://lv2plug.in/ns/ext/instance-access> , ui:touch , ui:resize ;\n");
-        out.push_str("    lv2:extensionData ui:resize .\n");
-    } else {
-        out.push_str("    lv2:optionalFeature <http://lv2plug.in/ns/ext/instance-access> , ui:touch , ui:resize , ui:noUserResize .\n");
-    }
-    out
 }

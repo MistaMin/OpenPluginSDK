@@ -475,7 +475,8 @@ mod mac {
             assert!(!instance.is_null());
             let ui = &*example_editor::lv2ui_descriptor(0);
             assert!(CStr::from_ptr(ui.uri).to_string_lossy().ends_with("#ui"));
-            assert!(example_editor::lv2ui_descriptor(1).is_null());
+            assert!(CStr::from_ptr((*example_editor::lv2ui_descriptor(1)).uri).to_string_lossy().ends_with("#ui_ports"));
+            assert!(example_editor::lv2ui_descriptor(2).is_null());
             let parent = new_view(WIDTH as f64, HEIGHT as f64);
             let features = [
                 Lv2Feature { uri: c"http://lv2plug.in/ns/extensions/ui#parent".as_ptr(), data: parent },
