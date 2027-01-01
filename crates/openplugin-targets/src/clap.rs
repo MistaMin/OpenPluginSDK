@@ -2417,6 +2417,19 @@ fn offered_layouts(plugin: &dyn Plugin) -> impl Iterator<Item = (u32, IoConfig)>
         .map(|(index, layout)| (index as u32, layout))
 }
 
+/// The config id an instance starts with: the first layout, or the first one with the same main
+/// buses and a sidechain. REAPER never selects another, so a plugin that lists plain stereo first
+/// had no sidechain input there. A bus list brings its own sidechains.
+fn starting_layout(plugin: &dyn Plugin) -> u32 {
+    let Some(first) = plugin.supported_layouts().first() else { return 0 };
+    if first.sidechain_channels() > 0 || plugin.bus_list().is_some() {
+        return 0;
+    }
+    offered_layouts(plugin)
+        .find(|(_, layout)| layout.sidechain_channels() > 0 && (layout.input, layout.output) == (first.input, first.output))
+        .map_or(0, |(id, _)| id)
+}
+
 /// The layout with config id `config_id`, if it exists and CLAP can express it.
 fn offered_layout(plugin: &dyn Plugin, config_id: u32) -> Option<IoConfig> {
     offered_layouts(plugin).find(|(id, _)| *id == config_id).map(|(_, layout)| layout)
@@ -3099,6 +3112,10 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
         }
     }
     let first = inner.supported_layouts().first().copied().unwrap_or(IoConfig::STEREO);
+    let mut layout_index = starting_layout(inner.as_ref());
+    if layout_index != 0 && !inner.set_layout(inner.supported_layouts()[layout_index as usize]) {
+        layout_index = 0;
+    }
     let main_ports = (first.input != SpeakerLayout::Absent, first.output != SpeakerLayout::Absent);
     let notifier = HostNotifier::new();
     inner.set_host_notifier(notifier.clone());
@@ -3238,7 +3255,7 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
         session_data,
         waker,
         reported_tail,
-        layout_index: 0,
+        layout_index,
         activated: false,
         poisoned: AtomicBool::new(false),
         flush_denormals,
