@@ -88,6 +88,12 @@ uint32_t mix32(uint32_t h, uint32_t v) {
     }
     return h;
 }
+// Four letters: Avid's tools show an ID as text, and its validator fails on one that is not UTF-8.
+uint32_t letters(uint32_t h) {
+    uint32_t id = 0;
+    for (int i = 0; i < 4; ++i) id |= ('a' + ((h >> (8 * i)) & 0xFF) % 26) << (8 * i);
+    return id;
+}
 }
 const Stem* findStem(AAX_EStemFormat format) {
     for (const Stem& stem : kStems)
@@ -210,6 +216,19 @@ std::vector<Config> buildConfigs(const OpShellInfo& info) {
     for (size_t i = 0; i < list.size(); ++i) {
         for (size_t j = 0; j < i; ++j) {
             while (list[i].pluginId == list[j].pluginId) list[i].pluginId = (list[i].pluginId + 1) | 0x20202020u;
+        }
+    }
+    // The AudioSuite IDs, a hash of the finished ones above, which they never change. Not for a plugin fed
+    // by MIDI ("Virtual Instruments and MIDI effects should not register as AudioSuite plug-ins", Pro Tools
+    // guide), nor for one with auxiliary outputs, which an offline render has no track for.
+    if (op_shell_kind() == OP_KIND_EFFECT && !(op_shell_note_ports() & OP_NOTE_PORT_INPUT) && auxOut == 0) {
+        const auto taken = [&](uint32_t id) {
+            return std::any_of(list.begin(), list.end(), [id](const Config& c) { return c.pluginId == id || c.audioSuiteId == id; });
+        };
+        for (Config& c : list) {
+            uint32_t h = mix32(mix32(2166136261u, c.pluginId), 0x4155);
+            while (taken(letters(h))) ++h;
+            c.audioSuiteId = letters(h);
         }
     }
     return list;

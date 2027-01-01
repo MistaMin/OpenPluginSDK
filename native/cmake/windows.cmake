@@ -71,6 +71,7 @@ option(OP_BUILD_AAX "Build the unsigned AAX shell" ON)
 option(OP_EDITOR "The plugin exports op_editor_* (include/op_editor.h); host its view" OFF)
 option(OP_TAIL "The plugin exports op_shell_tail_seconds; report its tail to the host" OFF)
 option(OP_AAX_PAGES "Write an AAX page table into the bundle; needs four-character AAX IDs" OFF)
+option(OP_AAX_AUDIOSUITE "Offer an audio effect in Pro Tools' AudioSuite menu too; the IDs are permanent once released" OFF)
 
 if(NOT EXISTS "${OP_RUST_LIB}")
   message(FATAL_ERROR "OP_RUST_LIB must be the built static library (target\\release\\<name>.lib)")
@@ -109,6 +110,33 @@ if(OP_AUX_LIB AND EXISTS "${OP_AUX_LIB}" AND OP_KEYS_LIB AND EXISTS "${OP_KEYS_L
 else()
   set(OP_BUSES_PROOFS OFF)
   message(STATUS "Buses proof not built: no example_aux_outputs.lib and example_two_sidechains.lib (cargo build --release --lib -p example-aux-outputs -p example-two-sidechains)")
+endif()
+
+# Session Data (examples/session_data) for the session data proofs (ABI 12), found
+# next to OP_RUST_LIB.
+set(OP_SESSION_LIB "" CACHE FILEPATH "Rust static library of examples/session_data, for the session data proofs")
+if(NOT OP_SESSION_LIB AND EXISTS "${OP_RUST_LIB_DIR}/example_session_data.lib")
+  set(OP_SESSION_LIB "${OP_RUST_LIB_DIR}/example_session_data.lib")
+endif()
+if(OP_SESSION_LIB AND EXISTS "${OP_SESSION_LIB}")
+  set(OP_SESSION_PROOFS ON)
+  message(STATUS "Session data proofs over ${OP_SESSION_LIB}")
+else()
+  set(OP_SESSION_PROOFS OFF)
+  message(STATUS "Session data proofs not built: no example_session_data.lib (cargo build --release --lib -p example-session-data)")
+endif()
+
+# Ported Echo (examples/foreign_state) for the foreign state proofs (ABI 10), likewise.
+set(OP_FOREIGN_LIB "" CACHE FILEPATH "Rust static library of examples/foreign_state, for the foreign state proofs")
+if(NOT OP_FOREIGN_LIB AND EXISTS "${OP_RUST_LIB_DIR}/example_foreign_state.lib")
+  set(OP_FOREIGN_LIB "${OP_RUST_LIB_DIR}/example_foreign_state.lib")
+endif()
+if(OP_FOREIGN_LIB AND EXISTS "${OP_FOREIGN_LIB}")
+  set(OP_FOREIGN_PROOFS ON)
+  message(STATUS "Foreign state proofs over ${OP_FOREIGN_LIB}")
+else()
+  set(OP_FOREIGN_PROOFS OFF)
+  message(STATUS "Foreign state proofs not built: no example_foreign_state.lib (cargo build --release --lib -p example-foreign-state)")
 endif()
 
 # Expression Synth (examples/expression_synth) for the per-note expression proof,

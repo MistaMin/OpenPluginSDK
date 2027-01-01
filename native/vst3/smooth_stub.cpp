@@ -124,6 +124,9 @@ uint32_t op_shell_apply_preset(void* instance, uint32_t index) {
 }
 int32_t op_shell_preset_index(const void* instance) { return instance ? static_cast<const Stub*>(instance)->preset : -1; }
 // For the proof: how many times the engine was given Loud's level so far.
+#if defined(_MSC_VER)
+__declspec(dllexport)
+#endif
 uint32_t smooth_stub_loud_sets(void) { return gLoudSets; }
 #if OP_HAS_TAIL
 double op_shell_tail_seconds(void*) { return 0.0; }

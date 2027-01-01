@@ -158,5 +158,5 @@ Things a run can meet, none of them plugin faults:
 
 - Audio through the plug-in in OpenGrid9: the headless backend renders no signal through inserts (see OpenGrid9's own notes), so OpenGrid9 proves loading, parameters and session state, not level. REAPER proves level.
 - The editor's pixels. The window opens and closes, in a second pass too; whether it draws is proven by the in-process editor proofs, and a screenshot is not part of the run.
-- CLAP and LV2 in the other host, AAX, Logic, Cubase, Bitwig and Pro Tools, Intel hardware, and any host on Windows or Linux.
+- CLAP and LV2 in the other host, AAX, Logic, Cubase, Bitwig and Pro Tools, Intel hardware, and any host on Windows or Linux. A separate check of the CLAP in REAPER 7.80 on Windows (scan, offline render, saved state) is in [BUILD.md](BUILD.md), Windows: CLAP.
 - A REAPER run with playback on a real audio device: the runner answers No to the device prompt, so REAPER renders offline.

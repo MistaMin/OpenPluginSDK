@@ -49,11 +49,11 @@ Open only 1–2 pages for the task; open `.rs` only if docs do not answer.
 | [dri](modules/dri.md) | Panel, GUI checker, SceneCanvas, controls, DesignEditor, Cocoa/Win32/X11 views | ~1956t |
 | [targets](modules/targets.md) | export_clap!, export_lv2!, export_shell!, export_ara!, LV2 TTL generation | ~1291t |
 | [host](modules/host.md) | In-process HostSession, parameter plane, gated state, rendering | ~939t |
-| [standalone](modules/standalone.md) | Standalone run, Player, MIDI queue, stand-in | ~1385t |
+| [standalone](modules/standalone.md) | Standalone run, Player, MIDI queue, stand-in | ~1383t |
 | [device](modules/device.md) | Audio devices, MIDI inputs | ~1113t |
 | [binaural](modules/binaural.md) | Binaural speaker/ambisonic layouts to headphones | ~1740t |
 | [testing](modules/testing.md) | Conformance suite, allocation check, RNG, benchmarks | ~1741t |
-| [port](modules/port.md) | Plugin scanner, state capture, null-tester, and project scaffolder | ~1977t |
+| [port](modules/port.md) | Plugin scanner, state capture, null-tester, and project scaffolder | ~2018t |
 | [dri-scene](modules/dri-scene.md) | Hand-curated GoodLookin DRI scene, controls, and text API | ~2205t |
 <!-- END:GENERATED -->
 

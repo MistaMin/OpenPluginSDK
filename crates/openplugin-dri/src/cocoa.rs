@@ -138,10 +138,16 @@ unsafe extern "C" {
     static NSRunLoopCommonModes: Id;
 }
 
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFEqual(a: *const c_void, b: *const c_void) -> u8;
+}
+
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGColorSpaceCreateDeviceRGB() -> *mut c_void;
     fn CGColorSpaceRelease(space: *mut c_void);
+    fn CGColorSpaceRetain(space: *mut c_void) -> *mut c_void;
     fn CGDataProviderCreateWithData(info: *mut c_void, data: *const c_void, size: usize, release: *const c_void) -> *mut c_void;
     fn CGDataProviderRelease(provider: *mut c_void);
     #[allow(clippy::too_many_arguments)]
@@ -235,6 +241,8 @@ struct State {
     in_frame: bool,
     /// The backing scale of the last frame drawn (0 before the first).
     scale: f32,
+    /// The colour space of the last frame drawn.
+    space: Option<Space>,
     /// One accessibility element per node, created on demand (retained).
     ax_elements: Vec<Id>,
     /// What the nodes looked like when notifications were last posted.
@@ -422,6 +430,34 @@ unsafe fn backing_scale(view: Id) -> f32 {
     }
 }
 
+/// The colour space an editor's pixels are in: the one of its window, so that they reach the screen
+/// as they are. Device RGB is converted in the first picture of a window and not in the next ones,
+/// so an editor opened too dark and jumped to its colours where it was drawn again.
+struct Space(*mut c_void);
+
+impl Space {
+    unsafe fn of(view: Id) -> Self {
+        unsafe {
+            // Each of the two may be nil, and nil answers nil.
+            let space = send!(Id, send!(Id, view, b"window\0"), b"colorSpace\0");
+            let space = send!(*mut c_void, space, b"CGColorSpace\0");
+            Self(if space.is_null() { CGColorSpaceCreateDeviceRGB() } else { CGColorSpaceRetain(space) })
+        }
+    }
+}
+
+impl PartialEq for Space {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0 || (!self.0.is_null() && !other.0.is_null() && unsafe { CFEqual(self.0, other.0) } != 0)
+    }
+}
+
+impl Drop for Space {
+    fn drop(&mut self) {
+        unsafe { CGColorSpaceRelease(self.0) };
+    }
+}
+
 extern "C" fn draw_rect(this: Id, _cmd: Sel, _dirty: CGRect) {
     unsafe {
         if !guarded(this, |st| draw(this, st)) {
@@ -449,11 +485,11 @@ unsafe fn draw(this: Id, st: &mut State) {
         if ctx.is_null() {
             return;
         }
-        let space = CGColorSpaceCreateDeviceRGB();
+        let space = Space::of(this);
         let bytes = frame.width * frame.height * 4;
         let provider = CGDataProviderCreateWithData(null_mut(), frame.pixels.as_ptr() as *const c_void, bytes, std::ptr::null());
         // kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little: a 0x00RRGGBB word.
-        let image = CGImageCreate(frame.width, frame.height, 8, 32, frame.width * 4, space, 6 | (2 << 12), provider, std::ptr::null(), 0, 0);
+        let image = CGImageCreate(frame.width, frame.height, 8, 32, frame.width * 4, space.0, 6 | (2 << 12), provider, std::ptr::null(), 0, 0);
         if !image.is_null() {
             CGContextSaveGState(ctx);
             CGContextSetInterpolationQuality(ctx, 1);
@@ -465,7 +501,7 @@ unsafe fn draw(this: Id, st: &mut State) {
             CGImageRelease(image);
         }
         CGDataProviderRelease(provider);
-        CGColorSpaceRelease(space);
+        st.space = Some(space);
     }
 }
 
@@ -817,8 +853,9 @@ extern "C" fn tick(this: Id, _cmd: Sel, _timer: Id) {
             return;
         }
         ensure_drag_registration(this);
-        // A window moved to a display of another scale gets a full frame.
-        if state(this).is_some_and(|st| st.scale != 0.0 && st.scale != backing_scale(this).clamp(1.0, 3.0)) {
+        // A window moved to a display of another scale or colour space gets a full frame.
+        let moved = |st: &State| st.scale != backing_scale(this).clamp(1.0, 3.0) || st.space.as_ref().is_some_and(|space| *space != Space::of(this));
+        if state(this).is_some_and(|st| st.scale != 0.0 && moved(st)) {
             redraw(this);
         } else {
             invalidate(this);
@@ -2016,6 +2053,7 @@ impl EditorView {
                 closing: false,
                 in_frame: false,
                 scale: 0.0,
+                space: None,
                 ax_elements: Vec::new(),
                 ax_seen: Vec::new(),
                 text_field: None,

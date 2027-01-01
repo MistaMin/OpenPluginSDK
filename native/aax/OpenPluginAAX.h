@@ -95,6 +95,7 @@ struct Config {
     int32_t layout = -1;        // op_shell_set_layout index; -1: the channel-count engine of ABI 1 (mono or stereo)
     bool sidechain = false;     // the layout, or the plugin's bus list, has a sidechain bus
     uint32_t pluginId = 0;
+    uint32_t audioSuiteId = 0;  // 0: not for AudioSuite. Described only with OP_AAX_AUDIOSUITE
 };
 // The channels of the plugin's bus list (ABI 15): all further inputs, all further outputs, 0 and 0
 // without one. False for a list AAX cannot carry. AAX has one side chain and it is mono, so the

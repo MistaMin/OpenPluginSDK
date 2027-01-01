@@ -47,7 +47,7 @@ build.compile("opbridge");
 
 - **Licence.** `cxx`, `cxx-build` and their helper crates are `MIT OR Apache-2.0`, the same as the SDK.
 - **Version.** `cxx` 1.0.198 is the newest release whose declared minimum Rust version (1.85) matches the SDK's. 1.0.199 and later require Rust 1.88. The example pins both crates with `=`, because cxx and cxx-build must be the same version. Raise the pin when the SDK raises its minimum Rust version.
-- **Compiler.** `cxx-build` uses the `cc` crate, which reads the `CXX` environment variable and otherwise `c++`; on macOS both are Apple clang. The example asks for `clang++` unless `CXX` is set. C++17 is set with `.std("c++17")`.
+- **Compiler.** `cxx-build` uses the `cc` crate, which reads the `CXX` environment variable and otherwise the system's compiler: `c++` on macOS (Apple clang) and Linux, `cl.exe` for an MSVC target. On macOS the example asks for `clang++` unless `CXX` is set. C++17 is set with `.std("c++17")`.
 
 ## Rules for the C++ on the audio path
 

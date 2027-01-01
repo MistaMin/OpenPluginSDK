@@ -102,6 +102,9 @@ op_link_rust(OpenPluginAAX)
 add_custom_command(TARGET OpenPluginAAX POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory "${OP_AAX_BUNDLE_DIR}/Contents/Resources"
   COMMAND ${CMAKE_COMMAND} -E copy "${OP_AAX_SDK}/LICENSE.txt" "${OP_AAX_BUNDLE_DIR}/Contents/Resources/AAX-SDK-LICENSE.txt")
+if(OP_AAX_AUDIOSUITE)
+  target_compile_definitions(OpenPluginAAX PRIVATE OP_AAX_AUDIOSUITE=1)
+endif()
 if(OP_AAX_PAGES)
   # The tool links the plugin, asks it for its parameters and writes the table.
   add_executable(OpenPluginAAXPages "${OP_AAX_DIR}/pages.cpp")
@@ -156,10 +159,13 @@ target_compile_definitions(AAXAllocLatencyProof PRIVATE OP_STUB_PARAMS=200 OP_ST
 op_aax_proof(AAXEventsProof host_events.cpp OpenPluginAAXProcess.cpp proof_stub.cpp)
 target_compile_definitions(AAXEventsProof PRIVATE OP_STUB_PARAMS=1 OP_STUB_LATENCY=0)
 target_link_libraries(AAXEventsProof PRIVATE openplugin_aax_sdk)
-op_aax_proof(AAXDescribeProof host_describe.cpp OpenPluginAAXDescribe.cpp OpenPluginAAXParameters.cpp
-  OpenPluginAAXState.cpp OpenPluginAAXProcess.cpp proof_stub.cpp)
-target_compile_definitions(AAXDescribeProof PRIVATE OP_STUB_PARAMS=1 OP_STUB_LATENCY=0)
-target_link_libraries(AAXDescribeProof PRIVATE openplugin_aax_sdk)
+foreach(proof AAXDescribeProof AAXDescribeAudioSuiteProof)
+  op_aax_proof(${proof} host_describe.cpp OpenPluginAAXDescribe.cpp OpenPluginAAXParameters.cpp
+    OpenPluginAAXState.cpp OpenPluginAAXProcess.cpp proof_stub.cpp)
+  target_compile_definitions(${proof} PRIVATE OP_STUB_PARAMS=1 OP_STUB_LATENCY=0)
+  target_link_libraries(${proof} PRIVATE openplugin_aax_sdk)
+endforeach()
+target_compile_definitions(AAXDescribeAudioSuiteProof PRIVATE OP_AAX_AUDIOSUITE=1)
 op_aax_proof(AAXTextProof host_text.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp OpenPluginAAXProcess.cpp)
 target_link_libraries(AAXTextProof PRIVATE openplugin_aax_sdk)
 op_link_rust(AAXTextProof)
@@ -190,14 +196,69 @@ if(OP_BUSES_PROOFS)
     add_test(NAME aax_buses_${buses_tag}_proof COMMAND AAXBusesProof_${buses_tag} ${buses_tag})
   endforeach()
 endif()
+# Session data (ABI 12): the data model and the process callback over examples/session_data.
+if(OP_SESSION_PROOFS)
+  op_aax_proof(AAXSessionProof host_session.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp OpenPluginAAXProcess.cpp)
+  target_link_libraries(AAXSessionProof PRIVATE openplugin_aax_sdk)
+  op_link_rust(AAXSessionProof "${OP_SESSION_LIB}")
+  add_test(NAME aax_session_data_proof COMMAND AAXSessionProof)
+endif()
+# A previous plug-in's chunk (ABI 10): the data model and the process callback over
+# examples/foreign_state.
+if(OP_FOREIGN_PROOFS)
+  op_aax_proof(AAXForeignProof host_foreign.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp OpenPluginAAXProcess.cpp)
+  target_link_libraries(AAXForeignProof PRIVATE openplugin_aax_sdk)
+  op_link_rust(AAXForeignProof "${OP_FOREIGN_LIB}")
+  add_test(NAME aax_foreign_state_proof COMMAND AAXForeignProof)
+endif()
 op_aax_proof(AAXChangesProof host_changes.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp
   OpenPluginAAXProcess.cpp proof_stub.cpp)
 target_compile_definitions(AAXChangesProof PRIVATE OP_STUB_PARAMS=3 OP_STUB_LATENCY=0)
 target_link_libraries(AAXChangesProof PRIVATE openplugin_aax_sdk)
+# The host's track name. With OP_EDITOR the view of win/OpenPluginAAXGUIWin.cpp runs over the
+# recording editor of include/stub_editor.h.
+op_aax_proof(AAXTrackProof host_track.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp
+  OpenPluginAAXProcess.cpp proof_stub.cpp)
+target_compile_definitions(AAXTrackProof PRIVATE OP_STUB_PARAMS=1 OP_STUB_LATENCY=0)
+target_link_libraries(AAXTrackProof PRIVATE openplugin_aax_sdk)
+if(OP_EDITOR)
+  target_sources(AAXTrackProof PRIVATE "${OP_AAX_GUI_SOURCE}")
+endif()
+add_test(NAME aax_track_proof COMMAND AAXTrackProof)
+# The first block of an instance whose chunk or values come after EffectInit, through
+# the data model's real Initialize over a host with a controller and an automation delegate.
+op_aax_proof(AAXStartProof host_start.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp
+  OpenPluginAAXProcess.cpp proof_stub.cpp)
+target_compile_definitions(AAXStartProof PRIVATE OP_STUB_PARAMS=3 OP_STUB_LATENCY=0)
+target_link_libraries(AAXStartProof PRIVATE openplugin_aax_sdk)
+add_test(NAME aax_start_proof COMMAND AAXStartProof)
+# Identity pinning proof (ABI 8): host_identity.cpp once per build of Pinned, run as two
+# processes by identity_proof.cmake. It has no view.
+if(OP_IDENTITY_PROOFS)
+  foreach(identity_case "a|Pinned A|PinnedA" "b|Pinned B|PinnedB" "plain_a|Plain A|PlainA" "plain_b|Plain B|PlainB")
+    string(REPLACE "|" ";" identity_case "${identity_case}")
+    list(GET identity_case 0 identity_build)
+    list(GET identity_case 1 identity_label)
+    list(GET identity_case 2 identity_tag)
+    op_aax_proof(AAXIdentity${identity_tag} host_identity.cpp OpenPluginAAXParameters.cpp OpenPluginAAXState.cpp OpenPluginAAXProcess.cpp)
+    target_compile_definitions(AAXIdentity${identity_tag} PRIVATE "OP_IDENTITY_BUILD=\"${identity_label}\"")
+    target_link_libraries(AAXIdentity${identity_tag} PRIVATE openplugin_aax_sdk)
+    op_link_rust(AAXIdentity${identity_tag} "${OP_IDENTITY_LIB_${identity_build}}")
+  endforeach()
+  add_test(NAME aax_identity_proof COMMAND ${CMAKE_COMMAND}
+    "-DPINNED_A=$<TARGET_FILE:AAXIdentityPinnedA>" "-DPINNED_B=$<TARGET_FILE:AAXIdentityPinnedB>"
+    "-DPLAIN_A=$<TARGET_FILE:AAXIdentityPlainA>" "-DPLAIN_B=$<TARGET_FILE:AAXIdentityPlainB>"
+    "-DWORK=${CMAKE_BINARY_DIR}/aax-identity-proof"
+    -P "${OP_AAX_DIR}/identity_proof.cmake")
+endif()
 # Loads the built plug-in as Pro Tools would find it and looks up the ACF exports.
 add_executable(AAXBundleProof "${OP_AAX_WIN_DIR}/host_bundle.cpp")
 target_compile_options(AAXBundleProof PRIVATE /utf-8 /W3)
 add_dependencies(AAXBundleProof OpenPluginAAX)
+# The three ABI gates (main, state table, page table) accept the same libraries.
+op_aax_proof(AAXAbiGatesProof abi_gates.cpp OpenPluginAAXState.cpp pages.cpp)
+target_compile_definitions(AAXAbiGatesProof PRIVATE OP_AAX_PAGES_NO_MAIN=1)
+add_test(NAME aax_abi_gates_proof COMMAND AAXAbiGatesProof "${CMAKE_BINARY_DIR}/aax-abi-gates.xml")
 op_aax_proof(AAXPagesProof host_pages.cpp pages.cpp)
 target_compile_definitions(AAXPagesProof PRIVATE OP_AAX_PAGES_NO_MAIN=1)
 op_link_rust(AAXPagesProof)
@@ -213,5 +274,6 @@ add_test(NAME aax_state_blob_proof COMMAND AAXStateBlobProof)
 add_test(NAME aax_alloc_latency_proof COMMAND AAXAllocLatencyProof)
 add_test(NAME aax_events_proof COMMAND AAXEventsProof)
 add_test(NAME aax_describe_proof COMMAND AAXDescribeProof)
+add_test(NAME aax_describe_audiosuite_proof COMMAND AAXDescribeAudioSuiteProof)
 add_test(NAME aax_changes_proof COMMAND AAXChangesProof)
 add_test(NAME aax_bundle_proof COMMAND AAXBundleProof "${OP_AAX_BUNDLE_DIR}")

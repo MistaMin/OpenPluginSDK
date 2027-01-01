@@ -29,7 +29,7 @@ dumpbin and cl come from Visual Studio or its Build Tools; when they are not on
 PATH the script loads the developer environment itself (vswhere, vcvars64.bat).
 Windows PowerShell 5.1 and PowerShell 7 both run it:
 
-    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\check_imports.ps1 -Path target\release, build-shell
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "& .\scripts\windows\check_imports.ps1 -Path target\release, build-shell"
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\check_imports.ps1 -SelfTest
 
 Exit code 0 when every binary is clean (or the self-test passed), 1 otherwise.

@@ -72,7 +72,7 @@ if (-not $Bundle) {
     $cmakeDir = Join-Path $Out 'cmake'
     $code = Invoke-Logged 'cmake' @('-S', (Join-Path $root 'native'), '-B', $cmakeDir, '-A', 'x64',
         "-DOP_RUST_LIB=$(Join-Path $Out 'cargo\release\example_editor.lib')",
-        "-DOP_AAX_SDK=$sdk", '-DOP_AAX_PAGES=ON', '-DOP_BUILD_VST3=OFF', '-DOP_BUILD_AAX=ON', "-DOP_EDITOR=$editor",
+        "-DOP_AAX_SDK=$sdk", '-DOP_AAX_PAGES=ON', '-DOP_AAX_AUDIOSUITE=ON', '-DOP_BUILD_VST3=OFF', '-DOP_BUILD_AAX=ON', "-DOP_EDITOR=$editor",
         '-DOP_PRODUCT=Example Gain', '-DOP_BUNDLE_ID=com.opengrid.example', '-DOP_VERSION=0.3.1', '-DOP_MANUFACTURER=OpenGrid')
     if ($code -ne 0) { [Console]::Error.WriteLine("aax_validate: cmake configure failed, see $log"); exit 2 }
     $code = Invoke-Logged 'cmake' @('--build', $cmakeDir, '--config', 'Release', '--target', 'OpenPluginAAX', '-j', '2')

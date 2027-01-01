@@ -156,6 +156,42 @@ op_vst3_proof(VST3TimerProof changes_timer_proof.cpp)
 foreach(mode timer timerthreads teardown)
   add_test(NAME vst3_lifecycle_${mode}_proof COMMAND VST3TimerProof ${mode})
 endforeach()
+# The engine lifecycle proof (native/vst3/lifecycle.cpp), as on macOS: setActive from two
+# threads at once while a third processes, over the example.
+op_vst3_proof(VST3LifeProof lifecycle.cpp
+  "${OP_SDK_SOURCE}/vst/hosting/parameterchanges.cpp"
+  "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"
+  "${OP_SDK_SOURCE}/vst/hosting/pluginterfacesupport.cpp"
+  "${OP_SDK_SOURCE}/common/memorystream.cpp")
+add_dependencies(VST3LifeProof OpenPluginVST3)
+add_test(NAME vst3_lifecycle_proof COMMAND VST3LifeProof "${OP_VST3_DIR_OpenPluginVST3}" 200)
+foreach(mode reenter hold flush offline bridge notice retry last)
+  add_test(NAME vst3_lifecycle_${mode}_proof COMMAND VST3LifeProof "${OP_VST3_DIR_OpenPluginVST3}" ${mode})
+endforeach()
+
+if(NOT OP_EDITOR)
+  # The same proof over the latency stub, which tells which engines are alive: a block's
+  # latency query while its engine is withdrawn, the engine a notice names, and what a
+  # flush that could not take the lock left. The stub module is made below, so name its
+  # folder here: the tests are registered next to the other lifecycle proofs.
+  set(OP_VST3_DIR_OpenPluginVST3Latency "${CMAKE_BINARY_DIR}/Latency Stub.vst3")
+  add_dependencies(VST3LifeProof OpenPluginVST3Latency)
+  add_test(NAME vst3_lifecycle_latency_proof COMMAND VST3LifeProof "${OP_VST3_DIR_OpenPluginVST3Latency}" latency)
+  add_test(NAME vst3_lifecycle_pin_proof COMMAND VST3LifeProof "${OP_VST3_DIR_OpenPluginVST3Latency}" pin)
+  add_test(NAME vst3_lifecycle_strand_proof COMMAND VST3LifeProof "${OP_VST3_DIR_OpenPluginVST3Latency}" strand)
+  # A host that enlarges the block size while the plugin is active, over the latency stub.
+  op_vst3_proof(VST3BlockSizeProof block_size.cpp)
+  add_dependencies(VST3BlockSizeProof OpenPluginVST3Latency)
+  add_test(NAME vst3_block_size_proof COMMAND VST3BlockSizeProof "${OP_VST3_DIR_OpenPluginVST3Latency}")
+  # Render start: the first block of a render must be a fresh instance's, over the smooth stub.
+  op_vst3_module(OpenPluginVST3Smooth "Smooth Stub" "${OP_NATIVE_DIR}/vst3/smooth_stub.cpp")
+  op_vst3_proof(VST3RenderStartProof render_start_host.cpp
+    "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"
+    "${OP_SDK_SOURCE}/vst/hosting/pluginterfacesupport.cpp"
+    "${OP_SDK_SOURCE}/vst/hosting/parameterchanges.cpp")
+  add_dependencies(VST3RenderStartProof OpenPluginVST3Smooth)
+  add_test(NAME vst3_render_start_proof COMMAND VST3RenderStartProof "${OP_VST3_DIR_OpenPluginVST3Smooth}")
+endif()
 
 if(NOT OP_EDITOR)
   # The stand-in plugins do not export the editor ABI, so these are built without
@@ -173,6 +209,70 @@ if(NOT OP_EDITOR)
     "${OP_SDK_SOURCE}/common/memorystream.cpp")
   add_dependencies(VST3StateProof OpenPluginVST3State)
   add_test(NAME vst3_state_proof COMMAND VST3StateProof "${OP_VST3_DIR_OpenPluginVST3State}")
+
+  # 64-bit audio (ABI 15): the latency stand-in built to take doubles, so kSample64 is
+  # offered, and a sample that float cannot hold comes back bit-equal, also through the
+  # bypass delay. No allocation in process on doubles either.
+  op_vst3_module(OpenPluginVST3F64 "F64 Stub" "${OP_NATIVE_DIR}/vst3/latency_stub.cpp")
+  target_compile_definitions(OpenPluginVST3F64 PRIVATE OP_STUB_F64=1)
+  op_vst3_proof(VST3F64Proof f64_host.cpp
+    "${OP_SDK_SOURCE}/vst/hosting/parameterchanges.cpp")
+  add_dependencies(VST3F64Proof OpenPluginVST3F64)
+  add_test(NAME vst3_f64_proof COMMAND VST3F64Proof "${OP_VST3_DIR_OpenPluginVST3F64}")
+  add_dependencies(VST3NoAllocProof OpenPluginVST3F64)
+  add_test(NAME vst3_noalloc_f64_proof COMMAND VST3NoAllocProof "${OP_VST3_DIR_OpenPluginVST3F64}" f64)
+
+  # Session data (ABI 12): the shell over examples/session_data; the module exports its op_stub_*.
+  if(OP_SESSION_PROOFS)
+    op_vst3_module(OpenPluginVST3Session "Session Data")
+    op_link_rust(OpenPluginVST3Session "${OP_SESSION_LIB}")
+    # The proof looks the Rust stub's op_stub_session_* up through the module.
+    target_link_options(OpenPluginVST3Session PRIVATE
+      /EXPORT:op_stub_session_set /EXPORT:op_stub_session_get
+      /EXPORT:op_stub_session_generation /EXPORT:op_stub_session_first_block
+      /EXPORT:op_stub_session_engines)
+    op_vst3_proof(VST3SessionProof session_host.cpp
+      "${OP_SDK_SOURCE}/common/memorystream.cpp"
+      "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"
+      "${OP_SDK_SOURCE}/vst/hosting/pluginterfacesupport.cpp")
+    add_dependencies(VST3SessionProof OpenPluginVST3Session)
+    add_test(NAME vst3_session_data_proof COMMAND VST3SessionProof "${OP_VST3_DIR_OpenPluginVST3Session}")
+  endif()
+
+  # A previous plugin's state (ABI 10): the shell over examples/foreign_state.
+  if(OP_FOREIGN_PROOFS)
+    op_vst3_module(OpenPluginVST3Foreign "Ported Echo")
+    op_link_rust(OpenPluginVST3Foreign "${OP_FOREIGN_LIB}")
+    op_vst3_proof(VST3ForeignProof foreign_host.cpp
+      "${OP_SDK_SOURCE}/common/memorystream.cpp"
+      "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"
+      "${OP_SDK_SOURCE}/vst/hosting/pluginterfacesupport.cpp")
+    add_dependencies(VST3ForeignProof OpenPluginVST3Foreign)
+    add_test(NAME vst3_foreign_state_proof COMMAND VST3ForeignProof "${OP_VST3_DIR_OpenPluginVST3Foreign}")
+  endif()
+
+  # Factory presets (ABI 14) and ABI compatibility: the example (Push, Quiet), the
+  # PresetAbi stand-in and the Track stand-in. preset_abi_stub.cpp exports its
+  # op_stub_* hooks the MSVC way.
+  set_source_files_properties("${OP_NATIVE_DIR}/preset_abi_stub.cpp"
+    PROPERTIES COMPILE_OPTIONS "/FI${OP_VST3_WIN_DIR}/compat/stub_export.h")
+  op_vst3_module(OpenPluginVST3PresetAbi "PresetAbi" "${OP_NATIVE_DIR}/preset_abi_stub.cpp")
+  # stub_identity.h's two hooks are plain extern "C" (no visibility attribute to map).
+  target_link_options(OpenPluginVST3PresetAbi PRIVATE /EXPORT:op_stub_set_aux_buses /EXPORT:op_stub_aux_calls)
+  op_vst3_proof(VST3PresetsProof presets_host.cpp
+    "${OP_NATIVE_DIR}/win/alloc_hook.cpp"
+    "${OP_VST3_WIN_DIR}/hook_on_load.cpp"
+    "${OP_SDK_SOURCE}/common/memorystream.cpp"
+    "${OP_SDK_SOURCE}/vst/hosting/hostclasses.cpp"
+    "${OP_SDK_SOURCE}/vst/hosting/pluginterfacesupport.cpp"
+    "${OP_SDK_SOURCE}/vst/hosting/parameterchanges.cpp")
+  op_link_rust(VST3PresetsProof)
+  add_dependencies(VST3PresetsProof OpenPluginVST3 OpenPluginVST3PresetAbi OpenPluginVST3Track)
+  # Track Stub is made below; its folder is the one op_vst3_module gives its product name.
+  add_test(NAME vst3_presets_proof COMMAND VST3PresetsProof
+    "${OP_VST3_DIR_OpenPluginVST3}" "${OP_VST3_DIR_OpenPluginVST3PresetAbi}" "${CMAKE_BINARY_DIR}/Track Stub.vst3"
+    "${OP_NATIVE_DIR}/../examples/editor/tests/fixtures/pre_presets")
+  set_tests_properties(vst3_presets_proof PROPERTIES TIMEOUT 60)
 
   op_vst3_module(OpenPluginVST3Track "Track Stub" "${OP_NATIVE_DIR}/vst3/track_stub.cpp")
   op_vst3_proof(VST3TrackProof track.cpp

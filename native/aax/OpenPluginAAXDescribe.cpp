@@ -54,6 +54,10 @@ AAX_Result describe(AAX_IEffectDescriptor& effect, const Config& config, uint32_
     check(properties->AddProperty(AAX_eProperty_ManufacturerID, static_cast<int32_t>(info.manufacturer_id)));
     check(properties->AddProperty(AAX_eProperty_ProductID, static_cast<int32_t>(info.product_id)));
     check(properties->AddProperty(AAX_eProperty_PlugInID_Native, static_cast<int32_t>(config.pluginId)));
+#ifdef OP_AAX_AUDIOSUITE
+    // The same callback, run offline over a clip.
+    if (config.audioSuiteId != 0) check(properties->AddProperty(AAX_eProperty_PlugInID_AudioSuite, static_cast<int32_t>(config.audioSuiteId)));
+#endif
     check(properties->AddProperty(AAX_eProperty_InputStemFormat, config.input));
     check(properties->AddProperty(AAX_eProperty_OutputStemFormat, config.output));
     if (config.sidechain) check(properties->AddProperty(AAX_eProperty_SupportsSideChainInput, true));

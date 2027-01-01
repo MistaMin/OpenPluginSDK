@@ -8,7 +8,7 @@
 //! [`openplugin_core::Plugin`].
 //!
 //! With an editor (`export_clap!(P, editor = make_editor)`), the adapter also
-//! offers `clap.gui` on macOS. The editor's gestures store the value in the
+//! offers `clap.gui` (macOS, Windows and Linux). The editor's gestures store the value in the
 //! parameter plane at once (so the engine and `get_value` see it), and are
 //! reported to the host as gesture-begin, param-value and gesture-end events
 //! from the next `process` or `flush`, after a `request_flush`. Values that
@@ -303,6 +303,10 @@ struct Instance {
     latency_moved: AtomicBool,
     /// The host renders offline (`render.set`): no restart is asked for until it is over.
     offline: AtomicBool,
+    /// Prepared by the last `activate`, and no block has run since: see [`settle_before_first_block`].
+    fresh: AtomicBool,
+    /// `reset` came while a state call held the plugin: the next block does it.
+    reset_pending: AtomicBool,
     /// The rate, block size and layout of the last `prepare_layout`.
     prepared: Option<(f32, usize, IoConfig)>,
     /// `request_callback` was called for pending changes; cleared by `on_main_thread`.
@@ -805,7 +809,7 @@ fn apply_group(instance: &mut Instance, start: usize, end: usize) {
             }
         }
     }
-    sync_bypass(instance);
+    sync_bypass(&instance.plane, instance.inner.as_mut());
 }
 
 /// The host's samples for the plugin, with 0 for one that is not finite: a filter that has
@@ -1025,7 +1029,7 @@ fn render_block(instance: &mut Instance, input: &clap_audio_buffer, sidechain: O
     while done < frames {
         let chunk_end = (done + max_block).min(frames);
         pull_params(instance);
-        sync_bypass(instance);
+        sync_bypass(&instance.plane, instance.inner.as_mut());
         let mut cursor = done;
         while event < count {
             let raw = instance.sched[event].time as usize;
@@ -1115,7 +1119,8 @@ unsafe extern "C" fn plugin_activate(plugin: *const clap_plugin, sample_rate: f6
         // meanwhile to play the input past it.
         let answered = instance.restart_requested.load(Ordering::Acquire) && instance.latency_moved.load(Ordering::Acquire);
         let configuration = Some((rate, max_block, layout));
-        if !answered || instance.prepared != configuration || instance.poisoned.load(Ordering::Acquire) {
+        let prepares = !answered || instance.prepared != configuration || instance.poisoned.load(Ordering::Acquire);
+        if prepares {
             instance.sample_rate = rate;
             instance.max_block = max_block;
             instance.buffers = vec![vec![0.0; max_block]; main];
@@ -1129,12 +1134,17 @@ unsafe extern "C" fn plugin_activate(plugin: *const clap_plugin, sample_rate: f6
             }
             // Stays `None` when `prepare_layout` panics.
             instance.prepared = None;
-            instance.notifier.quiet(|| instance.inner.prepare_layout(rate, max_block, layout));
+            instance.notifier.quiet(|| {
+                // The values first, as in the other shells: the plugin prepares for them.
+                instance.cursor.pull(&instance.plane, instance.inner.as_mut());
+                instance.inner.prepare_layout(rate, max_block, layout);
+            });
             instance.prepared = configuration;
             instance.cursor.invalidate();
+            instance.reset_pending.store(false, Ordering::Release);
         }
         instance.cursor.pull(&instance.plane, instance.inner.as_mut());
-        sync_bypass(instance);
+        sync_bypass(&instance.plane, instance.inner.as_mut());
         // `latency.changed` is allowed here only; it reports whatever moved, whether
         // a block saw it or the plugin said so.
         instance.notifier.take_some(HostNotifier::LATENCY);
@@ -1144,6 +1154,7 @@ unsafe extern "C" fn plugin_activate(plugin: *const clap_plugin, sample_rate: f6
         instance.latency_moved.store(false, Ordering::Release);
         instance.restart_requested.store(false, Ordering::Release);
         instance.poisoned.store(false, Ordering::Release);
+        instance.fresh.store(prepares, Ordering::Release);
         instance.activated = true;
         unsafe { main_thread_changes(instance as *mut Instance) };
         true
@@ -1154,6 +1165,7 @@ unsafe extern "C" fn plugin_deactivate(plugin: *const clap_plugin) {
     guarded(std::ptr::null(), (), || {
         if let Some(instance) = instance(plugin) {
             instance.activated = false;
+            instance.fresh.store(false, Ordering::Release);
             unsafe { main_thread_changes(instance as *mut Instance) };
         }
     })
@@ -1169,8 +1181,11 @@ unsafe extern "C" fn plugin_reset(plugin: *const clap_plugin) {
     // `[audio-thread & active]`: the plugin's own code runs, so it runs flushed like `process`.
     let _flush = DenormalGuard::new_if(flushes(plugin));
     guarded(plugin, (), || {
-        if let Some(instance) = instance(plugin) {
-            instance.inner.reset();
+        let Some(raw) = (unsafe { state_target(plugin) }) else { return };
+        // A state call may be inside the plugin on the main thread.
+        match unsafe { &*std::ptr::addr_of!((*raw).gate) }.enter_audio() {
+            Some(_held) => unsafe { &mut *std::ptr::addr_of_mut!((*raw).inner) }.reset(),
+            None => unsafe { &*std::ptr::addr_of!((*raw).reset_pending) }.store(true, Ordering::Release),
         }
     })
 }
@@ -1251,7 +1266,7 @@ fn apply_overflow_params(instance: &mut Instance) {
         }
     }
     instance.overflow_touched.clear();
-    sync_bypass(instance);
+    sync_bypass(&instance.plane, instance.inner.as_mut());
 }
 
 /// The block a state call made the audio thread skip: parameter events still reach
@@ -1393,6 +1408,10 @@ unsafe extern "C" fn plugin_process(plugin: *const clap_plugin, process: *const 
 
 fn process_block(instance: &mut Instance, process: *const clap_process) -> i32 {
     let process = unsafe { &*process };
+    instance.fresh.store(false, Ordering::Release);
+    if instance.reset_pending.swap(false, Ordering::AcqRel) {
+        instance.inner.reset();
+    }
     collect_events(instance, process.in_events);
     report_gestures(instance, process.out_events);
     apply_transport(instance, process.transport, process.steady_time);
@@ -1779,6 +1798,24 @@ unsafe extern "C" fn params_flush(plugin: *const clap_plugin, input: *const clap
         if !plugin.is_null() && is_poisoned(plugin) {
             return;
         }
+        let Some(raw) = (unsafe { state_target(plugin) }) else { return };
+        // While active this is the audio thread, and a state call may be inside the plugin on the
+        // main thread: the values then go to the plane, as in a skipped block.
+        let Some(_held) = unsafe { &*std::ptr::addr_of!((*raw).gate) }.enter_audio() else {
+            let events_only = clap_process {
+                steady_time: 0,
+                frames_count: 0,
+                transport: std::ptr::null(),
+                audio_inputs: std::ptr::null(),
+                audio_outputs: std::ptr::null_mut(),
+                audio_inputs_count: 0,
+                audio_outputs_count: 0,
+                in_events: input,
+                out_events: output,
+            };
+            unsafe { skipped_block(raw, &events_only) };
+            return;
+        };
         if let Some(instance) = instance(plugin) {
             collect_events(instance, input);
             report_gestures(instance, output);
@@ -1893,7 +1930,9 @@ unsafe extern "C" fn state_load(plugin: *const clap_plugin, stream: *const clap_
         let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
         let notifier = unsafe { &*std::ptr::addr_of!((*raw).notifier) };
         // Everything is checked before the plugin or the first slot is touched.
-        if let Some(session) = decode_session(info, &bytes) {
+        let session = decode_session(info, &bytes);
+        let mut own_state: &[u8] = &[];
+        if let Some(session) = &session {
             let store = || {
                 plane_write(epoch, || {
                     for (index, value) in session.values.iter().enumerate() {
@@ -1913,6 +1952,7 @@ unsafe extern "C" fn state_load(plugin: *const clap_plugin, stream: *const clap_
                 store();
                 // The chunk may have moved plugin parameters; push the plane again.
                 unsafe { &mut *std::ptr::addr_of_mut!((*raw).cursor) }.invalidate();
+                own_state = &session.chunk;
             } else {
                 // Parameters alone go to the plane, and the engine pulls them before
                 // the next block.
@@ -1938,14 +1978,59 @@ unsafe extern "C" fn state_load(plugin: *const clap_plugin, stream: *const clap_
             // directly, so republish its values or the host would keep the old ones.
             plane_write(epoch, || plane.seed_from(inner.as_ref()));
             unsafe { &mut *std::ptr::addr_of_mut!((*raw).cursor) }.invalidate();
+            own_state = &bytes;
         } else {
             return false;
         }
+        unsafe { settle_before_first_block(plugin, raw, own_state) };
         notify_params_rescan(host);
         // `load_state` may have said its latency or parameter info changed.
         unsafe { main_thread_changes(raw) };
         true
     })
+}
+
+/// Hands the plugin what the plane holds now and prepares it on that, once more, as long as no block
+/// has run since `activate`. For a host that loads the session only then: REAPER does, and reads the
+/// latency for a render before any block, so what waits for the next block comes too late. It is
+/// what `activate` does with a session that comes before it, and `HostSession::prepare_again` in the
+/// other shells; `own_state` is the plugin's chunk just loaded, which it gets again afterwards,
+/// because it may work its latency out only in a `load_state` that finds it prepared.
+///
+/// From the first block on this does nothing: a prepare would clear what the plugin plays, and the
+/// next block brings the values.
+///
+/// # Safety
+/// `raw` is `plugin`'s live instance. Main thread, with `state_lock` held.
+unsafe fn settle_before_first_block(plugin: *const clap_plugin, raw: *mut Instance, own_state: &[u8]) {
+    let fresh = unsafe { &*std::ptr::addr_of!((*raw).fresh) };
+    if !fresh.load(Ordering::Acquire) {
+        return;
+    }
+    let gate = unsafe { &*std::ptr::addr_of!((*raw).gate) };
+    let Some(_held) = gate.enter_state(STATE_WAIT) else { return };
+    // Again, now that no block can start: one may have run since.
+    let Some((rate, max_block, layout)) = (unsafe { *std::ptr::addr_of!((*raw).prepared) }) else { return };
+    if !fresh.load(Ordering::Acquire) || is_poisoned(plugin) {
+        return;
+    }
+    let (plane, notifier) = unsafe { (&*std::ptr::addr_of!((*raw).plane), &*std::ptr::addr_of!((*raw).notifier)) };
+    let (cursor, inner) = unsafe { (&mut *std::ptr::addr_of_mut!((*raw).cursor), &mut *std::ptr::addr_of_mut!((*raw).inner)) };
+    // A panic poisons the instance, as in `activate`, before a block can get in.
+    guarded(plugin, (), || {
+        notifier.quiet(|| {
+            if cursor.pull(plane, inner.as_mut()) == 0 && own_state.is_empty() {
+                return;
+            }
+            inner.prepare_layout(rate, max_block, layout);
+            if !own_state.is_empty() {
+                inner.load_state(own_state);
+            }
+            cursor.invalidate();
+            cursor.pull(plane, inner.as_mut());
+            sync_bypass(plane, inner.as_mut());
+        })
+    });
 }
 
 static STATE: clap_plugin_state = clap_plugin_state { save: Some(state_save), load: Some(state_load) };
@@ -1998,14 +2083,14 @@ fn clap_param_flags(param: &ParamInfo) -> u32 {
     flags
 }
 
-fn sync_bypass(instance: &mut Instance) {
-    let params = instance.inner.info().params;
+fn sync_bypass(plane: &ParamPlane, inner: &mut dyn Plugin) {
+    let params = inner.info().params;
     for (index, param) in params.iter().enumerate() {
         if !param.flags.contains(ParamFlags::BYPASS) {
             continue;
         }
-        let value = instance.plane.load(index).unwrap_or(param.default);
-        instance.inner.set_host_bypass(value >= 0.5);
+        let value = plane.load(index).unwrap_or(param.default);
+        inner.set_host_bypass(value >= 0.5);
     }
 }
 
@@ -2594,6 +2679,7 @@ unsafe extern "C" fn preset_from_location(plugin: *const clap_plugin, location_k
                 plane.store(slot, *value);
             }
         });
+        unsafe { settle_before_first_block(plugin, raw, &[]) };
         drop(serial);
         let key_ptr = entries[index].key.as_ptr();
         notify_params_rescan(host);
@@ -3145,6 +3231,8 @@ fn spawn(mut inner: Box<dyn Plugin>, host: *const clap_host) -> *const clap_plug
         restart_requested: AtomicBool::new(false),
         latency_moved: AtomicBool::new(false),
         offline: AtomicBool::new(false),
+        fresh: AtomicBool::new(false),
+        reset_pending: AtomicBool::new(false),
         prepared: None,
         callback_requested: AtomicBool::new(false),
         session_data,
@@ -5060,6 +5148,7 @@ mod tests {
     struct OverflowLog {
         bypass: AtomicBool,
         bypass_calls: AtomicU32,
+        resets: AtomicU32,
     }
 
     struct OverflowPlugin {
@@ -5083,6 +5172,7 @@ mod tests {
         }
         fn prepare(&mut self, _: f32, _: usize, _: usize) {}
         fn reset(&mut self) {
+            self.log.resets.fetch_add(1, Ordering::SeqCst);
             self.values.fill(0.0);
         }
         fn set_param(&mut self, id: &str, value: f32) -> bool {
@@ -5410,6 +5500,32 @@ mod tests {
         assert_eq!(unsafe { overflow_process(plugin, &none, 64, 1) }, PROCESS_CONTINUE);
         assert_overflow_value(unsafe { overflow_inner_param(plugin, 23) }, 1.0, "inner p23");
         assert_overflow_value(unsafe { overflow_inner_param(plugin, 31) }, 0.75, "inner p31");
+    }
+
+    #[test]
+    fn a_reset_and_a_flush_during_a_state_call_wait_for_the_next_block() {
+        let log = Arc::new(OverflowLog::default());
+        let mut adapter = ClapAdapter::new(OverflowPlugin::new(log.clone()));
+        let plugin = adapter.as_plugin();
+        assert!(adapter.activate(48_000.0, 1, 64));
+        let raw = unsafe { (*plugin).plugin_data as *mut Instance };
+        let resets = log.resets.load(Ordering::SeqCst);
+        let held = unsafe { &*std::ptr::addr_of!((*raw).gate) }.enter_state(Duration::from_secs(1)).expect("the idle gate is free");
+        let events = OverflowEvents { events: vec![RawEvent::param(0, 23, 1.0)] };
+        unsafe {
+            (*plugin).reset.unwrap()(plugin);
+            overflow_flush(plugin, &events);
+        }
+        assert_eq!(log.resets.load(Ordering::SeqCst), resets, "the plugin belongs to the state call");
+        assert_overflow_value(unsafe { overflow_inner_param(plugin, 23) }, 0.0, "inner p23 during the call");
+        assert_eq!(adapter.plane().unwrap().load(23), Some(1.0), "the host reads its value back");
+        drop(held);
+        let none = OverflowEvents { events: Vec::new() };
+        for _ in 0..2 {
+            assert_eq!(unsafe { overflow_process(plugin, &none, 64, 1) }, PROCESS_CONTINUE);
+        }
+        assert_eq!(log.resets.load(Ordering::SeqCst), resets + 1, "once, by the next block");
+        assert_overflow_value(unsafe { overflow_inner_param(plugin, 23) }, 1.0, "inner p23");
     }
 
     struct OverflowHost {

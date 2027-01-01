@@ -79,7 +79,7 @@ if [ -z "$bundle" ]; then
     || { echo "aax_validate: cargo build failed, see $log" >&2; exit 2; }
   cmake -S "$root/native" -B "$out/cmake" -DCMAKE_BUILD_TYPE=Release \
     -DOP_RUST_LIB="$out/cargo/release/libexample_editor.a" \
-    -DOP_AAX_SDK="$AAX_SDK" -DOP_AAX_PAGES=ON \
+    -DOP_AAX_SDK="$AAX_SDK" -DOP_AAX_PAGES=ON -DOP_AAX_AUDIOSUITE=ON \
     -DOP_BUILD_VST3=OFF -DOP_BUILD_AU=OFF -DOP_BUILD_AAX=ON \
     -DOP_EDITOR="${OP_EDITOR:-ON}" \
     -DOP_PRODUCT="Example Gain" -DOP_BUNDLE_ID=com.opengrid.example \

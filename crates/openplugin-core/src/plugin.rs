@@ -103,9 +103,11 @@ pub trait Plugin: Send + 'static {
     fn info(&self) -> &'static PluginInfo;
 
     /// Configures audio stream parameters before processing begins. CLAP and VST3 load the session's
-    /// state and values first. LV2, Audio Unit and AAX set the values after it (the last two then
-    /// call [`Self::reset`]), so settle in `reset`, too, what follows a parameter. When this returns,
-    /// [`Self::latency`] must be the one of the values the plugin holds.
+    /// state and values first; for a session that comes after this but before the first block (REAPER
+    /// with CLAP) CLAP calls it once more. LV2, Audio Unit and AAX set the values after it (the last
+    /// two then call [`Self::reset`]), so settle in `reset`, too, what follows a parameter. When this
+    /// returns, [`Self::latency`] must be the one of the values the plugin holds: a value set before
+    /// it counts at once, and does not wait for [`Self::process`].
     fn prepare(&mut self, sample_rate: f32, max_block: usize, channels: usize);
 
     /// Informs the plugin if the host is rendering offline (e.g. bounce/export) rather than realtime playback.

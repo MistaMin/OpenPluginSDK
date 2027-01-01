@@ -137,6 +137,7 @@ class Parameters final : public AAX_CEffectParameters {
     size_t preparedState_ = 0;           // of the engine's state (stateHash)
     std::vector<double> preparedValues_;  // normalized
     bool preparedOffline_ = false;
+    std::atomic<bool> audioSuite_{false};
     bool firstPacket_ = true;
     std::atomic<int64_t> toldLatency_{-1};  // the latency the host was last told, -1 for none
     bool running() const { return state_.start.load(std::memory_order_acquire) == ProcessState::running; }
@@ -276,6 +277,10 @@ public:
         AAX_EFrameRate frameRate = AAX_eFrameRate_Undeclared;
         int32_t frameOffset = 0;
         state_.timeCode = Transport() && Transport()->GetTimeCodeInfo(&frameRate, &frameOffset) != AAX_ERROR_UNIMPLEMENTED;
+        // An AudioSuite instance renders offline. A host that cannot say (it answers with an error) has none.
+        AAX_CBoolean audioSuite = false;
+        audioSuite_ = Controller()->GetIsAudioSuite(&audioSuite) == AAX_SUCCESS && audioSuite;
+        if (audioSuite_) state_.offline = true;
         result = buildStems(rate, input, output);
         if (result != AAX_SUCCESS) return result;
         dirty_ = true;
@@ -502,13 +507,22 @@ public:
         return id && UpdateParameterNormalizedValue(id, normalized, AAX_eUpdateSource_Unspecified) == AAX_SUCCESS;
     }
     // The host's offline bounce (AAX_eNotificationEvent_Entering/ExitingOfflineMode, Pro Tools 11 and
-    // later) reaches the plugin as set_offline. AudioSuite is a different plug-in type and is not
-    // described. The call is lock-free and safe from the notification's thread.
+    // later) reaches the plugin as set_offline. An AudioSuite instance is offline from EffectInit on,
+    // except while its preview plays: that is real time. The call is lock-free and safe from the
+    // notification's thread.
     AAX_Result NotificationReceived(AAX_CTypeID type, const void* data, uint32_t size) override {
-        if (type == AAX_eNotificationEvent_EnteringOfflineMode || type == AAX_eNotificationEvent_ExitingOfflineMode) {
-            state_.offline = type == AAX_eNotificationEvent_EnteringOfflineMode;
-            if (state_.engine) op_shell_set_offline(state_.engine, state_.offline ? 1u : 0u);
+        const auto offline = [this](bool on) {
+            state_.offline = on;
+            if (state_.engine) op_shell_set_offline(state_.engine, on ? 1u : 0u);
             return AAX_SUCCESS;
+        };
+        if (type == AAX_eNotificationEvent_EnteringOfflineMode) return offline(true);
+        if (type == AAX_eNotificationEvent_ExitingOfflineMode) return offline(audioSuite_);
+        if (type == AAX_eNotificationEvent_ASPreviewState && audioSuite_) {
+            int32_t preview = 0;
+            if (!data || size < sizeof preview) return AAX_ERROR_INVALID_ARGUMENT;
+            std::memcpy(&preview, data, sizeof preview);
+            return offline(preview != AAX_ePreviewState_Start);
         }
         // The track's name (Pro Tools 11.2 and later; Media Composer does not send it). The
         // payload is a const AAX_IString. The plugin hears it on the main thread (noteTrack);

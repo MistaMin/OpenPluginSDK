@@ -54,6 +54,12 @@
 #include "AAX_IEffectGUI.h"
 #include "AAX_UIDs.h"
 #include "stub_editor.h"
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 #endif
 
 using namespace openplugin_aax;
@@ -119,7 +125,13 @@ struct FakeController final : IACFUnknown {
     acfUInt32 ACFMETHODCALLTYPE Release() override { return 1; }
 };
 struct FakeContainer final : AAX_IACFViewContainer {
+#ifdef _WIN32
+    // The Windows view takes a real window only; this one is never shown.
+    HWND parent = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 200, 100, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    ~FakeContainer() { DestroyWindow(parent); }
+#else
     int parent = 0;  // stands for the NSView; the recording editor never touches it
+#endif
     ACFRESULT ACFMETHODCALLTYPE QueryInterface(const acfIID& iid, void** out) override {
         if (!out) return ACF_E_INVALIDARG;
         *out = nullptr;
@@ -129,8 +141,13 @@ struct FakeContainer final : AAX_IACFViewContainer {
     }
     acfUInt32 ACFMETHODCALLTYPE AddRef() override { return 1; }
     acfUInt32 ACFMETHODCALLTYPE Release() override { return 1; }
+#ifdef _WIN32
+    int32_t GetType() override { return AAX_eViewContainer_Type_HWND; }
+    void* GetPtr() override { return parent; }
+#else
     int32_t GetType() override { return AAX_eViewContainer_Type_NSView; }
     void* GetPtr() override { return &parent; }
+#endif
     AAX_Result GetModifiers(uint32_t* modifiers) override {
         if (modifiers) *modifiers = 0;
         return AAX_SUCCESS;
