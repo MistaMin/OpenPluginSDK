@@ -20,6 +20,8 @@
 //!   Escape move, use and clear focus, and the focus ring is drawn.
 //! - Hover: a move, a wheel turn and the pointer leaving ask for a repaint at once,
 //!   not at the next tick.
+//! - Colour: the picture is in the colour space of the view's window, from the first one on, and a
+//!   window that changes its colour space gets a full picture.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -37,7 +39,8 @@ fn main() {
     mac::lv2_ui_resizes();
     mac::shell_editor_keys();
     mac::hover_shows_without_a_tick();
-    println!("cocoa: 8 passed");
+    mac::pictures_are_in_the_windows_colour_space();
+    println!("cocoa: 9 passed");
 }
 
 #[cfg(target_os = "macos")]
@@ -945,15 +948,17 @@ mod mac {
     /// How often the view asked for a repaint. `needsDisplay` cannot tell: a view without a window
     /// always answers no.
     static ASKED_REPAINT: AtomicU32 = AtomicU32::new(0);
+    static ASKED_ALL: AtomicU32 = AtomicU32::new(0);
 
     extern "C" fn count_rect(_this: Id, _cmd: Sel, _rect: CGRect) {
         ASKED_REPAINT.fetch_add(1, Ordering::Relaxed);
     }
     extern "C" fn count_all(_this: Id, _cmd: Sel, _on: i8) {
+        ASKED_ALL.fetch_add(1, Ordering::Relaxed);
         ASKED_REPAINT.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Runs last: from here on the class of the view counts repaints instead of asking for them.
+    /// The last two tests: from here on the class of the view counts repaints instead of asking for them.
     pub fn hover_shows_without_a_tick() {
         unsafe {
             let host = OpEditorHost { context: std::ptr::null_mut(), begin_edit: Some(begin), perform_edit: Some(perform), end_edit: Some(end) };
@@ -989,6 +994,67 @@ mod mac {
             send!((), parent, c"release");
         }
         println!("hover without a tick: ok");
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        #[allow(clippy::too_many_arguments)]
+        fn CGBitmapContextCreate(data: *mut c_void, width: usize, height: usize, bits: usize, row_bytes: usize, space: Id, info: u32) -> Id;
+    }
+
+    /// The bytes of the view's middle pixel, drawn into a bitmap of `space` (an `NSColorSpace`).
+    unsafe fn drawn_in(view: Id, space: Id) -> u32 {
+        unsafe {
+            let (width, height) = (WIDTH as usize, HEIGHT as usize);
+            let mut pixels = vec![0u32; width * height];
+            // The word layout of an editor's frame: 0x00RRGGBB.
+            let bitmap = CGBitmapContextCreate(pixels.as_mut_ptr().cast(), width, height, 8, width * 4, send!(Id, space, c"CGColorSpace"), 6 | (2 << 12));
+            assert!(!bitmap.is_null());
+            let graphics = class(c"NSGraphicsContext");
+            let context = send!(Id, graphics, c"graphicsContextWithCGContext:flipped:", Id = bitmap, i8 = 0);
+            let bounds = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { w: width as f64, h: height as f64 } };
+            send!((), view, c"displayRectIgnoringOpacity:inContext:", CGRect = bounds, Id = context);
+            CFRelease(bitmap);
+            pixels[height / 2 * width + width / 2] & 0xff_ff_ff
+        }
+    }
+
+    /// The window is never shown.
+    pub fn pictures_are_in_the_windows_colour_space() {
+        unsafe {
+            send!(Id, class(c"NSApplication"), c"sharedApplication");
+            let frame = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { w: WIDTH as f64, h: HEIGHT as f64 } };
+            let window = send!(Id, class(c"NSWindow"), c"alloc");
+            let window = send!(Id, window, c"initWithContentRect:styleMask:backing:defer:", CGRect = frame, usize = 0, usize = 2, i8 = 0);
+            let host = OpEditorHost { context: std::ptr::null_mut(), begin_edit: Some(begin), perform_edit: Some(perform), end_edit: Some(end) };
+            let editor = op_editor_create(&host);
+            let view = op_editor_view(editor);
+            assert_eq!(op_editor_attach(editor, send!(Id, window, c"contentView")), 1);
+
+            let space = |name: &CStr| send!(Id, class(c"NSColorSpace"), name);
+            let (srgb, wide) = (space(c"sRGBColorSpace"), space(c"displayP3ColorSpace"));
+            send!((), window, c"setColorSpace:", Id = srgb);
+            let plain = drawn_in(view, srgb);
+            send!((), window, c"setColorSpace:", Id = wide);
+            assert_eq!(drawn_in(view, wide), plain, "a window's pixels are the editor's, whatever its colour space");
+            assert_ne!(drawn_in(view, srgb), plain, "the picture is in the window's colour space, which is not sRGB now");
+
+            // Asked by the tick: a repaint of the whole view, and only one, for a window in another space.
+            let asked = || {
+                ASKED_ALL.store(0, Ordering::Relaxed);
+                run_loop(0.1);
+                ASKED_ALL.load(Ordering::Relaxed) != 0
+            };
+            assert!(!asked(), "nothing changed");
+            send!((), window, c"setColorSpace:", Id = srgb);
+            assert!(asked(), "the window has another colour space");
+            drawn_in(view, srgb);
+            assert!(!asked(), "it was drawn in it");
+
+            op_editor_destroy(editor);
+            send!((), window, c"release");
+        }
+        println!("window colour space: ok");
     }
 
     pub fn shell_editor_keys() {
