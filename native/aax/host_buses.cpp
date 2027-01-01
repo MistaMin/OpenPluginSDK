@@ -221,6 +221,11 @@ static void stub() {
         const uint32_t id = stem == AAX_eStemFormat_Mono ? info.plugin_id_mono : info.plugin_id_stereo;
         CHECK(have->processProps->get(AAX_eProperty_PlugInID_Native) == static_cast<int>(id));
     }
+    // An offline render has no track for a further output, and does have a key.
+    for (const Config& config : buildConfigs(info)) CHECK(config.audioSuiteId == 0);
+    list({wideKey}, {});
+    for (const Config& config : buildConfigs(info)) CHECK(config.audioSuiteId != 0);
+    list({wideKey}, {room, kick});
     CHECK(c.added[0]->properties->has(AAX_eProperty_Constraint_MultiMonoSupport));
 
     // The stand-in: output 0 gets the key (twice a second key channel), further channel c gets 10 * (c + 1).

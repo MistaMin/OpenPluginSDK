@@ -71,6 +71,7 @@ option(OP_BUILD_AAX "Build the unsigned AAX shell" ON)
 option(OP_EDITOR "The plugin exports op_editor_* (include/op_editor.h); host its view" OFF)
 option(OP_TAIL "The plugin exports op_shell_tail_seconds; report its tail to the host" OFF)
 option(OP_AAX_PAGES "Write an AAX page table into the bundle; needs four-character AAX IDs" OFF)
+option(OP_AAX_AUDIOSUITE "Offer an audio effect in Pro Tools' AudioSuite menu too; the IDs are permanent once released" OFF)
 
 if(NOT EXISTS "${OP_RUST_LIB}")
   message(FATAL_ERROR "OP_RUST_LIB must be the built static library (target\\release\\<name>.lib)")

@@ -44,6 +44,8 @@
 #   -Editor             the shells host the plugin's editor (OP_EDITOR)  [OP_EDITOR=1]
 #   -Tail               the shells report the plugin's tail (OP_TAIL)    [OP_TAIL=1]
 #   -AaxPages           write the AAX page table into the bundle         [OP_AAX_PAGES=1]
+#   -AaxAudioSuite      offer an audio effect in Pro Tools' AudioSuite
+#                       menu too                                         [OP_AAX_AUDIOSUITE=1]
 #   -AraSdk DIR         ARA SDK checkout: the VST3 is an ARA 2 plug-in; the plugin exports
 #                       op_ara_analyze, op_ara_url and op_ara_select       [OP_ARA_SDK]
 #   -AllowLib DLL       a DLL the plug-in may import besides the system
@@ -91,6 +93,7 @@ param(
     [switch]$Editor,
     [switch]$Tail,
     [switch]$AaxPages,
+    [switch]$AaxAudioSuite,
     [string[]]$AllowLib = @(),
     [string]$Vst3Sdk = $env:VST3_SDK,
     [string]$AaxSdk = $env:AAX_SDK,
@@ -131,6 +134,7 @@ function Run([string]$exe, [string[]]$arguments) {
 if ($env:OP_EDITOR -eq '1') { $Editor = $true }
 if ($env:OP_TAIL -eq '1') { $Tail = $true }
 if ($env:OP_AAX_PAGES -eq '1') { $AaxPages = $true }
+if ($env:OP_AAX_AUDIOSUITE -eq '1') { $AaxAudioSuite = $true }
 if ($env:OP_ALLOW_LIBS) { $AllowLib += ($env:OP_ALLOW_LIBS -split ',' | Where-Object { $_ }) }
 if (-not $ManifestPath) { Die '-ManifestPath is required' }
 if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) { Die "$ManifestPath not found" }
@@ -342,6 +346,7 @@ if ($needShell) {
         "-DOP_RUST_LIB=$lib", "-DOP_PRODUCT=$Name", "-DOP_BUNDLE_ID=$BundleId", "-DOP_VERSION=$Version", "-DOP_MANUFACTURER=$Manufacturer",
         "-DOP_BUILD_VST3=$(& $onOff (Has 'vst3'))", "-DOP_BUILD_AAX=$(& $onOff (Has 'aax'))",
         "-DOP_EDITOR=$(& $onOff $Editor)", "-DOP_TAIL=$(& $onOff $Tail)", "-DOP_AAX_PAGES=$(& $onOff ($AaxPages -and (Has 'aax')))",
+        "-DOP_AAX_AUDIOSUITE=$(& $onOff $AaxAudioSuite)",
         "-DOP_TRIM_PATHS=$(($private | ForEach-Object { $_ -replace '\\', '/' }) -join ';')")
     if (Has 'vst3') { $configure += "-DOP_VST3_SDK=$Vst3Sdk" }
     # ARA 2 in the VST3 (an ARA SDK checkout; the plugin exports op_ara_analyze, op_ara_url, op_ara_select).

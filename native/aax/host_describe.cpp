@@ -18,6 +18,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -79,6 +80,26 @@ static void basics(const Effect& e, const OpShellInfo& info) {
     require(e.properties && e.properties->has(AAX_eProperty_UsesTransport) && e.properties->get(AAX_eProperty_UsesTransport) == 1, "the effect says it uses the transport");
 }
 
+#ifdef OP_AAX_AUDIOSUITE
+constexpr bool kAudioSuite = true;
+#else
+constexpr bool kAudioSuite = false;
+#endif
+// An AudioSuite ID on every component of an effect that has a use for it, each different from every
+// other ID of the effect; none at all without OP_AAX_AUDIOSUITE.
+static void audioSuite(const Effect& e, bool offered) {
+    std::set<int> ids;
+    for (const auto& c : e.components) {
+        require(c->processProps->has(AAX_eProperty_PlugInID_AudioSuite) == (offered && kAudioSuite), "an AudioSuite ID where it is due, and only there");
+        ids.insert(c->processProps->get(AAX_eProperty_PlugInID_Native));
+        if (!offered || !kAudioSuite) continue;
+        const int id = c->processProps->get(AAX_eProperty_PlugInID_AudioSuite);
+        ids.insert(id);
+        for (int i = 0; i < 4; ++i) require(((id >> (8 * i)) & 0xFF) >= 'a' && ((id >> (8 * i)) & 0xFF) <= 'z', "an AudioSuite ID is four letters");
+    }
+    require(ids.size() == e.components.size() * (offered && kAudioSuite ? 2 : 1), "every ID differs");
+}
+
 static void describeOne(const char* what, AAX_Result want, Collection& c) {
     const AAX_Result got = GetEffectDescriptions(&c);
     if (got != want) {
@@ -114,6 +135,28 @@ int main() {
             require(comp->sideChain.empty(), "no sidechain");
         }
         require(!e.properties->has(AAX_eProperty_Constraint_MultiMonoSupport), "an audio effect stays multi-mono capable");
+        audioSuite(e, true);
+        // Written out: an ID is permanent once a plugin is released.
+        if (kAudioSuite)
+            require(static_cast<uint32_t>(st->processProps->get(AAX_eProperty_PlugInID_AudioSuite)) == 'wbzl' &&
+                    static_cast<uint32_t>(mo->processProps->get(AAX_eProperty_PlugInID_AudioSuite)) == 'vuqs', "the AudioSuite IDs never change");
+        // The mono AudioSuite ID is taken by a Native one: that one stays, the AudioSuite ID moves on.
+        OpShellInfo clash = info;
+        clash.plugin_id_stereo = 'vuqs';
+        const std::vector<Config> moved = buildConfigs(clash);
+        require(moved.size() == 2 && moved[0].pluginId == 'vuqs' && moved[1].pluginId == info.plugin_id_mono, "Native IDs stay");
+        require(moved[1].audioSuiteId == 'vuqt' && moved[0].audioSuiteId != moved[1].audioSuiteId, "the AudioSuite ID is the next free one");
+    }
+    {   // An effect that notes play: not for AudioSuite, which has no MIDI.
+        configure(OP_KIND_EFFECT, OP_NOTE_PORT_INPUT, {stereo});
+        Collection c;
+        describeOne("effect with notes in", AAX_SUCCESS, c);
+        audioSuite(*c.added[0], false);
+        // Nor is an instrument that no note plays, a test tone say.
+        configure(OP_KIND_INSTRUMENT, 0, {layout(OpBus{}, bus(OP_BUS_STEREO, {0, 1}))});
+        Collection tone;
+        describeOne("instrument without notes in", AAX_SUCCESS, tone);
+        audioSuite(*tone.added[0], false);
     }
     {   // Categories from the plugin's category string, for effects only.
         op_stub_set_category("Fx|EQ");
@@ -142,6 +185,7 @@ int main() {
         require(in && in->field == midiInField && in->mask == 0xFFFF, "local MIDI input, all channels");
         require(out && out->field == midiOutField && out->mask == 0xFFFF, "local MIDI output");
         require(in->name != out->name, "the nodes have different names");
+        audioSuite(e, false);
         require(e.properties->has(AAX_eProperty_Constraint_MultiMonoSupport) && e.properties->get(AAX_eProperty_Constraint_MultiMonoSupport) == 0, "a MIDI instrument is not multi-mono");
         // Only an input port: no output node.
         configure(OP_KIND_INSTRUMENT, OP_NOTE_PORT_INPUT, {layout(OpBus{}, bus(OP_BUS_STEREO, {0, 1}))});
@@ -159,6 +203,7 @@ int main() {
         require(e.categories == AAX_EPlugInCategory_MIDIEffect, "MIDI effect");
         require(e.components.size() == 2 && find(e, AAX_eStemFormat_Mono, AAX_eStemFormat_Mono) && find(e, AAX_eStemFormat_Stereo, AAX_eStemFormat_Stereo), "mono and stereo");
         require(e.components[0]->node(AAX_eMIDINodeType_LocalInput) && e.components[0]->node(AAX_eMIDINodeType_LocalOutput), "MIDI in and out");
+        audioSuite(e, false);
     }
     {   // Stereo with a sidechain and 5.1, 7.1, 7.1.4.
         const OpBus b71 = bus(OP_BUS_SURROUND, {0, 1, 2, 3, 9, 10, 4, 5});
@@ -179,12 +224,14 @@ int main() {
         std::map<int, int> ids;
         for (const auto& comp : e.components) ids[comp->processProps->get(AAX_eProperty_PlugInID_Native)]++;
         require(ids.size() == 5, "five different plug-in IDs");
+        audioSuite(e, true);
         require(find(e, AAX_eStemFormat_Mono, AAX_eStemFormat_Mono)->sideChain.empty(), "the ABI 1 mono has none");
         // The IDs are the same on a second scan, as the host caches them.
         Collection d;
         describeOne("surround again", AAX_SUCCESS, d);
         for (size_t i = 0; i < e.components.size(); ++i)
-            require(d.added[0]->components[i]->processProps->get(AAX_eProperty_PlugInID_Native) == e.components[i]->processProps->get(AAX_eProperty_PlugInID_Native), "stable IDs");
+            for (const auto id : {AAX_eProperty_PlugInID_Native, AAX_eProperty_PlugInID_AudioSuite})
+                if (e.components[i]->processProps->has(id)) require(d.added[0]->components[i]->processProps->get(id) == e.components[i]->processProps->get(id), "stable IDs");
     }
     {   // The Atmos beds: 5.1.2, 7.1.2 and 9.1.6 are described, a bus of unmapped roles is not.
         const OpBus b512 = bus(OP_BUS_SURROUND, {0, 1, 2, 3, 4, 5, 18, 19});
@@ -251,6 +298,6 @@ int main() {
         op_stub_seen(proofEngine(early.get()), &seen);
         require(seen.offline == 1, "an engine built while the host is offline starts offline");
     }
-    std::printf("AAX describe proof: %lu checks. Components per stem pair, MIDI input and output nodes only with note ports, transport node and UsesTransport, side-chain field, stems 5.1 / 7.1 / 7.1.4, category from the kind, IDs distinct and stable, library version check >=, offline notifications. Not Pro Tools or Avid's validator: PASS\n", g_checks);
+    std::printf("AAX describe proof: %lu checks. Components per stem pair, MIDI input and output nodes only with note ports, transport node and UsesTransport, side-chain field, stems 5.1 / 7.1 / 7.1.4, category from the kind, IDs distinct and stable, AudioSuite IDs %s, library version check >=, offline notifications. Not Pro Tools or Avid's validator: PASS\n", g_checks, kAudioSuite ? "for audio effects only" : "absent");
     return 0;
 }

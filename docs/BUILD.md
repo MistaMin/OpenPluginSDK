@@ -54,6 +54,7 @@ Each option has an environment variable (shown in `--help`), so a plugin can kee
 | `--standalone-bin` | The plugin's bin that runs standalone. Required for `standalone` |
 | `--features` | cargo features for the plugin crate |
 | `--editor`, `--tail`, `--aax-pages` | Maps to `OP_EDITOR`, `OP_TAIL` and `OP_AAX_PAGES` in the shells. Off by default. `--editor` over a plugin that exports no editor stops with an error |
+| `--aax-audiosuite` | An audio effect also appears in Pro Tools' AudioSuite menu ([SHELL.md](SHELL.md)). Off by default; its IDs are permanent once released. `OP_AAX_AUDIOSUITE=1` |
 | `--pkg` | Also build an installer package, `<out>/<Name>-<version>.pkg` (see Installer package). `OP_PKG=1` |
 | `--archs` | `arm64`, `x86_64` or `universal`. Default: the host's |
 | `--deployment-target` | Minimum macOS version. Default 11.0. The checks fail when a binary needs a newer one |
@@ -371,6 +372,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\build_plugin
 | `-Formats` | `clap,lv2,vst3,aax` or `all`. Default: `clap`, plus `lv2` when `-TtlBin` is given, `vst3` when a VST3 SDK is given and `aax` when an AAX SDK is given. On ARM64 `all` and the default leave `aax` out, and naming it is an error. Quote the list in PowerShell (`-Formats 'clap,lv2,vst3'`) |
 | `-TtlBin` | The plugin's bin that writes the LV2 description files, called as `<bin> <folder> <stem>`; the bundle is `<Stem>.lv2` with the DLL as `<Stem>.dll`. The plugin and vendor names in the files are the plugin's own (`PluginInfo`), not `-Name` and `-Manufacturer` |
 | `-Editor`, `-Tail`, `-AaxPages` | `OP_EDITOR`, `OP_TAIL` and `OP_AAX_PAGES` in the shells. Off by default. As on macOS and Linux, `-Editor` over a plugin that exports no editor stops with an error |
+| `-AaxAudioSuite` | As `--aax-audiosuite` on macOS. `OP_AAX_AUDIOSUITE=1` |
 | `-Features` | cargo features for the plugin crate |
 | `-AllowLib` | A DLL the plug-in may import besides the system ones and the Visual C++ runtime. Repeatable |
 | `-Vst3Sdk`, `-AaxSdk` | SDK checkouts, or `VST3_SDK`, `AAX_SDK`. Each is needed only for its own format |
