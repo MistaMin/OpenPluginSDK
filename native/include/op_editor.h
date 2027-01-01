@@ -15,7 +15,7 @@ typedef struct OpEditorHost {
     void (*perform_edit)(void* context, uint32_t index, double plain);
     void (*end_edit)(void* context, uint32_t index);
 } OpEditorHost;
-// Size in points. The editor is not resizable.
+// Size in points the next editor opens at. Makes an editor to ask it, so ask once per window.
 uint32_t op_editor_size(uint32_t* width, uint32_t* height);
 // The host struct is copied. Returns null on failure. The editor starts bound to no engine.
 void* op_editor_create(const OpEditorHost* host);
