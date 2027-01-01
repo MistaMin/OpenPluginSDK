@@ -252,16 +252,16 @@ fn no_presets_manifest_bytes_are_unchanged() {
             "so"
         };
         let prefix = "@prefix lv2:  <http://lv2plug.in/ns/lv2core#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n@prefix ui:   <http://lv2plug.in/ns/extensions/ui#> .\n\n";
-        // Linux lists its editor twice: plain and with control ports.
-        let uis: &[(&str, &str)] = if cfg!(target_os = "macos") {
-            &[("ui", "CocoaUI")]
+        let class = if cfg!(target_os = "macos") {
+            "CocoaUI"
         } else if cfg!(target_os = "windows") {
-            &[("ui", "WindowsUI")]
+            "WindowsUI"
         } else {
-            &[("ui", "X11UI"), ("ui_ports", "X11UI")]
+            "X11UI"
         };
         let mut want = format!("{prefix}<test.lv2.plain>\n    a lv2:Plugin ;\n    lv2:binary <libplain.{ext}> ;\n    rdfs:seeAlso <libplain.ttl> .\n");
-        for (id, class) in uis.iter().filter(|_| with_ui) {
+        // The editor is listed twice: with the engine's handle required, and for hosts without it.
+        for id in ["ui", "ui_ports"].iter().filter(|_| with_ui) {
             want += &format!("\n<test.lv2.plain#{id}>\n    a ui:{class} ;\n    ui:binary <libplain.{ext}> ;\n    rdfs:seeAlso <libplain.ttl> .\n");
         }
         assert_eq!(got, want, "no-preset manifest.ttl differs from pre-preset bytes");

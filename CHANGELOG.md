@@ -80,6 +80,7 @@ Before 1.0 the SDK does not promise compatibility between releases: any release 
 
 ### Fixed
 
+- **The LV2 editor is connected to the engine in REAPER on macOS and Windows too** (`openplugin-targets`): the bundle lists the same editor twice there as well, first with `instance-access` required, because REAPER passes the handle only then. Before, the editor had no meters and no engine binding.
 - **LV2: a plugin with an editor keeps its factory presets on Linux and Windows** (`openplugin-targets`): `manifest_ttl` stopped after the editor's entry there, so the presets were only listed on macOS or without an editor.
 - **Audio Unit: the host hears about the latency after a new sample rate** (`native/au`): the property is in seconds and the shell compared samples, so a host that read it at 44.1 kHz and then initialized the unit at 48 kHz was told nothing and placed the sound too early (181 samples for a latency of 2048). `Initialize` now sends `kAudioUnitProperty_Latency` when the time is another one than the host last read.
 - **A window opens at the size the editor has now** (`openplugin-targets`): the VST3, Audio Unit and AAX shells asked an editor for its size once per process, so a plugin that remembers the size the user chose opened its next window at the old one. VST3 then set the editor back to it, and the Audio Unit's window cut off the right and the lower part. `op_editor_size` now asks a new editor each time, so an editor is made once more per window.
