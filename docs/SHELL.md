@@ -146,7 +146,7 @@ What each shell does with it (the poll runs on the main thread, never on the aud
 | Shell | Poll | Latency | Parameter info | Saved state |
 |---|---|---|---|---|
 | VST3 | one `Steinberg::Timer` (main run loop) for every processor in the process, which polls each one from its `setActive(true)` to its `setActive(false)` | the processor sends the controller an `openplugin.changes` message (attribute `flags`); the controller calls `IComponentHandler::restartComponent(kLatencyChanged)`. The host deactivates and activates the component and reads `getLatencySamples` from the new engine | `restartComponent(kParamTitlesChanged \| kParamValuesChanged)`; both changes at once are one call | `IComponentHandler2::setDirty(true)`, one call together with new session data |
-| Audio Unit | one `CFRunLoopTimer` on the main run loop for every unit in the process, which polls each one from its creation to its disposal | `PropertyChanged(kAudioUnitProperty_Latency, global, 0)`; `GetLatency` reads the engine, so the listener reads the new value | `PropertyChanged(kAudioUnitProperty_ParameterList, global, 0)`, then `kAudioUnitProperty_ParameterInfo` for each parameter | `PropertyChanged(kAudioUnitProperty_ClassInfo, global, 0)`, one call together with new session data |
+| Audio Unit | one `CFRunLoopTimer` on the main run loop for every unit in the process, which polls each one from its creation to its disposal | `PropertyChanged(kAudioUnitProperty_Latency, global, 0)`; `GetLatency` reads the engine, so the listener reads the new value. The property is in seconds: `Initialize` sends it too when the time is another one than the host last read, as after a new sample rate | `PropertyChanged(kAudioUnitProperty_ParameterList, global, 0)`, then `kAudioUnitProperty_ParameterInfo` for each parameter | `PropertyChanged(kAudioUnitProperty_ClassInfo, global, 0)`, one call together with new session data |
 | AAX | the data model's `TimerWakeup`, which Pro Tools calls on its own non-real-time thread about every 30 ms | `AAX_IController::SetSignalLatency(op_shell_latency)` | `SendNotification(AAX_eNotificationEvent_ParameterNameChanged, id, strlen(id) + 1)` for each parameter | the count `GetNumberOfChanges` returns goes up; the host polls it |
 
 `OP_CHANGE_STATE` (`HostNotifier::state_changed`) says that saved state other than a parameter changed. The library does not raise it for what the plugin does while it is created, prepared or given a state. The VST3 and Audio Unit shells keep it when they replace or drop an engine before the poll saw it.
@@ -609,7 +609,7 @@ A plugin with an editor exports `op_editor_*` (`native/include/op_editor.h`) nex
 
 | Call | Does |
 |---|---|
-| `op_editor_size` | size in points the editor opens at |
+| `op_editor_size` | size in points the next editor opens at, asked of a new editor each time |
 | `op_editor_size_range`, `op_editor_get_size`, `op_editor_adjust_size`, `op_editor_resize`, `op_editor_set_request_resize` | the `OP_EDITOR_RESIZE` block, which `-DOP_EDITOR=ON` defines for the shells: the sizes the editor takes, its current size, the nearest accepted size, a new size, and the callback an editor uses to ask the host for one |
 | `op_editor_create(host)` | makes the editor, bound to no engine; `host` carries the three gesture callbacks |
 | `op_editor_view`, `op_editor_attach(parent)` | the `NSView`, and adding it to a host parent view |

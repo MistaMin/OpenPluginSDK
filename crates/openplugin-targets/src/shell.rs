@@ -307,16 +307,16 @@ pub mod editor {
         })
     }
 
-    /// `op_editor_size`. The size of an editor made once with no host.
+    /// `op_editor_size`. The size of an editor made for the question, with no host. Asked each
+    /// time: an editor may open at the size the user gave the last window.
     ///
     /// # Safety
     /// `width` and `height` are null or writable.
     pub unsafe fn size(factory: EditorFactory, width: *mut u32, height: *mut u32) -> u32 {
-        static SIZE: OnceLock<Option<(u32, u32)>> = OnceLock::new();
-        let Some((w, h)) = *SIZE.get_or_init(|| factory(EditorHost::detached()).map(|e| e.size())) else { return 0 };
         if width.is_null() || height.is_null() {
             return 0;
         }
+        let Some((w, h)) = factory(EditorHost::detached()).map(|e| e.size()) else { return 0 };
         unsafe {
             *width = w;
             *height = h;
@@ -676,6 +676,7 @@ pub mod editor {
         use super::*;
         use crate::shell;
         use openplugin_core::{Category, Frame, MeterFrame, Plugin, PluginInfo};
+        use std::sync::atomic::{AtomicU32, Ordering};
 
         static INFO: PluginInfo = PluginInfo::new("com.opengrid.test.levels", "Levels", "OpenGrid", "0.0.1", Category::Dynamics, &[])
             .with_url("https://github.com/MistaMin/OpenPluginSDK")
@@ -728,6 +729,33 @@ pub mod editor {
             let (mut left, mut right) = ([0.0; 8], [0.0; 8]);
             let (i, l, r) = (input.as_ptr(), left.as_mut_ptr(), right.as_mut_ptr());
             assert_eq!(unsafe { shell::process(engine, i, i, l, r, 8) }, 1);
+        }
+
+        /// Opens at the size the user gave the last window.
+        struct Remembers;
+        static WIDTH: AtomicU32 = AtomicU32::new(400);
+
+        impl Editor for Remembers {
+            fn size(&self) -> (u32, u32) {
+                (WIDTH.load(Ordering::Relaxed), 300)
+            }
+            fn param_changed(&mut self, _: usize, _: f32) {}
+            fn render(&mut self, _: f32) -> Frame<'_> {
+                Frame::new(&[], 0, 0)
+            }
+        }
+
+        #[test]
+        fn the_opening_size_is_the_one_the_editor_has_now() {
+            let opens_at = || {
+                let (mut width, mut height) = (0, 0);
+                assert_eq!(unsafe { size(|_| Some(Box::new(Remembers)), &mut width, &mut height) }, 1);
+                (width, height)
+            };
+            assert_eq!(opens_at(), (400, 300));
+            WIDTH.store(640, Ordering::Relaxed);
+            assert_eq!(opens_at(), (640, 300), "the next window");
+            assert_eq!(unsafe { size(|_| None, &mut 0, &mut 0) }, 0, "no editor");
         }
 
         #[test]

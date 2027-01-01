@@ -18,6 +18,8 @@
 //  - saved state that is not a parameter changed (OP_CHANGE_STATE): one
 //    kAudioUnitProperty_ClassInfo notification on the main thread, also when the
 //    unit is uninitialized before the poll saw it;
+//  - another sample rate: the latency stays the same number of samples and becomes another
+//    time, which the host is told once; Initialize at the rate it knows says nothing;
 //  - ABI 9, a renamed table: when the host hears, kAudioUnitProperty_ParameterInfo
 //    has the new name and unit and kAudioUnitProperty_ParameterStringFromValue the
 //    new text, and typed text is read by it; the first table before the rename,
@@ -211,6 +213,29 @@ int main(int argc, char** argv) {
         CHECK(heard.classInfo == 2 && heard.offMain == 0 && heard.latency == 2 && heard.list == 1);
         CHECK(AudioUnitRemovePropertyListenerWithUserData(unit, kAudioUnitProperty_ClassInfo, listener, &heard) == noErr);
         std::printf("AU changes: changed state -> one kAudioUnitProperty_ClassInfo notification on the main thread, also across Uninitialize\n");
+    }
+
+    // The property is in seconds: 64 samples are another time at another rate.
+    {
+        const auto restart_at = [&](Float64 rate) {
+            CHECK(AudioUnitUninitialize(unit) == noErr);
+            for (AudioUnitScope scope : {kAudioUnitScope_Input, kAudioUnitScope_Output})
+                CHECK(AudioUnitSetProperty(unit, kAudioUnitProperty_SampleRate, scope, 0, &rate, sizeof(rate)) == noErr);
+            CHECK(AudioUnitInitialize(unit) == noErr);
+            pump_for(120);
+        };
+        const int before_rates = heard.latency;
+        CHECK(latency_samples(unit) == 64);
+        restart_at(96000.0);
+        CHECK(heard.latency == before_rates + 1);
+        restart_at(96000.0);  // told, though the host has not read it: not again
+        CHECK(heard.latency == before_rates + 1);
+        CHECK(latency_samples(unit) == 32);  // 64 samples at 96 kHz, counted at 48 kHz
+        restart_at(48000.0);
+        CHECK(latency_samples(unit) == 64);
+        restart_at(48000.0);
+        CHECK(heard.latency == before_rates + 2 && heard.offMain == 0);
+        std::printf("AU changes: 64 samples at 48, 96 and 48 kHz -> one kAudioUnitProperty_Latency notification per new rate, none at a known one\n");
     }
 
     uint32_t mainTakes = 0, otherTakes = 0;

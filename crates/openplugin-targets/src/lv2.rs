@@ -1678,6 +1678,63 @@ unsafe fn live_instance<'a>(handle: *const c_void) -> Option<&'a Instance> {
     unsafe { (handle as *const Instance).as_ref() }.filter(|instance| instance.magic == MAGIC)
 }
 
+/// The same editor is listed twice. The first requires `instance-access`: REAPER passes the handle
+/// only to an editor that requires it, and without it there are no meters. The second is for hosts
+/// that do not have the feature. Hosts that sort editors by URI see them in this order too.
+const UIS: [&str; 2] = ["#ui", "#ui_ports"];
+
+/// The UI class of this system's editor.
+#[cfg(feature = "editor")]
+const UI_CLASS: &str = if cfg!(target_os = "linux") {
+    "X11UI"
+} else if cfg!(windows) {
+    "WindowsUI"
+} else {
+    "CocoaUI"
+};
+
+#[cfg(all(feature = "editor", any(target_os = "macos", target_os = "linux", windows)))]
+fn ui_uris() -> &'static [CString; 2] {
+    static URIS: OnceLock<[CString; 2]> = OnceLock::new();
+    URIS.get_or_init(|| UIS.map(|ui| CString::new(format!("{}{ui}", uri().to_string_lossy())).unwrap_or_default()))
+}
+
+/// Both editors ([`UIS`]) in `<binary_stem>.ttl`.
+#[cfg(feature = "editor")]
+fn ui_ttl(uri: &str, resizable: bool) -> String {
+    const ACCESS: &str = "<http://lv2plug.in/ns/ext/instance-access>";
+    // What the editor needs of the host, what it can use, and what it offers.
+    let (needs, uses, offers): (&[&str], &[&str], &[&str]) = if cfg!(target_os = "linux") {
+        (&["ui:idleInterface", "ui:parent"], &["ui:touch", "ui:resize"], &["ui:idleInterface"])
+    } else if cfg!(windows) {
+        (&["ui:parent"], &["ui:touch", "ui:resize"], &[])
+    } else {
+        (&[], &["ui:parent", "ui:touch", "ui:resize"], &[])
+    };
+    let mut out = String::new();
+    for (ui, requires_access) in UIS.into_iter().zip([true, false]) {
+        let (mut needs, mut uses, mut offers) = (needs.to_vec(), uses.to_vec(), offers.to_vec());
+        if requires_access {
+            needs.push(ACCESS);
+        } else {
+            uses.insert(0, ACCESS);
+        }
+        if resizable {
+            offers.push("ui:resize");
+        } else {
+            uses.push("ui:noUserResize");
+        }
+        let mut lines = vec![format!("a ui:{UI_CLASS}")];
+        if !needs.is_empty() {
+            lines.push(format!("lv2:requiredFeature {}", needs.join(" , ")));
+        }
+        lines.push(format!("lv2:optionalFeature {}", uses.join(" , ")));
+        lines.extend(offers.iter().map(|offer| format!("lv2:extensionData {offer}")));
+        let _ = writeln!(out, "\n<{uri}{ui}>\n    {} .", lines.join(" ;\n    "));
+    }
+    out
+}
+
 #[cfg(all(feature = "editor", target_os = "macos"))]
 #[doc(hidden)]
 pub use ui::{lv2ui_descriptor, Lv2UiDescriptor};
@@ -1713,7 +1770,7 @@ mod ui {
     /// `LV2UI_Descriptor`, as `ui.h` lays it out: what `lv2ui_descriptor` returns.
     #[repr(C)]
     pub struct Lv2UiDescriptor {
-        /// The editor's URI (`<plugin uri>#ui`), a NUL-terminated static string.
+        /// The editor's URI (`<plugin uri>#ui` or `#ui_ports`), a NUL-terminated static string.
         pub uri: *const c_char,
         /// Opens the editor in the host's parent widget (main thread). Null on failure.
         pub instantiate: unsafe extern "C" fn(
@@ -1802,11 +1859,6 @@ mod ui {
                 _ => {}
             }
         })
-    }
-
-    fn ui_uri() -> &'static CStr {
-        static URI: OnceLock<CString> = OnceLock::new();
-        URI.get_or_init(|| CString::new(format!("{}#ui", uri().to_string_lossy())).unwrap_or_default()).as_c_str()
     }
 
     unsafe extern "C" fn instantiate(
@@ -1929,19 +1981,19 @@ mod ui {
         })
     }
 
-    fn published() -> &'static Lv2UiDescriptor {
-        static DESCRIPTOR: OnceLock<Lv2UiDescriptor> = OnceLock::new();
-        DESCRIPTOR.get_or_init(|| Lv2UiDescriptor { uri: ui_uri().as_ptr(), instantiate, cleanup, port_event, extension_data })
+    fn published() -> &'static [Lv2UiDescriptor; 2] {
+        static DESCRIPTORS: OnceLock<[Lv2UiDescriptor; 2]> = OnceLock::new();
+        DESCRIPTORS.get_or_init(|| ui_uris().each_ref().map(|uri| Lv2UiDescriptor { uri: uri.as_ptr(), instantiate, cleanup, port_event, extension_data }))
     }
 
-    /// `lv2ui_descriptor`. Index 0 is the editor, once [`set_editor`] ran.
+    /// `lv2ui_descriptor`. Once [`set_editor`] ran, index 0 is the editor and index 1 the same editor
+    /// for hosts without `instance-access`.
     pub fn lv2ui_descriptor(index: u32) -> *const Lv2UiDescriptor {
         guarded(std::ptr::null(), || {
-            if index == 0 && creator().is_some() && editor_factory().is_some() {
-                published()
-            } else {
-                std::ptr::null()
+            if creator().is_none() || editor_factory().is_none() {
+                return std::ptr::null();
             }
+            published().get(index as usize).map_or(std::ptr::null(), |ui| ui as *const Lv2UiDescriptor)
         })
     }
 }
@@ -2095,19 +2147,11 @@ pub fn manifest_ttl(plugin: &dyn Plugin, binary_stem: &str, with_ui: bool) -> St
     out.push_str("@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n");
     out.push_str("@prefix ui:   <http://lv2plug.in/ns/extensions/ui#> .\n\n");
     let _ = writeln!(out, "<{uri}>\n    a lv2:Plugin ;\n    lv2:binary <{binary}> ;\n    rdfs:seeAlso <{binary_stem}.ttl> .");
-    #[cfg(all(feature = "editor", target_os = "linux"))]
+    #[cfg(feature = "editor")]
     if with_ui {
-        out.push_str(&ui_x11::manifest_entry(uri, &binary, binary_stem));
-        return out;
-    }
-    #[cfg(all(feature = "editor", windows))]
-    if with_ui {
-        out.push_str(&ui_win32::manifest_entry(uri, &binary, binary_stem));
-        return out;
-    }
-    #[cfg(all(feature = "editor", not(any(target_os = "linux", windows))))]
-    if with_ui {
-        let _ = writeln!(out, "\n<{uri}#ui>\n    a ui:CocoaUI ;\n    ui:binary <{binary}> ;\n    rdfs:seeAlso <{binary_stem}.ttl> .");
+        for ui in UIS {
+            let _ = writeln!(out, "\n<{uri}{ui}>\n    a ui:{UI_CLASS} ;\n    ui:binary <{binary}> ;\n    rdfs:seeAlso <{binary_stem}.ttl> .");
+        }
     }
     // Factory presets, the way LV2 presets describes them in manifest.ttl so a
     // host finds them as soon as it reads the manifest: one pset:Preset per
@@ -2199,13 +2243,8 @@ pub fn plugin_ttl_sized(plugin: &dyn Plugin, ui: Option<bool>) -> String {
     if map.notes_in || map.notes_out {
         out.push_str("    lv2:requiredFeature urid:map ;\n");
     }
-    #[cfg(all(feature = "editor", target_os = "linux"))]
     if with_ui {
-        let _ = writeln!(out, "    ui:ui {} ;", ui_x11::UIS.map(|ui| format!("<{uri}{ui}>")).join(" , "));
-    }
-    #[cfg(not(all(feature = "editor", target_os = "linux")))]
-    if with_ui {
-        let _ = writeln!(out, "    ui:ui <{uri}#ui> ;");
+        let _ = writeln!(out, "    ui:ui {} ;", UIS.map(|ui| format!("<{uri}{ui}>")).join(" , "));
     }
     out.push_str("    lv2:port\n");
     let mut audio = Vec::new();
@@ -2327,26 +2366,9 @@ pub fn plugin_ttl_sized(plugin: &dyn Plugin, ui: Option<bool>) -> String {
         }
         out.push_str(" .\n");
     }
-    #[cfg(all(feature = "editor", target_os = "linux"))]
+    #[cfg(feature = "editor")]
     if with_ui {
-        out.push_str(&ui_x11::ui_ttl(uri, resizable));
-        return out;
-    }
-    #[cfg(all(feature = "editor", windows))]
-    if with_ui {
-        out.push_str(&ui_win32::ui_ttl(uri, resizable));
-        return out;
-    }
-    #[cfg(all(feature = "editor", not(any(target_os = "linux", windows))))]
-    if with_ui {
-        let _ = writeln!(out, "\n<{uri}#ui>");
-        out.push_str("    a ui:CocoaUI ;\n");
-        if resizable {
-            out.push_str("    lv2:optionalFeature <http://lv2plug.in/ns/ext/instance-access> , ui:parent , ui:touch , ui:resize ;\n");
-            out.push_str("    lv2:extensionData ui:resize .\n");
-        } else {
-            out.push_str("    lv2:optionalFeature <http://lv2plug.in/ns/ext/instance-access> , ui:parent , ui:touch , ui:resize , ui:noUserResize .\n");
-        }
+        out.push_str(&ui_ttl(uri, resizable));
     }
     out
 }
@@ -2650,6 +2672,17 @@ mod tests {
             assert!(ttl.contains("a ui:WindowsUI") && ttl.contains("lv2:requiredFeature ui:parent") && !ttl.contains("CocoaUI"));
             #[cfg(target_os = "linux")]
             assert!(ttl.contains("a ui:X11UI") && !ttl.contains("CocoaUI"));
+        }
+        // Listed twice: the first editor requires the engine's handle, the second is for hosts without it.
+        #[cfg(feature = "editor")]
+        {
+            const ACCESS: &str = "<http://lv2plug.in/ns/ext/instance-access>";
+            let (_, editors) = ttl.split_once("\n<https://example.com/plugins/wide#ui>\n").expect("the first editor");
+            let (first, second) = editors.split_once("\n<https://example.com/plugins/wide#ui_ports>\n").expect("the second editor");
+            let line = |editor: &str, predicate: &str| editor.lines().find(|l| l.contains(predicate)).unwrap_or_default().to_string();
+            assert!(line(first, "lv2:requiredFeature").contains(ACCESS) && !line(first, "lv2:optionalFeature").contains(ACCESS));
+            assert!(!line(second, "lv2:requiredFeature").contains(ACCESS) && line(second, "lv2:optionalFeature").contains(ACCESS));
+            assert!(ttl.contains("ui:ui <https://example.com/plugins/wide#ui> , <https://example.com/plugins/wide#ui_ports> ;"));
         }
         assert!(ttl.trim_end().ends_with('.'));
         // A fixed editor lists ui:noUserResize; a resizable one offers ui:resize instead.

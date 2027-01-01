@@ -1243,7 +1243,8 @@ mod win {
             assert!(!instance.is_null());
             let ui = &*example_editor::lv2ui_descriptor(0);
             assert!(CStr::from_ptr(ui.uri).to_string_lossy().ends_with("#ui"));
-            assert!(example_editor::lv2ui_descriptor(1).is_null());
+            assert!(CStr::from_ptr((*example_editor::lv2ui_descriptor(1)).uri).to_string_lossy().ends_with("#ui_ports"));
+            assert!(example_editor::lv2ui_descriptor(2).is_null());
             let parent = testing::parent_window("OpenPlugin LV2 editor", 700, 400, 800, 600);
             let host_resize = Lv2Resize { handle: std::ptr::null_mut(), ui_resize: Some(lv2_host_resize) };
             let features = [

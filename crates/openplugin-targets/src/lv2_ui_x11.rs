@@ -176,16 +176,6 @@ fn host_for(link: Link) -> EditorHost {
     })
 }
 
-/// The same editor is listed twice. The first requires `instance-access`: REAPER passes the handle
-/// only to an editor that requires it, and without it there are no meters. The second is for hosts
-/// that do not have the feature. Hosts that sort editors by URI see them in this order too.
-pub(super) const UIS: [&str; 2] = ["#ui", "#ui_ports"];
-
-fn ui_uris() -> &'static [CString; 2] {
-    static URIS: OnceLock<[CString; 2]> = OnceLock::new();
-    URIS.get_or_init(|| UIS.map(|ui| CString::new(format!("{}{ui}", uri().to_string_lossy())).unwrap_or_default()))
-}
-
 /// The host's parent window from `ui:parent`: an X11 Window as a
 /// pointer-sized integer. `None` for zero or a value no XID can have.
 fn parent_window(data: *mut c_void) -> Option<openplugin_dri::x11::Window> {
@@ -339,30 +329,4 @@ pub fn lv2ui_descriptor(index: u32) -> *const Lv2UiDescriptor {
         }
         published().get(index as usize).map_or(std::ptr::null(), |ui| ui as *const Lv2UiDescriptor)
     })
-}
-
-/// The entries of both editors ([`UIS`]) in `manifest.ttl`.
-pub(super) fn manifest_entry(uri: &str, binary: &str, binary_stem: &str) -> String {
-    UIS.map(|ui| format!("\n<{uri}{ui}>\n    a ui:X11UI ;\n    ui:binary <{binary}> ;\n    rdfs:seeAlso <{binary_stem}.ttl> .\n"))
-        .concat()
-}
-
-/// Both editors ([`UIS`]) in `<binary_stem>.ttl`. The host must drive them
-/// through `ui:idleInterface` and give them a `ui:parent` window.
-pub(super) fn ui_ttl(uri: &str, resizable: bool) -> String {
-    const ACCESS: &str = "<http://lv2plug.in/ns/ext/instance-access>";
-    let mut out = String::new();
-    for (ui, required, optional) in [(UIS[0], format!(" , {ACCESS}"), String::new()), (UIS[1], String::new(), format!("{ACCESS} , "))] {
-        out.push_str(&format!("\n<{uri}{ui}>\n    a ui:X11UI ;\n"));
-        out.push_str(&format!("    lv2:requiredFeature ui:idleInterface , ui:parent{required} ;\n"));
-        if resizable {
-            out.push_str(&format!("    lv2:optionalFeature {optional}ui:touch , ui:resize ;\n"));
-            out.push_str("    lv2:extensionData ui:idleInterface ;\n");
-            out.push_str("    lv2:extensionData ui:resize .\n");
-        } else {
-            out.push_str(&format!("    lv2:optionalFeature {optional}ui:touch , ui:resize , ui:noUserResize ;\n"));
-            out.push_str("    lv2:extensionData ui:idleInterface .\n");
-        }
-    }
-    out
 }
