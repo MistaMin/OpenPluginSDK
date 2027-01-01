@@ -836,6 +836,13 @@ public:
             }
         }
 #endif
+        // A host that read the latency from the engine before this one may hold another: the property is
+        // in seconds, so a new rate changes it even when the samples stay.
+        const Float64 seconds = latencySeconds();
+        if (const Float64 told = toldLatency_.load(std::memory_order_relaxed); told >= 0.0 && told != seconds) {
+            toldLatency_.store(seconds, std::memory_order_relaxed);
+            this->PropertyChanged(kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0);
+        }
         return noErr;
     }
     void Cleanup() override {
@@ -1004,6 +1011,11 @@ public:
         return Base::Reset(scope, element);
     }
     Float64 GetLatency() override {
+        const Float64 seconds = latencySeconds();
+        toldLatency_.store(seconds, std::memory_order_relaxed);
+        return seconds;
+    }
+    Float64 latencySeconds() {
         const double rate = this->Output(0).GetStreamFormat().mSampleRate;
         if (!engine_ || rate <= 0.0) return 0.0;
         return static_cast<Float64>(op_shell_latency(engine_)) / rate;
@@ -2162,6 +2174,7 @@ private:
     // it the shell delays the bypassed signal by the cap.
     static constexpr uint32_t kMaxBypassDelay = 1u << 22;
     uint32_t latency_ = 0;
+    std::atomic<Float64> toldLatency_{-1.0};  // what the host last read or was told of, in seconds; -1: nothing
     uint32_t delayCap_ = 0;
     size_t delayPos_ = 0;
     float mix_ = 1.0f;
