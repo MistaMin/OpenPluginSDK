@@ -233,6 +233,13 @@ impl Plugin for SameInfoNoPresets {
 }
 
 #[test]
+fn a_plugin_with_an_editor_keeps_its_presets() {
+    let without = manifest_ttl(&LvBank, "liblvbank", false);
+    let presets = &without[without.find("#preset_0>").expect("a first preset")..];
+    assert!(manifest_ttl(&LvBank, "liblvbank", true).ends_with(presets));
+}
+
+#[test]
 fn no_presets_manifest_bytes_are_unchanged() {
     for with_ui in [false, true] {
         let got = manifest_ttl(&Plain, "libplain", with_ui);

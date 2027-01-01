@@ -2098,12 +2098,10 @@ pub fn manifest_ttl(plugin: &dyn Plugin, binary_stem: &str, with_ui: bool) -> St
     #[cfg(all(feature = "editor", target_os = "linux"))]
     if with_ui {
         out.push_str(&ui_x11::manifest_entry(uri, &binary, binary_stem));
-        return out;
     }
     #[cfg(all(feature = "editor", windows))]
     if with_ui {
         out.push_str(&ui_win32::manifest_entry(uri, &binary, binary_stem));
-        return out;
     }
     #[cfg(all(feature = "editor", not(any(target_os = "linux", windows))))]
     if with_ui {
