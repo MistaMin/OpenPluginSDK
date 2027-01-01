@@ -1,5 +1,6 @@
-//! A sidechain is there from the start, wherever the plugin lists it. REAPER shows the ports of the
-//! layout an instance starts with and never selects another through `audio-ports-config`.
+//! A sidechain is there from the start, wherever the plugin lists it, and still there after the host
+//! chose a layout: REAPER activates the one an instance starts with, then selects the first in the
+//! `audio-ports-config` list whose main buses fit the track.
 
 use openplugin_core::{Category, IoConfig, Plugin, PluginInfo, SpeakerLayout};
 use openplugin_targets::clap_abi::*;
@@ -121,6 +122,51 @@ fn a_host_that_selects_a_layout_still_gets_each_under_its_own_id() {
     for (id, ports) in [(0, vec![2]), (1, vec![2, 2])] {
         assert!(unsafe { configs.select.unwrap()(plugin, id) });
         assert_eq!((current(), inputs(&adapter)), (id, ports));
+    }
+}
+
+/// The id and the main channels of each listed layout.
+fn listed(adapter: &ClapAdapter<Keyed>) -> Vec<(u32, u32)> {
+    let plugin = adapter.as_plugin();
+    unsafe {
+        let configs: &clap_plugin_audio_ports_config = extension(plugin, EXT_AUDIO_PORTS_CONFIG);
+        (0..configs.count.unwrap()(plugin))
+            .map(|index| {
+                let mut config: clap_audio_ports_config = std::mem::zeroed();
+                assert!(configs.get.unwrap()(plugin, index, &mut config));
+                (config.id, config.main_input_channel_count)
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn the_first_layout_that_fits_the_track_has_the_sidechain() {
+    use SpeakerLayout::{Mono, Stereo, Surround51};
+    const MONO: IoConfig = IoConfig { input: Mono, output: Mono, sidechain: None };
+    static STEREO_FIRST: [IoConfig; 3] = [IoConfig::STEREO, KEYED, keyed(Stereo, Mono)];
+    static MONO_FIRST: [IoConfig; 4] = [MONO, IoConfig::STEREO, KEYED, keyed(Mono, Mono)];
+    static MONO_HAS_NONE: [IoConfig; 3] = [MONO, IoConfig::STEREO, KEYED];
+    static IN_ORDER: [IoConfig; 3] = [KEYED, IoConfig::STEREO, keyed(Surround51, Stereo)];
+    for (layouts, order, track, want) in [
+        (&STEREO_FIRST[..], vec![1, 2, 0], 2, vec![2, 2]),
+        (&MONO_FIRST, vec![3, 0, 2, 1], 2, vec![2, 2]),
+        (&MONO_FIRST, vec![3, 0, 2, 1], 1, vec![1, 1]),
+        (&MONO_HAS_NONE, vec![0, 2, 1], 2, vec![2, 2]),
+        (&MONO_HAS_NONE, vec![0, 2, 1], 1, vec![1]),
+        (&IN_ORDER, vec![0, 1, 2], 2, vec![2, 2]),
+    ] {
+        let mut adapter = start(layouts, None);
+        assert!(adapter.activate(48_000.0, 1, FRAMES as u32));
+        let plugin = adapter.as_plugin();
+        unsafe { (*plugin).deactivate.unwrap()(plugin) };
+        let list = listed(&adapter);
+        assert_eq!(list.iter().map(|(id, _)| *id).collect::<Vec<_>>(), order, "{layouts:?}");
+        let (id, _) = list.into_iter().find(|(_, main)| *main == track).expect("a layout that fits");
+        let configs: &clap_plugin_audio_ports_config = unsafe { extension(plugin, EXT_AUDIO_PORTS_CONFIG) };
+        assert!(unsafe { configs.select.unwrap()(plugin, id) });
+        assert_eq!(inputs(&adapter), want, "{layouts:?} on a track of {track}");
+        assert!(adapter.activate(48_000.0, 1, FRAMES as u32));
     }
 }
 

@@ -2417,9 +2417,24 @@ fn offered_layouts(plugin: &dyn Plugin) -> impl Iterator<Item = (u32, IoConfig)>
         .map(|(index, layout)| (index as u32, layout))
 }
 
+/// The offered layouts as a host sees them listed: of those with the same main buses, the ones with a
+/// sidechain come first. REAPER selects the first whose main buses fit the track, and would take the
+/// plain one. The ids stay the same. A bus list brings its own sidechains. Allocates.
+fn listed_layouts(plugin: &dyn Plugin) -> Vec<(u32, IoConfig)> {
+    let mut listed: Vec<_> = offered_layouts(plugin).collect();
+    if plugin.bus_list().is_none() {
+        let all = plugin.supported_layouts();
+        listed.sort_by_key(|(_, layout)| {
+            let main = all.iter().position(|other| (other.input, other.output) == (layout.input, layout.output));
+            (main, layout.sidechain_channels() == 0)
+        });
+    }
+    listed
+}
+
 /// The config id an instance starts with: the first layout, or the first one with the same main
-/// buses and a sidechain. REAPER never selects another, so a plugin that lists plain stereo first
-/// had no sidechain input there. A bus list brings its own sidechains.
+/// buses and a sidechain, which is also the first of [`listed_layouts`] in its group. A bus list
+/// brings its own sidechains.
 fn starting_layout(plugin: &dyn Plugin) -> u32 {
     let Some(first) = plugin.supported_layouts().first() else { return 0 };
     if first.sidechain_channels() > 0 || plugin.bus_list().is_some() {
@@ -2442,7 +2457,7 @@ unsafe extern "C" fn config_count(plugin: *const clap_plugin) -> u32 {
 unsafe extern "C" fn config_get(plugin: *const clap_plugin, index: u32, config: *mut clap_audio_ports_config) -> bool {
     guarded(std::ptr::null(), false, || {
         let Some(instance) = instance(plugin) else { return false };
-        let Some((id, layout)) = offered_layouts(instance.inner.as_ref()).nth(index as usize) else {
+        let Some((id, layout)) = listed_layouts(instance.inner.as_ref()).into_iter().nth(index as usize) else {
             return false;
         };
         if config.is_null() {
