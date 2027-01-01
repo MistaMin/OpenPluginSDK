@@ -609,7 +609,7 @@ A plugin with an editor exports `op_editor_*` (`native/include/op_editor.h`) nex
 
 | Call | Does |
 |---|---|
-| `op_editor_size` | size in points the editor opens at |
+| `op_editor_size` | size in points the next editor opens at, asked of a new editor each time |
 | `op_editor_size_range`, `op_editor_get_size`, `op_editor_adjust_size`, `op_editor_resize`, `op_editor_set_request_resize` | the `OP_EDITOR_RESIZE` block, which `-DOP_EDITOR=ON` defines for the shells: the sizes the editor takes, its current size, the nearest accepted size, a new size, and the callback an editor uses to ask the host for one |
 | `op_editor_create(host)` | makes the editor, bound to no engine; `host` carries the three gesture callbacks |
 | `op_editor_view`, `op_editor_attach(parent)` | the `NSView`, and adding it to a host parent view |
